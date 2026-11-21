@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// Possible writes:
 /// * A new primary balance record on the fee receiver account
 /// * A new SharedBalance record between vserver and the fee receiver
-const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 = 169;
+const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 = 209;
 
 /// Pays fees out to the configured `fee_receiver`.
 pub fn credit_fee_receiver(amount: u64) {
