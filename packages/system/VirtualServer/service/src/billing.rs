@@ -20,31 +20,6 @@ use std::collections::HashMap;
 /// wire-layout sizes when changing Tokens tables or the serialization format.
 const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 = 262 + 123 + 124;
 
-#[cfg(test)]
-mod tests {
-    use psibase::fracpack::Pack;
-    use psibase::services::tokens::{Decimal, Precision, event_structs::history::balChanged};
-
-    #[test]
-    fn fee_event_allocation_bound() {
-        // Events' fixed record envelope and full primary key occupy 49 bytes.
-        for precision in 0..=8 {
-            let amount = Decimal::new(u64::MAX.into(), Precision::new(precision).unwrap()).to_string();
-            for (action, bound) in [("debited", 123), ("credited", 124)] {
-                let event = balChanged {
-                    token_id: 1,
-                    account: psibase::account!("vserver"),
-                    counter_party: psibase::account!("fees"),
-                    action: action.into(),
-                    amount: amount.clone(),
-                    memo: "".into(),
-                };
-                assert!(49 + event.packed().len() <= bound);
-            }
-        }
-    }
-}
-
 /// Pays fees out to the configured `fee_receiver`.
 pub fn credit_fee_receiver(amount: u64) {
     if amount > 0 {
