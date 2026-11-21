@@ -10,10 +10,12 @@ use std::collections::HashMap;
 
 /// Upper bound on the bytes written when crediting the fee receiver during
 /// settlement.
-/// Possible writes:
-/// * A new primary balance record on the fee receiver account
-/// * A new SharedBalance record between vserver and the fee receiver
-const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 = 169;
+/// Includes keys and values for two pending-balance records (2 * 53), the
+/// SharedBalance secondary index (40), the SharedBalance primary record (63),
+/// and a new receiver primary balance when auto-debit is enabled (53).
+/// Freed records do not replenish the system-write allowance. Requalify these
+/// wire-layout sizes when changing Tokens tables or the serialization format.
+const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 = 262;
 
 /// Pays fees out to the configured `fee_receiver`.
 pub fn credit_fee_receiver(amount: u64) {
