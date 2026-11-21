@@ -1,8 +1,14 @@
 #pragma once
 #include <compare>
+#include <cstdint>
+#include <cstdlib>
 #include <psibase/name.hpp>
+#if defined(PSIBASE_CANONICAL_PSIO) && PSIBASE_CANONICAL_PSIO
+#include <psibase/detail/NameTextAdapter.hpp>
+#else
 #include <psio/from_json.hpp>
 #include <psio/to_json.hpp>
+#endif
 
 namespace psibase
 {
@@ -62,9 +68,14 @@ namespace psibase
       /// Compares by 64-bit `value`. This does not sort by the
       /// string (name) form.
       friend auto operator<=>(const AccountNumber&, const AccountNumber&) = default;
+#if !defined(PSIBASE_CANONICAL_PSIO) || !PSIBASE_CANONICAL_PSIO
       PSIO_REFLECT(AccountNumber, definitionWillNotChange(), value)
+#endif
    };
 
+#if defined(PSIBASE_CANONICAL_PSIO) && PSIBASE_CANONICAL_PSIO
+   PSIO_REFLECT(AccountNumber, value)
+#else
    template <typename S>
    void to_json(const AccountNumber& n, S& s)
    {
@@ -76,6 +87,7 @@ namespace psibase
    {
       result = AccountNumber{stream.get_string()};
    }
+#endif
 
    inline constexpr bool use_json_string_for_gql(AccountNumber*)
    {
@@ -100,3 +112,9 @@ namespace psibase
       }
    }  // namespace literals
 }  // namespace psibase
+
+#if defined(PSIBASE_CANONICAL_PSIO) && PSIBASE_CANONICAL_PSIO
+PSIO_TYPE_ATTRS(psibase::AccountNumber, psio::definition_will_not_change{})
+PSIO_ADAPTER(psibase::AccountNumber, psio::text_category,
+             psibase::detail::NameTextAdapter<psibase::AccountNumber>)
+#endif

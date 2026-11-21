@@ -1,7 +1,17 @@
 #pragma once
+#include <compare>
+#include <cstdint>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+#include <psio/compress_name.hpp>
+#if defined(PSIBASE_CANONICAL_PSIO) && PSIBASE_CANONICAL_PSIO
+#include <psibase/detail/NameTextAdapter.hpp>
+#else
 #include <psio/from_json.hpp>
 #include <psio/reflect.hpp>
 #include <psio/to_json.hpp>
+#endif
 
 namespace psibase
 {
@@ -58,9 +68,14 @@ namespace psibase
       /// Compares by 64-bit `value`. This does not sort by the
       /// string (name) form.
       auto operator<=>(const MethodNumber&) const = default;
+#if !defined(PSIBASE_CANONICAL_PSIO) || !PSIBASE_CANONICAL_PSIO
       PSIO_REFLECT(MethodNumber, definitionWillNotChange(), value)
+#endif
    };
 
+#if defined(PSIBASE_CANONICAL_PSIO) && PSIBASE_CANONICAL_PSIO
+   PSIO_REFLECT(MethodNumber, value)
+#else
    template <typename S>
    void to_json(const MethodNumber& n, S& s)
    {
@@ -72,6 +87,7 @@ namespace psibase
    {
       result = MethodNumber{stream.get_string()};
    }
+#endif
 
    inline constexpr bool use_json_string_for_gql(MethodNumber*)
    {
@@ -96,3 +112,9 @@ namespace psibase
       }
    }  // namespace literals
 }  // namespace psibase
+
+#if defined(PSIBASE_CANONICAL_PSIO) && PSIBASE_CANONICAL_PSIO
+PSIO_TYPE_ATTRS(psibase::MethodNumber, psio::definition_will_not_change{})
+PSIO_ADAPTER(psibase::MethodNumber, psio::text_category,
+             psibase::detail::NameTextAdapter<psibase::MethodNumber>)
+#endif
