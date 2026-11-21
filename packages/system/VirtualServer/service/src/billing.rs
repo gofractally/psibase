@@ -24,9 +24,10 @@ const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 = 262 + 123 + 124;
 /// balance, and the payer's subaccount balance already exists. It can delete
 /// an automatically created subaccount when its balance reaches zero. Keep
 /// those frees attributed to the system until the final history-event write,
-/// whose key and value use at most 123 bytes plus the 80-byte subaccount memo.
+/// whose key and value use at most 123 bytes plus a 4-byte nonempty-memo
+/// length and the 80-byte subaccount memo.
 /// Requalify this bound when changing Tokens or the serialization format.
-const PAYER_CHARGE_MAX_BYTES: u64 = 123 + 80;
+const PAYER_CHARGE_MAX_BYTES: u64 = 123 + 4 + 80;
 
 /// Pays fees out to the configured `fee_receiver`.
 pub fn credit_fee_receiver(amount: u64) {
