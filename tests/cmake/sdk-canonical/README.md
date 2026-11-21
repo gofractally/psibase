@@ -25,6 +25,13 @@ validated, and all shorter prefixes reject. The same consumer can be compiled
 with actual SDK29, `-fno-exceptions`, `PSIO_EXCEPTIONS_ENABLED=0` and the private
 SDK macro, then run with psizam psitest; its output must match the native oracle.
 
+Action, Claim and ClaimKey are the authoritative declarations in `action.hpp`,
+included by `block.hpp`; they are not wire projections. Five additional rows
+compare binary and key bytes with the old SDK and reject every truncated binary
+prefix. This does not qualify their JSON presentation: the old SDK renders
+`vector<char>` as hex, while maintained JSON currently renders an integer array.
+The optional argument to the action consumer exposes that difference explicitly.
+
 This is a preparation checkpoint. JSON roundtrips here consume trusted encoded
 output: maintained `json::validate<T>` currently checks syntax rather than the
 expected type. Wrong-type untrusted JSON ingress is explicitly not qualified.

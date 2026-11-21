@@ -31,6 +31,11 @@ target_compile_definitions(canonical-sdk-names PRIVATE PSIBASE_CANONICAL_PSIO=1)
 target_include_directories(canonical-sdk-names PRIVATE "${psibase_root}/libraries/psibase/common/include")
 target_link_libraries(canonical-sdk-names PRIVATE psio::psio)
 add_test(NAME canonical-sdk-names COMMAND canonical-sdk-names)
+add_executable(canonical-sdk-actions actions.cpp)
+target_compile_definitions(canonical-sdk-actions PRIVATE PSIBASE_CANONICAL_PSIO=1)
+target_include_directories(canonical-sdk-actions PRIVATE "${psibase_root}/libraries/psibase/common/include")
+target_link_libraries(canonical-sdk-actions PRIVATE psio::psio)
+add_test(NAME canonical-sdk-actions COMMAND canonical-sdk-actions)
 if(PSIBASE_LEGACY_SDK_ROOT)
     find_package(Boost REQUIRED)
     add_executable(legacy-sdk-names names.cpp "${PSIBASE_LEGACY_SDK_ROOT}/libraries/psio/src/from_json.cpp")
@@ -43,4 +48,13 @@ if(PSIBASE_LEGACY_SDK_ROOT)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME canonical-sdk-name-parity COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/compare.py" $<TARGET_FILE:legacy-sdk-names> $<TARGET_FILE:canonical-sdk-names>)
+    add_executable(legacy-sdk-actions actions.cpp)
+    target_compile_features(legacy-sdk-actions PRIVATE cxx_std_23)
+    target_include_directories(legacy-sdk-actions PRIVATE
+        "${PSIBASE_LEGACY_SDK_ROOT}/libraries/psibase/common/include"
+        "${PSIBASE_LEGACY_SDK_ROOT}/libraries/psio/include"
+        "${PSIBASE_LEGACY_SDK_ROOT}/external/rapidjson/include")
+    target_link_libraries(legacy-sdk-actions PRIVATE Boost::headers)
+    add_test(NAME canonical-sdk-action-parity COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_LIST_DIR}/compare.py" $<TARGET_FILE:legacy-sdk-actions> $<TARGET_FILE:canonical-sdk-actions>)
 endif()

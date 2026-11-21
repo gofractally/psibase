@@ -9,5 +9,5 @@ for executable in sys.argv[1:]:
         raise SystemExit(f"{executable} failed: {result.returncode}\n{result.stdout}{result.stderr}")
     outputs.append(result.stdout)
 if outputs[0] != outputs[1]:
-    raise SystemExit("Actual SDK name JSON/key/frac32 output differs between independent implementations")
-print(f"Actual SDK name parity passed: {len(outputs[0].splitlines())} rows")
+    raise SystemExit("Actual SDK output differs between independent implementations")
+print(f"Actual SDK parity passed: {len(outputs[0].splitlines())} rows")
