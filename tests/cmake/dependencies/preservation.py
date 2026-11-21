@@ -82,6 +82,9 @@ with tempfile.TemporaryDirectory(prefix="psibase-dependency-preservation-") as s
     configure("clean-local-refs", proj, root / "build-a", repo)
     configure("normal-reconfigure", proj, root / "build-a", repo)
     configure("second-build-tree", proj, root / "build-b", repo)
+    relative_proj = root / "relative-project"
+    project(relative_proj, Path("../existing"), base, repo)
+    configure("relative-source-declaration-rejected", relative_proj, root / "build-relative", repo, expected=1)
     project(proj, repo, unpublished, repo)
     configure("changed-winning-pin-rejected", proj, root / "build-a", repo, expected=1)
     project(proj, repo, base, repo)

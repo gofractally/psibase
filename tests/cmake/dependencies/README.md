@@ -70,6 +70,9 @@ path and never runs that clone/update operation on a pre-existing directory:
   index flags, non-Git data or an unverifiable declaration fails without changing
   the source. Select a separate qualified checkout or explicitly opt into the
   source with `FETCHCONTENT_SOURCE_DIR_<NAME>`; acquisition never resets it.
+- Winning source directories must be absolute. A relative `SOURCE_DIR` is
+  rejected before population because its resolution base may differ inside
+  FetchContent; an explicit source override still opts into developer input.
 - Explicit source overrides remain developer input. The storage adapter's
   strict source hashes still apply, and the standalone consumer records actual
   source/HEAD/status rather than assuming the configured pin was consumed.

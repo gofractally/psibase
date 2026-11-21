@@ -81,6 +81,13 @@ function(psibase_acquire_dependency name)
     elseif(explicit_override)
         set(acquisition explicit-override)
     else()
+        # FetchContent/ExternalProject may resolve a relative SOURCE_DIR from
+        # a different directory than this guard. Never protect a guessed path.
+        if(NOT IS_ABSOLUTE "${declared_SOURCE_DIR}")
+            message(FATAL_ERROR
+                "Preserving existing ${name} source: relative SOURCE_DIR cannot be safely interpreted. "
+                "Declare an absolute source directory or set FETCHCONTENT_SOURCE_DIR_${upper_name} explicitly.")
+        endif()
         # A first population in *each build tree* may remove SOURCE_DIR before
         # cloning. Serialize participating build trees, then never give that
         # clone operation a pre-existing source directory.
