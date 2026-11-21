@@ -73,10 +73,13 @@ pub(super) fn enable_billing(chain: &psibase::Chain) -> Result<(), psibase::Erro
         .debit(sys, alice, 50_000_0000.into(), "".into())
         .get()?;
 
-    chain
+    let result = chain
         .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
-        .enable_billing()
-        .get()?;
+        .enable_billing();
+    if result.trace.error.is_some() {
+        println!("BILLING_TRACE {}", serde_json::to_string(&result.trace)?);
+    }
+    result.get()?;
 
     Ok(())
 }
