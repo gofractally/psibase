@@ -443,6 +443,7 @@ fn settlement_creates_auto_debit_fee_balance(chain: psibase::Chain) -> Result<()
             .get()?
             .value > 0
     );
+    chain.finish_block();
     assert!(check_disk_invariant("auto-debit fee settlement", &chain));
     Ok(())
 }
