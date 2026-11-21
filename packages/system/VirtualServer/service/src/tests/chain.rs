@@ -437,7 +437,12 @@ fn settlement_creates_auto_debit_fee_balance(chain: psibase::Chain) -> Result<()
     // The first settlement must allocate both the shared-balance indexes and
     // the recipient's primary balance after the billing caches are drained.
     super::helpers::enable_billing_with_receiver(&chain, receiver)?;
-    assert!(Tokens::push(&chain).getBalance(1, receiver).get()?.value > 0);
+    assert!(
+        Tokens::push_from(&chain, PRODUCER_ACCOUNT)
+            .getBalance(1, receiver)
+            .get()?
+            .value > 0
+    );
     assert!(check_disk_invariant("auto-debit fee settlement", &chain));
     Ok(())
 }
