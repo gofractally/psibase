@@ -35,3 +35,11 @@ endif()
 set_target_properties(psio-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 
 native_and_wasm_test(psio-tests)
+
+# PSIO1_REFLECT'd types as canonical PSIO records, encoded as PSSZ.
+if(DEFINED IS_NATIVE)
+    add_executable(psio-canonical-bridge-tests canonical_bridge_tests.cpp)
+    target_link_libraries(psio-canonical-bridge-tests psio1 psibase-canonical-psio)
+    set_target_properties(psio-canonical-bridge-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    add_test(NAME n-psio-canonical-bridge-tests COMMAND psio-canonical-bridge-tests)
+endif()
