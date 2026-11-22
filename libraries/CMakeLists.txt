@@ -15,6 +15,20 @@ if(DEFINED IS_NATIVE)
     target_compile_definitions(psibase-canonical-psio INTERFACE
         $<TARGET_PROPERTY:psio::psio,INTERFACE_COMPILE_DEFINITIONS>)
 endif()
+if(DEFINED IS_WASM)
+    # Guests use the same pinned source the native configure acquired. PSIO is
+    # header-only for the codecs used here; its own CMake project is not
+    # evaluated for the WASI toolchain. Guests are built without exceptions.
+    set(canonical_psio_root "${ROOT_SOURCE_DIR}/external/psio/cpp")
+    if(NOT EXISTS "${canonical_psio_root}/include/psio/pssz.hpp")
+        message(FATAL_ERROR "Canonical PSIO source is missing at ${canonical_psio_root}")
+    endif()
+    add_library(psibase-canonical-psio INTERFACE)
+    target_include_directories(psibase-canonical-psio SYSTEM INTERFACE
+        "${canonical_psio_root}/include" "${canonical_psio_root}/external/xxhash")
+    target_compile_definitions(psibase-canonical-psio INTERFACE
+        PSIO_EXCEPTIONS_ENABLED=0 PSIO_HAVE_SIMDJSON=0)
+endif()
 
 add_subdirectory(psio1)
 add_subdirectory(psibase)
