@@ -17,7 +17,7 @@ function(psibase_declare_dependencies)
     # Exact commits, rather than moving branches, are the release/CI defaults.
     FetchContent_Declare(psio
         GIT_REPOSITORY https://github.com/gofractally/psio.git
-        GIT_TAG f6b10ec7d7bba4022cd1c9394f88ad1440b4b2b7
+        GIT_TAG 9c935182679fd67edb06c39531b773a221516ed7
         GIT_SHALLOW FALSE
         SOURCE_DIR "${psibase_root}/external/psio")
     FetchContent_Declare(psitri
