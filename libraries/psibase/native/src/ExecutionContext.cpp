@@ -10,7 +10,7 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/db.hpp>
-#include <psio/finally.hpp>
+#include <psio1/finally.hpp>
 #include <psibase/NativeVM.hpp>
 #include <psizam/debug/debug.hpp>
 
@@ -46,7 +46,7 @@ namespace psibase
                 AccountNumber      service,
                 uint8_t            vmType,
                 uint8_t            vmVersion,
-                psio::input_stream code)
+                psio1::input_stream code)
    {
       check(code.remaining(), "native setCode can't clear code");
       auto codeHash = sha256(code.pos, code.remaining());
@@ -194,7 +194,7 @@ namespace psibase
             wa{memory.impl->wa}
       {
          database.checkoutSubjective();
-         psio::finally _{[&] { database.abortSubjective(); }};
+         psio1::finally _{[&] { database.abortSubjective(); }};
          auto [ca, db] = getCode(service);
 
          code   = std::move(ca);
@@ -307,7 +307,7 @@ namespace psibase
          currentActContext = &actionContext;
          auto& vmContext = backend.backend->get_context();
          const auto previousStack = vmContext.get_remaining_call_depth();
-         auto restore = psio::finally{[&] {
+         auto restore = psio1::finally{[&] {
             currentActContext = prev;
             vmContext.set_max_call_depth(previousStack);
          }};
@@ -409,7 +409,7 @@ namespace psibase
    void ExecutionContext::execCalled(uint64_t callerFlags, ActionContext& actionContext)
    {
       impl->onTransferControl(callerFlags);
-      auto cleanup = psio::finally{[&] { impl->onTransferControl(callerFlags); }};
+      auto cleanup = psio1::finally{[&] { impl->onTransferControl(callerFlags); }};
 
       if ((callerFlags & (callerSudo | isLocal)) == callerSudo)
       {

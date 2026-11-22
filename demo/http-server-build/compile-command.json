@@ -107,7 +107,7 @@
   "-I",
   "/Users/dlarimer/psibase-exchange/libraries/psibase/tester/include",
   "-I",
-  "/Users/dlarimer/psibase-exchange/libraries/psio/include",
+  "/Users/dlarimer/psibase-exchange/libraries/psio1/include",
   "-I",
   "/Users/dlarimer/psibase-exchange/demo/upstream/psidk-ubuntu-2404/share/wasi-sysroot/include",
   "-I",

@@ -43,7 +43,7 @@ namespace psibase
 
       static constexpr auto db = psibase::DbId::native;
       static auto           key() -> KeyPrefixType;
-      PSIO_REFLECT(StatusRow, chainId, current, head, consensus)
+      PSIO1_REFLECT(StatusRow, chainId, current, head, consensus)
    };
    using StatusTable = Table<StatusRow, SingletonKey{}>;
 
@@ -55,7 +55,7 @@ namespace psibase
       static constexpr auto db = psibase::DbId::native;
 
       static auto key() -> KeyPrefixType;
-      PSIO_REFLECT(ConfigRow, maxKeySize, maxValueSize)
+      PSIO1_REFLECT(ConfigRow, maxKeySize, maxValueSize)
    };
    using ConfigTable = Table<ConfigRow, SingletonKey{}>;
 
@@ -68,7 +68,7 @@ namespace psibase
       static constexpr auto db = psibase::DbId::native;
 
       static auto key(NativeTableNum TableNum) -> KeyPrefixType;
-      PSIO_REFLECT(WasmConfigRow, numExecutionMemories, vmOptions)
+      PSIO1_REFLECT(WasmConfigRow, numExecutionMemories, vmOptions)
    };
    using WasmConfigTable = Table<WasmConfigRow, SingletonKey{}>;
 
@@ -95,7 +95,7 @@ namespace psibase
 
       static constexpr auto db = psibase::DbId::native;
       auto                  key() const -> CodeKeyType;
-      PSIO_REFLECT(CodeRow, codeNum, flags, codeHash, vmType, vmVersion)
+      PSIO1_REFLECT(CodeRow, codeNum, flags, codeHash, vmType, vmVersion)
    };
    using CodeTable = Table<CodeRow, &CodeRow::codeNum>;
 
@@ -119,7 +119,7 @@ namespace psibase
       // key->(jitted code) map or the key->(optimized code) map.
       static constexpr auto db = psibase::DbId::native;
       auto                  key() const -> CodeByHashKeyType;
-      PSIO_REFLECT(CodeByHashRow, codeHash, vmType, vmVersion, code)
+      PSIO1_REFLECT(CodeByHashRow, codeHash, vmType, vmVersion, code)
    };
    using CodeByHashTable = Table<
        CodeByHashRow,
@@ -159,7 +159,7 @@ namespace psibase
 
       static constexpr auto db = psibase::DbId::native;
       auto                  key() const -> NotifyKeyType;
-      PSIO_REFLECT(NotifyRow, type, actions)
+      PSIO1_REFLECT(NotifyRow, type, actions)
    };
    using NotifyTable = Table<NotifyRow, &NotifyRow::type>;
 
@@ -174,7 +174,7 @@ namespace psibase
 
       static constexpr auto db = psibase::DbId::nativeSubjective;
       auto                  key() const -> BlockDataKeyType;
-      PSIO_REFLECT(BlockDataRow, blockId, auxConsensusData);
+      PSIO1_REFLECT(BlockDataRow, blockId, auxConsensusData);
    };
    using BlockDataTable = Table<BlockDataRow, &BlockDataRow::blockId>;
 
@@ -190,7 +190,7 @@ namespace psibase
 
       static constexpr auto db = psibase::DbId::nativeSubjective;
       auto                  key() const -> ConsensusChangeKeyType;
-      PSIO_REFLECT(ConsensusChangeRow, start, commit, end);
+      PSIO1_REFLECT(ConsensusChangeRow, start, commit, end);
    };
    using ConsensusChangeTable = Table<ConsensusChangeRow, &ConsensusChangeRow::start>;
 
@@ -198,7 +198,7 @@ namespace psibase
    {
       snapshot::StateChecksum               state;
       std::vector<snapshot::StateSignature> signatures;
-      PSIO_REFLECT(SnapshotStateItem, state, signatures)
+      PSIO1_REFLECT(SnapshotStateItem, state, signatures)
    };
 
    using SnapshotKeyType = std::tuple<std::uint16_t, std::uint8_t, Checksum256>;
@@ -213,7 +213,7 @@ namespace psibase
 
       static constexpr auto db = psibase::DbId::nativeSubjective;
       auto                  key() const -> SnapshotKeyType;
-      PSIO_REFLECT(SnapshotRow, id, state, other)
+      PSIO1_REFLECT(SnapshotRow, id, state, other)
    };
    using SnapshotTable = Table<SnapshotRow, &SnapshotRow::id>;
 
@@ -225,7 +225,7 @@ namespace psibase
 
       static constexpr auto db = psibase::DbId::native;
       auto                  key() const -> ScheduledSnapshotKeyType;
-      PSIO_REFLECT(ScheduledSnapshotRow, blockNum)
+      PSIO1_REFLECT(ScheduledSnapshotRow, blockNum)
    };
    using ScheduledSnapshotTable = Table<ScheduledSnapshotRow, &ScheduledSnapshotRow::blockNum>;
 
@@ -238,7 +238,7 @@ namespace psibase
 
       static const auto db = psibase::DbId::nativeSubjective;
       auto              key() const -> LogTruncateKeyType;
-      PSIO_REFLECT(LogTruncateRow, start)
+      PSIO1_REFLECT(LogTruncateRow, start)
    };
    using LogTruncateTable = Table<LogTruncateRow, SingletonKey{}>;
 
@@ -256,7 +256,7 @@ namespace psibase
       std::string                  message;
       Severity                     severity = Severity::info;
       std::optional<AccountNumber> service;
-      PSIO_REFLECT(LogMessage, severity, message, service)
+      PSIO1_REFLECT(LogMessage, severity, message, service)
    };
 
    using SocketKeyType = std::tuple<std::uint16_t, std::uint8_t, std::int32_t>;
@@ -274,7 +274,7 @@ namespace psibase
 
       static const auto db = psibase::DbId::nativeSession;
       auto              key() const -> SocketKeyType;
-      PSIO_REFLECT(SocketRow, fd, info)
+      PSIO1_REFLECT(SocketRow, fd, info)
    };
    using SocketTable = Table<SocketRow, &SocketRow::fd>;
 
@@ -326,7 +326,7 @@ namespace psibase
    //   std::uint64_t id;
    //   TransactionTrace trace;
    //   std::optional<RunToken> token;
-   //   PSIO_REFLECT(ContinuationArgs, id, trace, token)
+   //   PSIO1_REFLECT(ContinuationArgs, id, trace, token)
    //};
 
    /// Identifies a method on a particular service
@@ -334,7 +334,7 @@ namespace psibase
    {
       AccountNumber service;
       MethodNumber  method;
-      PSIO_REFLECT(ServiceMethod, service, method)
+      PSIO1_REFLECT(ServiceMethod, service, method)
    };
    inline constexpr bool psio_custom_schema(ServiceMethod*)
    {
@@ -395,7 +395,7 @@ namespace psibase
 
       static const auto db = psibase::DbId::nativeSubjective;
       auto              key() const -> RunKeyType;
-      PSIO_REFLECT(RunRow, id, mode, maxTime, action, continuation)
+      PSIO1_REFLECT(RunRow, id, mode, maxTime, action, continuation)
    };
    using RunTable = Table<RunRow, &RunRow::id>;
 
@@ -408,7 +408,7 @@ namespace psibase
       std::string       value;
       static const auto db = psibase::DbId::nativeSession;
       auto              key() const -> EnvKeyType;
-      PSIO_REFLECT(EnvRow, name, value);
+      PSIO1_REFLECT(EnvRow, name, value);
    };
    using EnvTable = Table<EnvRow, &EnvRow::name>;
 
@@ -425,7 +425,7 @@ namespace psibase
       std::string       config;
       static const auto db = psibase::DbId::nativeSession;
       auto              key() const -> HostConfigKeyType;
-      PSIO_REFLECT(HostConfigRow, hostVersion, config)
+      PSIO1_REFLECT(HostConfigRow, hostVersion, config)
    };
    using HostConfigTable = Table<HostConfigRow, SingletonKey{}>;
 
@@ -450,7 +450,7 @@ namespace psibase
 
       static const auto db = psibase::DbId::nativeSession;
       auto              key() const -> KeyPrefixType;
-      PSIO_REFLECT(PendingShutdownRow, args);
+      PSIO1_REFLECT(PendingShutdownRow, args);
    };
    using PendingShutdownTable = Table<PendingShutdownRow, SingletonKey{}>;
 
@@ -463,7 +463,7 @@ namespace psibase
 
       static const auto db = psibase::DbId::nativeSession;
       auto              key() const -> KeyPrefixType;
-      PSIO_REFLECT(TimerRow, expiration, service, method)
+      PSIO1_REFLECT(TimerRow, expiration, service, method)
    };
    using TimerTable = Table<TimerRow, SingletonKey{}>;
 
