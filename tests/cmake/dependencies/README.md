@@ -16,7 +16,7 @@ The defaults are immutable Git revisions:
 | Name | Revision | Acquisition boundary |
 | --- | --- | --- |
 | psio | `9c935182679fd67edb06c39531b773a221516ed7` | Maintained upstream CMake target |
-| psitri | `a7d92aabb6a7fa0d73ff4f689e16a5507c026d09` | Sources only |
+| psitri | `a7c6660de883c6190135e213e2206d006286a7ee` | Sources only |
 | ucc | `d79166da0290fdf9d1f9d5880d4dfb45b2822cf3` | Sources only |
 | psizam | `0bfe24ffba7cc8e18eece23f2ddd14f760d9018e` | Sources only |
 

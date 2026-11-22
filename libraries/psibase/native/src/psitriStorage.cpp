@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -19,6 +20,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace psibase::storage
 {
@@ -172,12 +174,17 @@ namespace psibase::storage
       }
    };
 
+   inline std::atomic<std::uint64_t> nextStateId{1};
    struct State
    {
       SerializedNativeAccess                 access;  // the single writer; never taken by reads
       std::shared_ptr<Engine::database>      engine;
       std::shared_ptr<Engine::write_session> writer;
       ReaderPool                             readers;
+      // One engine reader per thread that has read this database.
+      std::mutex                                                           threadReadersMutex;
+      std::map<std::thread::id, std::shared_ptr<Engine::read_session>>     threadReaders;
+      const std::uint64_t id = nextStateId.fetch_add(1, std::memory_order_relaxed);
       std::filesystem::path                  path;
       bool                                   readonly  = false;
       bool                                   temporary = false;
@@ -187,6 +194,7 @@ namespace psibase::storage
              [&]
              {
                 readers.close();
+                threadReaders.clear();
                 writer.reset();
                 engine.reset();
              },
@@ -243,19 +251,64 @@ namespace psibase::storage
       bool                   publish = true;
    };
 
-   // Run a read on the caller's thread with a borrowed reader session.
+   // An engine reader may be used by one thread at a time, so each thread takes
+   // one per database the first time it reads and keeps it. Requests come and go
+   // (psibase makes a storage session per request); the thread's reader stays.
+   // A strand that moves between threads simply uses whichever thread it is on.
+   // The shared pool is only the fallback when the engine has no session slot left.
+   Engine::read_session* threadReader(State& state)
+   {
+      struct Cached
+      {
+         const State*          state;
+         std::uint64_t         id;
+         Engine::read_session* session;
+      };
+      thread_local std::vector<Cached> cache;
+      for (const auto& entry : cache)
+         if (entry.state == &state && entry.id == state.id)
+            return entry.session;
+      Engine::read_session* session = nullptr;
+      {
+         std::lock_guard lock(state.threadReadersMutex);
+         auto&           slot = state.threadReaders[std::this_thread::get_id()];
+         if (!slot)
+         {
+            try
+            {
+               slot = state.engine->start_read_session();
+            }
+            catch (const std::runtime_error&)
+            {
+               state.threadReaders.erase(std::this_thread::get_id());
+               return nullptr;
+            }
+         }
+         session = slot.get();
+      }
+      // A few entries at most: one per database this thread reads. Entries for
+      // closed databases can never match again (ids are never reused).
+      if (cache.size() >= 8)
+         cache.erase(cache.begin());
+      cache.push_back({&state, state.id, session});
+      return session;
+   }
+
+   // Run a read on the caller's thread through that thread's reader.
    template <class F>
    auto reading(const shared_root& source, F&& function)
    {
       accounting::check();
       auto& state = *source->state;
-      return state.readers.use(*state.engine,
-                               [&](Engine::read_session& session)
-                               {
-                                  decltype(auto) result = std::forward<F>(function)(session);
-                                  accounting::check();
-                                  return result;
-                               });
+      auto  body  = [&](Engine::read_session& session)
+      {
+         decltype(auto) result = std::forward<F>(function)(session);
+         accounting::check();
+         return result;
+      };
+      if (auto* session = threadReader(state))
+         return body(*session);
+      return state.readers.use(*state.engine, body);
    }
 
    void readValue(const shared_root&        source,
@@ -315,7 +368,7 @@ namespace psibase::storage
       return reading(source,
                      [&](Engine::read_session& session)
                      {
-                        auto c = session.create_cursor(source->tree);
+                        auto c = session.borrow_cursor(source->tree);
                         if (!c.lower_bound(bytes(key)) || c.key() != bytes(key))
                            return false;
                         readValue(source, c, value, roots);
@@ -350,7 +403,7 @@ namespace psibase::storage
           source,
           [&](Engine::read_session& session)
           {
-             auto c     = session.create_cursor(source->tree);
+             auto c     = session.borrow_cursor(source->tree);
              bool found = false;
              if (kind == Seek::lower)
                 found = c.lower_bound(bytes(key));
@@ -413,7 +466,7 @@ namespace psibase::storage
       return reading(r,
                      [&](Engine::read_session& session)
                      {
-                        auto c = session.create_cursor(r->tree);
+                        auto c = session.borrow_cursor(r->tree);
                         return !c.lower_bound(bytes(lower)) ||
                                (!upper.empty() && c.key() >= bytes(upper));
                      });
@@ -460,8 +513,8 @@ namespace psibase::storage
       return reading(a,
                      [&](Engine::read_session& session)
                      {
-                        return equalCursors(session.create_cursor(a->tree),
-                                            session.create_cursor(b->tree), bytes(lower),
+                        return equalCursors(session.borrow_cursor(a->tree),
+                                            session.borrow_cursor(b->tree), bytes(lower),
                                             bytes(upper));
                      });
    }
@@ -866,6 +919,7 @@ namespace psibase::storage
                 [&]
                 {
                    owner->readers.close();
+                   owner->threadReaders.clear();
                    owner->writer.reset();
                    owner->engine.reset();
                 },
