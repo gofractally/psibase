@@ -309,6 +309,14 @@ namespace
    }
 
    // The trace of the transaction service's action.
+   // Whether this node's engine keeps a service's DWARF. It does not when it
+   // was started with PSIBASE_WASMTIME_STACK=rewrite: frames and debugger
+   // images then have function names and no file or line.
+   bool sourcePositions()
+   {
+      return vm::selected().serviceSourcePositions;
+   }
+
    const ActionTrace& top(const TransactionTrace& trace)
    {
       REQUIRE(trace.actionTraces.size() == 1);
@@ -378,13 +386,19 @@ TEST_CASE("The default engine can debug services")
    CHECK(registeredImages() == before);
    {
       // A service with DWARF is handed over with it: line tables, and the
-      // name of its source file.
+      // name of its source file. Where the node rewrites services (see
+      // sourcePositions) it is handed over by its function names alone.
       Chain chain(true, Service::dwarf);
       chain.startBlock();
       CHECK(error(chain.push(Mode::write, 'a')) == "");
       CHECK(newImagesNaming(before, "debug_middle") >= 1);
-      CHECK(newImagesNaming(before, ".debug_line") >= 1);
-      CHECK(newImagesNaming(before, "psizam-debug-dwarf-service.c") >= 1);
+      if (sourcePositions())
+      {
+         CHECK(newImagesNaming(before, ".debug_line") >= 1);
+         CHECK(newImagesNaming(before, "psizam-debug-dwarf-service.c") >= 1);
+      }
+      else
+         CHECK(newImagesNaming(before, "psizam-debug-dwarf-service.c") == 0);
    }
    {
       Chain chain(false, Service::dwarf);
@@ -498,17 +512,21 @@ TEST_CASE("A node that debugs services logs where a failed service was")
       }
    }
    {
-      // A service with DWARF: each frame also says where in the source it is.
+      // A service with DWARF: each frame also says where in the source it is,
+      // unless this node rewrites services, and then no frame does.
       Chain chain(true, Service::dwarf);
       chain.startBlock();
       auto where = [](int line)
       { return " at " + std::string(dwarfSource) + ":" + std::to_string(line); };
       auto frame = [&](int index, const char* function, int line)
       {
-         // "<index>: <function> (<wasm index>) +0x<offset> at <file>:<line>"
-         return std::regex(std::to_string(index) + ": " + function +
-                           " \\([0-9]+\\) \\+0x[0-9a-f]+ at \\./psizam-debug-dwarf-service\\.c:" +
-                           std::to_string(line) + "\n");
+         // "<index>: <function> (<wasm index>) +0x<offset> at <file>:<line>",
+         // or the line ending after the offset.
+         return std::regex(std::to_string(index) + ": " + function + " \\([0-9]+\\) \\+0x[0-9a-f]+" +
+                           (sourcePositions() ? " at \\./psizam-debug-dwarf-service\\.c:" +
+                                                    std::to_string(line)
+                                              : std::string()) +
+                           "\n");
       };
       auto requireFrames = [&](const std::string& log, const char* innermost, int line,
                                const char* entry = "processTransaction")
@@ -518,6 +536,14 @@ TEST_CASE("A node that debugs services logs where a failed service was")
          CHECK(std::regex_search(log, frame(1, "debug_middle", middleLine)));
          CHECK(std::regex_search(log, frame(2, "debug_outer", outerLine)));
          CHECK(log.find(std::string("3: ") + entry + " (") != std::string::npos);
+         if (!sourcePositions())
+            CHECK(log.find(" at ") == std::string::npos);
+      };
+      // The log says `line` exactly where the node has source positions.
+      auto requireLine = [&](const std::string& log, int line)
+      {
+         INFO(log);
+         CHECK((log.find(where(line)) != std::string::npos) == sourcePositions());
       };
       {
          LogCapture  log;
@@ -525,7 +551,7 @@ TEST_CASE("A node that debugs services logs where a failed service was")
          CHECK(error(trace) == transactAborted);
          requireFrames(log.text() + "\n", "debug_inner", abortLine);
          CHECK(log.text().find("3: processTransaction") != std::string::npos);
-         CHECK(log.text().find(where(entryLine)) != std::string::npos);
+         requireLine(log.text(), entryLine);
          CHECK(psio::to_ijson(trace).find(dwarfSource) == std::string::npos);
       }
       {
@@ -547,7 +573,7 @@ TEST_CASE("A node that debugs services logs where a failed service was")
          CHECK(error(chain.push(Mode::recurse)) == "stack overflow");
          INFO(log.text());
          CHECK(log.text().find("debug_recurse") != std::string::npos);
-         CHECK(log.text().find(where(recurseLine)) != std::string::npos);
+         requireLine(log.text(), recurseLine);
       }
    }
    {

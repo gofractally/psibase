@@ -72,6 +72,11 @@ namespace psibase::vm
       // Whether the engine can run services with debugging support (see
       // serviceDebugging). Its caches read that setting when they are made.
       bool serviceDebugging = false;
+      // Whether, when debugging, the engine can say where in a service's
+      // source its code is (file and line), for a service that carries debug
+      // information and runs under the default float profile. False where
+      // the engine rewrites every service before it compiles it.
+      bool serviceSourcePositions = false;
    };
 
    // The engines in this build. The first is the default.

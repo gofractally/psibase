@@ -734,7 +734,9 @@ namespace psibase::vm_wasmtime
              return std::make_unique<ExecutionContextImpl>(
                  transactionContext, vmOptions, static_cast<WasmCacheImpl&>(cache), service);
           },
-          true};
+          true,
+          // A module rewritten for stack accounting loses its DWARF.
+          stackAccounting() == wt::stack_accounting::compiler};
       return result;
    }
 }  // namespace psibase::vm_wasmtime

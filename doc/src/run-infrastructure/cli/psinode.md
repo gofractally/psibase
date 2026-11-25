@@ -64,7 +64,14 @@ psinode - The psibase blockchain server
 
 - `--debug-services`
 
-  Runs services with debugging support. When a call to a service fails, the node logs the WebAssembly functions the service was in, innermost first, as a warning. Compiled services are also registered with a debugger attached to `psinode` (`gdb`, or `lldb` after `settings set plugin.jit-loader.gdb.enable on`), by function name. Where a service carries debug information (DWARF) and the engine compiles its code as deployed, the logged frames also give the source file and line and a debugger can set breakpoints by file and line; a service the engine has to rewrite first (the strict float profile, or `PSIBASE_WASMTIME_STACK=rewrite`) gets function names only.
+  Runs services with debugging support. When a call to a service fails, the node logs the WebAssembly functions the service was in, innermost first, as a warning. Compiled services are also registered with a debugger attached to `psinode` (`gdb`, or `lldb` after `settings set plugin.jit-loader.gdb.enable on`), by function name. For a service that carries debug information (DWARF), the logged frames also give the source file and line, and a debugger can set breakpoints by file and line.
+
+  Known limits:
+  - File and line are available for services that run under the default (non-strict) float profile. That is every deployment in a chain booted from this tree: `defaultVmVersion` is the performance profile, and SetCode applies the chain default when a deployment asks for version 0. Code explicitly deployed at the strict version gets function names only.
+  - A node started with `PSIBASE_WASMTIME_STACK=rewrite` gets function names only, for every service.
+  - The innermost frame of a stack overflow is reported at the first line of its function, because the stack budget is checked at function entry.
+  - An `unreachable` can be reported one line early.
+  - Local variables are not readable in a debugger.
 
   This is a setting of the node and not of the chain: a node that debugs computes exactly what the other nodes compute, so one node of a network can turn it on. It makes services slower to compile and to fail. It needs the wasmtime execution engine, is only read from the command line, and can also be turned on with the environment variable `PSIBASE_DEBUG_SERVICES=1`.
 
