@@ -24,16 +24,26 @@ namespace psibase
    /// The cache for a process that configures none: PSIBASE_NATIVE_AOT_CACHE,
    /// else one shared by the user's processes.
    std::shared_ptr<NativeAotCache> nativeAotCacheFromEnvironment();
-   /// The cache of a node: records under `root`, the root of the node's
-   /// database that is no part of the chain (NativeAotDatabase), holding at
-   /// most PSIBASE_NATIVE_AOT_CACHE_MB MiB if that is set. Starting the node
-   /// with PSIBASE_NATIVE_AOT_CACHE_CLEAR=1 empties that root first: every
-   /// module is then compiled again when it is next needed, and nothing else
-   /// changes. If PSIBASE_NATIVE_AOT_CACHE is set it names a directory to use
-   /// instead, as for every other program: that is how the nodes of a test
-   /// share what one of them compiled, which a root of one node's database
-   /// cannot.
-   std::shared_ptr<NativeAotCache> nodeNativeAotCache(storage::cache_root root);
+   /// The cache of a node whose data is in `dataDirectory`.
+   ///
+   /// By default it is a directory of the node's own, `cache/modules`, with
+   /// the verified directory store every other program uses.
+   ///
+   /// The design the project owner asked for is records under `root`, the
+   /// root of the node's database that is no part of the chain
+   /// (NativeAotDatabase). That store is implemented and tested, but writing
+   /// it has crashed inside the storage engine (gofractally/psibase#2268),
+   /// so until that is resolved a node uses it only when started with
+   /// PSIBASE_NATIVE_AOT_CACHE_ROOT=1, and otherwise never touches the root.
+   /// When it is selected it holds at most PSIBASE_NATIVE_AOT_CACHE_MB MiB
+   /// if that is set, and PSIBASE_NATIVE_AOT_CACHE_CLEAR=1 empties the root
+   /// first.
+   ///
+   /// If PSIBASE_NATIVE_AOT_CACHE is set it names a directory to use instead
+   /// of either, as for every other program: that is how the nodes of a
+   /// test share what one of them compiled.
+   std::shared_ptr<NativeAotCache> nodeNativeAotCache(storage::cache_root          root,
+                                                      const std::filesystem::path& dataDirectory);
 
    /// The float profile a code version (CodeRow::vmVersion) executes under:
    /// 0 is the strict WebAssembly deterministic profile, 1 the deterministic

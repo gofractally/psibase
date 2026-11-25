@@ -3,6 +3,7 @@
 
 #include <catch2/catch_all.hpp>
 #include <psibase/NativeAotCache.hpp>
+#include <psibase/PsizamPolicy.hpp>
 #include <psibase/db.hpp>
 #include <psibase/nativeTables.hpp>
 
@@ -158,6 +159,52 @@ TEST_CASE("Clearing the compiled-module store costs its contents and nothing of 
    auto local = node.shared.kvGetSubjective(*writer, DbId::subjective, span("key"));
    REQUIRE(local.has_value());
    CHECK(std::string(local->begin(), local->end()) == "local");
+}
+
+TEST_CASE("A node keeps its modules in a directory unless the cache root is selected")
+{
+   // gofractally/psibase#2268: the root is opt-in until the crash is resolved.
+   ::unsetenv("PSIBASE_NATIVE_AOT_CACHE");
+   ::unsetenv("PSIBASE_NATIVE_AOT_CACHE_CLEAR");
+   TempDirectory root;
+   const auto    data = root.path / "node";
+   auto          rootEntries = [&](SharedDatabase& shared) { return shared.cacheRoot().sizes().size(); };
+   {
+      ::unsetenv("PSIBASE_NATIVE_AOT_CACHE_ROOT");
+      SharedDatabase shared(data, config);
+      auto           cache = nodeNativeAotCache(shared.cacheRoot(), data);
+      REQUIRE(cache->usable());
+      cache->store(key(1), artifact(1, 5000));
+      CHECK(cache->load(key(1)) == artifact(1, 5000));
+      // In the directory; the root was not written, and has no writer.
+      CHECK(std::distance(std::filesystem::directory_iterator(data / "cache" / "modules"),
+                          std::filesystem::directory_iterator()) == 1);
+      CHECK(rootEntries(shared) == 0);
+      CHECK(shared.cacheRoot().writer_thread() == std::thread::id{});
+   }
+   {
+      ::setenv("PSIBASE_NATIVE_AOT_CACHE_ROOT", "1", 1);
+      SharedDatabase shared(data, config);
+      auto           cache = nodeNativeAotCache(shared.cacheRoot(), data);
+      REQUIRE(cache->usable());
+      CHECK_FALSE(cache->load(key(1)).has_value());  // another store
+      cache->store(key(2), artifact(2, 5000));
+      CHECK(cache->load(key(2)) == artifact(2, 5000));
+      CHECK(rootEntries(shared) == 1);
+      CHECK(std::distance(std::filesystem::directory_iterator(data / "cache" / "modules"),
+                          std::filesystem::directory_iterator()) == 1);
+      ::unsetenv("PSIBASE_NATIVE_AOT_CACHE_ROOT");
+   }
+   {
+      // A directory named in the environment takes precedence over both.
+      ::setenv("PSIBASE_NATIVE_AOT_CACHE", (root.path / "shared").c_str(), 1);
+      SharedDatabase shared(data, config);
+      auto           cache = nodeNativeAotCache(shared.cacheRoot(), data);
+      cache->store(key(3), artifact(3, 5000));
+      CHECK(std::filesystem::exists(root.path / "shared"));
+      CHECK(rootEntries(shared) == 1);
+      ::unsetenv("PSIBASE_NATIVE_AOT_CACHE");
+   }
 }
 
 TEST_CASE("The compiled-module store holds an artifact larger than one storage chunk")
@@ -627,5 +674,67 @@ TEST_CASE("Nothing a snapshot or a state hash reads contains a compiled module")
       CHECK(value.size() < 100000);
       CHECK(std::search(value.begin(), value.end(), module.begin(), module.begin() + 64) ==
             value.end());
+   }
+}
+
+// The search for gofractally/psibase#2268: everything the store does to the
+// engine at once, over and over. Hidden: run it by name or with "[.stress]",
+// with PSIBASE_CACHE_ROOT_STRESS_ROUNDS for more than the default 200 rounds.
+TEST_CASE("Stress: modules stored, read, evicted and cleared while the chain publishes",
+          "[.stress]")
+{
+   unsigned rounds = 200;
+   if (const char* text = std::getenv("PSIBASE_CACHE_ROOT_STRESS_ROUNDS"))
+      rounds = static_cast<unsigned>(std::strtoul(text, nullptr, 10));
+   for (unsigned round = 0; round < rounds; ++round)
+   {
+      TempDirectory root;
+      auto          settings = config;
+      settings.sync = round % 4 == 3 ? storage::durability::flush : storage::durability::none;
+      // A small bound, so that stores evict.
+      Node node{root.path / "node", 24u << 20, settings};
+
+      constexpr unsigned         storers = 6, each = 40;
+      std::atomic<std::uint32_t> wrong{0};
+      std::atomic<bool>          stored{false};
+      std::thread                chain(
+          [&]
+          {
+             auto writer = node.shared.createWriter();
+             for (unsigned i = 1; !stored; ++i)
+                node.shared.setHead(*writer, revision(node.shared, writer, blockId(i),
+                                                      blockId(i - 1), "block"));
+          });
+      std::vector<std::thread> threads;
+      for (unsigned t = 0; t < storers; ++t)
+         threads.emplace_back(
+             [&, t]
+             {
+                for (unsigned i = 0; i < each; ++i)
+                {
+                   const auto id = 1000 * (t + 1) + i;
+                   // From a few bytes to megabytes: inline, external and chunked values.
+                   const std::size_t size = i % 13 == 12 ? (2u << 20) + id
+                                            : i % 5 == 4 ? 300000 + id
+                                                         : 40 + (id * 97) % 9000;
+                   const auto value = artifact(id, size);
+                   node.cache.store(key(id), value);
+                   // Evicted by another thread's store is the only way it can be gone.
+                   if (auto loaded = node.cache.load(key(id)))
+                      wrong += *loaded != value;
+                   if (i % 4 == 0)
+                      node.cache.remove(key(id));
+                   if (t == 0 && i == each / 2)
+                      node.store->clear();
+                }
+             });
+      for (auto& thread : threads)
+         thread.join();
+      stored = true;
+      chain.join();
+      REQUIRE(wrong == 0);
+      REQUIRE(node.cache.discarded() == 0);
+      REQUIRE(node.store->bytes() <= (24u << 20));
+      REQUIRE(content(node.shared, node.shared.getHead()) == "block");
    }
 }

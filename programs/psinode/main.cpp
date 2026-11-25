@@ -1295,9 +1295,10 @@ void run(const std::string&              db_path,
        {db_conf.hot_bytes, db_conf.warm_bytes, db_conf.cool_bytes, db_conf.cold_bytes,
         db_conf.sync},
        psibase::storage::open_mode::resize};
-   // Compiled modules are kept under a root of the node's database that is
-   // no part of the chain (PsizamPolicy.hpp).
-   WasmCache wasmCache{128, psibase::nodeNativeAotCache(database.cacheRoot())};
+   // Compiled modules are kept in the data directory: in a directory of
+   // their own, or, when selected, under a root of the node's database that
+   // is no part of the chain (PsizamPolicy.hpp).
+   WasmCache wasmCache{128, psibase::nodeNativeAotCache(database.cacheRoot(), db_path)};
    // What this run compiled and what it found compiled. Declared before the
    // node's state, so it is reported after everything that executes has gone.
    auto reportModules = psibase::finally{
