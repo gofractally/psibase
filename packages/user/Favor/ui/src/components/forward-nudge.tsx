@@ -1,8 +1,13 @@
 import { useEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
 import { defaultAssetId } from "@/components/asset-select";
 import { useAssets } from "@/hooks/use-assets";
+import {
+    DEFAULT_FORWARD,
+    FORWARD_TOAST_ID,
+} from "@/hooks/use-enable-forwarding";
 import { useForwardOffers } from "@/hooks/use-favor-data";
 import { useSetGlobalForwardOffer } from "@/hooks/use-favor-mutations";
 import { liveGlobalForward } from "@/lib/account-groups";
@@ -12,17 +17,19 @@ import { toast } from "@shared/shadcn/ui/sonner";
 
 const DISMISS_KEY = "favor.forward-nudge.dismissed";
 const FOCUS_KEY = "favor.accounts.assetId";
-const TOAST_ID = "favor-forward-nudge";
+const TOAST_ID = FORWARD_TOAST_ID;
 
 /**
  * Payments through you need a global path-forward. Nudge for the currency
  * the accounts page is already showing, until that one is on or the user hides it.
+ * The accounts page has its own banner, so the toast stays off that page.
  */
 export function ForwardNudge() {
     const { data: user } = useCurrentUser();
     const { data: assets = [] } = useAssets();
     const { data: offers, isSuccess: offersReady } = useForwardOffers();
-    const setForward = useSetGlobalForwardOffer();
+    const setForward = useSetGlobalForwardOffer({ quiet: true });
+    const onAccountsPage = useLocation().pathname === "/accounts";
     const [dismissed, setDismissed] = useLocalStorage(DISMISS_KEY, false);
     const [focusedId] = useLocalStorage<number | null>(FOCUS_KEY, null);
     const lastShown = useRef<number | null>(null);
@@ -38,7 +45,7 @@ export function ForwardNudge() {
 
     useEffect(() => {
         if (!ready || dismissed || assetId === undefined) return;
-        if (alreadyOn) {
+        if (alreadyOn || onAccountsPage) {
             toast.dismiss(TOAST_ID);
             return;
         }
@@ -51,14 +58,7 @@ export function ForwardNudge() {
         };
         const turnOn = () => {
             setForward.mutate(
-                {
-                    assetId,
-                    feeFixed: "0",
-                    feePercentPpm: 0,
-
-                    expiresAtSeconds: 0,
-                    allowUnknown: true,
-                },
+                { assetId, ...DEFAULT_FORWARD },
                 {
                     onSuccess: () => {
                         toast.success(
@@ -84,7 +84,16 @@ export function ForwardNudge() {
                 onClick: hide,
             },
         });
-    }, [ready, dismissed, alreadyOn, assetId, symbol, setDismissed, setForward]);
+    }, [
+        ready,
+        dismissed,
+        alreadyOn,
+        onAccountsPage,
+        assetId,
+        symbol,
+        setDismissed,
+        setForward,
+    ]);
 
     return null;
 }

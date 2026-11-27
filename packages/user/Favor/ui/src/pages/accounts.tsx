@@ -7,6 +7,7 @@ import { ChevronRight, GitBranch, Handshake, Plus, Route } from "lucide-react";
 
 import { ActivityFeed } from "@/components/activity-feed";
 import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
+import { ForwardBanner } from "@/components/forward-banner";
 import { CreditLineDialog } from "@/components/credit-line-dialog";
 import { TransferDialog } from "@/components/transfer-dialog";
 import { transferPrefillFromSearch } from "@/lib/transfer-url";
@@ -24,6 +25,7 @@ import {
 } from "@/components/buy-claim-offer-dialog";
 import { useAssetMap } from "@/hooks/use-assets";
 import { useAccountGroups } from "@/hooks/use-account-groups";
+import { useEnableForwarding } from "@/hooks/use-enable-forwarding";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { useForwardOffers, useBuyClaimOffers } from "@/hooks/use-favor-data";
 import { useInvalidateLedger } from "@/hooks/use-favor-mutations";
@@ -78,7 +80,8 @@ export function AccountsPage() {
         isError,
     } = useAccountGroups();
     const refresh = useInvalidateLedger();
-    const { data: forwardOffers = [] } = useForwardOffers();
+    const { data: forwardOffers = [], isSuccess: forwardOffersReady } =
+        useForwardOffers();
     const { data: buyClaimOffers = [] } = useBuyClaimOffers();
     const { assets, byId, symbolOf, precisionOf } = useAssetMap();
 
@@ -148,6 +151,38 @@ export function AccountsPage() {
         setRoutingPrefill(prefill ?? null);
         setRoutingOpen(true);
     };
+    const { enable: enableForwarding, isPending: enablingForward } =
+        useEnableForwarding((assetId) => openRouting({ assetId }));
+    // An expired global offer still holds terms the user chose. One click
+    // would replace them, so that case goes through the dialog.
+    const hasStaleGlobalForward = useMemo(
+        () =>
+            selectedAssetId !== undefined &&
+            forwardOffers.some(
+                (p) => p.isGlobal && p.assetId === selectedAssetId,
+            ),
+        [forwardOffers, selectedAssetId],
+    );
+    const canEnableInOneClick =
+        forwardOffersReady &&
+        selectedAssetId !== undefined &&
+        !globalForwardOn &&
+        !hasStaleGlobalForward;
+    const onForwardClick = () => {
+        if (selectedAssetId === undefined) {
+            openRouting(null);
+        } else if (canEnableInOneClick) {
+            enableForwarding(selectedAssetId, currencySymbol);
+        } else {
+            openRouting({ assetId: selectedAssetId });
+        }
+    };
+    const showForwardBanner =
+        !isLoading &&
+        !isError &&
+        forwardOffersReady &&
+        selectedAssetId !== undefined &&
+        !globalForwardOn;
 
     const openBuyClaim = (prefill?: BuyClaimPrefill | null) => {
         setBuyClaimPrefill(prefill ?? null);
@@ -217,17 +252,26 @@ export function AccountsPage() {
                                             ? "border-emerald-500/60 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
                                             : "border-red-500/70 text-red-700 hover:bg-red-500/10 dark:text-red-400",
                                     )}
+                                    disabled={enablingForward}
                                     aria-label={
                                         globalForwardOn
                                             ? "Forwarding is on — click to edit"
-                                            : "Forwarding is off — click to turn it on"
+                                            : canEnableInOneClick
+                                              ? "Forwarding is off — click to turn it on"
+                                              : "Forwarding is off — click to set terms"
                                     }
-                                    onClick={() =>
-                                        openRouting(
-                                            selectedAssetId !== undefined
-                                                ? { assetId: selectedAssetId }
-                                                : null,
-                                        )
+                                    onClick={
+                                        globalForwardOn
+                                            ? () =>
+                                                  openRouting(
+                                                      selectedAssetId !== undefined
+                                                          ? {
+                                                                assetId:
+                                                                    selectedAssetId,
+                                                            }
+                                                          : null,
+                                                  )
+                                            : onForwardClick
                                     }
                                 >
                                     <Route className="size-4" />
@@ -237,7 +281,9 @@ export function AccountsPage() {
                             <TooltipContent side="bottom" className="max-w-xs">
                                 {globalForwardOn
                                     ? "Forwarding is on. Friends can pay through you."
-                                    : "Forwarding is off. Friends cannot pay through you until you turn it on."}
+                                    : canEnableInOneClick
+                                      ? "Forwarding is off. Click to turn it on with no fee. You can change the terms afterwards."
+                                      : "Forwarding is off. Click to set the terms and turn it on."}
                             </TooltipContent>
                         </Tooltip>
                         <Tooltip>
@@ -277,6 +323,16 @@ export function AccountsPage() {
                     </div>
                 }
             />
+
+            {showForwardBanner && selectedAssetId !== undefined ? (
+                <ForwardBanner
+                    assetId={selectedAssetId}
+                    symbol={currencySymbol}
+                    pending={enablingForward}
+                    onEnable={onForwardClick}
+                    onCustomize={() => openRouting({ assetId: selectedAssetId })}
+                />
+            ) : null}
 
             <div className="space-y-3">
                 <PositionSummary

@@ -474,7 +474,12 @@ export function useSetForwardOffer() {
     });
 }
 
-export function useSetGlobalForwardOffer() {
+export function useSetGlobalForwardOffer({
+    quiet = false,
+}: {
+    /** The caller shows its own success message. */
+    quiet?: boolean;
+} = {}) {
     const invalidate = useInvalidateFavor();
     return useMutation({
         mutationFn: async (p: {
@@ -494,7 +499,7 @@ export function useSetGlobalForwardOffer() {
         },
         onSuccess: () => {
             invalidate();
-            toast.success("Global path-forward offer saved");
+            if (!quiet) toast.success("Global path-forward offer saved");
         },
         onError: (e: Error) => toast.error(e.message),
     });
