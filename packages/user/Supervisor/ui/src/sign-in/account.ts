@@ -936,6 +936,10 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     // --------------------------------------------------------- wiring
 
+    // Whether the name picked on the first screen has been tried in this
+    // visit, so a failure shows the form instead of trying again.
+    let triedPicked = false;
+
     // Shows whatever comes next for this guest.
     const refresh = async () => {
         if (intent === "recover") return showRecoverName();
@@ -967,7 +971,25 @@ export const runAccountStep = async (ctx: PageContext) => {
         }
         if (intent === "new" && held.length && !status.link) return ownAccount();
         if (!status.open) return showClosed();
-        if (status.link) return showName(status.link);
+        if (status.link) {
+            // Back from the provider. The visitor named the account on the
+            // first screen, so it is created under that name without asking
+            // again. The form is shown only if the name cannot be had any
+            // more, or if creating it failed.
+            const picked = loadDevice().pendingName;
+            if (picked && !triedPicked && NAME_RULE.test(picked) && !picked.endsWith("-")) {
+                triedPicked = true;
+                const reply = await availability(picked).catch(() => undefined);
+                if (reply?.ok) {
+                    creator = undefined;
+                    return create(picked);
+                }
+                showName(status.link);
+                if (reply) notice(`${picked} can't be used any more: ${reply.problem} Choose another name.`);
+                return;
+            }
+            return showName(status.link);
+        }
         if (status.providers.length === 0) return showClosed();
         return showProviders(status);
     };
