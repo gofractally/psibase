@@ -160,15 +160,14 @@ export function usePayAuths(): UseQueryResult<PayAuth[], Error> {
     });
 }
 
+/** One account's cash quotes. There is no list of everyone's. */
 export function useCashQuotes(
-    poster?: string | null,
+    poster: string | null | undefined,
 ): UseQueryResult<CashQuote[], Error> {
-    const all = poster === undefined;
-    const key = all ? "*" : (poster ?? "");
     return useQuery({
-        queryKey: QueryKey.cashQuotes(key),
-        queryFn: () => fetchCashQuotes(all ? undefined : poster ?? undefined),
-        enabled: all || !!poster?.trim(),
+        queryKey: QueryKey.cashQuotes(poster ?? ""),
+        queryFn: () => fetchCashQuotes(poster!.trim()),
+        enabled: !!poster?.trim(),
     });
 }
 

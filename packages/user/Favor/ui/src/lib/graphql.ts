@@ -313,10 +313,9 @@ export async function fetchPayAuths(account: string): Promise<PayAuth[]> {
 
 const cashQuoteFields = `poster assetId tokenId isOut feeFixed fxRate remaining expiresAt`;
 
-export async function fetchCashQuotes(poster?: string): Promise<CashQuote[]> {
-    const arg = poster?.trim() ? `(poster: "${poster.trim()}")` : "";
+export async function fetchCashQuotes(poster: string): Promise<CashQuote[]> {
     const data = await gql<{ cashQuotes: CashQuote[] }>(
-        `{ cashQuotes${arg} { ${cashQuoteFields} } }`,
+        `{ cashQuotes(poster: ${JSON.stringify(poster.trim())}) { ${cashQuoteFields} } }`,
     );
     return zCashQuote.array().parse(data.cashQuotes);
 }

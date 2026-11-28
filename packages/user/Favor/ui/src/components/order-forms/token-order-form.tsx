@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useStore } from "@tanstack/react-form";
 
 import { ChevronDown } from "lucide-react";
@@ -139,7 +140,11 @@ export function TokenOrderForm({
         >
             <p className="text-muted-foreground text-sm">
                 Trade an IOU for tokens at a price you set. The tokens move
-                through your vault. Fund it on the Cash page.
+                through your vault. Add tokens on the{" "}
+                <Link to="/tokens" className="underline underline-offset-4">
+                    Tokens page
+                </Link>
+                .
             </p>
             <form.Subscribe
                 selector={(s) => s.values}

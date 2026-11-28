@@ -1,7 +1,7 @@
 import {
     ArrowDownUp,
     ArrowLeftRight,
-    Banknote,
+    Coins,
     Contact,
     Inbox,
     ScrollText,
@@ -27,7 +27,7 @@ const items: {
     { to: "/requests", label: "Requests", icon: Inbox },
     { to: "/payees", label: "Payees", icon: Contact },
 
-    { to: "/cash", label: "Cash", icon: Banknote },
+    { to: "/tokens", label: "Tokens", icon: Coins },
     { to: "/trade", label: "Trade", icon: ArrowLeftRight },
 ];
 

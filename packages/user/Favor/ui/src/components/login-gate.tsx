@@ -23,7 +23,7 @@ export function LoginGate({ children }: { children: React.ReactNode }) {
                 <CardContent className="space-y-4">
                     <p className="text-muted-foreground text-sm">
                         Favor is a mutual-credit graph: credit lines, deposits,
-                        path payments, FX, and a Tokens cash window. Connect an
+                        path payments, FX, and trades for tokens. Connect an
                         account to manage your positions.
                     </p>
                     <Button

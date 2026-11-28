@@ -97,7 +97,7 @@ This is the same test a forwarder with `allow_unknown` off applies to its next h
 
 The route is sealed with a 12-slot envelope, padded so the blob does not show how many hops were used. The UI and plugin never handle hops. The key is **objective state** and is passed as an action argument, so it is readable by any service and by anyone reading history. The seal is not secrecy from validators.
 
-The query service answers private data only to a signed-in caller, and only with rows the caller is a party to: `creditLines`, `obligations`, `bookAuths`, `exposure`, `requests`/`request`, `payAuths`, `forwardOffers` (your own routing fees), `invites` and `activity` (your own history). Asking about another account returns just what is between you and them. There is no network-wide line, forwarding or path-graph query, so Favor has no network map: other people's lines are not shown. Public marketplace data stays public: assets, claim offers, FX offers, relays, token relays, cash quotes and vaults, and a single invite by id (its link is how it is claimed).
+The query service answers private data only to a signed-in caller, and only with rows the caller is a party to: `creditLines`, `obligations`, `bookAuths`, `exposure`, `requests`/`request`, `payAuths`, `forwardOffers` (your own routing fees), `invites` and `activity` (your own history). Asking about another account returns just what is between you and them. There is no network-wide line, forwarding or path-graph query, so Favor has no network map: other people's lines are not shown. Public marketplace data stays public: assets, claim offers, relays, token relays, vaults, FX offers and cash quotes (you ask about one account at a time: there is no list of everyone's), and a single invite by id (its link is how it is claimed).
 
 This is a limit of the query service, not of the chain. The `Pair`, `ForwardOffer` and other rows are ordinary service tables that any service can read, and executed hops still emit `path_draw` activity events naming each pair. Caller-scoped queries stop Favor's own API from handing out the graph. They do not make the ledger private.
 
@@ -195,7 +195,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 - `/accounts` — claims you hold and liabilities you owe; transfer; activity feed. Click a name for `/accounts/:account` (history, lines, book-auth, claims).
 - `/payees` — contacts; deposit
 - `/requests` — invoices and please-book
-- `/cash` — Tokens cash window: post quotes, fund/withdraw vault, cash in/out
+- `/tokens` — the tokens you hold in Favor: add or withdraw them. Cash quotes are posted from Trade and filled from the poster's account page (`/cash` redirects here)
 - `/policies` — path-forward offers, buy-claim offers, and currency policies
 
 New assets are registered from the currency picker on Accounts. `/assets` redirects there.

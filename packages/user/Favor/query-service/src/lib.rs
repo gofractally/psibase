@@ -756,12 +756,17 @@ mod service {
             Tokens::call().getToken(tokenId).precision.value()
         }
 
-        /// Cash quotes (Favor asset ↔ token). Omit `poster` for every desk.
+        /// Cash quotes (Favor asset ↔ token) posted by `poster`. Like
+        /// `fxOffers`, there is no way to list every account's quotes: you ask
+        /// about one account. Without `poster` the answer is empty.
         async fn cashQuotes(&self, poster: Option<AccountNumber>) -> Vec<CashQuoteView> {
+            let Some(who) = poster else {
+                return Vec::new();
+            };
             CashQuoteTab::with_service(favor::SERVICE)
                 .get_index_pk()
                 .iter()
-                .filter(|q| poster.map(|p| q.poster == p).unwrap_or(true))
+                .filter(|q| q.poster == who)
                 .map(CashQuoteView::from)
                 .collect()
         }

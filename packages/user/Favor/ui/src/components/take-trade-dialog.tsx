@@ -290,7 +290,7 @@ export function TakeTradeDialog({
     } else if (quote?.isOut) {
         description = `You owe ${display} ${fromSymbol} and receive ${toSymbol} from their vault.`;
     } else if (quote) {
-        description = `You pay ${fromSymbol} from your vault. ${display} owes you ${toSymbol}. The tokens have to be in your vault first.`;
+        description = `You pay ${fromSymbol} from your vault. ${display} owes you ${toSymbol}. The tokens have to be in your vault first. Add them on the Tokens page.`;
     }
 
     const submitRef = useRef<() => Promise<void>>(async () => {});
