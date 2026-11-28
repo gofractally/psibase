@@ -20,6 +20,7 @@ import { signText } from "./account-keys";
 import { ANY_NAME_RULE, NAME_RULE, type PageContext, type View } from "./context";
 import { dropHeld, holdRoot, sweepHeld, takeHeldRoot } from "./held-root";
 import {
+    NETWORK_KEY,
     type Network,
     choiceFor,
     claimByName,
@@ -1004,7 +1005,6 @@ const pageContext = (session: GuestSession): PageContext => ({
 // node that is started again on a new chain keeps its address, so what this
 // browser remembered would otherwise be offered for accounts that no longer
 // exist.
-const NETWORK_KEY = "psibase.network.v1";
 
 let networkChanged = false;
 

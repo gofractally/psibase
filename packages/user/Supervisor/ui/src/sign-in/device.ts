@@ -25,6 +25,8 @@ import {
 import {
     type PasskeyLabel,
     type PasskeyNotes,
+    noteFor,
+    notesOnChain,
     type Unlocked,
     relabelPasskey,
 } from "./passkey";
@@ -55,12 +57,23 @@ export interface DeviceAccounts {
     /** Base64url user id of the passkey, for telling the password manager. */
     userId?: string;
     /**
+     * The passkey's notes for other chains (`name@chain`), as last read
+     * from it, so that writing this chain's accounts does not lose them.
+     */
+    notedElsewhere?: string[];
+    /**
      * Which account each app was entered as: an account name, or "" for a
      * guest. An app sees only the account chosen for it, so a visitor can
      * keep the accounts they use elsewhere to themselves.
      */
     apps?: Record<string, string>;
 }
+
+/**
+ * The id (hex) of the chain this browser's sign-in data belongs to; set by
+ * the sign-in page before anything else is read.
+ */
+export const NETWORK_KEY = "psibase.network.v1";
 
 export const loadDevice = (): DeviceAccounts => {
     try {
@@ -156,11 +169,19 @@ export const notePasskey = (details: {
  * What the passkey should carry: the accounts this browser knows of, plus
  * `adding` when an account is about to be created or brought back.
  */
-export const notesToWrite = (adding?: string): PasskeyNotes => {
+export const notesToWrite = (adding?: string): PasskeyNotes | undefined => {
     const device = loadDevice();
+    // Every name is noted with its chain. Without knowing which chain this
+    // is, nothing is written: the notes stay as they are, and the node's
+    // list records the account instead.
+    const chain = window.localStorage.getItem(NETWORK_KEY);
+    if (!chain) return undefined;
+    const here = [...device.accounts.map((a) => a.name), ...(adding ? [adding] : [])];
     return {
         displayName: device.displayName,
-        accounts: [...device.accounts.map((a) => a.name), ...(adding ? [adding] : [])],
+        // What the passkey carries for other chains is written back
+        // untouched; a write replaces the whole of the notes.
+        accounts: [...here.map((name) => noteFor(name, chain)), ...(device.notedElsewhere ?? [])],
     };
 };
 
@@ -499,7 +520,9 @@ export const syncAccounts = async (
     // notes only. Neither is believed: each name is offered only if this
     // passkey derives its key on the chain now (`keysFor`). Sequence values
     // always come from the chain.
-    const carried = unlocked.notes?.accounts ?? [];
+    const noted = notesOnChain(unlocked.notes, unlocked.chainId);
+    const carried = noted.names;
+    if (unlocked.notes) saveDevice({ ...loadDevice(), notedElsewhere: noted.elsewhere });
     const listed = await fetchList(listStore(net, unlocked))
         .then((list) => list.accounts.map((a) => a.name))
         .catch(() => [] as string[]);

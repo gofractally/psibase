@@ -98,9 +98,41 @@ export const fromB64Url = (text: string): Uint8Array => {
 export interface PasskeyNotes {
     /** A name the holder chose to be shown by; optional. */
     displayName?: string;
-    /** Account names, lowercase. */
+    /**
+     * The accounts this passkey has been used with, each written as
+     * `name@chain`, where `chain` is the chain's id in hex. A name means
+     * nothing without its chain: the same passkey is used on every chain
+     * served under this site's name, a chain that is started again is
+     * another chain, and one account may come to span several.
+     */
     accounts: string[];
 }
+
+const hex = (bytes: Uint8Array) =>
+    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+/** How an account on a chain is written in a passkey's notes. */
+export const noteFor = (name: string, chainId: Uint8Array | string) =>
+    `${name}@${typeof chainId === "string" ? chainId : hex(chainId)}`;
+
+/**
+ * Splits what a passkey carries into the account names noted for this
+ * chain and the notes for other chains, which are kept as they are. An
+ * entry that names no chain says nothing about this one and is not used.
+ */
+export const notesOnChain = (
+    notes: PasskeyNotes | undefined,
+    chainId: Uint8Array | string,
+): { names: string[]; elsewhere: string[] } => {
+    const suffix = noteFor("", chainId);
+    const names: string[] = [];
+    const elsewhere: string[] = [];
+    for (const entry of notes?.accounts ?? []) {
+        if (entry.endsWith(suffix)) names.push(entry.slice(0, -suffix.length));
+        else if (/^[^@]+@[0-9a-f]+$/.test(entry)) elsewhere.push(entry);
+    }
+    return { names: names.filter((n) => n.length > 0), elsewhere };
+};
 
 export const encodeNotes = (notes: PasskeyNotes): Uint8Array =>
     new TextEncoder().encode(
