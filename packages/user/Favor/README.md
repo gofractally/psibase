@@ -175,6 +175,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `deposit` | Book a deposit and auto-net (`request_id` 0 or please-book) |
 | `st_req` / `rm_req` | Create / cancel invoice or please-book |
 | `forgive` | Creditor write-off of what a debtor owes them (one-sided; UI on savings rows) |
+| `disown` | Debtor reduces what they owe one account, to zero and no further (one-sided, irreversible; red "Danger zone" in the UI) |
 | `st_fx_ofr` / `rm_fx_ofr` | Post / remove a from→to FX offer |
 | `convert` | Take the counterparty’s FX offer and rebook |
 | `take_fx` | Take a posted FX order (rebook, or open both legs) |

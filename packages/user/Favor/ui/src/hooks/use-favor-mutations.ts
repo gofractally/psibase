@@ -230,6 +230,23 @@ export function useCancelRequest() {
     });
 }
 
+/** The debtor reduces their own debt to one account. Never below zero. */
+export function useDisown() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            creditor: string;
+            assetId: number;
+            amount: string;
+        }) => favorCall("disown", [p.creditor, p.assetId, p.amount]),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Debt disowned");
+        },
+        onError: (e: Error) => toast.error(e.message),
+    });
+}
+
 export function useForgive() {
     const invalidate = useInvalidateFavor();
     return useMutation({

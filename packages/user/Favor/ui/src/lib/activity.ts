@@ -15,6 +15,7 @@ const PAYMENT_KINDS = new Set([
     "deposit",
     "net",
     "forgive",
+    "disown",
     "convert",
     "cash_out",
     "cash_in",
@@ -67,6 +68,8 @@ export function kindLabel(kind: string): string {
             return "Net";
         case "forgive":
             return "Write-off";
+        case "disown":
+            return "Disowned";
         case "convert":
             return "Convert";
         case "take":
@@ -230,6 +233,18 @@ export function describeEvent(
                 : `${actor} wrote off ${qty(e.amount, sym)}`;
             return { title, detail: `Claim on ${other}` };
         }
+        case "disown": {
+            const title = you
+                ? `You disowned ${qty(e.amount, sym)} of what you owed`
+                : `${actor} disowned ${qty(e.amount, sym)} of what they owed you`;
+            // The creditor never signed this, so say what happened to them.
+            return {
+                title,
+                detail: you
+                    ? `Your debt to ${other} is reduced. They did not sign this.`
+                    : `Your claim on ${actor} is reduced. You did not sign this.`,
+            };
+        }
         case "convert": {
             // amount is the from-asset that was rebooked. netted is the new
             // to-asset debt. actor is the debtor of that new claim.
@@ -386,7 +401,20 @@ export function formatWhen(blockTime?: string): string {
     });
 }
 
+/**
+ * A row to make noise about. A disown cuts someone's claim without their
+ * signature, so it should not read like an ordinary event.
+ */
+export function isAlertEvent(e: ActivityEvent): boolean {
+    return e.kind === "disown";
+}
+
+/**
+ * Identifies one history row. The row's own id is unique. Without it, fall
+ * back to its fields, which two identical events in one second would share.
+ */
 export function eventKey(e: ActivityEvent): string {
+    if (e.id) return e.id;
     return [
         e.blockTime ?? "",
         e.kind,

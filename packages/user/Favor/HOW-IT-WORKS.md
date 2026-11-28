@@ -183,6 +183,12 @@ The creditor drops some or all of what a debtor owes them. One-sided: the debtor
 
 UI: write-off on a savings/deposit row.
 
+### Disowning a debt (`disown`)
+
+The debtor reduces what **they** owe one account, for the rare case where something went wrong, such as a deposit booked by mistake. One-sided: the creditor does not sign, and it cannot be undone. It only touches the direct pair between the signer and the named creditor, in one asset. It can take the debt to zero and no further: it never books a claim the other way, and an amount above the debt is capped at the debt. Owing nothing is an error, so a mistyped account does not pass quietly. The creditor sees a `disown` row in their history. Wallets treat it as a high-trust action.
+
+UI: "Disown debt" under the red "Danger zone" in a currency card's More menu, behind a confirmation.
+
 ### Credit lines
 
 Posted by the creditor (`st_crd_lne`). The debtor must already exist as a chain account.
@@ -347,7 +353,7 @@ Multiple tokens per Favor asset: one quote row per `(poster, asset, token, is_ou
 
 Each writer emits a bilateral `history.favor.activity` event: one row per party as `account`, the other as `counterparty`. Amounts are **human decimals** at emit (asset precision; convert’s `netted` uses the destination asset).
 
-Kinds include `path_draw`, `path_pay`, `deposit`, `book`, `forgive`, `convert`, `take`, `relay`, `cash_out`, `cash_in`, `credit_line`, `rm_credit_line`, `book_auth`, `rm_book_auth`, `sell_claim` / `buy_claim`, `invoice`, `please_book`, `fulfill`, `req_cancel`.
+Kinds include `path_draw`, `path_pay`, `deposit`, `book`, `forgive`, `disown`, `convert`, `take`, `relay`, `cash_out`, `cash_in`, `credit_line`, `rm_credit_line`, `book_auth`, `rm_book_auth`, `sell_claim` / `buy_claim`, `invoice`, `please_book`, `fulfill`, `req_cancel`.
 
 Hop draws write the adjacent pairs (Alice↔Bob, Bob↔Carol). A **multi-hop** `path_pay` / `pay_inv` also writes **sender↔payee** (`kind: path_pay`): `amount` is what was sent (`asset_id` = first hop), `netted` is what was delivered (`other_asset_id` = last hop). Direct (1-hop) pays are only `path_draw` on that pair — same two people.
 

@@ -19,6 +19,7 @@ import {
     Send,
     ShoppingCart,
     Store,
+    TriangleAlert,
 } from "lucide-react";
 
 import { AccountSummary } from "@/components/account-summary";
@@ -39,6 +40,10 @@ import {
     quoteSummary,
     TakeConvertDialog,
 } from "@/components/currency-deal-dialog";
+import {
+    DisownDialog,
+    type DisownTarget,
+} from "@/components/disown-dialog";
 import {
     ForgiveDialog,
     type ForgiveTarget,
@@ -143,6 +148,8 @@ export function AccountDetailPage() {
     const [forgiveTarget, setForgiveTarget] = useState<ForgiveTarget | null>(
         null,
     );
+    const [disownOpen, setDisownOpen] = useState(false);
+    const [disownTarget, setDisownTarget] = useState<DisownTarget | null>(null);
     const [bookAuthOpen, setBookAuthOpen] = useState(false);
     const [bookAuthPrefill, setBookAuthPrefill] = useState<{
         creditor?: string;
@@ -274,6 +281,7 @@ export function AccountDetailPage() {
         const credit: CardAction[] = [];
         const claims: CardAction[] = [];
         const debt: CardAction[] = [];
+        const danger: CardAction[] = [];
 
         // Their rate, if they have posted one for what is owed.
         if (canDeal && s && s.total > 0n) {
@@ -460,12 +468,36 @@ export function AccountDetailPage() {
             }
         }
 
+        // You owe them. This is the debtor's own way out when something went
+        // wrong, so it sits apart and in red.
+        if (l && l.total > 0n && canDeal) {
+            danger.push({
+                key: "disown",
+                label: "Disown debt",
+                description: `Reduce what you owe ${display}. They do not sign. Only for when something went wrong. Cannot be undone.`,
+                icon: TriangleAlert,
+                destructive: true,
+                onClick: () => {
+                    setDisownTarget({
+                        creditor: account,
+                        display,
+                        assetId,
+                        maxRaw: l.total.toString(),
+                        symbol,
+                        precision: precisionOf(assetId),
+                    });
+                    setDisownOpen(true);
+                },
+            });
+        }
+
         return {
             primary,
             menu: [
                 { title: "Credit", items: credit },
                 { title: "Trade claims", items: claims },
                 { title: "Debt", items: debt },
+                { title: "Danger zone", items: danger },
             ],
         };
     };
@@ -754,6 +786,14 @@ export function AccountDetailPage() {
                     if (!open) setForgiveTarget(null);
                 }}
                 target={forgiveTarget}
+            />
+            <DisownDialog
+                open={disownOpen}
+                onOpenChange={(open) => {
+                    setDisownOpen(open);
+                    if (!open) setDisownTarget(null);
+                }}
+                target={disownTarget}
             />
             <BookAuthDialog
                 open={bookAuthOpen}

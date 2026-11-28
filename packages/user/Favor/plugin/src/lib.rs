@@ -37,6 +37,7 @@ define_trust! {
             - Register a new asset
         ",
         High => "
+            - Disown a debt you owe (reduces what you owe one account; they do not sign, and it cannot be undone)
             - Path-pay (draw on others' credit along a path)
             - Take an FX order that can draw both lines
             - Pay an invoice along a path (max spend)
@@ -93,6 +94,7 @@ define_trust! {
             add_asset,
         ],
         High => [
+            disown,
             take_fx,
             path_pay,
             pay_inv,
@@ -714,6 +716,18 @@ impl Api for FavorPlugin {
         }
         .packed();
         add_action_to_transaction(favor::action_structs::deposit::ACTION_NAME, &packed)
+    }
+
+    fn disown(creditor: String, asset_id: u16, amount: String) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::disown)?;
+        let amount = parse_amount_nonzero(asset_id, &amount)?;
+        let packed = favor::action_structs::disown {
+            creditor: parse_account(&creditor)?,
+            asset_id,
+            amount,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::disown::ACTION_NAME, &packed)
     }
 
     fn forgive(debtor: String, asset_id: u16, amount: String) -> Result<(), Error> {

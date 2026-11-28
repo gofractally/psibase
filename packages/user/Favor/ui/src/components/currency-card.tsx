@@ -34,6 +34,8 @@ export type CardAction = {
     description?: string;
     icon: Icon;
     onClick: () => void;
+    /** Irreversible or harmful to someone else. Shown in red. */
+    destructive?: boolean;
 };
 
 export type CardMenuGroup = { title: string; items: CardAction[] };
@@ -73,13 +75,25 @@ export function ActionMenu({
                     <div key={group.title}>
                         {i > 0 ? <DropdownMenuSeparator /> : null}
                         <DropdownMenuGroup>
-                            <DropdownMenuLabel className="text-muted-foreground text-xs">
+                            <DropdownMenuLabel
+                                className={cn(
+                                    "text-xs",
+                                    group.items.some((i) => i.destructive)
+                                        ? "text-destructive"
+                                        : "text-muted-foreground",
+                                )}
+                            >
                                 {group.title}
                             </DropdownMenuLabel>
                             {group.items.map((item) => (
                                 <DropdownMenuItem
                                     key={item.key}
                                     className="items-start gap-2.5 py-2"
+                                    variant={
+                                        item.destructive
+                                            ? "destructive"
+                                            : "default"
+                                    }
                                     onSelect={item.onClick}
                                 >
                                     <item.icon className="mt-0.5 size-4 shrink-0" />

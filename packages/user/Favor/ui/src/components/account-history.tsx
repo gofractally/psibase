@@ -3,9 +3,13 @@ import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { useActivity } from "@/hooks/use-favor-data";
 import {
     describeEvent,
+    eventKey,
     formatWhen,
+    isAlertEvent,
     kindLabel,
 } from "@/lib/activity";
+
+import { cn } from "@shared/lib/utils";
 
 import {
     Dialog,
@@ -79,22 +83,47 @@ export function AccountHistoryDialog({
                                     precisionOf,
                                     label,
                                 );
+                                const alert = isAlertEvent(e);
                                 return (
                                     <li
-                                        key={`${e.kind}-${e.amount}-${e.actor}-${e.blockTime ?? i}-${i}`}
-                                        className="px-3 py-3"
+                                        key={`${eventKey(e)}-${i}`}
+                                        className={cn(
+                                            "px-3 py-3",
+                                            alert &&
+                                                "border-l-destructive bg-destructive/5 border-l-4",
+                                        )}
                                     >
                                         <div className="flex items-start justify-between gap-3">
                                             <div className="min-w-0 space-y-0.5">
-                                                <p className="text-sm font-medium leading-snug">
+                                                <p
+                                                    className={cn(
+                                                        "text-sm font-medium leading-snug",
+                                                        alert &&
+                                                            "text-destructive",
+                                                    )}
+                                                >
                                                     {title}
                                                 </p>
-                                                <p className="text-muted-foreground text-xs">
+                                                <p
+                                                    className={cn(
+                                                        "text-xs",
+                                                        alert
+                                                            ? "text-destructive/80"
+                                                            : "text-muted-foreground",
+                                                    )}
+                                                >
                                                     {detail}
                                                 </p>
                                             </div>
                                             <div className="shrink-0 text-right">
-                                                <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-medium tracking-wide uppercase">
+                                                <span
+                                                    className={cn(
+                                                        "rounded px-1.5 py-0.5 text-[10px] font-medium tracking-wide uppercase",
+                                                        alert
+                                                            ? "bg-destructive text-white"
+                                                            : "bg-muted text-muted-foreground",
+                                                    )}
+                                                >
                                                     {kindLabel(e.kind)}
                                                 </span>
                                                 {e.blockTime ? (

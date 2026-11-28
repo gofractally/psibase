@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { TriangleAlert } from "lucide-react";
+
 import { useAssetMap } from "@/hooks/use-assets";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { useActivityFeed, useActivityWith } from "@/hooks/use-favor-data";
@@ -11,6 +13,7 @@ import {
     eventKey,
     eventTouchesAsset,
     formatWhen,
+    isAlertEvent,
     isIncomingActivity,
     kindLabel,
     type ActivityFilter,
@@ -18,6 +21,7 @@ import {
 import { displayAmount } from "@/lib/amount";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
+import { cn } from "@shared/lib/utils";
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
 import { toast } from "@shared/shadcn/ui/sonner";
@@ -38,6 +42,47 @@ const FILTERS: { id: ActivityFilter; label: string }[] = [
     { id: "requests", label: "Requests" },
     { id: "lines", label: "Lines" },
 ];
+
+/** The sentence for a row. An alert row gets an icon and red text. */
+function EventTitle({ title, alert }: { title: string; alert: boolean }) {
+    return (
+        <p
+            className={cn(
+                "flex items-start gap-1.5 text-sm font-medium leading-snug",
+                alert && "text-destructive",
+            )}
+        >
+            {alert ? (
+                <TriangleAlert
+                    aria-hidden
+                    className="mt-0.5 size-3.5 shrink-0"
+                />
+            ) : null}
+            <span>{title}</span>
+        </p>
+    );
+}
+
+function KindBadge({
+    kind,
+    alert,
+    incoming,
+    className,
+}: {
+    kind: string;
+    alert: boolean;
+    incoming: boolean;
+    className?: string;
+}) {
+    return (
+        <Badge
+            variant={alert ? "destructive" : incoming ? "secondary" : "outline"}
+            className={cn("whitespace-nowrap", className)}
+        >
+            {kindLabel(kind)}
+        </Badge>
+    );
+}
 
 export function ActivityFeed({
     counterparty,
@@ -103,7 +148,19 @@ export function ActivityFeed({
         seenKey.current = newest;
         if (anyNew) refreshLedger();
         for (const e of incoming.reverse()) {
-            toast(describeEvent(e, user, symbolOf, precisionOf, label).title);
+            const { title, detail } = describeEvent(
+                e,
+                user,
+                symbolOf,
+                precisionOf,
+                label,
+            );
+            if (isAlertEvent(e)) {
+                // Someone cut your claim without you. Stay on screen longer.
+                toast.warning(title, { description: detail, duration: 15000 });
+            } else {
+                toast(title);
+            }
         }
     }, [
         counterparty,
@@ -164,6 +221,7 @@ export function ActivityFeed({
                                 e,
                                 user ?? "",
                             );
+                            const alert = isAlertEvent(e);
                             const amountAssetId =
                                 e.kind === "path_pay"
                                     ? e.otherAssetId
@@ -173,25 +231,33 @@ export function ActivityFeed({
                             return (
                                 <li
                                     key={`${eventKey(e)}-${i}`}
-                                    className="rounded-lg border px-3 py-3"
+                                    className={cn(
+                                        "rounded-lg border px-3 py-3",
+                                        alert &&
+                                            "border-destructive/60 bg-destructive/5",
+                                    )}
                                 >
                                     <div className="flex items-start justify-between gap-2">
-                                        <p className="text-sm font-medium leading-snug">
-                                            {title}
-                                        </p>
-                                        <Badge
-                                            variant={
-                                                incoming
-                                                    ? "secondary"
-                                                    : "outline"
-                                            }
-                                            className="shrink-0 whitespace-nowrap"
-                                        >
-                                            {kindLabel(e.kind)}
-                                        </Badge>
+                                        <EventTitle
+                                            title={title}
+                                            alert={alert}
+                                        />
+                                        <KindBadge
+                                            kind={e.kind}
+                                            alert={alert}
+                                            incoming={incoming}
+                                            className="shrink-0"
+                                        />
                                     </div>
                                     {detail ? (
-                                        <p className="text-muted-foreground mt-1 text-xs">
+                                        <p
+                                            className={cn(
+                                                "mt-1 text-xs",
+                                                alert
+                                                    ? "text-destructive/80"
+                                                    : "text-muted-foreground",
+                                            )}
+                                        >
                                             {detail}
                                         </p>
                                     ) : null}
@@ -241,6 +307,7 @@ export function ActivityFeed({
                                         e,
                                         user ?? "",
                                     );
+                                    const alert = isAlertEvent(e);
                                     const amountAssetId =
                                         e.kind === "path_pay"
                                             ? e.otherAssetId
@@ -252,16 +319,34 @@ export function ActivityFeed({
                                     return (
                                         <TableRow
                                             key={`${eventKey(e)}-${i}`}
+                                            className={cn(
+                                                alert &&
+                                                    "bg-destructive/5 hover:bg-destructive/10",
+                                            )}
                                         >
-                                            <TableCell className="text-muted-foreground whitespace-nowrap text-xs tabular-nums">
+                                            <TableCell
+                                                className={cn(
+                                                    "text-muted-foreground whitespace-nowrap text-xs tabular-nums",
+                                                    alert &&
+                                                        "border-l-destructive border-l-4",
+                                                )}
+                                            >
                                                 {formatWhen(e.blockTime) ||
                                                     "—"}
                                             </TableCell>
                                             <TableCell className="min-w-[16rem]">
-                                                <p className="text-sm font-medium leading-snug">
-                                                    {title}
-                                                </p>
-                                                <p className="text-muted-foreground text-xs">
+                                                <EventTitle
+                                                    title={title}
+                                                    alert={alert}
+                                                />
+                                                <p
+                                                    className={cn(
+                                                        "text-xs",
+                                                        alert
+                                                            ? "text-destructive/80"
+                                                            : "text-muted-foreground",
+                                                    )}
+                                                >
                                                     {detail}
                                                 </p>
                                             </TableCell>
@@ -277,16 +362,11 @@ export function ActivityFeed({
                                                 {symbolOf(amountAssetId)}
                                             </TableCell>
                                             <TableCell>
-                                                <Badge
-                                                    variant={
-                                                        incoming
-                                                            ? "secondary"
-                                                            : "outline"
-                                                    }
-                                                    className="whitespace-nowrap"
-                                                >
-                                                    {kindLabel(e.kind)}
-                                                </Badge>
+                                                <KindBadge
+                                                    kind={e.kind}
+                                                    alert={alert}
+                                                    incoming={incoming}
+                                                />
                                             </TableCell>
                                         </TableRow>
                                     );

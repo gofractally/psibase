@@ -31,6 +31,7 @@ import type { Asset } from "@/lib/graphql";
 
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
+import { Checkbox } from "@shared/shadcn/ui/checkbox";
 import {
     Collapsible,
     CollapsibleContent,
@@ -452,17 +453,22 @@ export function TwoWayRateForm({
                                     </Button>
                                 </CollapsibleTrigger>
                                 <CollapsibleContent className="grid gap-4 pt-2">
-                                    <label className="flex items-start gap-2 text-sm">
-                                        <input
-                                            type="checkbox"
-                                            className="mt-1"
+                                    <label
+                                        htmlFor="separate-limits"
+                                        className="hover:bg-muted/40 flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm leading-snug transition-colors"
+                                    >
+                                        <Checkbox
+                                            id="separate-limits"
                                             checked={separate}
-                                            onChange={(e) =>
-                                                setSeparate(e.target.checked)
+                                            onCheckedChange={(checked) =>
+                                                setSeparate(checked === true)
                                             }
+                                            className="mt-0.5"
                                         />
                                         <span>
-                                            Different limit each way
+                                            <span className="font-medium">
+                                                Different limit each way
+                                            </span>
                                             <span className="text-muted-foreground block text-xs">
                                                 Set the two limits yourself,
                                                 for example to take more of one

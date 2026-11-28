@@ -843,6 +843,39 @@ pub mod service {
         );
     }
 
+    /// The sender reduces what **they** owe `creditor`. The creditor does not
+    /// sign. For the rare case where something went wrong and a debt should
+    /// not stand, so it is as blunt as `forgive` and not undoable.
+    ///
+    /// It only touches the direct pair between the sender and `creditor`, in
+    /// one asset. It can reduce that debt to zero and no further: it never
+    /// books a claim the other way, and an amount above the debt is capped at
+    /// the debt. Owing nothing is an error, so a mistyped account does not
+    /// pass quietly.
+    #[action]
+    fn disown(creditor: AccountNumber, asset_id: u16, amount: Quantity) {
+        let debtor = get_sender();
+        assert_account_exists(creditor);
+        Asset::get_assert(asset_id);
+        assert!(
+            Pair::exposure(creditor, debtor, asset_id).value > 0,
+            "you do not owe this account anything in this asset"
+        );
+        let take = Pair::forgive(creditor, debtor, asset_id, amount);
+        emit_pair_activity(
+            debtor,
+            creditor,
+            debtor,
+            asset_id,
+            "disown",
+            take,
+            Quantity::new(0),
+            asset_id,
+            0,
+            "",
+        );
+    }
+
     fn route_key() -> RouteKey {
         RouteKeyTable::read()
             .get_index_pk()
@@ -1113,7 +1146,7 @@ pub mod service {
     ///   `convert` | `credit_line` | `rm_credit_line` | `book_auth` |
     ///   `rm_book_auth` | `sell_claim` | `buy_claim` | `invoice` |
     ///   `please_book` | `fulfill` | `req_cancel` |
-    ///   `forgive` | `cash_out` | `cash_in` | `relay` | `take`
+    ///   `forgive` | `disown` | `cash_out` | `cash_in` | `relay` | `take`
     /// - `amount`: primary quantity (human decimal at `asset_id` precision)
     /// - `netted`: auto-net cancelled; convert/`path_pay` output at `other_asset_id`.
     ///   On `convert` this is the new debt, and `actor` is who owes it.

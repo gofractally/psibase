@@ -4784,6 +4784,76 @@ mod tests {
         Ok(())
     }
 
+    /// The debtor can drop their own debt to zero, in the direct pair only,
+    /// and never into a claim the other way.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_disown_reduces_the_debtors_own_debt(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let bob = account!("bob");
+        let carol = account!("carol");
+        chain.new_account(alice).unwrap();
+        chain.new_account(bob).unwrap();
+        chain.new_account(carol).unwrap();
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+
+        // Bob owes Alice 1000 and Carol 50.
+        Wrapper::push_from(&chain, bob)
+            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .get()?;
+        Wrapper::push_from(&chain, bob)
+            .deposit(carol, usd, Quantity::new(50), 0)
+            .get()?;
+
+        // Alice owes Bob nothing, so she has nothing to disown.
+        let creditor = Wrapper::push_from(&chain, alice)
+            .disown(bob, usd, Quantity::new(1))
+            .get()
+            .expect_err("the creditor owes nothing");
+        assert!(creditor.to_string().contains("do not owe"), "{creditor}");
+        assert_eq!(exp(&chain, alice, bob, usd), 1_000);
+
+        Wrapper::push_from(&chain, bob)
+            .disown(alice, usd, Quantity::new(300))
+            .get()?;
+        assert_eq!(exp(&chain, alice, bob, usd), 700);
+        assert_eq!(
+            exp(&chain, bob, alice, usd),
+            0,
+            "disown does not book a claim the other way"
+        );
+
+        // An amount past the debt stops at zero. It never goes negative.
+        Wrapper::push_from(&chain, bob)
+            .disown(alice, usd, Quantity::new(10_000))
+            .get()?;
+        assert_eq!(exp(&chain, alice, bob, usd), 0);
+        assert_eq!(exp(&chain, bob, alice, usd), 0);
+
+        // Nothing left to disown, so the call fails and changes nothing.
+        let again = Wrapper::push_from(&chain, bob)
+            .disown(alice, usd, Quantity::new(1))
+            .get()
+            .expect_err("nothing owed");
+        assert!(again.to_string().contains("do not owe"), "{again}");
+        assert_eq!(exp(&chain, bob, alice, usd), 0);
+
+        // Only the pair named is touched.
+        assert_eq!(exp(&chain, carol, bob, usd), 50);
+        assert!(Wrapper::push_from(&chain, bob)
+            .disown(carol, usd, Quantity::new(0))
+            .get()
+            .is_err());
+        assert!(Wrapper::push_from(&chain, bob)
+            .disown(bob, usd, Quantity::new(1))
+            .get()
+            .is_err());
+        assert_eq!(exp(&chain, carol, bob, usd), 50);
+        Ok(())
+    }
+
     /// A balance at the i64 ceiling can still be forgiven.
     #[psibase::test_case(packages("Favor"))]
     fn test_deposit_max_principal_can_be_forgiven(

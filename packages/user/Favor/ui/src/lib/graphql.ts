@@ -155,6 +155,8 @@ const zFavorInvite = z.object({
 });
 
 const zActivity = z.object({
+    /** The history row's own id. Unique per row, so it keys a list and spots new rows. */
+    id: z.string().optional(),
     account: z.string(),
     counterparty: z.string(),
     assetId: z.number(),
@@ -382,6 +384,7 @@ const activityNodeFields = `
 function parseActivityConnection(data: {
     activity?: {
         edges?: {
+            cursor?: string;
             node: {
                 account: string;
                 counterparty: string;
@@ -400,10 +403,10 @@ function parseActivityConnection(data: {
 }): ActivityEvent[] {
     // `last` is Relay chronological (oldest of the page first). Newest on top.
     return (data.activity?.edges ?? [])
-        .map((e) => e.node)
-        .filter((n): n is NonNullable<typeof n> => n != null)
-        .map((n) =>
+        .flatMap((e) => (e.node ? [{ id: e.cursor, n: e.node }] : []))
+        .map(({ id, n }) =>
             zActivity.parse({
+                id: id || undefined,
                 account: n.account,
                 counterparty: n.counterparty,
                 assetId: Number(n.assetId),
@@ -445,7 +448,7 @@ export async function fetchActivity(
         };
     }>(
         `{ activity(account: "${account}", counterparty: "${counterparty}", assetId: ${assetId}, last: 50) {
-            edges { node { ${activityNodeFields} } }
+            edges { cursor node { ${activityNodeFields} } }
         } }`,
     );
     return parseActivityConnection(data);
@@ -477,7 +480,7 @@ export async function fetchActivityWith(
         };
     }>(
         `{ activity(account: "${account}", counterparty: "${counterparty}", last: ${last}) {
-            edges { node { ${activityNodeFields} } }
+            edges { cursor node { ${activityNodeFields} } }
         } }`,
     );
     return parseActivityConnection(data);
@@ -508,7 +511,7 @@ export async function fetchActivityFeed(
         };
     }>(
         `{ activity(account: "${account}", last: ${last}) {
-            edges { node { ${activityNodeFields} } }
+            edges { cursor node { ${activityNodeFields} } }
         } }`,
     );
     return parseActivityConnection(data);
