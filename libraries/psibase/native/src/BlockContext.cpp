@@ -116,6 +116,7 @@ namespace psibase
       // makes it.
       maxBlockSize = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key()).maxBlockSize;
       transactionBytes = 0;
+      startBytes       = 0;
       started          = true;
       active           = true;
 
@@ -160,6 +161,7 @@ namespace psibase
       // Transact's processTransaction may require forking the chain.
       //
       pushTransaction(std::move(trx), trace, std::nullopt, false, true);
+      startBytes = transactionBytes;
    }
 
    void BlockContext::callOnBlock()
@@ -929,6 +931,11 @@ namespace psibase
    bool BlockContext::fits(const SignedTransaction& trx) const
    {
       return current.transactions.empty() || transactionBytes + blockBytes(trx) <= maxBlockSize;
+   }
+
+   bool BlockContext::fitsAlone(const SignedTransaction& trx) const
+   {
+      return startBytes + blockBytes(trx) <= maxBlockSize;
    }
 
    void BlockContext::replayTransaction(SignedTransaction&& trx, TransactionTrace& trace)

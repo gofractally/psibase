@@ -6,7 +6,8 @@ share a chain. The script sends a burst of transactions under the default
 limit, lowers the limit with transact::setMaxBlockSize, sends another burst,
 restores it and sends a third. It checks that the producer packs blocks to
 whatever the limit is at the time, that a limit outside the allowed range is
-refused, and that the second node accepts every block.
+refused, that a transaction over the limit is refused without holding up
+the ones after it, and that the second node accepts every block.
 
   block_size_limit.py --producer <psinode> --validator <psinode> --psibase <cli>
 """
@@ -75,6 +76,17 @@ if __name__ == '__main__':
 
         a.push_action('transact', 'transact', 'setMaxBlockSize', {'bytes': 1024})
         time.sleep(2)
+        # A transaction over the limit is refused when it is pushed and does not
+        # stand in the way of the ones behind it (gofractally/psibase#2319).
+        try:
+            a.push_action('transact', 'setcode', 'setCode',
+                          {'service': 'transact', 'vmType': 0, 'vmVersion': 0, 'code': '00' * 3000})
+            print('a transaction of 3000 bytes was accepted under a limit of 1024', flush=True)
+            ok = False
+        except Exception as e:
+            told = 'holds at most' in str(e)
+            print('a transaction of 3000 bytes is refused: %s' % str(e)[:120], flush=True)
+            ok = ok and told
         narrow, errors = burst(a, 40, 'narrow')
         # An account creation is a little over 100 bytes: several fit in 1024, never 40.
         ok = ok and not errors and 1 < max(narrow) < 12 and sum(narrow) >= 40

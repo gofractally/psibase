@@ -55,6 +55,15 @@ namespace psibase
       // Whether the block being produced may take this transaction too. The
       // first transaction always fits.
       bool fits(const SignedTransaction& trx) const;
+      // What the block held once it was started: the startBlock transaction
+      // every block after genesis begins with. A block the producer fills
+      // is therefore never empty when the queue is read.
+      std::uint64_t startBytes = 0;
+      // Whether any block under the present limit can take this transaction
+      // from the queue. One that cannot must be failed, not kept for the
+      // next block: it would be offered first there too and nothing behind
+      // it would ever run (gofractally/psibase#2319).
+      bool fitsAlone(const SignedTransaction& trx) const;
       // The rule a received block must satisfy: its transactions total at
       // most maxBlockSize, unless it holds a single transaction or is the
       // genesis block. Throws otherwise.

@@ -1974,7 +1974,13 @@ namespace psibase
 
       // Whether the block being produced may take this transaction as well
       // (ConfigRow::maxBlockSize). False means it belongs in the next block.
-      bool fitsInBlock(const SignedTransaction& trx) { return getBlockContext()->fits(trx); }
+      // A transaction no block can take (BlockContext::fitsAlone) is not
+      // made to wait either: pushTransaction fails it.
+      bool fitsInBlock(const SignedTransaction& trx)
+      {
+         auto bc = getBlockContext();
+         return bc->fits(trx) || !bc->fitsAlone(trx);
+      }
 
       // Applies a transaction from the producer's queue to the block being
       // produced. Returns the transaction if it was deferred instead: it
@@ -1997,6 +2003,22 @@ namespace psibase
             {
                check(trx.proofs.size() == trx.transaction->claims().size(),
                      "proofs and claims must have same size");
+
+               if (!bc->fitsAlone(trx))
+               {
+                  // No block can take it. It is failed here, with a trace
+                  // for whoever waits on it, instead of being held for a
+                  // block it will not fit either (gofractally/psibase#2319).
+                  auto id     = sha256(trx.transaction.data(), trx.transaction.size());
+                  trace.error = "transaction is " + std::to_string(BlockContext::blockBytes(trx)) +
+                                " bytes with its proofs; a block holds at most " +
+                                std::to_string(bc->maxBlockSize - bc->startBytes) +
+                                " (maxBlockSize)";
+                  BOOST_LOG_SCOPED_THREAD_TAG("TransactionId", id);
+                  PSIBASE_LOG(logger, info) << "Transaction failed: " << *trace.error;
+                  bc->callOnTransaction(id, trace);
+                  return std::nullopt;
+               }
 
                BlockContext proofBC{*systemContext, revisionAtBlockStart};
                proofBC.start(bc->current.header.time);
