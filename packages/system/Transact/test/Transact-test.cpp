@@ -940,6 +940,24 @@ TEST_CASE("Test transaction size")
          return console && console->console.contains("its action traces are omitted");
       };
 
+      // A transaction over the chain's block size limit (4 MiB unless the
+      // chain changes it) can enter no block and is refused when pushed
+      // (gofractally/psibase#2319). The sections above 4 MiB raise the limit.
+      auto raiseBlockLimit = [&]
+      {
+         REQUIRE(t.from(Transact::service).to<Transact>().setMaxBlockSize(8 * MiB).succeeded());
+         t.finishBlock();
+      };
+      SECTION("4.5 MiB under the default block size limit: refused, with the limit")
+      {
+         auto reply = post(9 * MiB / 2).poll();
+         REQUIRE(!!reply);
+         CHECK(reply->status == HttpStatus::contentTooLarge);
+         CHECK(std::string_view{reply->body.data(), reply->body.size()}.contains(
+             "A block on this chain holds at most 4194304 bytes"));
+         // The next one is not held up.
+         CHECK(Result<void>(post(MiB).get<TransactionTrace>()).succeeded());
+      }
       SECTION("1 MiB: the client gets the trace")
       {
          auto trace = post(MiB).get<TransactionTrace>();
@@ -1001,6 +1019,7 @@ TEST_CASE("Test transaction size")
       }
       SECTION("4.5 MiB: accepted, queued, applied and answered")
       {
+         raiseBlockLimit();
          // The trace, 9 MiB, is more than a row holds (ConfigRow's
          // maxValueSize, 8 MiB): r-transact keeps and sends the outcome.
          t.setAutoRun(false);
@@ -1019,6 +1038,7 @@ TEST_CASE("Test transaction size")
       }
       SECTION("4.5 MiB: a client that waits for finality gets the outcome")
       {
+         raiseBlockLimit();
          auto                            reply = post(9 * MiB / 2, "final");
          std::optional<TransactionTrace> answer;
          for (int i = 0; i < 8 && !answer; ++i)
@@ -1033,6 +1053,7 @@ TEST_CASE("Test transaction size")
       }
       SECTION("4.5 MiB that fails: the client gets the error")
       {
+         raiseBlockLimit();
          auto trx = t.signTransaction(
              t.makeTransaction({Action{.sender  = alice,
                                        .service = AccountNumber{"no-such-svc"},
@@ -1044,6 +1065,7 @@ TEST_CASE("Test transaction size")
       }
       SECTION("5 MiB less 1 KiB: the largest body")
       {
+         raiseBlockLimit();
          auto trace = post(5 * MiB - 1024).get<TransactionTrace>();
          CHECK(isReduced(trace));
          CHECK(Result<void>(std::move(trace)).succeeded());
