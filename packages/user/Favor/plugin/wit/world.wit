@@ -273,8 +273,14 @@ interface api {
     /// not sign). For when something went wrong and a debt should not stand.
     /// Direct pair and one asset only. It can take the debt to zero and no
     /// further, and never books a claim the other way. `amount` is a human
-    /// decimal, capped on chain at what is owed. Cannot be undone.
-    disown: func(creditor: string, asset-id: u16, amount: string) -> result<_, error>;
+    /// decimal, capped on chain at what is owed. `memo` (max 80 bytes) says
+    /// why and is shown in both parties' history. Cannot be undone.
+    disown: func(
+        creditor: string,
+        asset-id: u16,
+        amount: string,
+        memo: string,
+    ) -> result<_, error>;
 
     /// Take the counterparty's currency-policy offer and rebook leftover
     /// from-asset on this pair into to-asset. Amounts are human decimals.

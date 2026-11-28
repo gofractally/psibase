@@ -238,7 +238,9 @@ export function useDisown() {
             creditor: string;
             assetId: number;
             amount: string;
-        }) => favorCall("disown", [p.creditor, p.assetId, p.amount]),
+            /** Why. Up to 80 bytes. Shown in both parties' history. */
+            memo: string;
+        }) => favorCall("disown", [p.creditor, p.assetId, p.amount, p.memo]),
         onSuccess: () => {
             invalidate();
             toast.success("Debt disowned");

@@ -238,11 +238,13 @@ export function describeEvent(
                 ? `You disowned ${qty(e.amount, sym)} of what you owed`
                 : `${actor} disowned ${qty(e.amount, sym)} of what they owed you`;
             // The creditor never signed this, so say what happened to them.
+            // The memo is the debtor's reason, so it comes first.
+            const effect = you
+                ? `Your debt to ${other} is smaller. They did not sign this.`
+                : `Your claim on ${actor} is smaller. You did not sign this.`;
             return {
                 title,
-                detail: you
-                    ? `Your debt to ${other} is reduced. They did not sign this.`
-                    : `Your claim on ${actor} is reduced. You did not sign this.`,
+                detail: memo ? `“${memo}” · ${effect}` : effect,
             };
         }
         case "convert": {

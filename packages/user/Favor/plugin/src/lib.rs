@@ -718,13 +718,16 @@ impl Api for FavorPlugin {
         add_action_to_transaction(favor::action_structs::deposit::ACTION_NAME, &packed)
     }
 
-    fn disown(creditor: String, asset_id: u16, amount: String) -> Result<(), Error> {
+    fn disown(creditor: String, asset_id: u16, amount: String, memo: String) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::disown)?;
         let amount = parse_amount_nonzero(asset_id, &amount)?;
         let packed = favor::action_structs::disown {
             creditor: parse_account(&creditor)?,
             asset_id,
             amount,
+            memo: memo
+                .parse()
+                .map_err(|_| ErrorType::ConversionError("memo too long (max 80 bytes)".into()))?,
         }
         .packed();
         add_action_to_transaction(favor::action_structs::disown::ACTION_NAME, &packed)

@@ -185,7 +185,7 @@ UI: write-off on a savings/deposit row.
 
 ### Disowning a debt (`disown`)
 
-The debtor reduces what **they** owe one account, for the rare case where something went wrong, such as a deposit booked by mistake. One-sided: the creditor does not sign, and it cannot be undone. It only touches the direct pair between the signer and the named creditor, in one asset. It can take the debt to zero and no further: it never books a claim the other way, and an amount above the debt is capped at the debt. Owing nothing is an error, so a mistyped account does not pass quietly. The creditor sees a `disown` row in their history. Wallets treat it as a high-trust action.
+The debtor reduces what **they** owe one account, for the rare case where something went wrong, such as a deposit booked by mistake. One-sided: the creditor does not sign, and it cannot be undone. It only touches the direct pair between the signer and the named creditor, in one asset. It can take the debt to zero and no further: it never books a claim the other way, and an amount above the debt is capped at the debt. Owing nothing is an error, so a mistyped account does not pass quietly. An optional memo (up to 80 bytes, like `book`) says why. It is stored on the `disown` row, so both parties see it in their history. Wallets treat it as a high-trust action.
 
 UI: "Disown debt" under the red "Danger zone" in a currency card's More menu, behind a confirmation.
 

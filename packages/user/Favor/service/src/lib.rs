@@ -852,8 +852,10 @@ pub mod service {
     /// books a claim the other way, and an amount above the debt is capped at
     /// the debt. Owing nothing is an error, so a mistyped account does not
     /// pass quietly.
+    ///
+    /// `memo` says why. It is stored on the activity row both parties see.
     #[action]
-    fn disown(creditor: AccountNumber, asset_id: u16, amount: Quantity) {
+    fn disown(creditor: AccountNumber, asset_id: u16, amount: Quantity, memo: Memo) {
         let debtor = get_sender();
         assert_account_exists(creditor);
         Asset::get_assert(asset_id);
@@ -872,7 +874,7 @@ pub mod service {
             Quantity::new(0),
             asset_id,
             0,
-            "",
+            &memo.to_string(),
         );
     }
 
@@ -1153,7 +1155,8 @@ pub mod service {
     /// - `other_asset_id`: convert/`path_pay` destination asset; else same as `asset_id`
     /// - `request_id`: linked request (`0` = none)
     /// - `memo`: request memo when linked; debtor account on `sell_claim` /
-    ///   `buy_claim`; hop debtor on `path_draw` (not the path payer)
+    ///   `buy_claim`; hop debtor on `path_draw` (not the path payer); the
+    ///   reason on `disown`
     #[event(history)]
     pub fn activity(
         account: AccountNumber,

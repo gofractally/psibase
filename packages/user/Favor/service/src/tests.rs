@@ -4809,16 +4809,26 @@ mod tests {
 
         // Alice owes Bob nothing, so she has nothing to disown.
         let creditor = Wrapper::push_from(&chain, alice)
-            .disown(bob, usd, Quantity::new(1))
+            .disown(bob, usd, Quantity::new(1), "".into())
             .get()
             .expect_err("the creditor owes nothing");
         assert!(creditor.to_string().contains("do not owe"), "{creditor}");
         assert_eq!(exp(&chain, alice, bob, usd), 1_000);
 
         Wrapper::push_from(&chain, bob)
-            .disown(alice, usd, Quantity::new(300))
+            .disown(alice, usd, Quantity::new(300), "booked twice".into())
             .get()?;
         assert_eq!(exp(&chain, alice, bob, usd), 700);
+        // The reason is on the row both parties see.
+        for (who, other) in [(bob, "alice"), (alice, "bob")] {
+            let row = activity_nodes(&chain, who)
+                .into_iter()
+                .find(|n| n.get("kind").and_then(|k| k.as_str()) == Some("disown"))
+                .expect("disown row");
+            assert_eq!(row["memo"], "booked twice");
+            assert_eq!(row["actor"], "bob");
+            assert_eq!(row["counterparty"], other);
+        }
         assert_eq!(
             exp(&chain, bob, alice, usd),
             0,
@@ -4827,14 +4837,14 @@ mod tests {
 
         // An amount past the debt stops at zero. It never goes negative.
         Wrapper::push_from(&chain, bob)
-            .disown(alice, usd, Quantity::new(10_000))
+            .disown(alice, usd, Quantity::new(10_000), "".into())
             .get()?;
         assert_eq!(exp(&chain, alice, bob, usd), 0);
         assert_eq!(exp(&chain, bob, alice, usd), 0);
 
         // Nothing left to disown, so the call fails and changes nothing.
         let again = Wrapper::push_from(&chain, bob)
-            .disown(alice, usd, Quantity::new(1))
+            .disown(alice, usd, Quantity::new(1), "".into())
             .get()
             .expect_err("nothing owed");
         assert!(again.to_string().contains("do not owe"), "{again}");
@@ -4842,12 +4852,13 @@ mod tests {
 
         // Only the pair named is touched.
         assert_eq!(exp(&chain, carol, bob, usd), 50);
+
         assert!(Wrapper::push_from(&chain, bob)
-            .disown(carol, usd, Quantity::new(0))
+            .disown(carol, usd, Quantity::new(0), "".into())
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, bob)
-            .disown(bob, usd, Quantity::new(1))
+            .disown(bob, usd, Quantity::new(1), "".into())
             .get()
             .is_err());
         assert_eq!(exp(&chain, carol, bob, usd), 50);
