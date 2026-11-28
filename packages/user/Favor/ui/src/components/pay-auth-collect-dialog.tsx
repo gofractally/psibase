@@ -119,8 +119,7 @@ export function PayAuthCollectDialog({
                 ) : null}
                 {quote ? (
                     <p className="text-muted-foreground text-sm">
-                        Path of {quote.hopCount ?? 0} hops. A new quote
-                        is sealed for each period.
+                        A new quote is sealed for each period.
                     </p>
                 ) : null}
                 {quotePath.isPending && !quote && !error ? (

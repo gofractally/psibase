@@ -766,6 +766,11 @@ export function useSetFxOffer() {
             /** From-asset still accepted on this side. Saving replaces what is left. */
             remaining: string;
             expiresAtSeconds: number;
+            /**
+             * Creditor side only. The offer settles debt the taker already owes
+             * you. It never opens a new trade and path pay does not use it.
+             */
+            rebookOnly?: boolean;
         }) =>
             favorCall("setFxOffer", [
                 p.fromAsset,
@@ -775,6 +780,7 @@ export function useSetFxOffer() {
                 p.toRate,
                 p.remaining,
                 p.expiresAtSeconds,
+                p.rebookOnly ?? false,
             ]),
         onSuccess: () => {
             invalidate();
@@ -833,6 +839,36 @@ export function useRemoveFxOffer() {
             toast.success("FX offer removed");
         },
         onError: (e: Error) => toast.error(e.message),
+    });
+}
+
+/** Remove several FX rows in turn, with one toast. A two-way rate is four rows. */
+export function useRemoveFxOffers() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (
+            rows: {
+                fromAsset: number;
+                toAsset: number;
+                posterIsCreditor: boolean;
+            }[],
+        ) => {
+            for (const p of rows) {
+                await favorCall("removeFxOffer", [
+                    p.fromAsset,
+                    p.toAsset,
+                    p.posterIsCreditor,
+                ]);
+            }
+        },
+        onSuccess: () => {
+            invalidate();
+            toast.success("Rate removed");
+        },
+        onError: (e: Error) => {
+            invalidate();
+            toast.error(e.message);
+        },
     });
 }
 

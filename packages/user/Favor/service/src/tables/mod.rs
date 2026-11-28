@@ -1,9 +1,9 @@
 mod asset;
-mod favor_relay;
 mod book_auth;
 mod cash_quote;
 mod claim_offer;
 mod connection;
+mod favor_relay;
 mod forward_offer;
 mod fx_offer;
 mod helpers;
@@ -194,6 +194,11 @@ pub mod tables {
     /// `path_pay` uses only the creditor-side row (`poster_is_creditor`).
     /// It sizes the next hop with the fee subtracted. It does not rebook:
     /// the payer still owes the middle man the full from-asset.
+    ///
+    /// `rebook_only` narrows a creditor-side row to settling debt the taker
+    /// already owes the poster. A take can never exceed that debt, so it never
+    /// opens a new trade, and path pay ignores the row. It has no effect on a
+    /// debtor-side row, which only ever rebooks.
     #[table(name = "FxOfferTab", index = 3)]
     #[derive(Default, Pack, Unpack, ToSchema, SimpleObject, Serialize, Deserialize, Debug)]
     pub struct FxOffer {
@@ -215,6 +220,9 @@ pub mod tables {
         pub remaining: Quantity,
         /// Absolute expiry (`seconds == 0` → never). Prefer short TTL for FX.
         pub expires_at: TimePointSec,
+        /// Creditor side only: settle existing debt, never open a new trade
+        /// and never price a path payment.
+        pub rebook_only: bool,
     }
 
     impl FxOffer {

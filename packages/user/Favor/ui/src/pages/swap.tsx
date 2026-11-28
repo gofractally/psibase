@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
-import { ArrowDownUp } from "lucide-react";
+import { ArrowDownUp, Route } from "lucide-react";
 
 import { AmountRow } from "@/components/amount-row";
 import { PageHeader } from "@/components/page-header";
@@ -17,6 +17,11 @@ import {
 } from "@/hooks/use-favor-mutations";
 import { amountPlaceholder, formatRawAmount } from "@/lib/amount";
 import { assetIdBySymbol } from "@/lib/transfer-url";
+import {
+    NO_ROUTE_DETAIL,
+    NO_ROUTE_MESSAGE,
+    NO_ROUTE_TITLE,
+} from "@/lib/favor-errors";
 import { amountFieldValidator } from "@/lib/form";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
@@ -275,19 +280,36 @@ export function SwapPage() {
                                     {receiveSymbol}
                                 </span>
                             </div>
-                            <p className="text-muted-foreground text-xs">
-                                Path of {quote.hopCount ?? 0} hops.
-                                Intermediaries are not listed here.
-                            </p>
+
                         </div>
                     ) : null}
                     {quoteError ? (
-                        <p
-                            className="text-destructive text-sm break-words"
-                            role="alert"
-                        >
-                            {quoteError}
-                        </p>
+                        quoteError === NO_ROUTE_MESSAGE ? (
+                            <div
+                                className="bg-muted/30 flex items-start gap-3 rounded-lg border px-3 py-3"
+                                role="status"
+                            >
+                                <Route
+                                    aria-hidden
+                                    className="text-muted-foreground mt-0.5 size-4 shrink-0"
+                                />
+                                <div className="space-y-0.5 text-sm">
+                                    <p className="font-medium">
+                                        {NO_ROUTE_TITLE}
+                                    </p>
+                                    <p className="text-muted-foreground">
+                                        {NO_ROUTE_DETAIL}
+                                    </p>
+                                </div>
+                            </div>
+                        ) : (
+                            <p
+                                className="text-destructive text-sm break-words"
+                                role="alert"
+                            >
+                                {quoteError}
+                            </p>
+                        )
                     ) : null}
                 </div>
                 <div className="border-t px-4 py-3">

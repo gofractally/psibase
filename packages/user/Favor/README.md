@@ -132,7 +132,7 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 `convert` is a take: sender uses the **counterparty’s** live quote, not their own. It reduces the leftover `from_asset` claim between the two and rebooks that amount in `to_asset` at that offer, auto-netting against any `to_asset` claim the other way. Neither party can re-denominate a claim at a rate they set themselves.
 
-`take_fx` takes a posted order (`poster_is_creditor` picks the row). A **buy** rebooks any from-asset the taker still owes the poster (as in `convert`), then opens both legs for the rest: the taker owes the poster the from-asset and the poster owes the taker the priced to-asset (each leg needs that party’s line as capacity, or a reverse claim to unwind). A **sell** only rebooks from-asset the poster owes the taker.
+`take_fx` takes a posted order (`poster_is_creditor` picks the row). A **buy** rebooks any from-asset the taker still owes the poster (as in `convert`), then opens both legs for the rest: the taker owes the poster the from-asset and the poster owes the taker the priced to-asset (each leg needs that party’s line as capacity, or a reverse claim to unwind). A **sell** only rebooks from-asset the poster owes the taker. A creditor-side order posted with `rebook_only` behaves like a buy that can only rebook: it refuses a take larger than what the taker owes the poster, and path pay ignores it.
 
 Path pay does **not** rebook. It only uses the middle man’s quote to size the next hop.
 

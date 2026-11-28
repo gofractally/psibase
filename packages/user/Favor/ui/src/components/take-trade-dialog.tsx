@@ -82,19 +82,30 @@ function quotedRaw(
     return raw > 0n ? raw : null;
 }
 
+type BuySplit = {
+    /** From-asset of the click that settles debt already owed. */
+    rebook: bigint;
+    /** From-asset past that debt, which opens a new trade. */
+    open: bigint;
+    /** To-asset the taker now owes for the rebooked part. */
+    rebookTo: bigint;
+    /** To-asset the taker receives for the new trade. */
+    openTo: bigint;
+};
+
 /**
- * Signed to-asset of a buy. Old debt is rebooked (fee on top, a debt).
- * The rest is a new claim (fee off, a receipt). Positive means the taker
- * receives. Negative means they owe. Null when either slice cannot price.
+ * The two slices of a buy. Old debt is rebooked (fee on top, a debt). The
+ * rest is a new claim (fee off, a receipt). Null when either slice cannot
+ * price.
  */
-function buyNetRaw(
+function buySplit(
     amount: string,
     owedRaw: bigint,
     fee: string,
     fxRate: string,
     fromPrec: number,
     toPrec: number,
-): bigint | null {
+): BuySplit | null {
     const clicked = humanToRaw(amount, fromPrec);
     if (clicked <= 0n) return null;
     const rebook = clicked < owedRaw ? clicked : owedRaw;
@@ -122,7 +133,23 @@ function buyNetRaw(
               )
             : 0n;
     if (rebookTo === null || openTo === null) return null;
-    return openTo - rebookTo;
+    return { rebook, open, rebookTo, openTo };
+}
+
+/**
+ * Signed to-asset of a buy: the new trade's receipt minus the rebooked
+ * debt. Positive means the taker receives. Negative means they owe.
+ */
+function buyNetRaw(
+    amount: string,
+    owedRaw: bigint,
+    fee: string,
+    fxRate: string,
+    fromPrec: number,
+    toPrec: number,
+): bigint | null {
+    const split = buySplit(amount, owedRaw, fee, fxRate, fromPrec, toPrec);
+    return split ? split.openTo - split.rebookTo : null;
 }
 
 export function TakeTradeDialog({
@@ -195,9 +222,19 @@ export function TakeTradeDialog({
                   fromPrec,
               )
             : 0n;
+    const owedHuman =
+        fromPrec === undefined
+            ? ""
+            : formatRawAmount(owedByTaker.toString(), fromPrec).replace(/,/g, "");
     const debtReady = !obligationsLoading && !obligationsError;
     const immediate = buying && debtReady && owedByTaker > 0n;
-    const directCap = selling ? claimRaw : null;
+    // A rebook-only order settles debt and nothing else, so the debt is the cap.
+    const rebookOnly = buying && policy?.rebookOnly === true;
+    const directCap = selling
+        ? claimRaw
+        : rebookOnly && debtReady
+          ? owedByTaker
+          : null;
     const capRaw =
         directCap === null
             ? remainingRaw
@@ -225,7 +262,7 @@ export function TakeTradeDialog({
             : "";
 
     const missingPrecision = fromPrec === undefined || toPrec === undefined;
-    let description = "Take this order.";
+    let description = "Fill this order.";
     if (missingPrecision) {
         description = tokenFailed
             ? "Couldn't load this token's precision."
@@ -236,8 +273,10 @@ export function TakeTradeDialog({
         description = "Couldn't load what you already owe them.";
     } else if (policy && buying && obligationsLoading) {
         description = "Checking what you already owe them.";
+    } else if (policy && rebookOnly && immediate) {
+        description = `You owe ${display} ${owedHuman} ${fromSymbol}. Fill up to that to settle it in ${toSymbol} at their price. This offer only settles debt: it can't open a new trade.`;
     } else if (policy && buying && immediate) {
-        description = `${fromSymbol} you already owe ${display} is rebooked at their price. Anything past that is a new ${fromSymbol} debt.`;
+        description = `You owe ${display} ${owedHuman} ${fromSymbol}. Fill up to that to settle it in ${toSymbol} at their price. Anything more opens a new trade.`;
     } else if (policy && buying) {
         description = `You owe ${display} the ${fromSymbol} you take, and they owe you ${toSymbol}, both at their order rate. This needs a ${fromSymbol} line from them and a ${toSymbol} line from you.`;
     } else if (policy && selling && obligationsError) {
@@ -384,12 +423,31 @@ export function TakeTradeDialog({
             (obligationsLoading || obligationsError || claimRaw === 0n)) ||
         missingPrecision;
     if (nothingLeft) {
-        description = "Nothing is left on this order.";
+        description =
+            rebookOnly && debtReady && owedByTaker === 0n
+                ? `You don't owe ${display} any ${fromSymbol}. This offer only settles a debt you already owe them.`
+                : "Nothing is left on this order.";
     }
     const capHuman =
         fromPrec === undefined
             ? ""
             : formatRawAmount(capRaw.toString(), fromPrec);
+    // The usual fill is settling the whole debt, so start there.
+    const settleRaw = immediate
+        ? owedByTaker < capRaw
+            ? owedByTaker
+            : capRaw
+        : 0n;
+    const settleHuman =
+        fromPrec === undefined
+            ? ""
+            : formatRawAmount(settleRaw.toString(), fromPrec).replace(/,/g, "");
+    useEffect(() => {
+        if (!immediate || settleRaw <= 0n || !settleHuman) return;
+        form.setFieldValue("amount", settleHuman);
+        // Only when this order opens or the debt first loads.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tradeKey, immediate]);
     const pending =
         cashOut.isPending || cashIn.isPending || takeFx.isPending;
 
@@ -397,9 +455,7 @@ export function TakeTradeDialog({
         <Dialog open={trade !== null} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-md">
                 <DialogHeader>
-                    <DialogTitle>
-                        {policy && selling ? "Rebook" : "Take trade"}
-                    </DialogTitle>
+                    <DialogTitle>Fill order</DialogTitle>
                     <DialogDescription>{description}</DialogDescription>
                 </DialogHeader>
                 {blocked ||
@@ -459,8 +515,10 @@ export function TakeTradeDialog({
                                 <field.TextField
                                     label={`Amount (${fromSymbol})`}
                                     description={
-                                        policy && immediate
-                                            ? `Up to ${capHuman} ${fromSymbol}. What you already owe is rebooked. The rest is a new trade.`
+                                        policy && rebookOnly
+                                            ? `Up to ${capHuman} ${fromSymbol}, which is what you owe. It becomes ${toSymbol} debt.`
+                                            : policy && immediate
+                                            ? `You owe ${owedHuman} ${fromSymbol}. Up to that settles it. More opens a new trade, up to ${capHuman} in all.`
                                             : policy && selling
                                               ? `Up to ${capHuman} ${fromSymbol}. This becomes ${toSymbol} debt, same direction.`
                                               : policy
@@ -511,6 +569,19 @@ export function TakeTradeDialog({
                                               toPrec,
                                           );
                                 const oweNet = net !== null && net < 0n;
+                                const split =
+                                    policy && buying && immediate
+                                        ? buySplit(
+                                              String(amount ?? ""),
+                                              owedByTaker,
+                                              policy.feeFixed,
+                                              policy.fxRate,
+                                              fromPrec,
+                                              toPrec,
+                                          )
+                                        : null;
+                                const money = (raw: bigint, prec: number) =>
+                                    formatRawAmount(raw.toString(), prec);
                                 const line =
                                     net === null
                                         ? shown
@@ -519,10 +590,83 @@ export function TakeTradeDialog({
                                           : selling
                                             ? `You will be owed ${shown} ${toSymbol}.`
                                             : `You receive ${shown} ${toSymbol}.`;
+                                if (split && split.open > 0n && net !== null) {
+                                    const netAbs = net < 0n ? -net : net;
+                                    return (
+                                        <div className="space-y-2 text-sm">
+                                            <dl className="text-muted-foreground grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+                                                <dt>
+                                                    Settles {money(split.rebook, fromPrec)}{" "}
+                                                    {fromSymbol} you owe
+                                                </dt>
+                                                <dd className="text-foreground text-right font-mono">
+                                                    you owe{" "}
+                                                    {money(split.rebookTo, toPrec)}{" "}
+                                                    {toSymbol}
+                                                </dd>
+                                                <dt>
+                                                    New trade for{" "}
+                                                    {money(split.open, fromPrec)}{" "}
+                                                    {fromSymbol}
+                                                </dt>
+                                                <dd className="text-foreground text-right font-mono">
+                                                    you receive{" "}
+                                                    {money(split.openTo, toPrec)}{" "}
+                                                    {toSymbol}
+                                                </dd>
+                                                <dt className="text-foreground font-medium">
+                                                    Net
+                                                </dt>
+                                                <dd className="text-foreground text-right font-mono font-medium">
+                                                    {oweNet ? "you owe" : "you receive"}{" "}
+                                                    {money(netAbs, toPrec)} {toSymbol}
+                                                </dd>
+                                            </dl>
+                                            <p className="text-amber-800 dark:text-amber-300">
+                                                {money(split.open, fromPrec)}{" "}
+                                                {fromSymbol} is past what you owe. It
+                                                opens a new trade: you will owe{" "}
+                                                {display}{" "}
+                                                {money(split.open, fromPrec)}{" "}
+                                                {fromSymbol} more.
+                                            </p>
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() =>
+                                                    form.setFieldValue(
+                                                        "amount",
+                                                        settleHuman,
+                                                    )
+                                                }
+                                            >
+                                                Settle all {settleHuman}
+                                            </Button>
+                                        </div>
+                                    );
+                                }
                                 return (
-                                    <p className="text-muted-foreground text-sm">
-                                        {line}
-                                    </p>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <p className="text-muted-foreground text-sm">
+                                            {line}
+                                        </p>
+                                        {policy && immediate && settleRaw > 0n ? (
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() =>
+                                                    form.setFieldValue(
+                                                        "amount",
+                                                        settleHuman,
+                                                    )
+                                                }
+                                            >
+                                                Settle all {settleHuman}
+                                            </Button>
+                                        ) : null}
+                                    </div>
                                 );
                             }}
                         />
@@ -536,10 +680,7 @@ export function TakeTradeDialog({
                             </Button>
                             <form.AppForm>
                                 <form.SubmitButton
-                                    labels={[
-                                        "Take trade",
-                                        "Taking…",
-                                    ]}
+                                    labels={["Fill order", "Filling…"]}
                                     loading={pending}
                                 />
                             </form.AppForm>

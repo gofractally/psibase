@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { AssetField, amountUnit } from "@/components/form-fields";
 import { useForwardOffers } from "@/hooks/use-favor-data";
 import {
+    useCreateInvite,
     useRemoveCreditLine,
     useSetCreditLine,
     useSetGlobalForwardOffer,
@@ -15,6 +16,7 @@ import {
     useAppForm,
 } from "@/lib/form";
 import type { Asset, CreditLine } from "@/lib/graphql";
+import { rememberInviteToken } from "@/lib/invite";
 
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -34,6 +36,7 @@ export function CreditLineDialog({
     editing,
     prefillDebtor,
     assetId: lockedAssetId,
+    onInviteCreated,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -45,13 +48,22 @@ export function CreditLineDialog({
     prefillDebtor?: string;
     /** Page currency. Hides the picker on a new line. */
     assetId?: number;
+    /**
+     * When set, leaving the account empty invites someone new instead of
+     * offering a line to an existing account. Called with the new invite's id.
+     */
+    onInviteCreated?: (inviteId: number) => void;
 }) {
     const setLine = useSetCreditLine();
     const removeLine = useRemoveCreditLine();
     const setForward = useSetGlobalForwardOffer();
+    // TODO: creating an invite costs a network fee (refunded when the invite
+    // is revoked or removed). Show the cost in this dialog.
+    const createInvite = useCreateInvite();
     const { data: forwardOffers = [] } = useForwardOffers();
     const nowSec = Math.floor(Date.now() / 1000);
     const isEdit = !!editing;
+    const allowInvite = !isEdit && !!onInviteCreated;
 
     const form = useAppForm({
         defaultValues: {
@@ -64,14 +76,26 @@ export function CreditLineDialog({
         onSubmit: async ({ value }) => {
             const debtor = isEdit ? editing!.debtor : value.debtor.trim();
             const assetId = isEdit ? editing!.assetId : value.assetId;
-            if (assetId === undefined || !debtor) return;
+            if (assetId === undefined) return;
+
+            if (!debtor) {
+                if (!allowInvite) return;
+                const created = await createInvite.mutateAsync({
+                    assetId,
+                    limit: value.limit.trim(),
+                    depleteOnDebit: value.deplete,
+                });
+                rememberInviteToken(created.inviteId, created.inviteToken);
+                onOpenChange(false);
+                onInviteCreated?.(created.inviteId);
+                return;
+            }
 
             await setLine.mutateAsync({
                 debtor,
                 assetId,
                 limit: value.limit.trim(),
                 depleteOnDebit: value.deplete,
-
             });
             if (
                 value.allowForward &&
@@ -81,7 +105,6 @@ export function CreditLineDialog({
                     assetId,
                     feeFixed: "0",
                     feePercentPpm: 0,
-    
                     expiresAtSeconds: 0,
                     allowUnknown: false,
                 });
@@ -93,7 +116,6 @@ export function CreditLineDialog({
     useEffect(() => {
         if (!open) return;
         if (editing) {
-
             form.reset({
                 debtor: editing.debtor,
                 assetId: editing.assetId,
@@ -153,12 +175,18 @@ export function CreditLineDialog({
                         <>
                             <form.AppField
                                 name="debtor"
-                                validators={existingAccountValidators()}
+                                validators={existingAccountValidators({
+                                    optional: allowInvite,
+                                })}
                                 children={(field) => (
                                     <field.TextField
                                         label="Who can draw"
-                                        placeholder="account"
-                                        required
+                                        placeholder={
+                                            allowInvite
+                                                ? "account, or leave empty to invite someone new"
+                                                : "account"
+                                        }
+                                        required={!allowInvite}
                                     />
                                 )}
                             />
@@ -178,36 +206,40 @@ export function CreditLineDialog({
                             ) : null}
                         </>
                     ) : null}
-                    <div className="grid gap-2">
-                        <form.Subscribe
-                            selector={(s) => s.values.assetId}
-                            children={(assetId) => {
-                                const aid = isEdit
-                                    ? editing!.assetId
-                                    : assetId;
-                                const symbol = assets
-                                    .find((asset) => asset.id === aid)
-                                    ?.symbol.toUpperCase();
-                                return (
+                    <form.Subscribe
+                        selector={(s) => s.values}
+                        children={(values) => {
+                            const inviting =
+                                allowInvite && !values.debtor.trim();
+                            const aid = isEdit
+                                ? editing!.assetId
+                                : values.assetId;
+                            const symbol = assets
+                                .find((asset) => asset.id === aid)
+                                ?.symbol.toUpperCase();
+                            // An invite needs a real limit. A line may be zero.
+                            const validator =
+                                aid !== undefined
+                                    ? amountFieldValidator(precisionOf(aid), {
+                                          allowZero: !inviting,
+                                      })
+                                    : undefined;
+                            return (
+                                <>
+                                    {inviting ? (
+                                        <p className="text-muted-foreground text-sm">
+                                            No account entered, so this makes an
+                                            invite. You get a link to share, and
+                                            the line starts when they claim it.
+                                        </p>
+                                    ) : null}
                                     <form.AppField
                                         name="limit"
                                         validators={
-                                            aid !== undefined
+                                            validator
                                                 ? {
-                                                      onChange:
-                                                          amountFieldValidator(
-                                                              precisionOf(aid),
-                                                              {
-                                                                  allowZero: true,
-                                                              },
-                                                          ),
-                                                      onSubmit:
-                                                          amountFieldValidator(
-                                                              precisionOf(aid),
-                                                              {
-                                                                  allowZero: true,
-                                                              },
-                                                          ),
+                                                      onChange: validator,
+                                                      onSubmit: validator,
                                                   }
                                                 : undefined
                                         }
@@ -220,10 +252,10 @@ export function CreditLineDialog({
                                             />
                                         )}
                                     />
-                                );
-                            }}
-                        />
-                    </div>
+                                </>
+                            );
+                        }}
+                    />
                     <form.AppField
                         name="deplete"
                         children={(field) => (
@@ -231,10 +263,14 @@ export function CreditLineDialog({
                         )}
                     />
                     <form.Subscribe
-                        selector={(s) =>
-                            isEdit ? editing!.assetId : s.values.assetId
-                        }
-                        children={(assetId) => {
+                        selector={(s) => ({
+                            assetId: isEdit ? editing!.assetId : s.values.assetId,
+                            inviting:
+                                allowInvite && !s.values.debtor.trim(),
+                        })}
+                        children={({ assetId, inviting }) => {
+                            // Paying through you needs an account. An invite has none yet.
+                            if (inviting) return null;
                             const already = liveGlobalForward(
                                 forwardOffers,
                                 assetId,
@@ -320,9 +356,11 @@ export function CreditLineDialog({
                                 const assetId = isEdit
                                     ? editing!.assetId
                                     : values.assetId;
+                                const inviting =
+                                    allowInvite && !values.debtor.trim();
                                 const debtorOk = isEdit
                                     ? true
-                                    : !!values.debtor.trim();
+                                    : allowInvite || !!values.debtor.trim();
                                 return (
                                     <form.AppForm>
                                         <form.SubmitButton
@@ -332,14 +370,20 @@ export function CreditLineDialog({
                                                           "Update credit line",
                                                           "Saving…",
                                                       ]
-                                                    : [
-                                                          "Save credit line",
-                                                          "Saving…",
-                                                      ]
+                                                    : inviting
+                                                      ? [
+                                                            "Create invite",
+                                                            "Creating…",
+                                                        ]
+                                                      : [
+                                                            "Save credit line",
+                                                            "Saving…",
+                                                        ]
                                             }
                                             loading={
                                                 setLine.isPending ||
-                                                setForward.isPending
+                                                setForward.isPending ||
+                                                createInvite.isPending
                                             }
                                             disabled={
                                                 assetId === undefined ||

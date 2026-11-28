@@ -28,6 +28,16 @@ impl FxOffer {
         Self::get(poster, from_asset, to_asset, poster_is_creditor).expect("FxOffer not found")
     }
 
+    /// The creditor-side row that prices a path payment. A rebook-only row
+    /// is not a rate for strangers, so it does not count.
+    pub fn get_path(poster: AccountNumber, from_asset: u16, to_asset: u16) -> Option<Self> {
+        Self::get(poster, from_asset, to_asset, true).filter(|row| !row.rebook_only)
+    }
+
+    pub fn get_path_assert(poster: AccountNumber, from_asset: u16, to_asset: u16) -> Self {
+        Self::get_path(poster, from_asset, to_asset).expect("FxOffer not found")
+    }
+
     pub fn is_live(&self) -> bool {
         expires_live(self.expires_at)
     }
@@ -41,7 +51,7 @@ impl FxOffer {
     pub fn apply(&self, amount_from: Quantity) -> Quantity {
         self.assert_live();
         assert!(
-            self.poster_is_creditor,
+            self.poster_is_creditor && !self.rebook_only,
             "path fx requires the creditor-side offer"
         );
         apply_rate(amount_from, self.fee_fixed, self.fx_rate)
@@ -57,6 +67,7 @@ impl FxOffer {
         fx_rate: u64,
         remaining: Quantity,
         expires_at: TimePointSec,
+        rebook_only: bool,
     ) {
         assert!(
             from_asset != to_asset,
@@ -66,10 +77,13 @@ impl FxOffer {
         Asset::get_assert(to_asset);
         assert!(fx_rate > 0, "fx_rate must be positive");
         assert!(remaining.value > 0, "fx offer remaining must be positive");
-        // The creditor side prices payments. A pool does too, and covers both
-        // directions, so the two cannot be posted together.
+        // The creditor side prices payments, unless it is rebook-only. A pool
+        // does too, and covers both directions, so the two cannot be posted
+        // together.
         assert!(
-            !poster_is_creditor || FavorRelay::get(poster, from_asset, to_asset).is_none(),
+            !poster_is_creditor
+                || rebook_only
+                || FavorRelay::get(poster, from_asset, to_asset).is_none(),
             "you have a pool for this pair; remove it before posting an FX order"
         );
         Self {
@@ -81,6 +95,7 @@ impl FxOffer {
             fx_rate,
             remaining,
             expires_at,
+            rebook_only,
         }
         .save();
     }
@@ -188,7 +203,8 @@ impl FxOffer {
     /// Take the clicked from→to order. `poster_is_creditor` is that row.
     ///
     /// A buy rebooks from-asset the taker still owes the poster, then opens
-    /// both legs for the rest of the click. A reverse claim (the poster
+    /// both legs for the rest of the click. A rebook-only buy refuses any click
+    /// larger than that debt, so it never opens a book. A reverse claim (the poster
     /// already owes the taker) is not that order: the two legs open, and
     /// [`Connection::book`] nets it as unwind. A sell only rebooks
     /// from-asset the poster owes the taker. It does not open a book.
@@ -210,9 +226,16 @@ impl FxOffer {
     ) {
         assert!(taker != poster, "cannot take an order with self");
         assert!(amount_from.value > 0, "trade amount must be positive");
-        Self::get_assert(poster, from_asset, to_asset, poster_is_creditor);
+        let order = Self::get_assert(poster, from_asset, to_asset, poster_is_creditor);
         let taker_owes = Pair::exposure(poster, taker, from_asset);
         let poster_owes = Pair::exposure(taker, poster, from_asset);
+        if order.rebook_only && poster_is_creditor {
+            assert!(taker_owes.value > 0, "nothing to convert in from_asset");
+            assert!(
+                amount_from <= taker_owes,
+                "this offer only settles what you owe: amount exceeds your debt"
+            );
+        }
         if poster_is_creditor && taker_owes.value > 0 && taker_owes < amount_from {
             Self::take_buy_split(
                 taker,

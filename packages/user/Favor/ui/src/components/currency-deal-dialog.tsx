@@ -159,6 +159,8 @@ export function OfferRepayDialog({
 
                         remaining: value.remaining.trim(),
                         expiresAtSeconds: current.editPolicy?.expiresAt ?? 0,
+                        // Settling a debt never opens a trade or prices a path.
+                        rebookOnly: current.posterIsCreditor,
                     },
                     {
                         onSuccess: () => {
@@ -219,8 +221,8 @@ export function OfferRepayDialog({
                                 ? `Change the rate or budget for this pair. The budget is still the cap for everyone who owes you ${fromSymbol}.`
                                 : `Change the rate or budget for this pair. The budget is still the cap for everyone who holds ${fromSymbol} on you.`
                             : posterIsCreditor
-                              ? `${counterparty} can turn the ${fromSymbol} they owe you into the asset you pick, at your rate. Remaining starts at this claim and is the cap for everyone who owes you ${fromSymbol}. Posting replaces the rate you already have for debt you are owed.`
-                              : `${counterparty} can turn what you owe them in ${fromSymbol} into the asset you pick, at your rate. Remaining starts at this claim and is the cap for everyone who holds ${fromSymbol} on you. Posting replaces the rate you already have for debt you owe.`}
+                              ? `${counterparty} can turn the ${fromSymbol} they owe you into the asset you pick, at your rate. It only settles debt someone already owes you: it can't open a new trade, and payments through you don't use it. The budget starts at this claim and is shared by everyone who owes you ${fromSymbol}. Posting replaces the offer you already have for this pair. It does not expire unless you set one.`
+                              : `${counterparty} can turn what you owe them in ${fromSymbol} into the asset you pick, at your rate. The budget starts at this claim and is the cap for everyone who holds ${fromSymbol} on you. Posting replaces the rate you already have for debt you owe. It does not expire unless you set one.`}
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -236,6 +238,10 @@ export function OfferRepayDialog({
                         <span className="text-foreground font-mono tabular-nums">
                             {owedHuman} {fromSymbol}
                         </span>
+                    </p>
+                    <p className="text-muted-foreground text-xs">
+                        Settling rebooks the debt that already exists, so nobody
+                        needs a credit line in the new asset to take this.
                     </p>
                     <form.Field
                         name="toAsset"
@@ -324,6 +330,17 @@ export function OfferRepayDialog({
                                             {posterIsCreditor
                                                 ? "of debt owed to you. Posting replaces that budget."
                                                 : "of debt you owe. Posting replaces that budget."}
+                                        </p>
+                                    ) : null}
+                                    {existing &&
+                                    posterIsCreditor &&
+                                    !existing.rebookOnly ? (
+                                        <p className="text-amber-800 text-xs dark:text-amber-300">
+                                            That offer is public: it can open new
+                                            trades and price payments through you,
+                                            and it may be part of a two-way rate.
+                                            Posting this replaces it with one that
+                                            only settles debt.
                                         </p>
                                     ) : null}
                                 </>

@@ -19,7 +19,7 @@ import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
 import { ForwardBanner } from "@/components/forward-banner";
 import { CreditLineDialog } from "@/components/credit-line-dialog";
 import { InviteShareDialog } from "@/components/invite-share-dialog";
-import { NewInviteDialog } from "@/components/new-invite-dialog";
+
 import { TransferDialog } from "@/components/transfer-dialog";
 import { transferPrefillFromSearch } from "@/lib/transfer-url";
 import { NewDepositLoanDialog } from "@/components/new-deposit-loan-dialog";
@@ -107,7 +107,7 @@ export function AccountsPage() {
 
     const [createOpen, setCreateOpen] = useState(false);
     const [creditLineOpen, setCreditLineOpen] = useState(false);
-    const [inviteOpen, setInviteOpen] = useState(false);
+
     const [shareInviteId, setShareInviteId] = useState<number | null>(null);
     const [routingOpen, setRoutingOpen] = useState(false);
     const [routingPrefill, setRoutingPrefill] =
@@ -426,15 +426,7 @@ export function AccountsPage() {
                 precisionOf={precisionOf}
                 editing={null}
                 assetId={selectedAssetId}
-            />
-
-            <NewInviteDialog
-                open={inviteOpen}
-                onOpenChange={setInviteOpen}
-                assets={assets}
-                precisionOf={precisionOf}
-                assetId={selectedAssetId}
-                onCreated={setShareInviteId}
+                onInviteCreated={setShareInviteId}
             />
 
             <InviteShareDialog
@@ -503,25 +495,7 @@ export function AccountsPage() {
                             </TooltipTrigger>
                             <TooltipContent side="bottom" className="max-w-xs">
                                 Let someone owe you, up to a limit you choose.
-                            </TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="min-h-11 gap-1.5 sm:min-h-8"
-                                    aria-label="Invite someone new"
-                                    onClick={() => setInviteOpen(true)}
-                                >
-                                    <Plus className="size-4" />
-                                    Invite
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom" className="max-w-xs">
-                                Offer a credit line to someone without an
-                                account. It starts when they claim your link.
+                                Leave the account empty to invite someone new.
                             </TooltipContent>
                         </Tooltip>
                         <Tooltip>
@@ -849,7 +823,7 @@ function EmptyAccounts({
             <p className="text-muted-foreground max-w-md text-sm">
                 {hidden
                     ? `${hiddenCount} credit line${hiddenCount === 1 ? "" : "s"} with no balance ${hiddenCount === 1 ? "is" : "are"} hidden.`
-                    : "Offer a credit line so someone can draw on you, invite someone new, or book a deposit. Balances show up here once value moves."}
+                    : "Offer a credit line so someone can draw on you (or invite someone new), or book a deposit. Balances show up here once value moves."}
             </p>
             {hidden ? (
                 <Button

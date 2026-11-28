@@ -202,6 +202,8 @@ interface api {
     /// again replaces what is left. `to-rate` is how many **to-asset** units
     /// for 1 full **from-asset** unit (e.g. `"0.45"`). The plugin converts
     /// this to the chain `fx_rate` (RATE_SCALE fixed-point), including precisions.
+    /// `rebook-only` (true side only): the offer settles debt the taker already
+    /// owes you. It cannot open a new trade, and path pay does not use it.
     set-fx-offer: func(
         from-asset: u16,
         to-asset: u16,
@@ -210,6 +212,7 @@ interface api {
         to-rate: string,
         remaining: string,
         expires-at-seconds: u32,
+        rebook-only: bool,
     ) -> result<_, error>;
 
     /// Post a two-way market quote. `market-rate` is how many units of

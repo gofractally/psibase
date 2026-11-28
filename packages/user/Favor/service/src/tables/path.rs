@@ -24,7 +24,7 @@ pub fn path_required_send(hops: &[PathHop], target_out: Quantity) -> Quantity {
             if let Some(relay) = FavorRelay::get(prev.account, prev.asset_id, hop.asset_id) {
                 need = relay.swap_in(prev.asset_id, need);
             } else {
-                let pol = FxOffer::get_assert(prev.account, prev.asset_id, hop.asset_id, true);
+                let pol = FxOffer::get_path_assert(prev.account, prev.asset_id, hop.asset_id);
                 pol.assert_live();
                 need = invert_rate(need, pol.fee_fixed, pol.fx_rate);
                 assert!(
@@ -77,7 +77,7 @@ fn forward_amount(hops: &[PathHop], amount: u64) -> Option<u64> {
                 let relay = pools.entry(key).or_insert(stored);
                 forward = relay.apply_out(prev.asset_id, forward)?;
             } else {
-                let pol = FxOffer::get_assert(prev.account, prev.asset_id, hop.asset_id, true);
+                let pol = FxOffer::get_path_assert(prev.account, prev.asset_id, hop.asset_id);
                 pol.assert_live();
                 let key = (prev.account, prev.asset_id, hop.asset_id);
                 let used = spent.get(&key).copied().unwrap_or(0);
@@ -153,7 +153,7 @@ pub(crate) fn execute_path(
             if let Some(mut relay) = FavorRelay::get(path_debtor, prev_asset, asset_id) {
                 forward = relay.swap_out(prev_asset, forward);
             } else {
-                let mut pol = FxOffer::get_assert(path_debtor, prev_asset, asset_id, true);
+                let mut pol = FxOffer::get_path_assert(path_debtor, prev_asset, asset_id);
                 pol.spend(forward);
                 forward = pol.apply(forward);
             }
@@ -250,7 +250,7 @@ pub(crate) fn peek_hop_amounts(hops: &[PathHop], amount: u64, now: i64) -> (Vec<
                 };
                 forward = next;
             } else {
-                let Some(pol) = FxOffer::get(prev.account, prev.asset_id, hop.asset_id, true)
+                let Some(pol) = FxOffer::get_path(prev.account, prev.asset_id, hop.asset_id)
                 else {
                     return (out, false);
                 };
@@ -305,7 +305,7 @@ pub(crate) fn peek_required_send(hops: &[PathHop], target_out: u64, now: i64) ->
             if let Some(relay) = FavorRelay::get(prev.account, prev.asset_id, hop.asset_id) {
                 need = relay.swap_in(prev.asset_id, need);
             } else {
-                let pol = FxOffer::get(prev.account, prev.asset_id, hop.asset_id, true)?;
+                let pol = FxOffer::get_path(prev.account, prev.asset_id, hop.asset_id)?;
                 if !(pol.expires_at.seconds == 0 || now <= pol.expires_at.seconds) {
                     return None;
                 }

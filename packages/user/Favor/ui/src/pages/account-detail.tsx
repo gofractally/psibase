@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import NumberFlow from "@number-flow/react";
 
 import {
     ArrowDownUp,
@@ -22,12 +21,18 @@ import {
     Store,
 } from "lucide-react";
 
-import { AccountRowAction } from "@/components/account-row-action";
+import { AccountSummary } from "@/components/account-summary";
 import { AccountTrades } from "@/components/account-trades";
 import { ActivityFeed } from "@/components/activity-feed";
 import { BookAuthDialog } from "@/components/book-auth-dialog";
 import { BookExpenseDialog } from "@/components/book-expense-dialog";
 import { CreditLineDialog } from "@/components/credit-line-dialog";
+import {
+    ActionMenu,
+    CurrencyCard,
+    type CardAction,
+    type CardMenuGroup,
+} from "@/components/currency-card";
 import {
     liveFromPolicies,
     OfferRepayDialog,
@@ -68,16 +73,10 @@ import {
 } from "@/hooks/use-favor-data";
 import {
     liveBookAuth,
+    mergeCounterparties,
     spendableBookAuth,
-    type GroupedAccount,
+    type CounterpartyRow,
 } from "@/lib/account-groups";
-import {
-    formatRawAmount,
-    humanToRaw,
-    isIsoCurrency,
-    moneyFormatOptions,
-    rawToNumber,
-} from "@/lib/amount";
 import {
     REQUEST_INVOICE,
     REQUEST_PLEASE_BOOK,
@@ -87,10 +86,7 @@ import {
 } from "@/lib/graphql";
 
 import { Avatar } from "@shared/components/avatar";
-import { cn } from "@shared/lib/utils";
-import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
-import { ButtonGroup } from "@shared/shadcn/ui/button-group";
 import { Separator } from "@shared/shadcn/ui/separator";
 
 export function AccountDetailPage() {
@@ -111,6 +107,19 @@ export function AccountDetailPage() {
     const loansHere = useMemo(
         () => loans.filter((g) => g.counterparty === account),
         [loans, account],
+    );
+    // One row per currency, both directions together.
+    const rows = useMemo(
+        () => mergeCounterparties(savingsHere, loansHere),
+        [savingsHere, loansHere],
+    );
+    const savingsBy = useMemo(
+        () => new Map(savingsHere.map((g) => [g.assetId, g])),
+        [savingsHere],
+    );
+    const loansBy = useMemo(
+        () => new Map(loansHere.map((g) => [g.assetId, g])),
+        [loansHere],
     );
 
     const [transferOpen, setTransferOpen] = useState(false);
@@ -165,32 +174,375 @@ export function AccountDetailPage() {
     } | null>(null);
 
     const display = label(account);
-    const hasAnything = savingsHere.length > 0 || loansHere.length > 0;
+    const hasAnything = rows.length > 0;
     const canDeal = !!user && account !== user;
-    const quoteNotes = (
-        policies: FxOffer[],
+
+    const openOffer = (
         assetId: number,
-        prefix: string,
         posterIsCreditor: boolean,
-        onEdit?: (policy: FxOffer) => void,
+        owed: bigint,
+        edit?: FxOffer,
     ) =>
-        liveFromPolicies(
+        setOffer({
+            fromAsset: assetId,
+            fromSymbol: symbolOf(assetId),
+            fromPrecision: precisionOf(assetId),
+            owedRaw: owed.toString(),
+            posterIsCreditor,
+            edit,
+        });
+
+    const openTake = (
+        assetId: number,
+        claim: bigint,
+        posterIsCreditor: boolean,
+        policies: FxOffer[],
+    ) =>
+        setTake({
+            fromAsset: assetId,
+            fromSymbol: symbolOf(assetId),
+            fromPrecision: precisionOf(assetId),
+            claimRaw: claim.toString(),
             policies,
+            posterIsCreditor,
+        });
+
+    const theirs = (assetId: number, posterIsCreditor: boolean) =>
+        liveFromPolicies(
+            theirPolicies,
             assetId,
             precisionOf(assetId),
             nowSec,
             posterIsCreditor,
-        ).map((p) => ({
-            key: `${p.fromAsset}-${p.toAsset}-${p.posterIsCreditor ? 1 : 0}`,
-            text: `${prefix} ${quoteSummary(
+        );
+
+    // Your own offers that apply to what is owed between you.
+    const mine = rows.flatMap((row) => {
+        const assetId = row.assetId;
+        const s = savingsBy.get(assetId);
+        const l = loansBy.get(assetId);
+        const summarise = (p: FxOffer) =>
+            quoteSummary(
                 p,
                 symbolOf(assetId),
                 precisionOf(assetId),
                 symbolOf(p.toAsset),
                 precisionOf(p.toAsset),
-            )}`,
-            onEdit: onEdit ? () => onEdit(p) : undefined,
-        }));
+            );
+        const out: { key: string; text: string; onEdit: () => void }[] = [];
+        if (s) {
+            for (const p of liveFromPolicies(
+                myPolicies,
+                assetId,
+                precisionOf(assetId),
+                nowSec,
+                true,
+            )) {
+                out.push({
+                    key: `mine-c-${p.fromAsset}-${p.toAsset}`,
+                    text: `For ${symbolOf(assetId)} owed to you: ${summarise(p)}`,
+                    onEdit: () => openOffer(assetId, true, s.total, p),
+                });
+            }
+        }
+        if (l) {
+            for (const p of liveFromPolicies(
+                myPolicies,
+                assetId,
+                precisionOf(assetId),
+                nowSec,
+                false,
+            )) {
+                out.push({
+                    key: `mine-d-${p.fromAsset}-${p.toAsset}`,
+                    text: `For ${symbolOf(assetId)} you owe: ${summarise(p)}`,
+                    onEdit: () => openOffer(assetId, false, l.total, p),
+                });
+            }
+        }
+        return out;
+    });
+
+    const actionsFor = (
+        row: CounterpartyRow,
+    ): { primary: CardAction[]; menu: CardMenuGroup[] } => {
+        const assetId = row.assetId;
+        const symbol = symbolOf(assetId);
+        const s = savingsBy.get(assetId);
+        const l = loansBy.get(assetId);
+        const primary: CardAction[] = [];
+        const credit: CardAction[] = [];
+        const claims: CardAction[] = [];
+        const debt: CardAction[] = [];
+
+        // Their rate, if they have posted one for what is owed.
+        if (canDeal && s && s.total > 0n) {
+            const policies = theirs(assetId, false);
+            if (policies.length > 0) {
+                primary.push({
+                    key: "use-their-rate-owed",
+                    label: "Use their rate",
+                    description:
+                        "Take their quote and rebook this claim into the asset they priced.",
+                    icon: ArrowDownUp,
+                    onClick: () => openTake(assetId, s.total, false, policies),
+                });
+            }
+        }
+        if (canDeal && l && l.total > 0n) {
+            const policies = theirs(assetId, true);
+            if (policies.length > 0) {
+                primary.push({
+                    key: "use-their-rate-owing",
+                    label: "Use their rate",
+                    description:
+                        "Take their quote and rebook what you owe into the asset they priced.",
+                    icon: ArrowDownUp,
+                    onClick: () => openTake(assetId, l.total, true, policies),
+                });
+            }
+        }
+
+        // Your rate, so they can settle in another asset.
+        if (canDeal && s && s.total > 0n) {
+            primary.push({
+                key: "offer-settle",
+                label: "Offer to settle",
+                description: `Let ${display} turn the ${symbol} they owe you into another asset at your rate.`,
+                icon: Handshake,
+                onClick: () => openOffer(assetId, true, s.total),
+            });
+        }
+        if (canDeal && l && l.total > 0n) {
+            primary.push({
+                key: "offer-repay",
+                label: "Offer to repay",
+                description: `Let ${display} turn the ${symbol} you owe them into another asset at your rate.`,
+                icon: Handshake,
+                onClick: () => openOffer(assetId, false, l.total),
+            });
+        }
+        if (s?.creditLine) {
+            const line = s.creditLine;
+            primary.push({
+                key: "edit-line",
+                label: "Edit line",
+                description: "Change the limit or terms of your line to them.",
+                icon: Pencil,
+                onClick: () => {
+                    setEditingLine(line);
+                    setCreditLineOpen(true);
+                },
+            });
+        }
+
+        credit.push({
+            key: "routing",
+            label: "Allow payments through you",
+            description: "Let others pay through you to this person.",
+            icon: Route,
+            onClick: () => {
+                setRoutingPrefill({ creditor: account, assetId });
+                setRoutingOpen(true);
+            },
+        });
+        if (l) {
+            credit.push({
+                key: "book-auth",
+                label: "Let them book expenses",
+                description: "Allow them to record expenses onto you.",
+                icon: KeyRound,
+                onClick: () => {
+                    const existing = user
+                        ? liveBookAuth(bookAuths, user, account, assetId)
+                        : undefined;
+                    setEditingBookAuth(existing ?? null);
+                    setBookAuthPrefill({ creditor: account, assetId });
+                    setBookAuthOpen(true);
+                },
+            });
+        }
+        if (s && user) {
+            const auth = spendableBookAuth(bookAuths, account, user, assetId);
+            if (auth) {
+                credit.push({
+                    key: "book-expense",
+                    label: "Book an expense",
+                    description: "Record an expense against what they allow.",
+                    icon: Receipt,
+                    onClick: () => setBookExpenseAuth(auth),
+                });
+            }
+        }
+
+        if (s) {
+            claims.push(
+                {
+                    key: "buy-claims",
+                    label: "Offer to buy claims on them",
+                    description:
+                        "Buy other people's claims on this person.",
+                    icon: Handshake,
+                    onClick: () => {
+                        setBuyClaimPrefill({ debtor: account, assetId });
+                        setBuyClaimOpen(true);
+                    },
+                },
+                {
+                    key: "post-sell",
+                    label: "Offer to sell this claim",
+                    description:
+                        "Post an ask so others can buy your claim on them.",
+                    icon: Store,
+                    onClick: () => {
+                        setBuyClaimPrefill({
+                            debtor: account,
+                            assetId,
+                            side: "sell",
+                        });
+                        setBuyClaimOpen(true);
+                    },
+                },
+            );
+            if (s.total > 0n) {
+                claims.push({
+                    key: "sell-claim",
+                    label: "Sell this claim",
+                    description: "Sell what they owe you to someone else.",
+                    icon: ArrowLeftRight,
+                    onClick: () => {
+                        setSellTradeMode("sell");
+                        setSellTarget({
+                            debtor: account,
+                            assetId,
+                            maxRaw: s.total.toString(),
+                            symbol,
+                            precision: precisionOf(assetId),
+                        });
+                        setSellOpen(true);
+                    },
+                });
+            }
+            claims.push({
+                key: "buy-posted",
+                label: "Buy a posted claim",
+                description: "Take up a claim on them someone has put up for sale.",
+                icon: ShoppingCart,
+                onClick: () => {
+                    setSellTradeMode("buy");
+                    setSellTarget({
+                        debtor: account,
+                        assetId,
+                        maxRaw: "0",
+                        symbol,
+                        precision: precisionOf(assetId),
+                    });
+                    setSellOpen(true);
+                },
+            });
+            if (s.total > 0n) {
+                debt.push({
+                    key: "write-off",
+                    label: "Write off",
+                    description: "Forgive some or all of what they owe you.",
+                    icon: CircleMinus,
+                    onClick: () => {
+                        setForgiveTarget({
+                            debtor: account,
+                            assetId,
+                            maxRaw: s.total.toString(),
+                            symbol,
+                            precision: precisionOf(assetId),
+                        });
+                        setForgiveOpen(true);
+                    },
+                });
+            }
+        }
+
+        return {
+            primary,
+            menu: [
+                { title: "Credit", items: credit },
+                { title: "Trade claims", items: claims },
+                { title: "Debt", items: debt },
+            ],
+        };
+    };
+
+    const requestMenu: CardMenuGroup[] = [
+        {
+            title: "Ask them for",
+            items: [
+                {
+                    key: "request-payment",
+                    label: "A payment",
+                    description: "Send them an invoice so you can be paid.",
+                    icon: Send,
+                    onClick: () => {
+                        setRequestPrefill({
+                            kind: REQUEST_INVOICE,
+                            counterparty: account,
+                        });
+                        setRequestOpen(true);
+                    },
+                },
+                {
+                    key: "request-deposit",
+                    label: "A deposit",
+                    description:
+                        "Ask them to record value you gave them outside Favor.",
+                    icon: HandCoins,
+                    onClick: () => {
+                        setRequestPrefill({
+                            kind: REQUEST_PLEASE_BOOK,
+                            counterparty: account,
+                        });
+                        setRequestOpen(true);
+                    },
+                },
+            ],
+        },
+    ];
+
+    const openNewLine = () => {
+        setEditingLine(null);
+        setCreditLineOpen(true);
+    };
+
+    const moreMenu: CardMenuGroup[] = [
+        {
+            title: "Record or offer",
+            items: [
+                {
+                    key: "deposit",
+                    label: "Record a deposit",
+                    description:
+                        "Record value you received outside Favor. You owe the depositor.",
+                    icon: HandCoins,
+                    onClick: () => setDepositOpen(true),
+                },
+                {
+                    key: "credit-line",
+                    label: "Offer a credit line",
+                    description: "Let them owe you, up to a limit you choose.",
+                    icon: Landmark,
+                    onClick: openNewLine,
+                },
+                ...(canDeal
+                    ? [
+                          {
+                              key: "repeating",
+                              label: "Repeating payment",
+                              description: "Pay them on a schedule.",
+                              icon: Repeat,
+                              onClick: () => setPayAuthOpen(true),
+                          },
+                      ]
+                    : []),
+            ],
+        },
+    ];
 
     if (!account) {
         return (
@@ -221,91 +573,112 @@ export function AccountDetailPage() {
                             ) : null}
                         </div>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                            <ButtonGroup>
-                                <Button
-                                    type="button"
-                                    className="gap-1.5"
-                                    onClick={() => setTransferOpen(true)}
-                                >
-                                    <GitBranch className="size-4" />
-                                    Transfer
-                                </Button>
-                                {user && account !== user ? (
-                                    <Button
-                                        type="button"
-                                        className="gap-1.5 bg-[color-mix(in_oklch,var(--primary)_72%,var(--background))] text-primary-foreground hover:bg-[color-mix(in_oklch,var(--primary)_58%,var(--background))]"
-                                        aria-label="Request a transfer"
-                                        title="Request a transfer"
-                                        onClick={() => {
-                                            setRequestPrefill({
-                                                kind: REQUEST_INVOICE,
-                                                counterparty: account,
-                                            });
-                                            setRequestOpen(true);
-                                        }}
-                                    >
-                                        <Send className="size-4" />
-                                        Request
-                                    </Button>
-                                ) : null}
-                            </ButtonGroup>
-                            <ButtonGroup>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    className="gap-1.5"
-                                    onClick={() => setDepositOpen(true)}
-                                >
-                                    <HandCoins className="size-4" />
-                                    Deposit
-                                </Button>
-                                {user && account !== user ? (
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        className="gap-1.5 bg-foreground/10 hover:bg-foreground/15 dark:bg-foreground/15 dark:hover:bg-foreground/20"
-                                        aria-label="Request a deposit"
-                                        title="Request a deposit"
-                                        onClick={() => {
-                                            setRequestPrefill({
-                                                kind: REQUEST_PLEASE_BOOK,
-                                                counterparty: account,
-                                            });
-                                            setRequestOpen(true);
-                                        }}
-                                    >
-                                        <Send className="size-4" />
-                                        Request
-                                    </Button>
-                                ) : null}
-                            </ButtonGroup>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                className="gap-1.5"
-                                onClick={() => {
-                                    setEditingLine(null);
-                                    setCreditLineOpen(true);
-                                }}
-                            >
-                                <Landmark className="size-4" />
-                                Credit line
-                            </Button>
-                            {user && account !== user ? (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    className="gap-1.5"
-                                    onClick={() => setPayAuthOpen(true)}
-                                >
-                                    <Repeat className="size-4" />
-                                    Repeating payment
-                                </Button>
-                            ) : null}
-                        </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                            type="button"
+                            className="gap-1.5"
+                            onClick={() => setTransferOpen(true)}
+                        >
+                            <GitBranch className="size-4" />
+                            Transfer
+                        </Button>
+                        {canDeal ? (
+                            <ActionMenu
+                                groups={requestMenu}
+                                label="Request"
+                                icon={Send}
+                                className="h-9 sm:h-9"
+                            />
+                        ) : null}
+                        <ActionMenu
+                            groups={moreMenu}
+                            label="More"
+                            className="h-9 sm:h-9"
+                        />
                     </div>
                 </div>
+            </div>
+
+            {isLoading ? (
+                <p className="text-muted-foreground text-sm">Loading…</p>
+            ) : isError ? (
+                <p className="text-destructive text-sm">
+                    Could not load accounts.
+                </p>
+            ) : !hasAnything ? (
+                <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed p-4">
+                    <p className="text-muted-foreground text-sm">
+                        No lines or balances with {display} yet.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="gap-1.5"
+                            onClick={openNewLine}
+                        >
+                            <Landmark className="size-4" />
+                            Offer a credit line
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="gap-1.5"
+                            onClick={() => setDepositOpen(true)}
+                        >
+                            <HandCoins className="size-4" />
+                            Record a deposit
+                        </Button>
+                    </div>
+                </div>
+            ) : (
+                <div className="space-y-4">
+                    <AccountSummary
+                        rows={rows}
+                        display={display}
+                        symbolOf={symbolOf}
+                        precisionOf={precisionOf}
+                    />
+                    <div className="space-y-3">
+                        {rows.map((row) => {
+                            const { primary, menu } = actionsFor(row);
+                            return (
+                                <CurrencyCard
+                                    key={row.key}
+                                    row={row}
+                                    symbol={symbolOf(row.assetId)}
+                                    precision={precisionOf(row.assetId)}
+                                    primary={primary}
+                                    menu={menu}
+                                />
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
+            <AccountTrades account={account} display={display} mine={mine} />
+
+            <Separator />
+
+            <section className="space-y-4">
+                <div className="flex items-center gap-3">
+                    <div className="bg-muted text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-xl sm:size-10">
+                        <History className="size-4 sm:size-5" />
+                    </div>
+                    <div className="min-w-0">
+                        <h2 className="text-base font-semibold tracking-tight sm:text-lg">
+                            History
+                        </h2>
+                        <p className="text-muted-foreground hidden text-sm sm:block">
+                            Activity with {display}, newest first.
+                        </p>
+                    </div>
+                </div>
+                <ActivityFeed counterparty={account} />
+            </section>
 
             <TransferDialog
                 open={transferOpen}
@@ -443,574 +816,6 @@ export function AccountDetailPage() {
                 precisionOf={precisionOf}
                 posterIsCreditor={take?.posterIsCreditor ?? false}
             />
-            <AccountTrades account={account} display={display} />
-            {isLoading ? (
-                <p className="text-muted-foreground text-sm">Loading…</p>
-            ) : isError ? (
-                <p className="text-destructive text-sm">
-                    Could not load accounts.
-                </p>
-            ) : !hasAnything ? (
-                <p className="text-muted-foreground text-sm">
-                    No lines or balances with {display} yet. Offer a credit
-                    line so they can draw on you.
-                </p>
-            ) : (
-                <div className="space-y-8">
-                    {savingsHere.length > 0 ? (
-                        <section className="space-y-3">
-                            <h2 className="text-sm font-medium">Assets</h2>
-                            {savingsHere.map((g) => (
-                                <AssetRelationCard
-                                    key={g.key}
-                                    tone="savings"
-                                    group={g}
-                                    symbol={symbolOf(g.assetId)}
-                                    precision={precisionOf(g.assetId)}
-                                    onEditLine={
-                                        g.creditLine
-                                            ? () => {
-                                                  setEditingLine(g.creditLine!);
-                                                  setCreditLineOpen(true);
-                                              }
-                                            : undefined
-                                    }
-                                    onRouting={() => {
-                                        setRoutingPrefill({
-                                            creditor: account,
-                                            assetId: g.assetId,
-                                        });
-                                        setRoutingOpen(true);
-                                    }}
-                                    onBuyClaim={() => {
-                                        setBuyClaimPrefill({
-                                            debtor: account,
-                                            assetId: g.assetId,
-                                        });
-                                        setBuyClaimOpen(true);
-                                    }}
-                                    onPostSell={() => {
-                                        setBuyClaimPrefill({
-                                            debtor: account,
-                                            assetId: g.assetId,
-                                            side: "sell",
-                                        });
-                                        setBuyClaimOpen(true);
-                                    }}
-                                    onSell={
-                                        g.total > 0n
-                                            ? () => {
-                                                  setSellTradeMode("sell");
-                                                  setSellTarget({
-                                                      debtor: account,
-                                                      assetId: g.assetId,
-                                                      maxRaw: g.total.toString(),
-                                                      symbol: symbolOf(
-                                                          g.assetId,
-                                                      ),
-                                                      precision: precisionOf(
-                                                          g.assetId,
-                                                      ),
-                                                  });
-                                                  setSellOpen(true);
-                                              }
-                                            : undefined
-                                    }
-                                    onForgive={
-                                        g.total > 0n
-                                            ? () => {
-                                                  setForgiveTarget({
-                                                      debtor: account,
-                                                      assetId: g.assetId,
-                                                      maxRaw: g.total.toString(),
-                                                      symbol: symbolOf(
-                                                          g.assetId,
-                                                      ),
-                                                      precision: precisionOf(
-                                                          g.assetId,
-                                                      ),
-                                                  });
-                                                  setForgiveOpen(true);
-                                              }
-                                            : undefined
-                                    }
-                                    onBuyPosted={() => {
-                                        setSellTradeMode("buy");
-                                        setSellTarget({
-                                            debtor: account,
-                                            assetId: g.assetId,
-                                            maxRaw: "0",
-                                            symbol: symbolOf(g.assetId),
-                                            precision: precisionOf(g.assetId),
-                                        });
-                                        setSellOpen(true);
-                                    }}
-                                    onBookExpense={
-                                        user
-                                            ? (() => {
-                                                  const auth =
-                                                      spendableBookAuth(
-                                                          bookAuths,
-                                                          account,
-                                                          user,
-                                                          g.assetId,
-                                                      );
-                                                  return auth
-                                                      ? () =>
-                                                            setBookExpenseAuth(
-                                                                auth,
-                                                            )
-                                                      : undefined;
-                                              })()
-                                            : undefined
-                                    }
-                                    quoteNotes={[
-                                        ...quoteNotes(
-                                            theirPolicies,
-                                            g.assetId,
-                                            `${display} offers anyone who holds ${symbolOf(g.assetId)}:`,
-                                            false,
-                                        ),
-                                        ...quoteNotes(
-                                            myPolicies,
-                                            g.assetId,
-                                            `You offer anyone who owes you ${symbolOf(g.assetId)}:`,
-                                            true,
-                                            (policy) =>
-                                                setOffer({
-                                                    fromAsset: g.assetId,
-                                                    fromSymbol: symbolOf(
-                                                        g.assetId,
-                                                    ),
-                                                    fromPrecision: precisionOf(
-                                                        g.assetId,
-                                                    ),
-                                                    owedRaw: g.total.toString(),
-                                                    posterIsCreditor: true,
-                                                    edit: policy,
-                                                }),
-                                        ),
-                                    ]}
-                                    onOfferRepay={
-                                        canDeal && g.total > 0n
-                                            ? () =>
-                                                  setOffer({
-                                                      fromAsset: g.assetId,
-                                                      fromSymbol: symbolOf(
-                                                          g.assetId,
-                                                      ),
-                                                      fromPrecision:
-                                                          precisionOf(
-                                                              g.assetId,
-                                                          ),
-                                                      owedRaw:
-                                                          g.total.toString(),
-                                                      posterIsCreditor: true,
-                                                  })
-                                            : undefined
-                                    }
-                                    offerTip="Post a rate so they can turn what they owe you into another asset. The budget is for everyone who owes you this asset."
-                                    onConvert={
-                                        canDeal &&
-                                        g.total > 0n &&
-                                        liveFromPolicies(
-                                            theirPolicies,
-                                            g.assetId,
-                                            precisionOf(g.assetId),
-                                            nowSec,
-                                            false,
-                                        ).length > 0
-                                            ? () =>
-                                                  setTake({
-                                                      fromAsset: g.assetId,
-                                                      fromSymbol: symbolOf(
-                                                          g.assetId,
-                                                      ),
-                                                      fromPrecision:
-                                                          precisionOf(
-                                                              g.assetId,
-                                                          ),
-                                                      claimRaw:
-                                                          g.total.toString(),
-                                                      policies:
-                                                          liveFromPolicies(
-                                                              theirPolicies,
-                                                              g.assetId,
-                                                              precisionOf(
-                                                                  g.assetId,
-                                                              ),
-                                                              nowSec,
-                                                              false,
-                                                          ),
-                                                      posterIsCreditor: false,
-                                                  })
-                                            : undefined
-                                    }
-                                />
-                            ))}
-                        </section>
-                    ) : null}
-
-                    {loansHere.length > 0 ? (
-                        <section className="space-y-3">
-                            <h2 className="text-sm font-medium">Liabilities</h2>
-                            {loansHere.map((g) => (
-                                <AssetRelationCard
-                                    key={g.key}
-                                    tone="loan"
-                                    group={g}
-                                    symbol={symbolOf(g.assetId)}
-                                    precision={precisionOf(g.assetId)}
-                                    onRouting={() => {
-                                        setRoutingPrefill({
-                                            creditor: account,
-                                            assetId: g.assetId,
-                                        });
-                                        setRoutingOpen(true);
-                                    }}
-                                    onEditBookAuth={() => {
-                                        const existing = user
-                                            ? liveBookAuth(
-                                                  bookAuths,
-                                                  user,
-                                                  account,
-                                                  g.assetId,
-                                              )
-                                            : undefined;
-                                        setEditingBookAuth(existing ?? null);
-                                        setBookAuthPrefill({
-                                            creditor: account,
-                                            assetId: g.assetId,
-                                        });
-                                        setBookAuthOpen(true);
-                                    }}
-                                    quoteNotes={[
-                                        ...quoteNotes(
-                                            theirPolicies,
-                                            g.assetId,
-                                            `${display} offers anyone who owes them ${symbolOf(g.assetId)}:`,
-                                            true,
-                                        ),
-                                        ...quoteNotes(
-                                            myPolicies,
-                                            g.assetId,
-                                            `You offer anyone who holds ${symbolOf(g.assetId)}:`,
-                                            false,
-                                            (policy) =>
-                                                setOffer({
-                                                    fromAsset: g.assetId,
-                                                    fromSymbol: symbolOf(
-                                                        g.assetId,
-                                                    ),
-                                                    fromPrecision: precisionOf(
-                                                        g.assetId,
-                                                    ),
-                                                    owedRaw: g.total.toString(),
-                                                    posterIsCreditor: false,
-                                                    edit: policy,
-                                                }),
-                                        ),
-                                    ]}
-                                    onConvert={
-                                        canDeal &&
-                                        g.total > 0n &&
-                                        liveFromPolicies(
-                                            theirPolicies,
-                                            g.assetId,
-                                            precisionOf(g.assetId),
-                                            nowSec,
-                                            true,
-                                        ).length > 0
-                                            ? () =>
-                                                  setTake({
-                                                      fromAsset: g.assetId,
-                                                      fromSymbol: symbolOf(
-                                                          g.assetId,
-                                                      ),
-                                                      fromPrecision:
-                                                          precisionOf(
-                                                              g.assetId,
-                                                          ),
-                                                      claimRaw:
-                                                          g.total.toString(),
-                                                      policies:
-                                                          liveFromPolicies(
-                                                              theirPolicies,
-                                                              g.assetId,
-                                                              precisionOf(
-                                                                  g.assetId,
-                                                              ),
-                                                              nowSec,
-                                                              true,
-                                                          ),
-                                                      posterIsCreditor: true,
-                                                  })
-                                            : undefined
-                                    }
-                                    onOfferRepay={
-                                        canDeal && g.total > 0n
-                                            ? () =>
-                                                  setOffer({
-                                                      fromAsset: g.assetId,
-                                                      fromSymbol: symbolOf(
-                                                          g.assetId,
-                                                      ),
-                                                      fromPrecision:
-                                                          precisionOf(
-                                                              g.assetId,
-                                                          ),
-                                                      owedRaw:
-                                                          g.total.toString(),
-                                                      posterIsCreditor: false,
-                                                  })
-                                            : undefined
-                                    }
-                                />
-                            ))}
-                        </section>
-                    ) : null}
-                </div>
-            )}
-
-            <Separator />
-
-            <section className="space-y-4">
-                <div className="flex items-center gap-3">
-                    <div className="bg-muted text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-xl sm:size-10">
-                        <History className="size-4 sm:size-5" />
-                    </div>
-                    <div className="min-w-0">
-                        <h2 className="text-base font-semibold tracking-tight sm:text-lg">
-                            History
-                        </h2>
-                        <p className="text-muted-foreground hidden text-sm sm:block">
-                            Activity with {display}, newest first.
-                        </p>
-                    </div>
-                </div>
-                <ActivityFeed counterparty={account} />
-            </section>
-        </div>
-    );
-}
-
-function AssetRelationCard({
-    tone,
-    group: g,
-    symbol,
-    precision,
-    onEditLine,
-    onRouting,
-    onBuyClaim,
-    onPostSell,
-    onSell,
-    onForgive,
-    onBuyPosted,
-    onBookExpense,
-    onEditBookAuth,
-    quoteNotes,
-    onOfferRepay,
-    offerTip,
-    onConvert,
-}: {
-    tone: "savings" | "loan";
-    group: GroupedAccount;
-    symbol: string;
-    precision: number;
-    onEditLine?: () => void;
-    onRouting?: () => void;
-    onBuyClaim?: () => void;
-    onPostSell?: () => void;
-    onSell?: () => void;
-    onForgive?: () => void;
-    onBuyPosted?: () => void;
-    onBookExpense?: () => void;
-    onEditBookAuth?: () => void;
-    quoteNotes?: {
-        key: string;
-        text: string;
-        onEdit?: () => void;
-    }[];
-    onOfferRepay?: () => void;
-    offerTip?: string;
-    onConvert?: () => void;
-}) {
-    const creditLine = g.creditLine;
-    const format = moneyFormatOptions(symbol, precision);
-    const ticker =
-        !isIsoCurrency(symbol) && symbol ? (
-            <span className="text-muted-foreground ml-1 text-xs font-sans font-normal">
-                {symbol}
-            </span>
-        ) : null;
-    const limitRaw = creditLine
-        ? humanToRaw(creditLine.limit || "0", precision)
-        : null;
-
-    const border =
-        tone === "savings" ? "border-emerald-500/20" : "border-amber-500/25";
-    const amountCls =
-        tone === "savings"
-            ? "text-emerald-800 dark:text-emerald-300"
-            : "text-amber-900 dark:text-amber-300";
-
-    return (
-        <div className={cn("rounded-xl border p-4", border)}>
-            <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="outline" className="font-mono">
-                            {symbol}
-                        </Badge>
-                        {creditLine && g.total === 0n ? (
-                            <span className="text-muted-foreground text-xs">
-                                Credit facility
-                            </span>
-                        ) : null}
-                    </div>
-                    {creditLine && limitRaw !== null ? (
-                        <p className="text-muted-foreground mt-1 text-xs sm:text-sm">
-                            Limit{" "}
-                            <span className="text-foreground font-mono tabular-nums">
-                                {formatRawAmount(
-                                    limitRaw.toString(),
-                                    precision,
-                                )}
-                            </span>
-                            {creditLine.depleteOnDebit ? (
-                                <span className="ml-1.5 opacity-70">
-                                    · non-revolving
-                                </span>
-                            ) : null}
-                        </p>
-                    ) : null}
-                </div>
-                <div className="shrink-0 text-right">
-                    <p className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase">
-                        {tone === "savings" ? "Balance" : "Outstanding"}
-                    </p>
-                    <p className="text-lg font-semibold sm:text-xl">
-                        <NumberFlow
-                            value={rawToNumber(g.total, precision)}
-                            locales="en"
-                            format={format}
-                            className={cn("whitespace-nowrap", amountCls)}
-                        />
-                        {ticker}
-                    </p>
-                </div>
-            </div>
-
-            {quoteNotes && quoteNotes.length > 0 ? (
-                <ul className="text-muted-foreground mt-3 space-y-1 text-xs">
-                    {quoteNotes.map((note) => (
-                        <li key={note.key}>
-                            {note.onEdit ? (
-                                <button
-                                    type="button"
-                                    className="hover:text-foreground text-left"
-                                    onClick={note.onEdit}
-                                >
-                                    {note.text}
-                                    <span className="text-foreground ml-1.5 font-medium">
-                                        Edit
-                                    </span>
-                                </button>
-                            ) : (
-                                note.text
-                            )}
-                        </li>
-                    ))}
-                </ul>
-            ) : null}
-
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                {onEditLine ? (
-                    <AccountRowAction
-                        tip="Edit credit line"
-                        icon={Pencil}
-                        label="Edit line"
-                        onClick={onEditLine}
-                    />
-                ) : null}
-                {onRouting ? (
-                    <AccountRowAction
-                        tip="Let others pay through you to this person"
-                        icon={Route}
-                        onClick={onRouting}
-                    />
-                ) : null}
-                {onBuyClaim ? (
-                    <AccountRowAction
-                        tip="Buy-claim offer — buy others' claims on this party"
-                        icon={Handshake}
-                        onClick={onBuyClaim}
-                    />
-                ) : null}
-                {onBookExpense ? (
-                    <AccountRowAction
-                        tip="Book expense"
-                        icon={Receipt}
-                        label="Book"
-                        onClick={onBookExpense}
-                    />
-                ) : null}
-                {onEditBookAuth ? (
-                    <AccountRowAction
-                        tip="Allow booking — let them record expenses onto you"
-                        icon={KeyRound}
-                        label="Booking"
-                        onClick={onEditBookAuth}
-                    />
-                ) : null}
-                {onOfferRepay ? (
-                    <AccountRowAction
-                        tip={
-                            offerTip ??
-                            "Post a rate so they can turn this debt into another asset. The budget is for everyone who holds it on you."
-                        }
-                        icon={ArrowDownUp}
-                        label="Offer to convert"
-                        onClick={onOfferRepay}
-                    />
-                ) : null}
-                {onConvert ? (
-                    <AccountRowAction
-                        tip="Take their quote and rebook this claim into the asset they priced"
-                        icon={ArrowDownUp}
-                        label="Convert"
-                        onClick={onConvert}
-                    />
-                ) : null}
-                {onPostSell ? (
-                    <AccountRowAction
-                        tip="Sell-claim offer — post an ask so others can buy this claim"
-                        icon={Store}
-                        onClick={onPostSell}
-                    />
-                ) : null}
-                {onSell ? (
-                    <AccountRowAction
-                        tip="Sell claim"
-                        icon={ArrowLeftRight}
-                        onClick={onSell}
-                    />
-                ) : null}
-                {onForgive ? (
-                    <AccountRowAction
-                        tip="Write off"
-                        icon={CircleMinus}
-                        onClick={onForgive}
-                    />
-                ) : null}
-                {onBuyPosted ? (
-                    <AccountRowAction
-                        tip="Buy posted claim"
-                        icon={ShoppingCart}
-                        onClick={onBuyPosted}
-                    />
-                ) : null}
-            </div>
         </div>
     );
 }

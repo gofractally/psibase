@@ -289,13 +289,11 @@ export function InvitePage() {
                         {row.inviter}
                     </span>{" "}
                     invited you onto the network and Favor, with a credit line of{" "}
+                    , with a credit line of{" "}
                     <span className="text-foreground font-medium">
                         {limit} {symbol}
                     </span>
-                    . After you claim, you can nickname them (adds them to
-                    Payees) and line them back — or skip. If you already have
-                    an account, claiming applies the line to it (skipped if they
-                    already lined you in {symbol}).
+                    .
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">

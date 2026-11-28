@@ -519,12 +519,9 @@ export function TransferDialog({
                                 error={failure?.message}
                                 onRetry={() => runQuote()}
                             />
-                            {ready && quote ? (
+                            {ready && quote && note ? (
                                 <p className="text-muted-foreground basis-full text-sm">
-                                    Path of {quote.hopCount}{" "}
-                                    {quote.hopCount === 1 ? "hop" : "hops"}.
-                                    Intermediaries are not listed here.
-                                    {note ? ` ${note}.` : ""}
+                                    {note}.
                                 </p>
                             ) : null}
                         </div>
@@ -568,12 +565,7 @@ export function TransferDialog({
                                     )}
                                 </DialogDescription>
                             </DialogHeader>
-                            {ready && quote ? (
-                                <p className="text-muted-foreground text-sm">
-                                    Path of {quote.hopCount}{" "}
-                                    {quote.hopCount === 1 ? "hop" : "hops"}.
-                                </p>
-                            ) : null}
+
                             <DialogFooter>
                                 <Button
                                     type="button"

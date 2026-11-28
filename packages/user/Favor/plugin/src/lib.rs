@@ -585,6 +585,7 @@ impl Api for FavorPlugin {
         to_rate: String,
         remaining: String,
         expires_at_seconds: u32,
+        rebook_only: bool,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_fx_offer)?;
         let fee_fixed = parse_amount(from_asset, &fee_fixed)?;
@@ -598,6 +599,7 @@ impl Api for FavorPlugin {
             fx_rate,
             remaining,
             expires_at: time_point(expires_at_seconds),
+            rebook_only,
         }
         .packed();
         add_action_to_transaction(favor::action_structs::st_fx_ofr::ACTION_NAME, &packed)
@@ -643,6 +645,7 @@ impl Api for FavorPlugin {
                 fx_rate,
                 remaining,
                 expires_at,
+                rebook_only: false,
             }
             .packed();
             add_action_to_transaction(favor::action_structs::st_fx_ofr::ACTION_NAME, &packed)?;

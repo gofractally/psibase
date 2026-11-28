@@ -35,8 +35,8 @@ impl FavorRelay {
         Asset::get_assert(asset_b);
         // A payment is priced by a pool or an order, never both.
         assert!(
-            FxOffer::get(owner, asset_a, asset_b, true).is_none()
-                && FxOffer::get(owner, asset_b, asset_a, true).is_none(),
+            FxOffer::get_path(owner, asset_a, asset_b).is_none()
+                && FxOffer::get_path(owner, asset_b, asset_a).is_none(),
             "you have an FX order for this pair; remove it before posting a pool"
         );
         let (asset_lo, asset_hi, reserve_lo, reserve_hi) = if asset_a < asset_b {

@@ -489,6 +489,12 @@ pub mod service {
     /// `remaining` is from-asset still accepted on this side. Posting again
     /// replaces what is left. The creditor side is refused while the poster
     /// has a pool for the pair.
+    ///
+    /// `rebook_only` (creditor side): the offer only settles debt the taker
+    /// already owes the poster. A take larger than that debt is refused, so it
+    /// never opens a new trade, and path pay does not use the row. A pool for
+    /// the pair may coexist with it. Posting replaces any row for the same
+    /// pair and side.
     #[action]
     fn st_fx_ofr(
         from_asset: u16,
@@ -498,6 +504,7 @@ pub mod service {
         fx_rate: u64,
         remaining: Quantity,
         expires_at: TimePointSec,
+        rebook_only: bool,
     ) {
         FxOffer::upsert(
             get_sender(),
@@ -508,6 +515,7 @@ pub mod service {
             fx_rate,
             remaining,
             expires_at,
+            rebook_only,
         );
     }
 

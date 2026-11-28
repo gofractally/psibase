@@ -1,9 +1,11 @@
 import { Link } from "react-router-dom";
 
-import { useCreditLines } from "@/hooks/use-favor-data";
+import { useAssetMap } from "@/hooks/use-assets";
+import { useCreditLines, useObligations } from "@/hooks/use-favor-data";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { accountHref } from "@/lib/account-groups";
-import type { CreditLine } from "@/lib/graphql";
+import { formatMoney, humanToRaw } from "@/lib/amount";
+import { hasLine, tokenBuyFillers, twoWayFillers } from "@/lib/fillers";
 
 import {
     Dialog,
@@ -17,94 +19,42 @@ export type TradeLeg =
     | { kind: "favor"; assetId: number; symbol: string }
     | { kind: "token"; tokenId: number; symbol: string };
 
-export type TradePair = { left: TradeLeg; right: TradeLeg };
-
-type Touch = "both" | "you" | "them";
-
-type Person = {
-    account: string;
-    name: string;
-    left: Touch | null;
-    right: Touch | null;
+/**
+ * One order to look at. Say which kind it is, because who can fill it
+ * depends on that:
+ * - `twoWay`: a two-way rate between two IOUs.
+ * - `settle`: a one-sided IOU order. Anyone with that debt can fill it by
+ *   rebooking it, with no credit line. Unless it is rebook-only, it can also
+ *   open a new trade.
+ * - `tokenSide`: an IOU traded for tokens. `buy` means you buy the IOU.
+ */
+export type TradePair = {
+    left: TradeLeg;
+    right: TradeLeg;
+    twoWay?: boolean;
+    settle?: {
+        fromAssetId: number;
+        posterIsCreditor: boolean;
+        /** Settles debt only. It can never open a new trade. */
+        rebookOnly: boolean;
+    };
+    tokenSide?: "buy" | "sell";
 };
 
-function touchOf(
-    lines: CreditLine[],
-    user: string,
-    other: string,
-    assetId: number,
-): Touch | null {
-    let you = false;
-    let them = false;
-    for (const line of lines) {
-        if (line.assetId !== assetId || line.creditor === line.debtor) continue;
-        if (line.creditor === user && line.debtor === other) you = true;
-        if (line.debtor === user && line.creditor === other) them = true;
-    }
-    if (you && them) return "both";
-    if (you) return "you";
-    if (them) return "them";
-    return null;
-}
+type Row = { account: string; name: string; detail: string };
 
-function touchPhrase(touch: Touch): string {
-    if (touch === "both") return "both ways";
-    if (touch === "you") return "you extend";
-    return "they extend";
-}
-
-function peopleOn(
-    lines: CreditLine[],
-    user: string,
-    labelOf: (account: string) => string,
-    leftId: number | null,
-    rightId: number | null,
-): Person[] {
-    const accounts = new Set<string>();
-    for (const line of lines) {
-        if (line.creditor === line.debtor) continue;
-        const asset =
-            line.assetId === leftId || line.assetId === rightId;
-        if (!asset) continue;
-        if (line.creditor !== user && line.debtor !== user) continue;
-        const other = line.creditor === user ? line.debtor : line.creditor;
-        if (other === user) continue;
-        accounts.add(other);
-    }
-    const people = [...accounts].map((account) => ({
-        account,
-        name: labelOf(account),
-        left:
-            leftId === null
-                ? null
-                : touchOf(lines, user, account, leftId),
-        right:
-            rightId === null
-                ? null
-                : touchOf(lines, user, account, rightId),
-    }));
-    people.sort((a, b) => a.name.localeCompare(b.name));
-    return people.filter((person) => person.left || person.right);
-}
-
-function PersonList({
-    people,
-    detail,
-}: {
-    people: Person[];
-    detail: (person: Person) => string;
-}) {
+function RowList({ rows }: { rows: Row[] }) {
     return (
         <ul className="space-y-1">
-            {people.map((person) => (
-                <li key={person.account}>
+            {rows.map((row) => (
+                <li key={row.account}>
                     <Link
-                        to={accountHref(person.account)}
+                        to={accountHref(row.account)}
                         className="hover:bg-muted flex items-baseline justify-between gap-3 rounded-md px-2 py-1.5"
                     >
-                        <span className="font-medium">{person.name}</span>
+                        <span className="font-medium">{row.name}</span>
                         <span className="text-muted-foreground text-right text-sm">
-                            {detail(person)}
+                            {row.detail}
                         </span>
                     </Link>
                 </li>
@@ -116,20 +66,18 @@ function PersonList({
 function Section({
     title,
     hint,
-    people,
-    detail,
+    rows,
 }: {
     title: string;
     hint: string;
-    people: Person[];
-    detail: (person: Person) => string;
+    rows: Row[];
 }) {
-    if (people.length === 0) return null;
+    if (rows.length === 0) return null;
     return (
         <section className="space-y-1">
             <h2 className="text-sm font-medium">{title}</h2>
             <p className="text-muted-foreground text-sm">{hint}</p>
-            <PersonList people={people} detail={detail} />
+            <RowList rows={rows} />
         </section>
     );
 }
@@ -143,64 +91,137 @@ export function TradeNetworkDialog({
 }) {
     const { user, label } = useFavorContacts("/trade");
     const { data: lines = [], isLoading, isError } = useCreditLines();
+    const { data: obligations = [] } = useObligations();
+    const { precisionOf } = useAssetMap();
     const left = pair?.left;
     const right = pair?.right;
-    const token =
-        left?.kind === "token" ? left : right?.kind === "token" ? right : null;
-    const iou =
-        left?.kind === "favor" ? left : right?.kind === "favor" ? right : null;
-    const twoIou = left?.kind === "favor" && right?.kind === "favor";
-    const people =
-        user && left && right
-            ? peopleOn(
-                  lines,
-                  user,
-                  label,
-                  left.kind === "favor" ? left.assetId : null,
-                  right.kind === "favor" ? right.assetId : null,
-              )
-            : [];
-    const onBoth = twoIou
-        ? people.filter((person) => person.left && person.right)
-        : [];
-    const leftOnly =
-        twoIou && left.kind === "favor"
-            ? people.filter((person) => person.left && !person.right)
-            : [];
-    const rightOnly =
-        twoIou && right.kind === "favor"
-            ? people.filter((person) => person.right && !person.left)
-            : [];
-    const leftCovered = onBoth.length + leftOnly.length > 0;
-    const rightCovered = onBoth.length + rightOnly.length > 0;
+    const byName = (a: Row, b: Row) => a.name.localeCompare(b.name);
 
-    let summary = "Credit lines between you and other accounts.";
-    if (left && right && token && iou) {
-        summary =
-            people.length === 0
-                ? `Nobody is connected to you in ${iou.symbol}. ${token.symbol} is a token, so it has no credit lines. Nobody can settle this order with you.`
-                : `These accounts are connected to you in ${iou.symbol}. ${token.symbol} is a token, so it has no credit lines. They settle ${iou.symbol} with you, and the tokens move through your vault.`;
-    } else if (left && right && twoIou) {
-        if (!leftCovered && !rightCovered) {
-            summary = `Nobody is connected to you in ${left.symbol} or ${right.symbol}, so nobody can trade this pair with you.`;
-        } else if (!leftCovered) {
-            summary = `Nobody is connected to you in ${left.symbol}, so nobody can trade this pair with you.`;
-        } else if (!rightCovered) {
-            summary = `Nobody is connected to you in ${right.symbol}, so nobody can trade this pair with you.`;
-        } else if (onBoth.length === 0) {
-            summary = `No account is connected on both assets. A payment can still cross through you, from someone on ${left.symbol} to someone on ${right.symbol}.`;
-        } else {
-            summary = `Accounts on both assets can trade this pair with you. An account on only one asset cannot trade it with you.`;
+    let settleRows: Row[] = [];
+    let openRows: Row[] = [];
+    let summary = "";
+    let settleTitle = "Can settle a debt";
+    let settleHint = "Their debt is rebooked at your rate. No credit line needed.";
+    let openHint =
+        "Your line to them in one asset, and their line to you in the other.";
+    let showOpen = false;
+
+    if (pair && user && left?.kind === "favor" && right?.kind === "favor") {
+        const a = left.assetId;
+        const b = right.assetId;
+        const sym = (id: number) => (id === a ? left.symbol : right.symbol);
+
+        if (pair.twoWay) {
+            const fillers = twoWayFillers(lines, obligations, user, a, b);
+            showOpen = true;
+            settleRows = fillers
+                .filter((f) => f.debtAssets.length > 0)
+                .map((f) => ({
+                    account: f.account,
+                    name: label(f.account),
+                    detail: `debt in ${f.debtAssets.map(sym).join(" and ")}`,
+                }))
+                .sort(byName);
+            openRows = fillers
+                .filter((f) => f.opens.length > 0)
+                .map((f) => ({
+                    account: f.account,
+                    name: label(f.account),
+                    detail: f.opens
+                        .map(([from, to]) => `${sym(from)} → ${sym(to)}`)
+                        .join(", "),
+                }))
+                .sort(byName);
+            summary =
+                settleRows.length + openRows.length === 0
+                    ? `Nobody can fill this yet. It needs someone who owes you, or is owed by you, in ${left.symbol} or ${right.symbol}. Or a pair of credit lines: yours to them in one asset and theirs to you in the other.`
+                    : `Anyone with a debt to or from you in either asset can settle it at your rate. A new trade also needs your line to them in one asset and theirs to you in the other.`;
+        } else if (pair.settle) {
+            const { fromAssetId, posterIsCreditor, rebookOnly } = pair.settle;
+            const toAssetId = fromAssetId === a ? b : a;
+            const precision = precisionOf(fromAssetId);
+            const fromSymbol = sym(fromAssetId);
+            const sums = new Map<string, bigint>();
+            for (const row of obligations) {
+                if (row.assetId !== fromAssetId) continue;
+                const owedToYou = row.creditor === user;
+                const youOwe = row.debtor === user;
+                if (posterIsCreditor ? !owedToYou : !youOwe) continue;
+                const other = owedToYou ? row.debtor : row.creditor;
+                sums.set(
+                    other,
+                    (sums.get(other) ?? 0n) +
+                        humanToRaw(row.amount || "0", precision),
+                );
+            }
+            settleTitle = "Can settle now";
+            settleRows = [...sums]
+                .filter(([, raw]) => raw > 0n)
+                .map(([account, raw]) => ({
+                    account,
+                    name: label(account),
+                    detail: `${posterIsCreditor ? "owes you" : "you owe"} ${formatMoney(raw, precision, fromSymbol)}`,
+                }))
+                .sort(byName);
+
+            // Only a creditor-side order that is not rebook-only opens trades.
+            showOpen = posterIsCreditor && !rebookOnly;
+            if (showOpen) {
+                const others = new Set<string>();
+                for (const l of lines) {
+                    if (l.assetId === fromAssetId && l.creditor === user) {
+                        others.add(l.debtor);
+                    }
+                }
+                openRows = [...others]
+                    .filter(
+                        (o) =>
+                            o !== user &&
+                            hasLine(lines, o, user, toAssetId),
+                    )
+                    .map((account) => ({
+                        account,
+                        name: label(account),
+                        detail: `${fromSymbol} → ${sym(toAssetId)}`,
+                    }))
+                    .sort(byName);
+                openHint = `Your ${fromSymbol} line to them and their ${sym(toAssetId)} line to you.`;
+            }
+            settleHint = "Their debt is rebooked at your rate. No credit line needed.";
+            summary =
+                settleRows.length > 0
+                    ? `${posterIsCreditor ? "People who owe you" : "People you owe"} ${fromSymbol} can settle it in ${sym(toAssetId)} right now. No credit line is needed for that.${showOpen && openRows.length > 0 ? " Others with the right lines can also open a new trade, up to the budget." : ""}`
+                    : `${posterIsCreditor ? "Nobody owes you" : "You owe nobody"} ${fromSymbol} right now, so there is no debt to settle.${showOpen && openRows.length > 0 ? " Others with the right lines can still open a new trade." : ""}`;
+        }
+    } else if (pair && user && pair.tokenSide) {
+        const iou = left?.kind === "favor" ? left : right;
+        if (iou?.kind === "favor") {
+            if (pair.tokenSide === "sell") {
+                summary =
+                    "Anyone with tokens in their vault can fill this. No credit line is needed.";
+            } else {
+                const accounts = tokenBuyFillers(
+                    lines,
+                    obligations,
+                    user,
+                    iou.assetId,
+                );
+                settleTitle = "Can fill";
+                settleHint = `Accounts you've given a ${iou.symbol} line, or that you owe ${iou.symbol}.`;
+                settleRows = accounts
+                    .map((account) => ({
+                        account,
+                        name: label(account),
+                        detail: "",
+                    }))
+                    .sort(byName);
+                summary =
+                    accounts.length === 0
+                        ? `Nobody can fill this yet. It needs someone you have given a ${iou.symbol} credit line, or someone you owe ${iou.symbol}.`
+                        : `These accounts can draw on your ${iou.symbol} line, or unwind ${iou.symbol} you owe them, and receive your tokens.`;
+            }
         }
     }
-
-    const pairDetail = (person: Person) => {
-        if (person.left && person.right && left && right) {
-            return `${left.symbol} ${touchPhrase(person.left)}, ${right.symbol} ${touchPhrase(person.right)}`;
-        }
-        const touch = person.left ?? person.right;
-        return touch ? touchPhrase(touch) : "";
-    };
 
     return (
         <Dialog open={pair !== null} onOpenChange={onOpenChange}>
@@ -209,7 +230,7 @@ export function TradeNetworkDialog({
                     <DialogTitle>
                         {left && right
                             ? `${left.symbol} / ${right.symbol}`
-                            : "Network"}
+                            : "Who can fill"}
                     </DialogTitle>
                     <DialogDescription>
                         {isLoading
@@ -219,34 +240,20 @@ export function TradeNetworkDialog({
                               : summary}
                     </DialogDescription>
                 </DialogHeader>
-                {isLoading || isError || !left || !right ? null : token &&
-                  iou ? (
-                    <Section
-                        title={iou.symbol}
-                        hint="A line in this asset is who can settle it with you."
-                        people={people}
-                        detail={pairDetail}
-                    />
-                ) : (
+                {isLoading || isError ? null : (
                     <div className="space-y-4">
                         <Section
-                            title="Both"
-                            hint="A line with you in each asset."
-                            people={onBoth}
-                            detail={pairDetail}
+                            title={settleTitle}
+                            hint={settleHint}
+                            rows={settleRows}
                         />
-                        <Section
-                            title={`${left.symbol} only`}
-                            hint={`No ${right.symbol} line, so they cannot trade this pair with you.`}
-                            people={leftOnly}
-                            detail={pairDetail}
-                        />
-                        <Section
-                            title={`${right.symbol} only`}
-                            hint={`No ${left.symbol} line, so they cannot trade this pair with you.`}
-                            people={rightOnly}
-                            detail={pairDetail}
-                        />
+                        {showOpen ? (
+                            <Section
+                                title="Could open a new trade"
+                                hint={openHint}
+                                rows={openRows}
+                            />
+                        ) : null}
                     </div>
                 )}
             </DialogContent>

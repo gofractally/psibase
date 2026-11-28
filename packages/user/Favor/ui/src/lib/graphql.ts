@@ -111,6 +111,8 @@ const zFxOffer = z.object({
     fxRate: z.string(),
     remaining: z.string(),
     expiresAt: z.number(),
+    /** Creditor side only: settles debt already owed, never opens a trade. */
+    rebookOnly: z.boolean().default(false),
 });
 
 const zPayRequest = z.object({
@@ -357,6 +359,7 @@ export async function fetchFxOffers(
     const data = await gql<{ fxOffers: FxOffer[] }>(
         `{ fxOffers(poster: "${account}") {
             poster fromAsset toAsset posterIsCreditor feeFixed fxRate remaining expiresAt
+            rebookOnly
         } }`,
     );
     return zFxOffer.array().parse(data.fxOffers);

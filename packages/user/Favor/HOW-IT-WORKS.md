@@ -312,6 +312,8 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 **`take_fx`** is the order take. A buy rebooks any from-asset the taker still owes the poster (same as `convert`), then opens both legs for the rest: the taker owes the poster the from-asset, and the poster owes the taker the priced to-asset. Each leg needs that party’s line as capacity (or a reverse claim to unwind). A sell only rebooks from-asset the poster owes the taker. No path and no hop fee.
 
+**`rebook_only`** (creditor side) narrows an order to settling debt the taker already owes the poster. A `take_fx` larger than that debt is refused, a taker who owes nothing is refused, and path pay does not see the row, so it prices no payments and does not conflict with a pool for the pair. Use it for a quick deal such as turning a friend’s 12 weetbix debt into AUD. A debtor-side row only ever rebooks, so the flag changes nothing there. There is still one row per pair and side, so posting one replaces any creditor-side order for that pair, including half of a two-way rate.
+
 **Path pay** does not call `convert` or `take_fx`. It only uses the middle man’s quote to size the next hop.
 
 ### Relays

@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests {
     use crate::tables::{
-        Asset, FavorInvite, FavorInviteTable, FavorRelay, BookAuth, CashQuote, ClaimOffer, FxOffer,
+        Asset, BookAuth, CashQuote, ClaimOffer, FavorInvite, FavorInviteTable, FavorRelay, FxOffer,
         InitTable, Pair, PairTable, PathHop, PayAuth, PayAuthTab, PayRequest, TokenRelay,
         PPM_SCALE, RATE_SCALE,
     };
@@ -854,6 +854,7 @@ mod tests {
                 RATE_SCALE * percent / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()
             .unwrap();
@@ -1491,6 +1492,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         // Gary routes same-asset USD to Steve (no fee).
@@ -1587,6 +1589,7 @@ mod tests {
                 RATE_SCALE * 65 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
 
@@ -1798,6 +1801,7 @@ mod tests {
                 RATE_SCALE * 65 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
 
@@ -1856,6 +1860,7 @@ mod tests {
             RATE_SCALE * 50 / 100,
             Quantity::new(0),
             never(),
+            false,
         );
         let err = zero.trace.error.as_deref().unwrap_or("(no error)");
         assert!(
@@ -1880,6 +1885,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(500),
                 never(),
+                false,
             )
             .get()?;
 
@@ -1982,6 +1988,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         assert!(FxOffer::get(gary, aud, usd, true).is_some());
@@ -3411,6 +3418,7 @@ mod tests {
                 RATE_SCALE * 50,
                 grams,
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, isabelle)
@@ -3500,6 +3508,7 @@ mod tests {
                 rate,
                 Quantity::new(BISCUITS),
                 never(),
+                false,
             )
             .get()?;
 
@@ -3690,6 +3699,7 @@ mod tests {
                 rate,
                 Quantity::new(CHARGE),
                 never(),
+                false,
             )
             .get()?;
 
@@ -3828,6 +3838,7 @@ mod tests {
                 rate,
                 Quantity::new(LINE),
                 never(),
+                false,
             )
             .get()?;
 
@@ -3916,6 +3927,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
@@ -3983,6 +3995,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(1_000),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
@@ -3994,6 +4007,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(9_000),
                 never(),
+                false,
             )
             .get()?;
         let consumed = Wrapper::push_from(&chain, alice).path_pay(
@@ -4029,6 +4043,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(1_000),
                 never(),
+                false,
             )
             .get()?;
 
@@ -4125,6 +4140,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(5_000),
                 never(),
+                false,
             )
             .get()?;
 
@@ -4193,6 +4209,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(2_000),
                 never(),
+                false,
             )
             .get()?;
         let listed = favor_gql(&chain, policies_q)?;
@@ -4292,6 +4309,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
@@ -4365,6 +4383,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         // Steve sits between USD and GBP.
@@ -4377,6 +4396,7 @@ mod tests {
                 RATE_SCALE * 80 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
@@ -4457,6 +4477,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
 
@@ -4487,6 +4508,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
@@ -4627,6 +4649,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get();
         assert!(fx.is_err());
@@ -4639,6 +4662,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get();
         assert!(fx_from.is_err());
@@ -5140,6 +5164,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
                 TimePointSec { seconds: 1 },
+                false,
             )
             .get()?;
 
@@ -5603,6 +5628,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
@@ -7227,6 +7253,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(10_000),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, bob)
@@ -7715,6 +7742,7 @@ mod tests {
                     rate,
                     Quantity::new(u64::MAX),
                     never(),
+                    false,
                 )
                 .get()
         };
@@ -7763,11 +7791,17 @@ mod tests {
 
         // And the other way round: with an order up, a pool is refused.
         let err = Wrapper::push_from(&chain, net.john)
-            .st_relay(net.usd, Quantity::new(10_000), net.aud, Quantity::new(15_000))
+            .st_relay(
+                net.usd,
+                Quantity::new(10_000),
+                net.aud,
+                Quantity::new(15_000),
+            )
             .get()
             .expect_err("an order is posted for this pair");
         assert!(
-            err.to_string().contains("you have an FX order for this pair"),
+            err.to_string()
+                .contains("you have an FX order for this pair"),
             "{err}"
         );
         assert!(FavorRelay::get(net.john, net.usd, net.aud).is_none());
@@ -8624,6 +8658,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(1_500),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, net.alice)
@@ -9056,6 +9091,7 @@ mod tests {
                 RATE_SCALE * 2,
                 Quantity::new(DEAL_AUD),
                 never(),
+                false,
             )
             .get()?;
         assert_eq!(exp(&chain, dave, john, wow), DEAL_GOLD);
@@ -9332,6 +9368,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9371,6 +9408,7 @@ mod tests {
                 RATE_SCALE / 2,
                 Quantity::new(200),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9452,6 +9490,7 @@ mod tests {
                 RATE_SCALE / 2,
                 Quantity::new(100),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9514,6 +9553,7 @@ mod tests {
                 RATE_SCALE / 2,
                 Quantity::new(200),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9535,6 +9575,203 @@ mod tests {
         assert_eq!(exp(&chain, gary, alice, usd), 40);
         assert_eq!(exp(&chain, alice, gary, usd), 0);
         assert_eq!(exp(&chain, gary, alice, aud), 0);
+        Ok(())
+    }
+
+    /// A rebook-only offer settles what the taker owes the poster and nothing
+    /// else. Both lines are up, so an ordinary buy would open a new trade.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_rebook_only_offer_never_opens_a_trade(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let gary = account!("gary");
+        chain.new_account(alice).unwrap();
+        chain.new_account(gary).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+
+        Wrapper::push_from(&chain, alice)
+            .st_crd_lne(gary, aud, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, gary)
+            .st_crd_lne(alice, usd, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, gary)
+            .path_pay(
+                seal(&chain, gary, vec![hop(alice, aud)], Quantity::new(100)),
+                Quantity::new(100),
+                Quantity::new(100),
+                0,
+            )
+            .get()?;
+        Wrapper::push_from(&chain, alice)
+            .st_fx_ofr(
+                aud,
+                usd,
+                true,
+                Quantity::new(0),
+                RATE_SCALE / 2,
+                Quantity::new(500),
+                never(),
+                true,
+            )
+            .get()?;
+
+        let past = Wrapper::push_from(&chain, gary)
+            .take_fx(alice, aud, usd, true, Quantity::new(150), -50)
+            .get()
+            .expect_err("150 is more than the 100 Gary owes");
+        assert!(
+            past.to_string().contains("amount exceeds your debt"),
+            "{past}"
+        );
+        assert_eq!(exp(&chain, alice, gary, aud), 100);
+        assert_eq!(exp(&chain, gary, alice, usd), 0);
+
+        Wrapper::push_from(&chain, gary)
+            .take_fx(alice, aud, usd, true, Quantity::new(100), -50)
+            .get()?;
+        assert_eq!(exp(&chain, alice, gary, aud), 0);
+        assert_eq!(exp(&chain, alice, gary, usd), 50);
+        assert_eq!(exp(&chain, gary, alice, usd), 0);
+        assert_eq!(
+            FxOffer::get(alice, aud, usd, true).unwrap().remaining.value,
+            400
+        );
+
+        // The debt is settled. Budget is left, but it cannot open a trade.
+        let none = Wrapper::push_from(&chain, gary)
+            .take_fx(alice, aud, usd, true, Quantity::new(10), 0)
+            .get()
+            .expect_err("Gary owes nothing");
+        assert!(
+            none.to_string()
+                .contains("nothing to convert in from_asset"),
+            "{none}"
+        );
+        assert_eq!(exp(&chain, alice, gary, aud), 0);
+        assert_eq!(exp(&chain, gary, alice, usd), 0);
+        Ok(())
+    }
+
+    /// A stranger with every line in place still cannot use a rebook-only
+    /// offer, because they owe the poster nothing to settle.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_rebook_only_offer_refuses_a_taker_with_no_debt(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let gary = account!("gary");
+        chain.new_account(alice).unwrap();
+        chain.new_account(gary).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+
+        Wrapper::push_from(&chain, alice)
+            .st_crd_lne(gary, aud, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, gary)
+            .st_crd_lne(alice, usd, Quantity::new(1_000), false)
+            .get()?;
+        // Rebook-only first: the public take below leaves Gary owing Alice.
+        for rebook_only in [true, false] {
+            Wrapper::push_from(&chain, alice)
+                .st_fx_ofr(
+                    aud,
+                    usd,
+                    true,
+                    Quantity::new(0),
+                    RATE_SCALE / 2,
+                    Quantity::new(500),
+                    never(),
+                    rebook_only,
+                )
+                .get()?;
+            let taken = Wrapper::push_from(&chain, gary)
+                .take_fx(alice, aud, usd, true, Quantity::new(100), 50)
+                .get();
+            if rebook_only {
+                let err = taken.expect_err("no debt to settle");
+                assert!(
+                    err.to_string().contains("nothing to convert in from_asset"),
+                    "{err}"
+                );
+                assert_eq!(exp(&chain, alice, gary, aud), 0);
+                assert_eq!(exp(&chain, gary, alice, usd), 0);
+            } else {
+                // The same take opens a trade when the offer is not rebook-only.
+                taken?;
+                assert_eq!(exp(&chain, alice, gary, aud), 100);
+                assert_eq!(exp(&chain, gary, alice, usd), 50);
+            }
+        }
+        Ok(())
+    }
+
+    /// A rebook-only row is not a rate for strangers: path pay cannot find it,
+    /// and it does not stop the poster from posting a pool for the pair.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_rebook_only_offer_does_not_price_paths_or_block_a_pool(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        chain.new_account(alice).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+
+        Wrapper::push_from(&chain, alice)
+            .st_fx_ofr(
+                aud,
+                usd,
+                true,
+                Quantity::new(0),
+                RATE_SCALE / 2,
+                Quantity::new(500),
+                never(),
+                true,
+            )
+            .get()?;
+        assert!(FxOffer::get(alice, aud, usd, true).is_some());
+        assert!(FxOffer::get_path(alice, aud, usd).is_none());
+
+        Wrapper::push_from(&chain, alice)
+            .st_relay(aud, Quantity::new(10_000), usd, Quantity::new(15_000))
+            .get()?;
+
+        // With a pool up, a rebook-only offer is still allowed. A public one is not.
+        Wrapper::push_from(&chain, alice)
+            .st_fx_ofr(
+                usd,
+                aud,
+                true,
+                Quantity::new(0),
+                RATE_SCALE * 2,
+                Quantity::new(500),
+                never(),
+                true,
+            )
+            .get()?;
+        let public = Wrapper::push_from(&chain, alice)
+            .st_fx_ofr(
+                aud,
+                usd,
+                true,
+                Quantity::new(0),
+                RATE_SCALE / 2,
+                Quantity::new(500),
+                never(),
+                false,
+            )
+            .get()
+            .expect_err("a public creditor-side order conflicts with the pool");
+        assert!(
+            public.to_string().contains("you have a pool for this pair"),
+            "{public}"
+        );
         Ok(())
     }
 
@@ -9573,6 +9810,7 @@ mod tests {
                 RATE_SCALE / 2,
                 Quantity::new(200),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9666,6 +9904,7 @@ mod tests {
                 RATE_SCALE / 2,
                 Quantity::new(200),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9720,6 +9959,7 @@ mod tests {
                 RATE_SCALE / 2,
                 Quantity::new(200),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9770,6 +10010,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9783,6 +10024,7 @@ mod tests {
                 RATE_SCALE * 5,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         let taken = Wrapper::push_from(&chain, alice)
@@ -9847,6 +10089,7 @@ mod tests {
                 rate,
                 Quantity::new(ten_kwh),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9904,6 +10147,7 @@ mod tests {
                 rate,
                 Quantity::new(ten_kwh),
                 never(),
+                false,
             )
             .get()?;
 
@@ -9939,6 +10183,7 @@ mod tests {
                 rate,
                 Quantity::new(ten_kwh),
                 never(),
+                false,
             )
             .get()?;
 
@@ -10002,6 +10247,7 @@ mod tests {
                 rate,
                 Quantity::new(ten_kwh),
                 never(),
+                false,
             )
             .get()?;
 
@@ -10039,6 +10285,7 @@ mod tests {
                 rate,
                 Quantity::new(ten_kwh),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, isabelle)
@@ -10097,6 +10344,7 @@ mod tests {
                 rate,
                 Quantity::new(ten_kwh),
                 never(),
+                false,
             )
             .get()?;
 
@@ -10140,6 +10388,7 @@ mod tests {
                 rate,
                 Quantity::new(ten_kwh),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, isabelle)
@@ -10195,6 +10444,7 @@ mod tests {
             forward,
             Quantity::new(ten),
             never(),
+            false,
         );
         let err = same.trace.error.as_deref().unwrap_or("(no error)");
         assert!(
@@ -10213,6 +10463,7 @@ mod tests {
                     forward,
                     Quantity::new(ten),
                     never(),
+                    false,
                 )
                 .get()?;
         }
@@ -10290,6 +10541,7 @@ mod tests {
                     back,
                     Quantity::new(ten),
                     never(),
+                    false,
                 )
                 .get()?;
         }
@@ -10373,6 +10625,7 @@ mod tests {
             RATE_SCALE * 50 / 100,
             Quantity::new(0),
             never(),
+            false,
         );
         let err = zero.trace.error.as_deref().unwrap_or("(no error)");
         assert!(
@@ -10390,6 +10643,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(40),
                 never(),
+                false,
             )
             .get()?;
 
@@ -10434,6 +10688,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(50),
                 never(),
+                false,
             )
             .get()?;
         let partial = Wrapper::push_from(&chain, alice).convert(
@@ -10464,6 +10719,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(60),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
@@ -10489,6 +10745,7 @@ mod tests {
                 RATE_SCALE * 70 / 100,
                 Quantity::new(500),
                 never(),
+                false,
             )
             .get()?;
 
@@ -10614,6 +10871,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
@@ -10663,6 +10921,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
@@ -10709,6 +10968,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
@@ -10720,6 +10980,7 @@ mod tests {
                 RATE_SCALE * 80 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
 
@@ -10764,6 +11025,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
 
@@ -10790,6 +11052,7 @@ mod tests {
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
                 never(),
+                false,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)

@@ -255,6 +255,8 @@ mod service {
         /// From-asset still accepted (human decimal).
         remaining: Decimal,
         expiresAt: i64,
+        /// Creditor side only: settles debt already owed, never opens a trade.
+        rebookOnly: bool,
     }
 
     impl From<FxOffer> for FxOfferView {
@@ -269,6 +271,7 @@ mod service {
                 fxRate: p.fx_rate.to_string(),
                 remaining: Decimal::new(p.remaining, asset_precision(p.from_asset)),
                 expiresAt: time_sec(p.expires_at),
+                rebookOnly: p.rebook_only,
             }
         }
     }
@@ -1130,7 +1133,12 @@ mod service {
             .get_index_pk()
             .iter()
             .filter(|p| {
-                if !(debtors.contains(&p.poster) && p.is_live() && p.poster_is_creditor) {
+                // A rebook-only row settles one person's debt. It is not a path rate.
+                if !(debtors.contains(&p.poster)
+                    && p.is_live()
+                    && p.poster_is_creditor
+                    && !p.rebook_only)
+                {
                     return false;
                 }
                 let (lo, hi) = if p.from_asset < p.to_asset {

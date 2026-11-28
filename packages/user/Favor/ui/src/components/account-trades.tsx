@@ -2,14 +2,12 @@ import { useState } from "react";
 
 import { formatExpiresAt } from "@/components/expires-at-picker";
 import {
-    directedDebt,
     TakeTradeDialog,
     type TakeTrade,
 } from "@/components/take-trade-dialog";
 import { useAssetMap } from "@/hooks/use-assets";
 import {
     useCashQuotes,
-    useObligations,
     usePosterFxOffers,
     useTokenPrecisionMap,
 } from "@/hooks/use-favor-data";
@@ -27,13 +25,20 @@ import {
     TableRow,
 } from "@shared/shadcn/ui/table";
 
-/** Orders posted by this account, so another person can find them. */
+/**
+ * Orders posted by this account, so another person can find them, and the
+ * offers you have posted that apply to your debts with them. Renders nothing
+ * when there is neither.
+ */
 export function AccountTrades({
     account,
     display,
+    mine = [],
 }: {
     account: string;
     display: string;
+    /** Your own offers that apply here. `onEdit` opens them. */
+    mine?: { key: string; text: string; onEdit?: () => void }[];
 }) {
     const { data: user } = useCurrentUser();
     const taker = user ?? "";
@@ -51,51 +56,61 @@ export function AccountTrades({
         isLoading: quotesLoading,
         isError: quotesError,
     } = useCashQuotes(account);
-    const { data: obligations = [] } = useObligations();
     const tokenPrecisions = useTokenPrecisionMap(quotes.map((q) => q.tokenId));
-    const convertsDebt = (fromAsset: number, posterIsCreditor: boolean) => {
-        if (!posterIsCreditor) return true;
-        if (!canTake || !byId.has(fromAsset)) return false;
-        return (
-            directedDebt(
-                obligations,
-                account,
-                taker,
-                fromAsset,
-                precisionOf(fromAsset),
-            ) > 0n
-        );
-    };
     const loading = policiesLoading || quotesLoading;
     const error = policiesError || quotesError;
     const empty = policies.length === 0 && quotes.length === 0;
 
+    if (loading) return null;
+    if (!error && empty && mine.length === 0) return null;
+
     return (
         <section className="space-y-3">
-            <div className="space-y-1">
-                <h2 className="text-sm font-medium">Trades</h2>
+            <h2 className="text-sm font-medium">Trades with {display}</h2>
+            {mine.length > 0 ? (
+                <div className="space-y-1">
+                    <p className="text-muted-foreground text-sm">
+                        Your offers that apply here.
+                    </p>
+                    <ul className="divide-y overflow-hidden rounded-md border text-sm">
+                        {mine.map((offer) => (
+                            <li
+                                key={offer.key}
+                                className="flex items-center justify-between gap-3 px-3 py-2"
+                            >
+                                <span>{offer.text}</span>
+                                {offer.onEdit ? (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={offer.onEdit}
+                                    >
+                                        Edit
+                                    </Button>
+                                ) : null}
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            ) : null}
+            {!error && empty ? null : (
                 <p className="text-muted-foreground text-sm">
                     {canTake
-                        ? `Orders ${display} has posted. Take one to fill it.`
+                        ? `Orders ${display} has posted. Fill one to take it up.`
                         : `Orders ${display} has posted.`}
                 </p>
-            </div>
-            {loading ? (
-                <p className="text-muted-foreground text-sm">Loading trades.</p>
-            ) : error ? (
+            )}
+            {error ? (
                 <p className="text-destructive text-sm">
                     Couldn't load trades.
                 </p>
-            ) : empty ? (
-                <p className="text-muted-foreground text-sm">
-                    {display} has not posted a trade.
-                </p>
-            ) : (
+            ) : empty ? null : (
                 <div className="overflow-x-auto rounded-md border">
                     <Table>
                         <TableHeader>
                             <TableRow>
-                                <TableHead>Side</TableHead>
+                                <TableHead>Applies to</TableHead>
                                 <TableHead>Pair</TableHead>
                                 <TableHead className="text-right">
                                     Price
@@ -119,9 +134,11 @@ export function AccountTrades({
                                     key={`${p.fromAsset}-${p.toAsset}-${p.posterIsCreditor ? 1 : 0}`}
                                 >
                                     <TableCell>
-                                        {p.posterIsCreditor
-                                            ? "They buy"
-                                            : "They sell"}
+                                        {!p.posterIsCreditor
+                                            ? "Settles debts they owe"
+                                            : p.rebookOnly
+                                              ? "Settles debts owed to them"
+                                              : "Debts owed to them, and new trades"}
                                     </TableCell>
                                     <TableCell>
                                         {symbolOf(p.fromAsset)} /{" "}
@@ -160,12 +177,7 @@ export function AccountTrades({
                                                     })
                                                 }
                                             >
-                                                {convertsDebt(
-                                                    p.fromAsset,
-                                                    p.posterIsCreditor,
-                                                )
-                                                    ? "Rebook"
-                                                    : "Open trade"}
+                                                Fill
                                             </Button>
                                         </TableCell>
                                     ) : null}
@@ -191,7 +203,9 @@ export function AccountTrades({
                                         key={`cash-${q.isOut ? 1 : 0}-${q.assetId}-${q.tokenId}`}
                                     >
                                         <TableCell>
-                                            {q.isOut ? "They buy" : "They sell"}
+                                            {q.isOut
+                                                ? "They buy IOUs with tokens"
+                                                : "They sell IOUs for tokens"}
                                         </TableCell>
                                         <TableCell>
                                             {q.isOut
@@ -226,7 +240,7 @@ export function AccountTrades({
                                                         })
                                                     }
                                                 >
-                                                    Take
+                                                    Fill
                                                 </Button>
                                             </TableCell>
                                         ) : null}
