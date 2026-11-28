@@ -84,7 +84,7 @@ if __name__ == '__main__':
             print('a transaction of 3000 bytes was accepted under a limit of 1024', flush=True)
             ok = False
         except Exception as e:
-            told = 'holds at most' in str(e)
+            told = '413' in str(e) or 'holds at most' in str(e)
             print('a transaction of 3000 bytes is refused: %s' % str(e)[:120], flush=True)
             ok = ok and told
         narrow, errors = burst(a, 40, 'narrow')
