@@ -4,12 +4,9 @@ import { UserPlus } from "lucide-react";
 import { NicknameContactField } from "@/components/nickname-contact-field";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { useInvites } from "@/hooks/use-favor-data";
+import { useDeleteInvite } from "@/hooks/use-favor-mutations";
 import { useSaveContact } from "@/hooks/use-save-contact";
 import { inviteClaimedBy } from "@/lib/contacts";
-import {
-    dismissInviteNickname,
-    isInviteNicknameDismissed,
-} from "@/lib/invite";
 
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -20,6 +17,10 @@ import {
     CardTitle,
 } from "@shared/shadcn/ui/card";
 
+/**
+ * One card per claimed invite. Finishing a card (nickname or skip) removes the
+ * invite row, which refunds the invite fee. The credit line stays.
+ */
 export function ClaimedInviteNicks({
     returnPath,
     compact = false,
@@ -31,31 +32,24 @@ export function ClaimedInviteNicks({
     const { isContact, hasReadPermission, isLoading } =
         useFavorContacts(returnPath);
     const saveContact = useSaveContact(returnPath);
+    const deleteInvite = useDeleteInvite("Invite removed");
     const [nicks, setNicks] = useState<Record<number, string>>({});
-    const [hidden, setHidden] = useState<Record<number, boolean>>({});
 
-    const pending = useMemo(
-        () =>
-            invites.filter((row) => {
-                const who = inviteClaimedBy(row);
-                if (!who) return false;
-                if (hidden[row.id] || isInviteNicknameDismissed(row.id)) {
-                    return false;
-                }
-                if (hasReadPermission && isContact(who)) return false;
-                return true;
-            }),
-        [invites, hidden, hasReadPermission, isContact],
+    const claimed = useMemo(
+        () => invites.filter((row) => inviteClaimedBy(row)),
+        [invites],
     );
 
-    if (isLoading || pending.length === 0) return null;
+    if (isLoading || claimed.length === 0) return null;
+
+    const busy = saveContact.isPending || deleteInvite.isPending;
 
     return (
         <div className="space-y-3">
-            {pending.map((row) => {
+            {claimed.map((row) => {
                 const who = inviteClaimedBy(row)!;
+                const known = hasReadPermission && isContact(who);
                 const nick = nicks[row.id] ?? "";
-                const saving = saveContact.isPending;
                 return (
                     <Card key={row.id}>
                         <CardHeader className={compact ? "pb-2" : undefined}>
@@ -64,57 +58,62 @@ export function ClaimedInviteNicks({
                                 {who} claimed your invite
                             </CardTitle>
                             <CardDescription>
-                                Nickname them to add them to Payees. Skip if you
-                                only want the credit line.
+                                {known
+                                    ? "Their credit line is in your balances."
+                                    : "Nickname them to add them to Payees. Skip if you only want the credit line."}
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-3">
-                            <NicknameContactField
-                                account={who}
-                                value={nick}
-                                onChange={(v) =>
-                                    setNicks((prev) => ({
-                                        ...prev,
-                                        [row.id]: v,
-                                    }))
-                                }
-                                disabled={saving}
-                                id={`claimed-nick-${row.id}`}
-                            />
+                            {known ? null : (
+                                <NicknameContactField
+                                    account={who}
+                                    value={nick}
+                                    onChange={(v) =>
+                                        setNicks((prev) => ({
+                                            ...prev,
+                                            [row.id]: v,
+                                        }))
+                                    }
+                                    disabled={busy}
+                                    id={`claimed-nick-${row.id}`}
+                                />
+                            )}
                             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                                 <Button
                                     type="button"
                                     variant="outline"
-                                    disabled={saving}
-                                    onClick={() => {
-                                        dismissInviteNickname(row.id);
-                                        setHidden((prev) => ({
-                                            ...prev,
-                                            [row.id]: true,
-                                        }));
-                                    }}
+                                    disabled={busy}
+                                    onClick={() =>
+                                        deleteInvite.mutate({
+                                            inviteId: row.id,
+                                        })
+                                    }
                                 >
-                                    Not now
+                                    {known ? "Dismiss" : "Skip"}
                                 </Button>
-                                <Button
-                                    type="button"
-                                    disabled={saving || !nick.trim()}
-                                    onClick={() => {
-                                        void saveContact
-                                            .mutateAsync({
-                                                account: who,
-                                                nickname: nick,
-                                            })
-                                            .then(() => {
-                                                setHidden((prev) => ({
-                                                    ...prev,
-                                                    [row.id]: true,
-                                                }));
-                                            });
-                                    }}
-                                >
-                                    {saving ? "Saving…" : "Add contact"}
-                                </Button>
+                                {known ? null : (
+                                    <Button
+                                        type="button"
+                                        disabled={busy || !nick.trim()}
+                                        onClick={() => {
+                                            void saveContact
+                                                .mutateAsync({
+                                                    account: who,
+                                                    nickname: nick,
+                                                })
+                                                .then(() =>
+                                                    deleteInvite.mutate({
+                                                        inviteId: row.id,
+                                                    }),
+                                                )
+                                                .catch(() => undefined);
+                                        }}
+                                    >
+                                        {saveContact.isPending
+                                            ? "Saving…"
+                                            : "Add contact"}
+                                    </Button>
+                                )}
                             </div>
                         </CardContent>
                     </Card>

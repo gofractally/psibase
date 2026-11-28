@@ -5,7 +5,6 @@ import {
     Contact,
     Inbox,
     ScrollText,
-    UserPlus,
 } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
@@ -27,7 +26,7 @@ const items: {
     { to: "/swap", label: "Swap", icon: ArrowDownUp },
     { to: "/requests", label: "Requests", icon: Inbox },
     { to: "/payees", label: "Payees", icon: Contact },
-    { to: "/invites", label: "Invites", icon: UserPlus },
+
     { to: "/cash", label: "Cash", icon: Banknote },
     { to: "/trade", label: "Trade", icon: ArrowLeftRight },
 ];

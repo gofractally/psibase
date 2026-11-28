@@ -27,7 +27,7 @@ const titles: Record<string, string> = {
     "/payees": "Payees",
     "/cash": "Cash",
     "/trade": "Trade",
-    "/invites": "Invites",
+
     "/invite": "Invite",
 };
 

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FAVOR_SERVICE } from "@/lib/constants";
 import { favorAuthorized } from "@/lib/graphql";
 import { favorErrorMessage } from "@/lib/favor-errors";
+import { forgetInviteToken } from "@/lib/invite";
 import { QueryKey } from "@/lib/query-keys";
 
 import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
@@ -1046,14 +1047,15 @@ export function useAddAsset() {
     });
 }
 
-export function useDeleteInvite() {
+export function useDeleteInvite(successMessage = "Invite revoked") {
     const invalidate = useInvalidateFavor();
     return useMutation({
         mutationFn: async (p: { inviteId: number }) =>
             favorCall("deleteInvite", [p.inviteId]),
-        onSuccess: () => {
+        onSuccess: (_data, p) => {
+            forgetInviteToken(p.inviteId);
             invalidate();
-            toast.success("Invite revoked");
+            toast.success(successMessage);
         },
         onError: (e: Error) => toast.error(e.message),
     });

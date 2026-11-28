@@ -4,7 +4,7 @@ import { Layout } from "@/components/layout";
 import { LoginGate } from "@/components/login-gate";
 import { CashPage } from "@/pages/cash";
 import { InvitePage } from "@/pages/invite";
-import { InvitesPage } from "@/pages/invites";
+
 import { AccountDetailPage } from "@/pages/account-detail";
 import { AccountsPage } from "@/pages/accounts";
 import { HistoryPage } from "@/pages/history";
@@ -32,7 +32,7 @@ export const router = createBrowserRouter([
             },
             { path: "history", element: withGate(<HistoryPage />) },
             { path: "payees", element: withGate(<PayeesPage />) },
-            { path: "invites", element: withGate(<InvitesPage />) },
+            { path: "invites", element: <Navigate to="/accounts" replace /> },
             { path: "invite", element: <InvitePage /> },
             { path: "requests", element: withGate(<RequestsPage />) },
             { path: "cash", element: withGate(<CashPage />) },

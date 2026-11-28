@@ -11,12 +11,15 @@ import {
     Handshake,
     Plus,
     Route,
+    UserPlus,
 } from "lucide-react";
 
 import { ActivityFeed } from "@/components/activity-feed";
 import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
 import { ForwardBanner } from "@/components/forward-banner";
 import { CreditLineDialog } from "@/components/credit-line-dialog";
+import { InviteShareDialog } from "@/components/invite-share-dialog";
+import { NewInviteDialog } from "@/components/new-invite-dialog";
 import { TransferDialog } from "@/components/transfer-dialog";
 import { transferPrefillFromSearch } from "@/lib/transfer-url";
 import { NewDepositLoanDialog } from "@/components/new-deposit-loan-dialog";
@@ -35,7 +38,11 @@ import { useAssetMap } from "@/hooks/use-assets";
 import { useAccountGroups } from "@/hooks/use-account-groups";
 import { useEnableForwarding } from "@/hooks/use-enable-forwarding";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
-import { useForwardOffers, useBuyClaimOffers } from "@/hooks/use-favor-data";
+import {
+    useBuyClaimOffers,
+    useForwardOffers,
+    useInvites,
+} from "@/hooks/use-favor-data";
 import { useInvalidateLedger } from "@/hooks/use-favor-mutations";
 import {
     accountHref,
@@ -54,6 +61,8 @@ import {
     moneyFormatOptions,
     rawToNumber,
 } from "@/lib/amount";
+import { inviteClaimedBy } from "@/lib/contacts";
+import type { FavorInvite } from "@/lib/graphql";
 
 import { Avatar } from "@shared/components/avatar";
 import { cn } from "@shared/lib/utils";
@@ -98,6 +107,8 @@ export function AccountsPage() {
 
     const [createOpen, setCreateOpen] = useState(false);
     const [creditLineOpen, setCreditLineOpen] = useState(false);
+    const [inviteOpen, setInviteOpen] = useState(false);
+    const [shareInviteId, setShareInviteId] = useState<number | null>(null);
     const [routingOpen, setRoutingOpen] = useState(false);
     const [routingPrefill, setRoutingPrefill] =
         useState<RoutingPolicyPrefill | null>(null);
@@ -220,6 +231,20 @@ export function AccountsPage() {
                 ? rowsInCurrency.filter((r) => r.hasBalance)
                 : rowsInCurrency,
         [rowsInCurrency, hideEmpty],
+    );
+    const { data: invites = [] } = useInvites();
+    // Claimed invites are already real credit lines. They show as account
+    // rows, plus a card from ClaimedInviteNicks until the inviter finishes it.
+    const pendingInvites = useMemo(
+        () =>
+            invites
+                .filter(
+                    (inv) =>
+                        !inviteClaimedBy(inv) &&
+                        inv.assetId === selectedAssetId,
+                )
+                .sort((a, b) => b.createdAt - a.createdAt),
+        [invites, selectedAssetId],
     );
     const position = useMemo(
         () => positionTotals(savingsInCurrency, loansInCurrency),
@@ -403,6 +428,20 @@ export function AccountsPage() {
                 assetId={selectedAssetId}
             />
 
+            <NewInviteDialog
+                open={inviteOpen}
+                onOpenChange={setInviteOpen}
+                assets={assets}
+                precisionOf={precisionOf}
+                assetId={selectedAssetId}
+                onCreated={setShareInviteId}
+            />
+
+            <InviteShareDialog
+                inviteId={shareInviteId}
+                onClose={() => setShareInviteId(null)}
+            />
+
             <NewDepositLoanDialog
                 open={createOpen}
                 onOpenChange={setCreateOpen}
@@ -473,6 +512,25 @@ export function AccountsPage() {
                                     size="sm"
                                     variant="outline"
                                     className="min-h-11 gap-1.5 sm:min-h-8"
+                                    aria-label="Invite someone new"
+                                    onClick={() => setInviteOpen(true)}
+                                >
+                                    <Plus className="size-4" />
+                                    Invite
+                                </Button>
+                            </TooltipTrigger>
+                            <TooltipContent side="bottom" className="max-w-xs">
+                                Offer a credit line to someone without an
+                                account. It starts when they claim your link.
+                            </TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="min-h-11 gap-1.5 sm:min-h-8"
                                     aria-label="Book a deposit"
                                     onClick={() => setCreateOpen(true)}
                                 >
@@ -509,7 +567,7 @@ export function AccountsPage() {
                             Retry
                         </Button>
                     </div>
-                ) : rows.length === 0 ? (
+                ) : rows.length === 0 && pendingInvites.length === 0 ? (
                     <EmptyAccounts
                         symbol={currencySymbol}
                         hiddenCount={emptyCount}
@@ -524,6 +582,15 @@ export function AccountsPage() {
                                 title={label(row.counterparty)}
                                 symbol={symbolOf(row.assetId)}
                                 precision={precisionOf(row.assetId)}
+                            />
+                        ))}
+                        {pendingInvites.map((invite) => (
+                            <PendingInviteRow
+                                key={`invite-${invite.id}`}
+                                invite={invite}
+                                symbol={symbolOf(invite.assetId)}
+                                precision={precisionOf(invite.assetId)}
+                                onOpen={() => setShareInviteId(invite.id)}
                             />
                         ))}
                     </div>
@@ -690,6 +757,54 @@ function AccountRow({
     );
 }
 
+function PendingInviteRow({
+    invite,
+    symbol,
+    precision,
+    onOpen,
+}: {
+    invite: FavorInvite;
+    symbol: string;
+    precision: number;
+    onOpen: () => void;
+}) {
+    const offered = humanToRaw(invite.limit || "0", precision);
+    const expired = invite.expiry > 0 && invite.expiry * 1000 < Date.now();
+    return (
+        <button
+            type="button"
+            onClick={onOpen}
+            className="hover:bg-muted/40 flex w-full items-center gap-3 px-3 py-3 text-left transition-colors sm:px-4 sm:py-4"
+        >
+            <span className="text-muted-foreground bg-muted flex size-10 shrink-0 items-center justify-center rounded-full border border-dashed sm:size-11">
+                <UserPlus aria-hidden className="size-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+                <span className="truncate font-semibold tracking-tight">
+                    Invite
+                </span>
+                <div className="text-muted-foreground mt-1 text-xs sm:text-sm">
+                    {expired
+                        ? "Expired. Revoke it to get a new one."
+                        : "Waiting to be claimed. Tap for the link."}
+                </div>
+            </div>
+            <div className="shrink-0 text-right">
+                <p className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase sm:text-xs">
+                    You offered up to
+                </p>
+                <p className="text-muted-foreground text-lg font-semibold tracking-tight whitespace-nowrap sm:text-2xl">
+                    {formatMoney(offered, precision, symbol)}
+                </p>
+            </div>
+            <ChevronRight
+                aria-hidden
+                className="text-muted-foreground size-4 shrink-0"
+            />
+        </button>
+    );
+}
+
 function AccountsSkeleton() {
     return (
         <div
@@ -734,7 +849,7 @@ function EmptyAccounts({
             <p className="text-muted-foreground max-w-md text-sm">
                 {hidden
                     ? `${hiddenCount} credit line${hiddenCount === 1 ? "" : "s"} with no balance ${hiddenCount === 1 ? "is" : "are"} hidden.`
-                    : "Offer a credit line so someone can draw on you, or book a deposit. Balances show up here once value moves."}
+                    : "Offer a credit line so someone can draw on you, invite someone new, or book a deposit. Balances show up here once value moves."}
             </p>
             {hidden ? (
                 <Button
