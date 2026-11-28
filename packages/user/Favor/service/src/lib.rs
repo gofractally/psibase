@@ -527,7 +527,7 @@ pub mod service {
 
     /// Post a constant-product relay between two Favor assets.
     ///
-    /// Both reserves are virtual weights, not a debt. One row prices both
+    /// Both reserves are virtual reserves, not a debt. One row prices both
     /// directions. Posting again replaces them. A path that changes asset
     /// on the sender uses this curve. It is refused while the sender has a
     /// creditor-side FX offer for the pair, in either direction.
@@ -545,7 +545,7 @@ pub mod service {
             .remove();
     }
 
-    /// Post a Favor↔token relay. `reserve_favor` is the virtual Favor weight.
+    /// Post a Favor↔token relay. `reserve_favor` is the virtual Favor reserve.
     /// `reserve_tokens` is pulled from shared(sender, Favor) into
     /// `{sender}/{asset_id}/{token_id}`. The same pair cannot be posted twice.
     /// The curve has no fee. A direct swap pays the owner's global forward

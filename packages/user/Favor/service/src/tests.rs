@@ -8574,7 +8574,7 @@ mod tests {
     }
 
     /// The cash vault is a different sub-account. Funding it, withdrawing it,
-    /// and filling a cash quote do not move the pool or its weight.
+    /// and filling a cash quote do not move the pool or its reserve.
     #[psibase::test_case(packages("Favor"))]
     fn test_token_pool_ignores_cash_vault(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
@@ -9228,9 +9228,9 @@ mod tests {
 
     /// Dave buys gold on John's relay. The dollars still go through Zac.
     ///
-    /// The weights are the same $5 and 10g as the fixed quote. A constant
+    /// The reserves are the same $5 and 10g as the fixed quote. A constant
     /// product pays 5g for $5, not 10g: 100_000 * 50_000 / 100_000. The
-    /// weights are not a debt, so the 10g John already owes Dave does not
+    /// reserves are not a debt, so the 10g John already owes Dave does not
     /// fund the return. Dave still has to line John in gold.
     #[psibase::test_case(packages("Favor"))]
     fn test_dave_buys_gold_on_johns_relay(chain: psibase::Chain) -> Result<(), psibase::Error> {
@@ -9325,7 +9325,7 @@ mod tests {
     /// Dave pays Mitchell through John's AUD/WoW relay.
     ///
     /// Dave draws gold on Zac, Zac draws that gold on John, and John's curve
-    /// turns it into AUD owed to Mitchell. The weights are $5 and 10g. Sending
+    /// turns it into AUD owed to Mitchell. The reserves are $5 and 10g. Sending
     /// 10g returns $2.50: 50_000 * 100_000 / 200_000. Zac's gold forward and
     /// John's dollar forward carry the hops. Mitchell's AUD line is what lets
     /// the dollars land.

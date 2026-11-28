@@ -697,7 +697,7 @@ function TokenPools({
                             <TableRow>
                                 <TableHead>Sells</TableHead>
                                 <TableHead className="text-right">
-                                    IOU weight
+                                    IOU reserve
                                 </TableHead>
                                 <TableHead className="text-right">
                                     Token reserve
@@ -820,7 +820,7 @@ export function PoolsSection() {
                             </DialogDescription>
                         ) : (
                             <DialogDescription>
-                                The IOU reserve is a virtual weight. You deposit
+                                The IOU reserve is virtual. You deposit
                                 the token reserve into this pool. A direct swap
                                 with you pays your forward fee on that IOU. A
                                 path that only delivers the tokens does not pay

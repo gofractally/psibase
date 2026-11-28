@@ -29,7 +29,7 @@ pub fn priced_input(amount_in: u64, fee_ppm: u32) -> Option<u64> {
 ///
 /// `out = reserve_out * priced / (reserve_in + priced)`.
 /// The output is always less than `reserve_out`. The fee is not added to
-/// `reserve_in`; that is a smaller trade, not extra weight.
+/// `reserve_in`; that is a smaller trade, not extra reserve.
 pub fn try_swap_out(
     reserve_in: u64,
     reserve_out: u64,

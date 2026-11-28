@@ -257,7 +257,7 @@ impl TokenRelay {
             token_id,
             amount_tokens,
         );
-        // Weight moves by the curve. The forward keeps the rest.
+        // The reserve moves by the curve. The forward keeps the rest.
         relay.give_favor(favor);
         let netted = Connection::get_live(taker, owner, asset_id).deposit(owed);
         emit_pair_activity(

@@ -400,7 +400,7 @@ pub mod tables {
 
     /// Constant-product curve between two Favor assets, posted by `owner`.
     ///
-    /// Both reserves are virtual weights. A path that changes asset on
+    /// Both reserves are virtual reserves. A path that changes asset on
     /// `owner` uses this curve instead of a [`FxOffer`] for the pair.
     /// One row prices both directions. `asset_lo` is the lower asset id.
     #[table(name = "FavorRelayTable", index = 11)]
@@ -424,7 +424,7 @@ pub mod tables {
 
     /// Constant-product curve between one Favor asset and one token.
     ///
-    /// `reserve_favor` is the virtual Favor weight. The token reserve is the
+    /// `reserve_favor` is the virtual Favor reserve. The token reserve is the
     /// balance in `{owner}/{asset_id}/{token_id}`, filled when the pool is
     /// posted. One owner has one pool per pair.
     #[table(name = "TokenRelayTable", index = 12)]

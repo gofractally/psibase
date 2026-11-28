@@ -80,7 +80,7 @@ impl FavorRelay {
 
     /// Move this copy's reserves. Does not save. `None` when the curve cannot pay.
     ///
-    /// The fee is a smaller output debt. It is not added to the weight.
+    /// The fee is a smaller output debt. It is not added to the reserve.
     pub(crate) fn apply_out(&mut self, from_asset: u16, amount_in: u64) -> Option<u64> {
         let (reserve_in, reserve_out) = self.reserves_for(from_asset);
         let (out, reserve_in, reserve_out) = move_curve(reserve_in, reserve_out, amount_in, 0)?;

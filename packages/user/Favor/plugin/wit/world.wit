@@ -400,7 +400,7 @@ interface api {
     ) -> result<_, error>;
 
     /// Post a constant-product relay between two Favor assets. Reserves are
-    /// virtual weights, one row for both directions. Saving again replaces
+    /// virtual reserves, one row for both directions. Saving again replaces
     /// them. `reserve-a` and `reserve-b` are human decimals. The curve has
     /// no fee. A path that continues pays the forward fee.
     set-relay: func(
@@ -413,7 +413,7 @@ interface api {
     /// Delete the sender's relay for this pair. Claims already drawn stay.
     remove-relay: func(asset-a: u16, asset-b: u16) -> result<_, error>;
 
-    /// Post a Favor↔token relay. `reserve-favor` is the virtual Favor weight.
+    /// Post a Favor↔token relay. `reserve-favor` is the virtual Favor reserve.
     /// `reserve-tokens` is pulled from the sender's credit to Favor into
     /// `{sender}/{asset-id}/{token-id}`. The same pair cannot be posted twice.
     /// The curve has no fee. A direct swap pays the owner's global forward.

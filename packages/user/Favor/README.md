@@ -136,7 +136,7 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 Path pay does **not** rebook. It only uses the middle man’s quote to size the next hop.
 
-A **relay** (`st_relay`) is a constant-product curve between two Favor assets. Both reserves are virtual weights, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The curve itself has no fee; a path that continues pays the forward fee. `st_tok_relay` is the Favor↔token version (token reserve held in a Tokens sub-account).
+A **relay** (`st_relay`) is a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The curve itself has no fee; a path that continues pays the forward fee. `st_tok_relay` is the Favor↔token version (token reserve held in a Tokens sub-account).
 
 ## Amounts and units
 
