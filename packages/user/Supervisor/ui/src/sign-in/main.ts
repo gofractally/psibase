@@ -22,7 +22,9 @@ import { dropHeld, holdRoot, sweepHeld, takeHeldRoot } from "./held-root";
 import {
     type Network,
     choiceFor,
+    claimByName,
     clearDevice,
+    dropFromDevice,
     forgetAccount,
     heldAccounts,
     logoutFor,
@@ -31,6 +33,7 @@ import {
     loginFor,
     notePasskey,
     notesToWrite,
+    refreshPasskeyLabel,
     syncAccounts,
 } from "./device";
 import {
@@ -148,18 +151,18 @@ const setBelow = (text?: string, ...links: (BelowLink | undefined)[]) => {
 
 const HAS_PASSKEY_KEY = "psibase.has-passkey.v1";
 
-// Who the remembered passkey belongs to, kept after signing out so the
-// welcome can say whom it is welcoming back. Names only; nothing secret.
+// An earlier version of this page kept the holder's name here across a
+// sign-out. Nothing writes it now; it is removed wherever it is found.
 const WHO_KEY = "psibase.passkey-holder.v1";
 
 interface Holder {
     /** The account (or the name picked for one) this app would be entered as. */
     name?: string;
     displayName?: string;
-    /** How many accounts the passkey holds. */
-    accounts?: number;
 }
 
+// Who this browser's remembered passkey belongs to, from what the browser
+// holds for a session that lapsed without a sign-out.
 const currentHolder = (): Holder => {
     const device = loadDevice();
     // The account this app knows, or the only account there is. With
@@ -169,26 +172,59 @@ const currentHolder = (): Holder => {
         choiceFor(destination.app) ||
         (held.length === 1 ? held[0] : undefined) ||
         (held.length === 0 ? device.pendingName : undefined);
-    if (name || device.displayName || held.length) {
-        return { name, displayName: device.displayName, accounts: held.length };
-    }
-    try {
-        return JSON.parse(window.localStorage.getItem(WHO_KEY) ?? "{}") as Holder;
-    } catch {
-        return {};
-    }
+    return { name, displayName: device.displayName };
 };
 
-const rememberHolder = () => {
-    const holder = currentHolder();
-    if (holder.name || holder.displayName) {
-        window.localStorage.setItem(WHO_KEY, JSON.stringify(holder));
-    }
-};
+// What the first screen may say about who is here. Browser storage is not
+// evidence: it outlives a chain that was started again and accounts that no
+// longer exist. So nothing from it is shown or filled in until the chain
+// has confirmed it (gofractally/psibase#2316), and this stays empty until
+// `verifyRemembered` has done that.
+let verifiedHolder: Holder = {};
 
 const forgetPasskeyHint = () => {
     window.localStorage.removeItem(HAS_PASSKEY_KEY);
     window.localStorage.removeItem(WHO_KEY);
+};
+
+// The button says what it will do with the name as typed: "Log in" for a
+// name that is an account, "Sign up" for one that is free, and both while
+// that is not known.
+const NEUTRAL_BUTTON = "Sign up or log in";
+let labelSeq = 0;
+let labelTimer: number | undefined;
+
+/**
+ * A password manager may fill the name field with what an earlier version
+ * of this page labelled a passkey: the account name and a count of further
+ * accounts ("name +2"). Only the name is meant.
+ */
+const cleanName = (typed: string) =>
+    typed
+        .trim()
+        .toLowerCase()
+        .replace(/^@/, "")
+        .replace(/\s+\+\d+$/, "");
+
+const labelButtonForName = async (delay = 0) => {
+    const seq = ++labelSeq;
+    window.clearTimeout(labelTimer);
+    const name = cleanName($<HTMLInputElement>("start-name").value);
+    if (!ANY_NAME_RULE.test(name)) {
+        setButton(NEUTRAL_BUTTON);
+        return;
+    }
+    await new Promise((r) => (labelTimer = window.setTimeout(r, delay)));
+    if (seq !== labelSeq) return;
+    let label = NEUTRAL_BUTTON;
+    try {
+        const found = await lookUpName(name);
+        if (found.exists) label = "Log in";
+        else if (!found.problem && NAME_RULE.test(name) && !name.endsWith("-")) label = "Sign up";
+    } catch {
+        // Not known; the button stays neutral.
+    }
+    if (seq === labelSeq && !$("view-welcome").hidden) setButton(label);
 };
 
 const renderWelcome = () => {
@@ -196,7 +232,7 @@ const renderWelcome = () => {
     document.title = `Welcome · ${rootName}`;
 
     const knownPasskey = !!window.localStorage.getItem(HAS_PASSKEY_KEY);
-    const holder = knownPasskey ? currentHolder() : {};
+    const holder = knownPasskey ? verifiedHolder : {};
     const greeting = holder.displayName ?? holder.name;
     $("headline").textContent = greeting ? `Welcome back, ${greeting}` : "Welcome";
     $("lede").textContent =
@@ -204,7 +240,8 @@ const renderWelcome = () => {
     const name = $<HTMLInputElement>("start-name");
     if (!name.value && holder.name) name.value = holder.name;
     showPasswordField(passkeyNeedsPassword());
-    setButton("Sign up or log in");
+    setButton(NEUTRAL_BUTTON);
+    void labelButtonForName();
     if (accountStep) {
         // Asked to connect an account without being signed in: the passkey
         // comes first, and the older account-and-key prompt stays one
@@ -228,9 +265,8 @@ const renderWelcome = () => {
             },
         });
     } else {
-        // Awaiting the owner's word (#2275): someone with a passkey on
-        // another device who types a free name would otherwise be given a
-        // second passkey where the browser cannot look for one silently.
+        // A free name gets a new passkey. Someone who wants a further
+        // account under a passkey they already have says so here.
         setBelow("", {
             label: "I already have a passkey for this site",
             run: () => {
@@ -324,7 +360,10 @@ const signOutEverywhere = async () => {
         await forgetAccount(account.name).catch((e) => console.warn(e));
     }
     window.localStorage.removeItem(APPS_KEY);
-    rememberHolder();
+    // Nothing is kept that says who was here: not the name, and not which
+    // passkey they used. The next visitor is a stranger, and a new name
+    // typed here gets a passkey of its own.
+    forgetPasskeyHint();
     clearDevice();
     clearGuestSession();
     await dropHeld();
@@ -499,13 +538,18 @@ const newPasskey = () => {
 class NoPasskeyChosen extends Error {}
 
 /**
- * One button signs a visitor up or in.
+ * One button signs a visitor up or in. `signIn` decides the mode from the
+ * name: a name that is an account uses a passkey its holder already has
+ * ("existing"); a free name on a browser that remembers no passkey is a new
+ * user and gets a new passkey ("create").
  *
- * - This browser has signed in before: use that passkey.
+ * What is left for "auto" here is a browser that remembers a passkey (its
+ * session lapsed; it was not signed out), which uses that passkey, and the
+ * callers that take over an account by recovery or a key file:
+ *
  * - The browser can look without a dialog: use a passkey if the device has
  *   one, otherwise create one.
- * - Otherwise ask the browser for an existing passkey first, so a returning
- *   visitor on a new browser is not given a second identity. If none is
+ * - Otherwise ask the browser for an existing passkey first. If none is
  *   chosen, the button becomes "Create a passkey".
  */
 const obtainPasskey = async (mode: Mode): Promise<PrfResult> => {
@@ -696,7 +740,7 @@ const lookUpName = async (
 /** Reads the first screen. Nothing (and a notice) when it cannot go on. */
 const readStart = async (): Promise<{ name: string; exists: boolean } | undefined> => {
     const input = $<HTMLInputElement>("start-name");
-    const name = input.value.trim().toLowerCase().replace(/^@/, "");
+    const name = cleanName(input.value);
     input.value = name;
     if (!name) {
         setNotice("Enter a username.");
@@ -744,7 +788,16 @@ const signIn = async (mode: Mode) => {
         chosenLabel = { account: name, name, displayName: name };
         // An existing account is signed in to with a passkey its holder
         // already has; a passkey is never created for a name that is taken.
-        const prf = await obtainPasskey(start.exists && mode !== "existing" ? "existing" : mode);
+        // A free name is a new user: unless this browser remembers a
+        // passkey, or the visitor said they have one, a passkey is made
+        // for the name without looking for another first (#2316).
+        const prf = await obtainPasskey(
+            start.exists
+                ? "existing"
+                : mode === "auto" && !loadRememberedCredential()
+                  ? "create"
+                  : mode,
+        );
         working("Signing you in", "Deriving your keys on this device.");
         unlocked = await unlockWith(prf);
         const session = await guestLogin(unlocked);
@@ -758,7 +811,20 @@ const signIn = async (mode: Mode) => {
         } catch (e) {
             console.warn("Could not bring accounts to this browser", e);
         }
-        rememberHolder();
+        // A passkey labelled by an earlier version of this page ("name +2")
+        // is relabelled with the account name alone.
+        void refreshPasskeyLabel().catch((e) => console.warn(e));
+        // The name that was typed is checked directly: this passkey
+        // controls it if it derives the account's key on the chain now,
+        // whether or not any list of the passkey's accounts mentions it.
+        let unusable = false;
+        if (start.exists && !heldAccounts().includes(name)) {
+            try {
+                unusable = (await claimByName(network(session), unlocked, name)) === "not-usable";
+            } catch (e) {
+                console.warn("Could not check the account against the chain", e);
+            }
+        }
         const held = heldAccounts();
 
         if (held.includes(name) || start.exists) unlocked.wipe();
@@ -773,6 +839,12 @@ const signIn = async (mode: Mode) => {
             }
             rememberChoice(destination.app, name);
             await goToDestination(session, true);
+            return;
+        }
+        if (start.exists && unusable) {
+            // Theirs, but paused or frozen: the manage step says what can
+            // be done.
+            go("manage", { account: name });
             return;
         }
         if (start.exists) {
@@ -801,7 +873,9 @@ const signIn = async (mode: Mode) => {
         // so the visitor is not asked for it again a page later.
         await holdRoot(unlocked);
         unlocked.wipe();
-        go("account", held.length ? { intent: "new" } : {});
+        // The name goes along, so the next step creates that account
+        // instead of asking what to call it.
+        go("account", held.length ? { intent: "new", name } : {});
     } catch (e) {
         unlocked?.wipe();
         if (e instanceof Unsupported) {
@@ -819,6 +893,7 @@ const signIn = async (mode: Mode) => {
                 return;
             }
             nextMode = "create";
+            ++labelSeq; // The label below stands until the name changes.
             setButton("Create a passkey");
             setBelow("No passkey was used. New here? Create one.", {
                 label: "Look again",
@@ -945,14 +1020,52 @@ const forgetOtherNetwork = async () => {
     // last signed in before this check existed; it starts clean too.
     networkChanged = known !== null && known !== id;
     if (known !== id) {
-        // The passkey itself (HAS_PASSKEY_KEY) is kept: it still works, and
-        // derives new keys for the new network.
+        // Everything this browser remembered is about another chain, the
+        // passkey hint included (`verifyRemembered` drops it with the
+        // accounts). The passkey still works and derives new keys here;
+        // its holder says so with "I already have a passkey for this site".
         clearDevice();
         clearGuestSession();
         window.localStorage.removeItem(WHO_KEY);
         window.localStorage.removeItem(APPS_KEY);
         window.localStorage.setItem(NETWORK_KEY, id);
     }
+};
+
+/**
+ * Checks what this browser remembers against the chain before any of it is
+ * shown, and forgets what the chain does not bear out.
+ *
+ * - A remembered account that no longer exists is dropped.
+ * - A remembered passkey with no account and no name picked for one is
+ *   what a sign-out leaves on a browser that last ran an older version of
+ *   this page (and what a chain started again leaves): forgotten, so the
+ *   next name typed is a new user.
+ * - If the chain cannot be asked, nothing remembered is shown.
+ */
+const verifyRemembered = async () => {
+    verifiedHolder = {};
+    window.localStorage.removeItem(WHO_KEY);
+    if (!window.localStorage.getItem(HAS_PASSKEY_KEY)) return;
+    const remembersSomeone = () => {
+        const device = loadDevice();
+        return device.accounts.length > 0 || !!device.pendingName;
+    };
+    if (remembersSomeone()) {
+        try {
+            for (const account of loadDevice().accounts) {
+                if (!(await lookUpName(account.name)).exists) dropFromDevice(account.name);
+            }
+        } catch {
+            return; // Not confirmed, so not shown.
+        }
+    }
+    if (!remembersSomeone()) {
+        clearDevice();
+        forgetPasskeyHint();
+        return;
+    }
+    verifiedHolder = currentHolder();
 };
 
 const start = async () => {
@@ -970,6 +1083,16 @@ const start = async () => {
         show("unsupported");
         return;
     }
+
+    const startName = $<HTMLInputElement>("start-name");
+    const onNameChange = () => {
+        // What a password manager filled in is corrected where it stands.
+        if (/\s\+\d+$/.test(startName.value)) startName.value = cleanName(startName.value);
+        nextMode = "auto";
+        void labelButtonForName(300);
+    };
+    startName.addEventListener("input", onNameChange);
+    startName.addEventListener("change", onNameChange);
 
     $("start-form").addEventListener("submit", (e) => {
         e.preventDefault();
@@ -1002,6 +1125,12 @@ const start = async () => {
         await signOutEverywhere();
         forget.hidden = true;
         $("foot-id").textContent = "";
+        $<HTMLInputElement>("start-name").value = "";
+        $<HTMLInputElement>("start-pass").value = "";
+        verifiedHolder = {};
+        wanted = undefined;
+        chosenLabel = undefined;
+        nextMode = "auto";
         renderWelcome();
         // A passkey that never became an account is only clutter in the
         // password manager; offer to take it out.
@@ -1091,6 +1220,7 @@ const start = async () => {
         }
     }
 
+    await verifyRemembered();
     renderWelcome();
     if (networkChanged) {
         setNotice(
