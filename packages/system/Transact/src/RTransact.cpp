@@ -1692,6 +1692,26 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       // then read through the view. Nothing below unpacks it.
       auto trx         = psio::validated_view<SignedTransaction>(psio::pssz{}, body).value();
       auto packed      = trx.transaction().bytes();
+      // A transaction over the chain's block size limit can enter no block
+      // (gofractally/psibase#2319). The submitter is told now. The producer
+      // makes the exact check, which also counts the proofs.
+      if (auto maxBlockSize = Native::tables(KvMode::read)
+                                  .open<ConfigTable>()
+                                  .get({})
+                                  .value_or(ConfigRow{})
+                                  .maxBlockSize;
+          packed.size() > maxBlockSize)
+      {
+         auto message = std::format(
+             "The transaction is {} bytes. A block on this chain holds at most {} bytes.",
+             packed.size(), maxBlockSize);
+         return HttpReply{
+             .status      = HttpStatus::contentTooLarge,
+             .contentType = "text/html",
+             .body{message.begin(), message.end()},
+             .headers = allowCorsSubdomains(request),
+         };
+      }
       auto id          = psibase::sha256(packed.data(), packed.size());
       bool enforceAuth = validateTransaction(id, trx);
       bool json        = acceptJson(request.headers);
