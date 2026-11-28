@@ -1,5 +1,6 @@
 export const QueryKey = {
     assets: () => ["favor", "assets"] as const,
+    routingReady: () => ["favor", "routingReady"] as const,
     creditLines: (account: string | null | undefined) =>
         ["favor", "creditLines", account ?? ""] as const,
     bookAuths: (account: string | null | undefined) =>

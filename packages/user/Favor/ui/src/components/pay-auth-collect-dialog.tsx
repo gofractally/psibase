@@ -57,7 +57,6 @@ export function PayAuthCollectDialog({
                 amount: displayAmount(row.amount),
                 fromAsset: row.assetId,
                 toAsset: row.assetId,
-                maxHops: 6,
                 exactOut: true,
             },
             {
@@ -89,7 +88,6 @@ export function PayAuthCollectDialog({
                     amount: displayAmount(row.amount),
                     fromAsset: row.assetId,
                     toAsset: row.assetId,
-                    maxHops: 6,
                     exactOut: true,
                 });
                 await run.mutateAsync({ id: row.id, route: next.route });
@@ -121,7 +119,7 @@ export function PayAuthCollectDialog({
                 ) : null}
                 {quote ? (
                     <p className="text-muted-foreground text-sm">
-                        Private path, {quote.hopCount ?? 0} hops. A new quote
+                        Path of {quote.hopCount ?? 0} hops. A new quote
                         is sealed for each period.
                     </p>
                 ) : null}

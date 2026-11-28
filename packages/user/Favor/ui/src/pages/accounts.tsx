@@ -3,7 +3,15 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 import NumberFlow from "@number-flow/react";
 
-import { ChevronRight, GitBranch, Handshake, Plus, Route } from "lucide-react";
+import {
+    ArrowDownLeft,
+    ArrowUpRight,
+    ChevronRight,
+    GitBranch,
+    Handshake,
+    Plus,
+    Route,
+} from "lucide-react";
 
 import { ActivityFeed } from "@/components/activity-feed";
 import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
@@ -40,13 +48,14 @@ import {
     type CounterpartyRow,
 } from "@/lib/account-groups";
 import {
-    formatRawAmount,
+    formatMoney,
     humanToRaw,
     isIsoCurrency,
     moneyFormatOptions,
     rawToNumber,
 } from "@/lib/amount";
 
+import { Avatar } from "@shared/components/avatar";
 import { cn } from "@shared/lib/utils";
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
@@ -614,6 +623,10 @@ function AccountRow({
             to={accountHref(row.counterparty)}
             className="hover:bg-muted/40 flex items-center gap-3 px-3 py-3 transition-colors sm:px-4 sm:py-4"
         >
+            <Avatar
+                account={row.counterparty}
+                className="size-10 shrink-0 sm:size-11"
+            />
             <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="truncate font-semibold tracking-tight">
@@ -626,19 +639,33 @@ function AccountRow({
                     ) : null}
                 </div>
                 {drawable !== undefined || offered !== null || !row.hasBalance ? (
-                    <p className="text-muted-foreground mt-1 text-xs sm:text-sm">
-                        {[
-                            drawable !== undefined
-                                ? `You can draw ${formatRawAmount(drawable.toString(), precision)}`
-                                : null,
-                            offered !== null
-                                ? `You offered up to ${formatRawAmount(offered.toString(), precision)}`
-                                : null,
-                            !row.hasBalance ? "No balance" : null,
-                        ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                    </p>
+                    <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs sm:text-sm">
+                        {drawable !== undefined ? (
+                            <span className="inline-flex items-center gap-1">
+                                <ArrowDownLeft
+                                    aria-hidden
+                                    className="size-3.5 shrink-0"
+                                />
+                                You can draw{" "}
+                                <span className="text-foreground tabular-nums">
+                                    {formatMoney(drawable, precision, symbol)}
+                                </span>
+                            </span>
+                        ) : null}
+                        {offered !== null ? (
+                            <span className="inline-flex items-center gap-1">
+                                <ArrowUpRight
+                                    aria-hidden
+                                    className="size-3.5 shrink-0"
+                                />
+                                You offered up to{" "}
+                                <span className="text-foreground tabular-nums">
+                                    {formatMoney(offered, precision, symbol)}
+                                </span>
+                            </span>
+                        ) : null}
+                        {!row.hasBalance ? <span>No balance</span> : null}
+                    </div>
                 ) : null}
             </div>
             <div className="shrink-0 text-right">

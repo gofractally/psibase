@@ -2,6 +2,7 @@ import { Link, Outlet, useLocation } from "react-router-dom";
 
 import { AppSidebar } from "@/components/app-sidebar";
 import { ForwardNudge } from "@/components/forward-nudge";
+import { RoutingKeyBanner } from "@/components/routing-key-banner";
 
 import {
     Breadcrumb,
@@ -26,7 +27,6 @@ const titles: Record<string, string> = {
     "/payees": "Payees",
     "/cash": "Cash",
     "/trade": "Trade",
-    "/relays": "Pools",
     "/invites": "Invites",
     "/invite": "Invite",
 };
@@ -86,6 +86,7 @@ export const Layout = () => {
                     </div>
                 </header>
                 <div className="mx-auto flex w-full max-w-screen-xl flex-1 flex-col gap-4 p-3 sm:p-4">
+                    <RoutingKeyBanner />
                     <Outlet />
                 </div>
             </SidebarInset>

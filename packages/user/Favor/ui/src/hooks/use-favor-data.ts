@@ -13,6 +13,7 @@ import {
     fetchCreditLines,
     fetchFxOffers,
     fetchObligations,
+    fetchRoutingReady,
     fetchForwardOffers,
     fetchPayAuths,
     fetchRequests,
@@ -37,6 +38,16 @@ import {
 import { QueryKey } from "@/lib/query-keys";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
+
+/** Re-checked now and then so the banner clears once the operator sets a key. */
+export function useRoutingReady(): UseQueryResult<boolean, Error> {
+    return useQuery({
+        queryKey: QueryKey.routingReady(),
+        queryFn: fetchRoutingReady,
+        staleTime: 15_000,
+        refetchInterval: 30_000,
+    });
+}
 
 export function useBookAuths(): UseQueryResult<BookAuth[], Error> {
     const { data: user } = useCurrentUser();

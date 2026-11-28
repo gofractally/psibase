@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { FAVOR_SERVICE } from "@/lib/constants";
 import { favorAuthorized } from "@/lib/graphql";
+import { favorErrorMessage } from "@/lib/favor-errors";
 import { QueryKey } from "@/lib/query-keys";
 
 import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
@@ -264,7 +265,7 @@ export function usePathPay() {
             invalidate();
             toast.success("Transfer succeeded");
         },
-        onError: (e: Error) => toast.error(e.message),
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
 }
 
@@ -306,7 +307,7 @@ export function useRunPayAuth() {
             invalidate();
             toast.success("Repeating payment collected");
         },
-        onError: (e: Error) => toast.error(e.message),
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
 }
 
@@ -337,7 +338,7 @@ export function usePayInvoice() {
             invalidate();
             toast.success("Invoice paid");
         },
-        onError: (e: Error) => toast.error(e.message),
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
 }
 
@@ -397,6 +398,18 @@ export function useCurveQuote(
     });
 }
 
+/** `graphqlAuth` with the operator-only errors worded for users. */
+async function quoteGraphql<T>(
+    call: Parameters<typeof graphqlAuth>[0],
+    query: string,
+): Promise<T> {
+    try {
+        return await graphqlAuth<T>(call, query);
+    } catch (e) {
+        throw new Error(favorErrorMessage((e as Error).message));
+    }
+}
+
 /** Sealed path quote. Hops stay on the query service. */
 export function useQuotePath() {
     return useMutation({
@@ -408,7 +421,8 @@ export function useQuotePath() {
             fromAsset: number;
             /** Final hop must be in this asset. */
             toAsset: number;
-            maxHops: number;
+            /** Search depth. Omit to use the service default. */
+            maxHops?: number;
             /**
              * false: `amount` is what you send (fees reduce receive).
              * true: `amount` is what payee receives (you absorb hop/FX fees).
@@ -418,7 +432,7 @@ export function useQuotePath() {
             const exactOut = p.exactOut === true;
             // JSON.stringify gives a valid GraphQL string literal, so free
             // text such as a typed payee cannot break out of the query.
-            const data = await graphqlAuth<{
+            const data = await quoteGraphql<{
                 quotePath: {
                     route: string;
                     amountIn: string;
@@ -429,7 +443,7 @@ export function useQuotePath() {
                 };
             }>(
                 favorAuthorized.authorized.graphql,
-                `{ quotePath(from: ${JSON.stringify(p.fromAccount)}, to: ${JSON.stringify(p.toAccount)}, amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, maxHops: ${p.maxHops}, exactOut: ${exactOut}) {
+                `{ quotePath(from: ${JSON.stringify(p.fromAccount)}, to: ${JSON.stringify(p.toAccount)}, amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, ${p.maxHops === undefined ? "" : `maxHops: ${p.maxHops}, `}exactOut: ${exactOut}) {
                     route amountIn amountOut minReturn expiresAt hopCount
                 } }`,
             );
@@ -1208,7 +1222,7 @@ export function usePathCash() {
             invalidate();
             toast.success("Swap succeeded");
         },
-        onError: (e: Error) => toast.error(e.message),
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
 }
 

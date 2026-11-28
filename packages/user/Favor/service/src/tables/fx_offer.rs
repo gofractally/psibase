@@ -1,7 +1,7 @@
 use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
 
 use super::{apply_rate, emit_pair_activity, expires_live, Connection};
-use crate::tables::tables::{Asset, FxOffer, FxOfferTab, Pair};
+use crate::tables::tables::{Asset, FavorRelay, FxOffer, FxOfferTab, Pair};
 
 impl FxOffer {
     fn save(&self) {
@@ -66,6 +66,12 @@ impl FxOffer {
         Asset::get_assert(to_asset);
         assert!(fx_rate > 0, "fx_rate must be positive");
         assert!(remaining.value > 0, "fx offer remaining must be positive");
+        // The creditor side prices payments. A pool does too, and covers both
+        // directions, so the two cannot be posted together.
+        assert!(
+            !poster_is_creditor || FavorRelay::get(poster, from_asset, to_asset).is_none(),
+            "you have a pool for this pair; remove it before posting an FX order"
+        );
         Self {
             poster,
             from_asset,

@@ -199,6 +199,12 @@ const gql = <T>(query: string) =>
 const gqlAuth = <T>(query: string) =>
     graphqlAuth<T>(favorAuthorized.authorized.graphql, query);
 
+/** Whether the service has a routing key. Public: needs no sign-in. */
+export async function fetchRoutingReady(): Promise<boolean> {
+    const data = await gql<{ routingReady: boolean }>(`{ routingReady }`);
+    return data.routingReady;
+}
+
 export async function fetchAssets(): Promise<Asset[]> {
     const data = await gql<{ assets: Asset[] }>(`{ assets { id symbol precision description } }`);
     return zAsset.array().parse(data.assets).map((a) => ({

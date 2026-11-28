@@ -2,7 +2,6 @@ import {
     ArrowDownUp,
     ArrowLeftRight,
     Banknote,
-    Repeat,
     Contact,
     Inbox,
     ScrollText,
@@ -31,7 +30,6 @@ const items: {
     { to: "/invites", label: "Invites", icon: UserPlus },
     { to: "/cash", label: "Cash", icon: Banknote },
     { to: "/trade", label: "Trade", icon: ArrowLeftRight },
-    { to: "/relays", label: "Pools", icon: Repeat },
 ];
 
 export function NavMain() {

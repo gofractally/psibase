@@ -1,7 +1,7 @@
 use psibase::{services::tokens::Quantity, AccountNumber, Table};
 
 use crate::math::{move_curve, try_swap_in};
-use crate::tables::tables::{Asset, FavorRelay, FavorRelayTable};
+use crate::tables::tables::{Asset, FavorRelay, FavorRelayTable, FxOffer};
 
 fn ordered(a: u16, b: u16) -> (u16, u16) {
     if a < b {
@@ -33,6 +33,12 @@ impl FavorRelay {
         assert!(reserve_b.value > 0, "relay reserve must be positive");
         Asset::get_assert(asset_a);
         Asset::get_assert(asset_b);
+        // A payment is priced by a pool or an order, never both.
+        assert!(
+            FxOffer::get(owner, asset_a, asset_b, true).is_none()
+                && FxOffer::get(owner, asset_b, asset_a, true).is_none(),
+            "you have an FX order for this pair; remove it before posting a pool"
+        );
         let (asset_lo, asset_hi, reserve_lo, reserve_hi) = if asset_a < asset_b {
             (asset_a, asset_b, reserve_a, reserve_b)
         } else {

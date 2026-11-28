@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
 import { ArrowDownUp } from "lucide-react";
 
-import { CurrencyPicker } from "@/components/currency-picker";
+import { AmountRow } from "@/components/amount-row";
 import { PageHeader } from "@/components/page-header";
+import { PoolsSection } from "@/components/pools-section";
 
 import { useAssetMap } from "@/hooks/use-assets";
 
@@ -17,13 +18,10 @@ import {
 import { amountPlaceholder, formatRawAmount } from "@/lib/amount";
 import { assetIdBySymbol } from "@/lib/transfer-url";
 import { amountFieldValidator } from "@/lib/form";
-import type { Asset } from "@/lib/graphql";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { Button } from "@shared/shadcn/ui/button";
 import { Card } from "@shared/shadcn/ui/card";
-import { Input } from "@shared/shadcn/ui/input";
-import { Label } from "@shared/shadcn/ui/label";
 import { Separator } from "@shared/shadcn/ui/separator";
 
 /** A return through one middleman is 2 hops. Eight is search room under the plugin cap of 12. */
@@ -42,73 +40,6 @@ function assetFromQuery(
     return assets.some((a) => a.id === id) ? id : undefined;
 }
 
-function sanitizeAmount(raw: string): string {
-    const cleaned = raw.replace(/[^\d.]/g, "");
-    const dot = cleaned.indexOf(".");
-    if (dot === -1) return cleaned;
-    return `${cleaned.slice(0, dot + 1)}${cleaned.slice(dot + 1).replace(/\./g, "")}`;
-}
-
-function AmountRow({
-    label,
-    amount,
-    onAmount,
-    readOnly,
-    disabled,
-    placeholder,
-    assets,
-    assetId,
-    onAsset,
-}: {
-    label: string;
-    amount: string;
-    onAmount?: (amount: string) => void;
-    readOnly?: boolean;
-    disabled?: boolean;
-    placeholder: string;
-    assets: Asset[];
-    assetId: number | undefined;
-    onAsset: (id: number) => void;
-}) {
-    const inputId = useId();
-    return (
-        <div className="flex flex-col gap-1.5">
-            <Label
-                htmlFor={inputId}
-                className="text-muted-foreground text-[11px] font-medium tracking-wider uppercase"
-            >
-                {label}
-            </Label>
-            <div className="relative">
-                <Input
-                    id={inputId}
-                    value={amount}
-                    readOnly={readOnly}
-                    disabled={disabled}
-                    tabIndex={readOnly || disabled ? -1 : undefined}
-                    inputMode="decimal"
-                    placeholder={placeholder}
-                    onChange={
-                        readOnly || disabled
-                            ? undefined
-                            : (e) => onAmount?.(sanitizeAmount(e.target.value))
-                    }
-                    className="h-14 pr-32 font-mono text-2xl tabular-nums md:text-2xl"
-                />
-                <div className="absolute top-1/2 right-2 -translate-y-1/2">
-                    <CurrencyPicker
-                        variant="pill"
-                        assets={assets}
-                        assetId={assetId}
-                        onAssetId={onAsset}
-                        disabled={disabled}
-                    />
-                </div>
-            </div>
-        </div>
-    );
-}
-
 export function SwapPage() {
     const { data: user } = useCurrentUser();
     const { assets, byId, symbolOf, precisionOf } = useAssetMap();
@@ -116,6 +47,13 @@ export function SwapPage() {
     const { mutate: quotePath, isPending: quoting } = useQuotePath();
     const pathPay = usePathPay();
     const [searchParams, setSearchParams] = useSearchParams();
+    const { hash } = useLocation();
+    // /relays redirects to /swap#pools; the router does not scroll to a hash.
+    useEffect(() => {
+        if (hash === "#pools") {
+            document.getElementById("pools")?.scrollIntoView();
+        }
+    }, [hash]);
     const [payAsset, setPayAsset] = useLocalStorage<number | null>(
         "favor.swap.fromAsset",
         null,
@@ -244,7 +182,7 @@ export function SwapPage() {
         <div>
             <PageHeader
                 title="Swap"
-                description="Pay in one currency, get another back. Someone else sets the rate."
+                description="Pay in one currency, get another back. Someone else sets the rate. Post a pool below to set one."
             />
             <Card className="mx-auto w-full max-w-md gap-0 overflow-hidden py-0">
                 <div className="flex flex-col gap-4 p-4">
@@ -338,8 +276,8 @@ export function SwapPage() {
                                 </span>
                             </div>
                             <p className="text-muted-foreground text-xs">
-                                Private path, {quote.hopCount ?? 0} hops.
-                                Intermediaries are not shown.
+                                Path of {quote.hopCount ?? 0} hops.
+                                Intermediaries are not listed here.
                             </p>
                         </div>
                     ) : null}
@@ -392,6 +330,8 @@ export function SwapPage() {
                     </Button>
                 </div>
             </Card>
+            <Separator className="my-10" />
+            <PoolsSection />
         </div>
     );
 }

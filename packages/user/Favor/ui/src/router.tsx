@@ -10,7 +10,6 @@ import { AccountsPage } from "@/pages/accounts";
 import { HistoryPage } from "@/pages/history";
 import { PayeesPage } from "@/pages/payees";
 import { PoliciesPage } from "@/pages/policies";
-import { RelaysPage } from "@/pages/relays";
 import { RequestsPage } from "@/pages/requests";
 import { SwapPage } from "@/pages/swap";
 
@@ -39,7 +38,7 @@ export const router = createBrowserRouter([
             { path: "cash", element: withGate(<CashPage />) },
             { path: "trade", element: withGate(<PoliciesPage />) },
             { path: "policies", element: <Navigate to="/trade" replace /> },
-            { path: "relays", element: withGate(<RelaysPage />) },
+            { path: "relays", element: <Navigate to="/swap#pools" replace /> },
             { path: "assets", element: <Navigate to="/accounts" replace /> },
         ],
     },

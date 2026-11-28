@@ -292,13 +292,11 @@ interface api {
         to-bound: string,
     ) -> result<_, error>;
 
-    /// Multi-hop path payment. Each hop is (account, asset-id).
-    /// Amounts are human decimal strings in the first/last hop assets respectively.
-    /// `request-id` 0 = none; otherwise an invoice you are fulfilling (last hop
-    /// must be the payee). `route` is the sealed blob from `quotePath`.
+    /// Multi-hop path payment along a sealed `route` from `quotePath`.
     /// The hop list is not an argument. `amount` and `min-return` are raw
-    /// integers from the quote. The chain fails the payment if any hop's live
-    /// price differs from the quoted amount.
+    /// integers from the quote. `request-id` 0 = none; otherwise an invoice you
+    /// are fulfilling (last hop must be the payee). The chain fails the payment
+    /// if any hop's live price differs from the quoted amount.
     path-pay: func(
         route: string,
         amount: string,

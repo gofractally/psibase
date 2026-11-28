@@ -256,7 +256,7 @@ An invoice fulfill **does not** shrink an existing debt to the payee. The books 
 
 `quotePath` (query service, signed-in payer or payee only) searches a **scoped subgraph** (lines + reverse claims + forward offers + FX), not the whole network, and returns a sealed route, not the hops. Same fee/FX formulas as chain. Exact-in: amount is what you send. Exact-out: amount is what the payee should receive; the quote finds the send.
 
-The chain still executes whatever hop list you pass. The search is a helper, not an enforcer.
+The chain executes only a route that `quotePath` sealed, and re-prices every hop live. It never searches.
 
 ---
 

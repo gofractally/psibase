@@ -5,7 +5,6 @@ import { Plus } from "lucide-react";
 
 import { AssetField } from "@/components/form-fields";
 import { PoolPriceFields } from "@/components/pool-price-fields";
-import { PageHeader } from "@/components/page-header";
 import { useAssetMap } from "@/hooks/use-assets";
 import {
     useFavorRelays,
@@ -749,7 +748,7 @@ function TokenPools({
     );
 }
 
-export function RelaysPage() {
+export function PoolsSection() {
     const { data: user } = useCurrentUser();
     const { assets, symbolOf, precisionOf } = useAssetMap();
     const {
@@ -768,25 +767,30 @@ export function RelaysPage() {
     const myTokens = tokenRelays.filter((row) => row.owner === user);
 
     return (
-        <div className="space-y-10">
-            <PageHeader
-                title="Pools"
-                description="Pools set a price. They have no fee of their own."
-                action={
-                    <Button
-                        type="button"
-                        size="icon"
-                        className="size-11 shrink-0 rounded-full bg-emerald-700 text-white hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 sm:size-9"
-                        aria-label="Post a pool"
-                        onClick={() => {
-                            setKind("iou");
-                            setOpen(true);
-                        }}
-                    >
-                        <Plus className="size-5" />
-                    </Button>
-                }
-            />
+        <section id="pools" className="scroll-mt-4 space-y-8">
+            <div className="flex items-end justify-between gap-3">
+                <div className="min-w-0">
+                    <h2 className="text-base font-semibold tracking-tight sm:text-lg">
+                        Pools
+                    </h2>
+                    <p className="text-muted-foreground text-sm">
+                        Post a pool to price swaps through you. Pools have no
+                        fee of their own.
+                    </p>
+                </div>
+                <Button
+                    type="button"
+                    size="icon"
+                    className="size-11 shrink-0 rounded-full bg-emerald-700 text-white hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 sm:size-9"
+                    aria-label="Post a pool"
+                    onClick={() => {
+                        setKind("iou");
+                        setOpen(true);
+                    }}
+                >
+                    <Plus className="size-5" />
+                </Button>
+            </div>
             {relaysError || tokenError ? (
                 <p className="text-sm text-destructive" role="alert">
                     Couldn't load pools.
@@ -859,6 +863,6 @@ export function RelaysPage() {
                     )}
                 </DialogContent>
             </Dialog>
-        </div>
+        </section>
     );
 }

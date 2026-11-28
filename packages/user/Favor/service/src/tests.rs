@@ -7699,80 +7699,83 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Favor"))]
-    fn test_relay_replaces_fx_offer(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    /// Payments through an account are priced by a pool or an order for a
+    /// pair, never both. The service refuses the second, whoever posts it.
+    fn test_pool_and_fx_order_cannot_share_a_pair(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
         let net = relay_net(&chain);
-        post_relay(&chain, net.john, net.usd, net.aud);
-        Wrapper::push_from(&chain, net.john)
-            .st_fx_ofr(
-                net.usd,
-                net.aud,
-                true,
-                Quantity::new(0),
-                RATE_SCALE * 2,
-                Quantity::new(u64::MAX),
-                never(),
-            )
-            .get()?;
-
-        let listed = favor_gql(
-            &chain,
-            r#"{ favorRelays(owner: "john") { owner assetLo assetHi } }"#,
-        )?;
-        let relays = listed
-            .pointer("/data/favorRelays")
-            .and_then(|v| v.as_array())
-            .expect("relays");
-        assert_eq!(relays.len(), 1, "{listed}");
-        assert_eq!(
-            relays[0].get("owner").and_then(|v| v.as_str()),
-            Some("john")
-        );
-
-        Wrapper::push_from(&chain, net.bob)
-            .path_pay(
-                seal(
-                    &chain,
-                    net.bob,
-                    vec![
-                        hop(net.brandon, net.usd),
-                        hop(net.john, net.usd),
-                        hop(net.alice, net.aud),
-                    ],
+        let post_order = |from: u16, to: u16, creditor: bool, rate: u64| {
+            Wrapper::push_from(&chain, net.john)
+                .st_fx_ofr(
+                    from,
+                    to,
+                    creditor,
+                    Quantity::new(0),
+                    rate,
+                    Quantity::new(u64::MAX),
+                    never(),
+                )
+                .get()
+        };
+        let pay = |min_return: u64| {
+            Wrapper::push_from(&chain, net.bob)
+                .path_pay(
+                    seal(
+                        &chain,
+                        net.bob,
+                        vec![
+                            hop(net.brandon, net.usd),
+                            hop(net.john, net.usd),
+                            hop(net.alice, net.aud),
+                        ],
+                        Quantity::new(1_000),
+                    ),
                     Quantity::new(1_000),
-                ),
-                Quantity::new(1_000),
-                Quantity::new(1_363),
-                0,
-            )
-            .get()?;
+                    Quantity::new(min_return),
+                    0,
+                )
+                .get()
+        };
+
+        // A pool is up: a creditor-side order is refused in either direction.
+        post_relay(&chain, net.john, net.usd, net.aud);
+        for (from, to) in [(net.usd, net.aud), (net.aud, net.usd)] {
+            let err = post_order(from, to, true, RATE_SCALE * 2)
+                .expect_err("a pool and an order cannot both price this pair");
+            assert!(
+                err.to_string().contains("you have a pool for this pair"),
+                "{err}"
+            );
+        }
+        // The debtor side never prices a payment, so it does not conflict.
+        post_order(net.usd, net.aud, false, RATE_SCALE * 2)?;
+        pay(1_363)?;
         assert_eq!(exp(&chain, net.alice, net.john, net.aud), 1_363);
 
+        // Removing the pool frees the pair for an order, which then prices it.
         Wrapper::push_from(&chain, net.john)
             .rm_relay(net.usd, net.aud)
             .get()?;
-        assert!(FavorRelay::get(net.john, net.usd, net.aud).is_none());
-        assert_eq!(exp(&chain, net.alice, net.john, net.aud), 1_363);
-        assert_eq!(exp(&chain, net.john, net.brandon, net.usd), 1_000);
-
-        Wrapper::push_from(&chain, net.bob)
-            .path_pay(
-                seal(
-                    &chain,
-                    net.bob,
-                    vec![
-                        hop(net.brandon, net.usd),
-                        hop(net.john, net.usd),
-                        hop(net.alice, net.aud),
-                    ],
-                    Quantity::new(1_000),
-                ),
-                Quantity::new(1_000),
-                Quantity::new(2_000),
-                0,
-            )
-            .get()?;
+        post_order(net.usd, net.aud, true, RATE_SCALE * 2)?;
+        pay(2_000)?;
         assert_eq!(exp(&chain, net.alice, net.john, net.aud), 3_363);
-        assert_eq!(exp(&chain, net.john, net.brandon, net.usd), 2_000);
+
+        // And the other way round: with an order up, a pool is refused.
+        let err = Wrapper::push_from(&chain, net.john)
+            .st_relay(net.usd, Quantity::new(10_000), net.aud, Quantity::new(15_000))
+            .get()
+            .expect_err("an order is posted for this pair");
+        assert!(
+            err.to_string().contains("you have an FX order for this pair"),
+            "{err}"
+        );
+        assert!(FavorRelay::get(net.john, net.usd, net.aud).is_none());
+        Wrapper::push_from(&chain, net.john)
+            .rm_fx_ofr(net.usd, net.aud, true)
+            .get()?;
+        post_relay(&chain, net.john, net.usd, net.aud);
+        assert!(FavorRelay::get(net.john, net.usd, net.aud).is_some());
         Ok(())
     }
 

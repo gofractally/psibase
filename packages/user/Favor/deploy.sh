@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
-# Build Favor and deploy to pinkduck.lol.
+# Build Favor and deploy it. Defaults to the local chain.
 #
 #   ./packages/user/Favor/deploy.sh
+#   API=https://pinkduck.lol KEY_FILE=favor.pem ./packages/user/Favor/deploy.sh
+#
+# Signing: a local API gets unsigned transactions. Any other API needs
+# KEY_FILE=/path/to/key.pem, the private key of the account `favor`.
 #
 # Routing key: path payments fail until `favor` has one. A deploy sets it
 # only when `routingReady` is false, so redeploying does not invalidate open
 # quotes. `ROTATE_KEY=1` forces a new one, which does.
 set -euo pipefail
 
-API="${API:-https://pinkduck.lol}"
+API="${API:-http://psibase.localhost:8080}"
+API="${API%/}"
+scheme="${API%%://*}"
+hostport="${API#*://}"
+service_url() { echo "${scheme}://$1.${hostport}"; }
 SENDER=favor
 QUERY="${SENDER}+1"
 
@@ -19,18 +27,22 @@ USER_WS="$PACKAGES/user"
 SCHEMA="$USER_WS/target/wasm32-wasip1/release"
 PSI="$SCHEMA/packages/Favor.psi"
 WORKDIR=$(mktemp -d)
-KEY="$WORKDIR/favor.pem"
 EXTRACT="$WORKDIR/psi"
 trap 'rm -rf "$WORKDIR"' EXIT
 
 umask 077
-cat >"$KEY" <<'PEM'
------BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg3sKwjgubVvelx8TU
-3tXLzQdRFcNbXshCXbTMXkQlY8+hRANCAAQj7YY/Q/0OiLO5V3qTPG0QYb5xiO3m
-97DLB6+Ulqt95a0T0iouqoo+XcnokENmp5XjH2+uRcfPGBtrE2D7FZVG
------END PRIVATE KEY-----
-PEM
+
+SIGN_ARGS=()
+if [[ -n "${KEY_FILE:-}" ]]; then
+    [[ -f "$KEY_FILE" ]] || {
+        echo "error: KEY_FILE $KEY_FILE not found" >&2
+        exit 1
+    }
+    SIGN_ARGS=(-s "$KEY_FILE")
+elif [[ "$hostport" != localhost* && "$hostport" != *.localhost* ]]; then
+    echo "error: set KEY_FILE to the private key (PEM) of ${SENDER} on ${API}" >&2
+    exit 1
+fi
 
 need() {
     command -v "$1" >/dev/null || {
@@ -44,11 +56,18 @@ need unzip
 need curl
 need yarn
 
+# An unbooted node answers every request with a redirect to x-admin, which
+# makes later steps fail with a confusing 401.
+if curl -sS --max-time 20 "${API}/common/tapos/head" | grep -q 'not connected to any psibase network'; then
+    echo "error: ${API} has no chain. Boot it from x-admin first." >&2
+    exit 1
+fi
+
 account_exists() {
     local name=$1
     local json
     json=$(curl -sS --max-time 20 \
-        "https://accounts.${API#https://}/graphql" \
+        "$(service_url accounts)/graphql" \
         -H 'content-type: application/json' \
         -d "{\"query\":\"{ getAccount(accountName: \\\"${name}\\\") { accountNum } }\"}")
     [[ "$json" == *'"accountNum"'* ]]
@@ -56,14 +75,14 @@ account_exists() {
 
 push_json() {
     local file=$1
-    psibase push -a "$API" -s "$KEY" "$file"
+    psibase push -a "$API" "${SIGN_ARGS[@]}" "$file"
 }
 
 # Whether `favor` has a routing key. Public query, no sign-in.
 routing_ready() {
     local json
     json=$(curl -sS --max-time 20 \
-        "https://${SENDER}.${API#https://}/graphql" \
+        "$(service_url "$SENDER")/graphql" \
         -H 'content-type: application/json' \
         -d '{"query":"{ routingReady }"}')
     [[ "$json" == *'"routingReady":true'* ]]
@@ -89,15 +108,15 @@ echo "==> create ${QUERY} (if needed)"
 if account_exists "$QUERY"; then
     echo "    already exists"
 else
-    psibase create -a "$API" -s "$KEY" -S "$SENDER" -o "$SENDER" "$QUERY"
+    psibase create -a "$API" "${SIGN_ARGS[@]}" -S "$SENDER" -o "$SENDER" "$QUERY"
 fi
 
 echo "==> deploy ${SENDER}"
-psibase deploy -a "$API" -s "$KEY" "$SENDER" \
+psibase deploy -a "$API" "${SIGN_ARGS[@]}" "$SENDER" \
     "$EXTRACT/service/${SENDER}.wasm" "$SCHEMA/favor.schema.json"
 
 echo "==> deploy ${QUERY}"
-psibase deploy -a "$API" -s "$KEY" "$QUERY" \
+psibase deploy -a "$API" "${SIGN_ARGS[@]}" "$QUERY" \
     "$EXTRACT/service/${SENDER}/1.wasm" "$SCHEMA/r-favor.schema.json"
 
 echo "==> registerServer + dyn-ld + enableSpa + init"
@@ -150,11 +169,12 @@ push_json "$ACTIONS"
 
 echo "==> routing key"
 if [[ "${ROTATE_KEY:-0}" == 1 ]] || ! routing_ready; then
-    # 32 random bytes as hex. Written to the temp dir, never printed. The key
+    # 32 random bytes as a JSON list of numbers (`secret` is a Vec<u8>).
+    # Written to the temp dir, never printed. The key
     # is still recorded on chain: it is objective state, so any service and
     # anyone reading history can read it. It keeps hops out of the UI and
     # plugin. It does not hide a route from validators.
-    SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    SECRET=$(head -c 32 /dev/urandom | od -An -tu1 -v | tr -s ' \n' ' ' | sed 's/^ //; s/ $//; s/ /,/g')
     KEY_ACTIONS="$EXTRACT/rotate-key.json"
     cat > "$KEY_ACTIONS" <<EOF
 [
@@ -162,7 +182,7 @@ if [[ "${ROTATE_KEY:-0}" == 1 ]] || ! routing_ready; then
     "sender": "${SENDER}",
     "service": "${SENDER}",
     "method": "rotate_key",
-    "data": { "secret": "${SECRET}" }
+    "data": { "secret": [${SECRET}] }
   }
 ]
 EOF
@@ -175,9 +195,6 @@ else
 fi
 
 echo "==> upload UI"
-psibase upload -a "$API" -s "$KEY" -S "$SENDER" -r "$EXTRACT/data/${SENDER}"
+psibase upload -a "$API" "${SIGN_ARGS[@]}" -S "$SENDER" -r "$EXTRACT/data/${SENDER}"
 
-host=${API#https://}
-host=${host#http://}
-host=${host%/}
-echo "done: https://${SENDER}.${host}/"
+echo "done: $(service_url "$SENDER")/"

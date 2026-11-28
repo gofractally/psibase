@@ -487,7 +487,8 @@ pub mod service {
     /// fee when sizing the next hop.
     ///
     /// `remaining` is from-asset still accepted on this side. Posting again
-    /// replaces what is left.
+    /// replaces what is left. The creditor side is refused while the poster
+    /// has a pool for the pair.
     #[action]
     fn st_fx_ofr(
         from_asset: u16,
@@ -520,7 +521,8 @@ pub mod service {
     ///
     /// Both reserves are virtual weights, not a debt. One row prices both
     /// directions. Posting again replaces them. A path that changes asset
-    /// on the sender uses this curve instead of an FX offer for the pair.
+    /// on the sender uses this curve. It is refused while the sender has a
+    /// creditor-side FX offer for the pair, in either direction.
     /// The curve has no fee. A path that continues pays the forward fee.
     #[action]
     fn st_relay(asset_a: u16, reserve_a: Quantity, asset_b: u16, reserve_b: Quantity) {
@@ -867,7 +869,8 @@ pub mod service {
     ///
     /// # Example
     ///
-    /// `path_pay([(Gary, AUD), (Steve, USD)], amount_aud, min_return_usd)`:
+    /// `path_pay(route, amount_aud, min_return_usd)`, where `route` was sealed
+    /// for the hops `[(Gary, AUD), (Steve, USD)]`:
     /// 1. **First hop** — sender draws `amount` on Gary in **AUD** (line and/or
     ///    reverse claim that auto-nets).
     /// 2. **Currency change** — if the previous hop posted a [`FavorRelay`]
