@@ -1,0 +1,12 @@
+[package]
+name = "favor-watcher"
+version = "0.1.0"
+edition = "2021"
+description = "Watches an FX rate and reposts a two-way Favor rate with a short expiry"
+publish = false
+
+# Standalone: not part of the psibase workspaces, so it builds on its own.
+[workspace]
+
+[dependencies]
+serde_json = "1"
