@@ -12,6 +12,7 @@
 //! nobody, `query(block n+1) == apply(query(block n), events(n+1))`.
 
 pub mod actions;
+pub mod decimal;
 pub mod events;
 pub mod ledger;
 #[cfg(any(test, feature = "model"))]

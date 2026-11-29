@@ -17,6 +17,7 @@
 
 use crate::events::{Event, Source};
 use crate::ledger::LedgerRead;
+use crate::wire::{Reader, Writer};
 use crate::{Account, Amount, Hash, Nid, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -324,5 +325,101 @@ impl View {
             }
         }
         ok
+    }
+}
+
+/// The view as bytes, so that whoever holds it between two calls (a page,
+/// the device's storage) need not understand it.
+impl View {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.u8(1).u64(self.me).u32(self.block).u32(self.sys_token).u8(self.user_flags);
+        w.u32(self.tokens.len() as u32);
+        for (id, t) in &self.tokens {
+            w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.burned);
+            w.u64(t.max_issued).u64(t.policy).u32(t.hooks);
+            match &t.icon {
+                Some(hash) => w.u8(1).hash(hash),
+                None => w.u8(0),
+            };
+        }
+        w.u32(self.watched.len() as u32);
+        for id in &self.watched {
+            w.u32(*id);
+        }
+        w.u32(self.balances.len() as u32);
+        for (token, amount) in &self.balances {
+            w.u32(*token).u64(*amount);
+        }
+        w.u32(self.pending.len() as u32);
+        for ((creditor, debitor, token), amount) in &self.pending {
+            w.u64(*creditor).u64(*debitor).u32(*token).u64(*amount);
+        }
+        w.u32(self.bal_flags.len() as u32);
+        for (token, flags) in &self.bal_flags {
+            w.u32(*token).u8(*flags);
+        }
+        w.u32(self.subs.len() as u32);
+        for sub in &self.subs {
+            w.str(sub);
+        }
+        w.u32(self.sub_balances.len() as u32);
+        for ((sub, token), amount) in &self.sub_balances {
+            w.str(sub).u32(*token).u64(*amount);
+        }
+        w.0
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<View> {
+        let mut r = Reader(bytes);
+        if r.u8()? != 1 {
+            return None;
+        }
+        let mut v = View {
+            me: r.u64()?,
+            block: r.u32()?,
+            sys_token: r.u32()?,
+            user_flags: r.u8()?,
+            ..View::default()
+        };
+        for _ in 0..r.u32()? {
+            let id = r.u32()?;
+            let info = TokenInfo {
+                precision: r.u8()?,
+                flags: r.u8()?,
+                nft: r.u32()?,
+                issued: r.u64()?,
+                burned: r.u64()?,
+                max_issued: r.u64()?,
+                policy: r.u64()?,
+                hooks: r.u32()?,
+                icon: match r.u8()? {
+                    0 => None,
+                    1 => Some(r.hash()?),
+                    _ => return None,
+                },
+            };
+            v.tokens.insert(id, info);
+        }
+        for _ in 0..r.u32()? {
+            v.watched.insert(r.u32()?);
+        }
+        for _ in 0..r.u32()? {
+            v.balances.insert(r.u32()?, r.u64()?);
+        }
+        for _ in 0..r.u32()? {
+            v.pending.insert((r.u64()?, r.u64()?, r.u32()?), r.u64()?);
+        }
+        for _ in 0..r.u32()? {
+            v.bal_flags.insert(r.u32()?, r.u8()?);
+        }
+        for _ in 0..r.u32()? {
+            v.subs.insert(r.str()?);
+        }
+        for _ in 0..r.u32()? {
+            v.sub_balances.insert((r.str()?, r.u32()?), r.u64()?);
+        }
+        r.end()?;
+        Some(v)
     }
 }
