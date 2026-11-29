@@ -2,14 +2,16 @@
 
 # The tokens2 live view, end to end on a node (gofractally/psibase#2311):
 # the service emits, the node filters by reader and delivers over
-# WebSockets, and what each connection received is recorded together with
-# the query before and the query after.
+# WebSockets. Each connection sends its query on the socket, which answers
+# it and then sends the service's events from the block after the answer;
+# what each connection received is recorded together with a query made
+# once the chain is quiet again.
 #
 # This test checks what a node alone can show: who is sent what. The
 # recording it writes (TOKENS2_RECORDING, default
 # /tmp/tokens2-recording.json) is replayed by the plugin's own code in
 # `cargo test -p tokens2-plugin --test replay`, which checks that
-# applying the recorded events to the first query gives the second.
+# applying the recorded events to the socket's answer gives the last query.
 
 import asyncio
 import json
@@ -23,14 +25,14 @@ import websockets
 from predicates import *
 from services import Transact
 
-SUBSCRIBED, EVENTS, RESET = 0, 1, 2
+SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 SERVICE = 'tokens2'
 RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 
 # The numbers of the service's events (tokens2-core, events.rs)
 PUBLIC_EVENTS = {0, 1, 2, 13, 14, 15, 16}
 
-SNAPSHOT = '''block sysToken userFlags
+SNAPSHOT = '''sysToken userFlags
   tokens { id precision flags nft issued burned maxIssued policy hooks iconHash }
   balances { tokenId amount }
   pending { creditor debitor tokenId amount }
@@ -42,20 +44,18 @@ def websocket_url(node, path='/', service=None):
     host = service + '.' + url.host if service is not None else url.host
     return urllib3.util.Url('ws', url.auth, host, url.port, path).url
 
-def parse(message):
-    '''(kind, block, [body])'''
-    assert isinstance(message, bytes), message
-    kind, block = struct.unpack_from('<BI', message, 0)
+def parse_events(message):
+    '''[u8 1][u32 block][u32 sub][u32 n][u32 size]*n [body]*n -> (block, sub, [body])'''
+    (kind, block, sub, n) = struct.unpack_from('<BIII', message, 0)
+    assert kind == EVENTS
+    sizes = struct.unpack_from('<%dI' % n, message, 13)
+    pos = 13 + 4 * n
     bodies = []
-    if kind == EVENTS:
-        (n,) = struct.unpack_from('<I', message, 5)
-        sizes = struct.unpack_from('<%dI' % n, message, 9)
-        pos = 9 + 4 * n
-        for size in sizes:
-            bodies.append(bytes(message[pos:pos + size]))
-            pos += size
-        assert pos == len(message)
-    return kind, block, bodies
+    for size in sizes:
+        bodies.append(bytes(message[pos:pos + size]))
+        pos += size
+    assert pos == len(message)
+    return block, sub, bodies
 
 def event_index(body):
     '''which of the service's events a body is'''
@@ -66,54 +66,80 @@ def event_index(body):
 
 class Reader:
     '''One connection: who it is signed in as, and everything it was sent.'''
+    next_sub = 100
     def __init__(self, node, name, token, watch=()):
         self.node = node
         self.name = name
         self.token = token
         self.watch = list(watch)
         self.blocks = []
-        self.after = None
+        self.first = None
+        self.first_block = None
         self.websocket = None
         self.task = None
-    def query(self):
+        Reader.next_sub += 1
+        self.sub = Reader.next_sub
+    def query_text(self):
         watch = '[' + ','.join(str(t) for t in self.watch) + ']'
         if self.name is None:
-            q = '{ publicView(watch: %s) { %s } }' % (watch, SNAPSHOT)
-        else:
-            q = '{ wallet(user: "%s", watch: %s) { %s } }' % (self.name, watch, SNAPSHOT)
-        return self.node.graphql(SERVICE, q, token=self.token)
+            return '{ publicView(watch: %s) { %s } }' % (watch, SNAPSHOT)
+        return '{ wallet(user: "%s", watch: %s) { %s } }' % (self.name, watch, SNAPSHOT)
     async def start(self, connect):
         # As a supervisor does it: the socket is opened with no credential,
-        # signed in by its first message, and then subscribed.
+        # signed in by its first message, and then sent ONE message: the
+        # query, which is also the subscription. Nothing is read over HTTP
+        # and nothing waits for a block.
         self.websocket = await connect()
         if self.token is not None:
             await self.websocket.send(json.dumps({'token': self.token}))
-        await self.websocket.send(json.dumps({'subscribe': [{'service': SERVICE}]}))
-        kind, block, _ = parse(await asyncio.wait_for(self.websocket.recv(), 10))
-        assert kind == SUBSCRIBED, kind
-        self.after = block
-        self.task = asyncio.create_task(self.listen())
-        # Ask after subscribing: the events of every later block follow.
-        self.first = await asyncio.to_thread(self.query)
-    async def listen(self):
+        await self.websocket.send(json.dumps({'query': {
+            'sub': self.sub, 'service': SERVICE, 'target': '/graphql',
+            'body': self.query_text()}}))
+        answered = asyncio.get_running_loop().create_future()
+        self.task = asyncio.create_task(self.listen(answered))
+        await asyncio.wait_for(answered, 15)
+    async def listen(self, answered):
         async for message in self.websocket:
-            kind, block, bodies = parse(message)
-            assert kind == EVENTS, 'the chain did not fork in this test'
-            assert block > self.after
+            assert isinstance(message, bytes), message
+            kind = message[0]
+            if kind == RESULT:
+                (sub, block, status) = struct.unpack_from('<IIH', message, 1)
+                assert self.first is None, 'one query, one answer'
+                assert (sub, status) == (self.sub, 200), (sub, status, message[11:200])
+                # The body as it came, and the block the node read it at
+                self.first = bytes(message[11:]).decode()
+                self.first_block = block
+                assert 'errors' not in json.loads(self.first), self.first
+                answered.set_result(None)
+                continue
+            assert kind == EVENTS, 'the chain did not fork and the node kept up: kind %d' % kind
+            block, sub, bodies = parse_events(message)
+            assert sub == self.sub, sub
             if self.blocks:
                 assert block > self.blocks[-1][0], 'blocks arrive in order'
             self.blocks.append((block, bodies))
     async def stop(self):
-        self.last = await asyncio.to_thread(self.query)
+        # The chain has been quiet for a while: this is the state after
+        # the last event the connection was sent.
+        self.last = await asyncio.to_thread(
+            self.node.graphql, SERVICE, self.query_text(), token=self.token)
+        if self.task.done():
+            # It ended by itself: a check in `listen` failed.
+            self.task.result()
         self.task.cancel()
         await self.websocket.close()
+        # Every block of events is after the block of the answer. (They may
+        # arrive before the answer does; here none did, or the order above
+        # would not have held.)
+        assert all(block > self.first_block for block, _ in self.blocks)
     def events(self):
         return [event_index(body) for _, bodies in self.blocks for body in bodies]
     def record(self):
         return {
             'user': self.name or '',
             'watch': self.watch,
-            'first': json.dumps(self.first),
+            'first': self.first,
+            'firstBlock': self.first_block,
             'last': json.dumps(self.last),
             'blocks': [{'block': block, 'bodies': [body.hex() for body in bodies]}
                        for block, bodies in self.blocks],
@@ -157,9 +183,9 @@ class TestTokens2Live(unittest.TestCase):
 
         # A private query is the account's own.
         with self.assertRaises(Exception):
-            a.graphql(SERVICE, '{ wallet(user: "alice") { block } }', token=tokens['bob'])
+            a.graphql(SERVICE, '{ wallet(user: "alice") { sysToken } }', token=tokens['bob'])
         with self.assertRaises(Exception):
-            a.graphql(SERVICE, '{ wallet(user: "alice") { block } }')
+            a.graphql(SERVICE, '{ wallet(user: "alice") { sysToken } }')
 
         alice = Reader(a, 'alice', tokens['alice'])
         bob = Reader(a, 'bob', tokens['bob'])
@@ -169,6 +195,21 @@ class TestTokens2Live(unittest.TestCase):
         readers = [alice, bob, watcher, public, nobody]
         for reader in readers:
             await reader.start(connect)
+        # The same over the socket: the answer is the refusal, and a
+        # connection that is not signed in as alice is sent nothing of hers
+        # by asking for her wallet.
+        async def refused_on_socket(token):
+            async with connect() as ws:
+                if token is not None:
+                    await ws.send(json.dumps({'token': token}))
+                await ws.send(json.dumps({'query': {
+                    'sub': 7, 'service': SERVICE, 'target': '/graphql',
+                    'body': '{ wallet(user: "alice") { sysToken } }'}}))
+                message = await asyncio.wait_for(ws.recv(), 15)
+                self.assertEqual(message[0], RESULT)
+                self.assertIn('permission denied', bytes(message[11:]).decode())
+        await refused_on_socket(tokens['bob'])
+        await refused_on_socket(None)
 
         t = {'token_id': 1}
         # Waits to be accepted; accepted in part; the rest taken back.
@@ -203,6 +244,11 @@ class TestTokens2Live(unittest.TestCase):
         await push('bob', 'mint', {'token_id': 2, 'amount': 40, 'memo': ''})
         await push('bob', 'credit', {'token_id': 2, 'debitor': 'alice', 'amount': 4, 'memo': 'new'})
         await push('alice', 'debit', {'token_id': 2, 'creditor': 'bob', 'amount': 4, 'memo': ''})
+        # Bob's setting for every token (17), and his settings for the
+        # first token removed (19): its credits wait again.
+        await push('bob', 'setKeepZero', {'token_id': 0, 'enabled': True})
+        await push('bob', 'delBalConf', t)
+        await push('alice', 'credit', {**t, 'debitor': 'bob', 'amount': 1, 'memo': 'waits again'})
         # Refused actions emit nothing.
         await refused('bob', 'mint', {**t, 'amount': 1, 'memo': ''})
         await refused('alice', 'credit', {**t, 'debitor': 'bob', 'amount': 10**9, 'memo': ''})
@@ -230,8 +276,8 @@ class TestTokens2Live(unittest.TestCase):
             self.assertEqual(bob.events().count(index), 1)
             self.assertEqual(alice.events().count(index), 1)
             self.assertNotIn(index, public.events())
-        # Bob's settings for a token are his alone (18).
-        for index in (18,):
+        # Bob's settings, general (17) and for a token (18, removed 19), are his alone.
+        for index in (17, 18, 19):
             self.assertIn(index, bob.events())
             self.assertNotIn(index, alice.events())
         # There are 20 events, numbered 0 to 19.

@@ -138,7 +138,7 @@ const TOKEN_FIELDS: &str = "id precision flags nft issued burned maxIssued polic
 
 fn snapshot_fields() -> String {
     format!(
-        "block sysToken userFlags tokens {{ {TOKEN_FIELDS} }} balances {{ tokenId amount }} \
+        "sysToken userFlags tokens {{ {TOKEN_FIELDS} }} balances {{ tokenId amount }} \
          pending {{ creditor debitor tokenId amount }} balFlags {{ tokenId flags }} \
          held {{ custodian account tokenId amount }}"
     )
@@ -316,7 +316,6 @@ struct HeldJson {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotJson {
-    block: u32,
     sys_token: u32,
     user_flags: u8,
     tokens: Vec<TokenJson>,
@@ -334,14 +333,16 @@ struct SnapshotData {
 }
 
 /// The view a `wallet` or `publicView` answer describes. `me` is the
-/// account asked about (0 for the public view) and `watch` the tokens
-/// asked for: the answer does not repeat them.
-pub fn view_from_snapshot(json: &str, me: u64, watch: &[u32]) -> Result<View> {
+/// account asked about (0 for the public view), `block` the block the
+/// answer was read at, as whoever ran the query says (the node's socket
+/// does, in its result message), and `watch` the tokens asked for: the
+/// answer repeats none of them.
+pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Result<View> {
     let data: SnapshotData = data(json)?;
     let snapshot = data.wallet.or(data.public_view).ok_or_else(|| query_error("no view"))?;
     let mut view = View {
         me,
-        block: snapshot.block,
+        block,
         sys_token: snapshot.sys_token,
         user_flags: snapshot.user_flags,
         watched: watch.iter().copied().filter(|id| *id != 0).collect(),
@@ -503,7 +504,6 @@ pub struct WalletData {
     pub tokens: Vec<TokenDetails>,
     pub balances: Vec<BalanceLine>,
     pub pending: Vec<PendingLine>,
-    pub auto_accept: bool,
     pub keep_zero: bool,
     pub token_settings: Vec<TokenSettingLine>,
     /// What others hold for the user.
@@ -568,7 +568,8 @@ pub fn wallet(view: &View) -> WalletData {
                 amount: amount(*token, *raw),
             })
             .collect(),
-        auto_accept: view.user_flags & user_flag::AUTO_DEBIT != 0,
+        // Accepting automatically is said token by token: there is no
+        // general setting to show.
         keep_zero: view.user_flags & user_flag::KEEP_ZERO != 0,
         token_settings: view
             .bal_flags

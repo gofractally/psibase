@@ -92,7 +92,7 @@ fn snapshot_json(view: &View, field: &str) -> String {
         })
         .collect();
     serde_json::json!({"data": {field: {
-        "block": view.block, "sysToken": view.sys_token, "userFlags": view.user_flags,
+        "sysToken": view.sys_token, "userFlags": view.user_flags,
         "tokens": tokens, "balances": balances, "pending": pending, "balFlags": bal_flags,
         "held": held,
     }}})
@@ -119,7 +119,7 @@ fn the_service_name_is_an_account() {
 #[test]
 fn a_snapshot_reads_back_as_the_view_it_was_made_from() {
     let view = sample();
-    let read = view_from_snapshot(&snapshot_json(&view, "wallet"), view.me, &[9]).unwrap();
+    let read = view_from_snapshot(&snapshot_json(&view, "wallet"), view.me, view.block, &[9]).unwrap();
     assert_eq!(read, view);
     // And survives being handed to the page and back.
     assert_eq!(View::from_bytes(&read.to_bytes()), Some(view));
@@ -131,27 +131,28 @@ fn a_public_snapshot_has_no_account() {
     view.watched.insert(2);
     view.tokens.insert(1, info(4));
     view.tokens.insert(2, info(2));
-    let read = view_from_snapshot(&snapshot_json(&view, "publicView"), 0, &[2, 0]).unwrap();
+    let read = view_from_snapshot(&snapshot_json(&view, "publicView"), 0, 3, &[2, 0]).unwrap();
     assert_eq!(read, view);
     assert_eq!(wallet(&read).user, "");
 }
 
 #[test]
 fn a_literal_snapshot_reads() {
-    let json = r#"{"data":{"wallet":{"block":10,"sysToken":0,"userFlags":2,
+    let json = r#"{"data":{"wallet":{"sysToken":0,"userFlags":2,
         "tokens":[{"id":3,"precision":2,"flags":1,"nft":12,"issued":"18446744073709551615",
                    "burned":"1","maxIssued":"18446744073709551615","policy":"","hooks":2147483649,
                    "iconHash":null}],
         "balances":[{"tokenId":3,"amount":"18446744073709551615"}],
         "pending":[],"balFlags":[],"held":[]}}}"#;
-    let view = view_from_snapshot(json, n("alice"), &[]).unwrap();
+    // The block is the one the answer came with, not something in it.
+    let view = view_from_snapshot(json, n("alice"), 10, &[]).unwrap();
     assert_eq!(view.block, 10);
     assert_eq!(view.balances[&3], u64::MAX);
     assert_eq!(view.tokens[&3].hooks, hook::OVERRIDE | hook::MINT);
     assert_eq!(view.tokens[&3].policy, 0);
     let wallet = wallet(&view);
     assert_eq!(wallet.balances[0].amount, "184467440737095516.15");
-    assert!(wallet.keep_zero && !wallet.auto_accept);
+    assert!(wallet.keep_zero);
     assert!(wallet.tokens[0].untransferable && wallet.tokens[0].policy_overrides);
 }
 
@@ -159,13 +160,13 @@ fn a_literal_snapshot_reads() {
 fn query_errors_are_reported() {
     let denied = r#"{"data":null,"errors":[{"message":"permission denied"}]}"#;
     assert_eq!(
-        view_from_snapshot(denied, 1, &[]),
+        view_from_snapshot(denied, 1, 5, &[]),
         Err(ErrorType::Query("permission denied".into()))
     );
-    assert!(matches!(view_from_snapshot("not json", 1, &[]), Err(ErrorType::Query(_))));
-    assert!(matches!(view_from_snapshot(r#"{"data":{}}"#, 1, &[]), Err(ErrorType::Query(_))));
+    assert!(matches!(view_from_snapshot("not json", 1, 5, &[]), Err(ErrorType::Query(_))));
+    assert!(matches!(view_from_snapshot(r#"{"data":{}}"#, 1, 5, &[]), Err(ErrorType::Query(_))));
     let bad_amount = snapshot_json(&sample(), "wallet").replace("\"12345\"", "\"1.5\"");
-    assert!(matches!(view_from_snapshot(&bad_amount, 1, &[]), Err(ErrorType::Query(_))));
+    assert!(matches!(view_from_snapshot(&bad_amount, 1, 5, &[]), Err(ErrorType::Query(_))));
 }
 
 #[test]
@@ -174,7 +175,7 @@ fn the_wallet_shows_the_view() {
     assert_eq!(wallet.user, "alice");
     assert_eq!(wallet.block, 41);
     assert_eq!(wallet.sys_token, 1);
-    assert!(wallet.auto_accept && !wallet.keep_zero);
+    assert!(!wallet.keep_zero);
     assert_eq!(
         wallet.balances,
         vec![
@@ -437,7 +438,8 @@ fn icons() {
 #[test]
 fn query_text() {
     let wallet = snapshot_query(Some("alice"), &[1, 2]).unwrap();
-    assert!(wallet.starts_with("query { wallet(user: \"alice\", watch: [1,2]) { block sysToken"));
+    assert!(wallet.starts_with("query { wallet(user: \"alice\", watch: [1,2]) { sysToken userFlags"));
+    assert!(!wallet.contains("block"));
     assert!(snapshot_query(None, &[]).unwrap().starts_with("query { publicView(watch: []) {"));
     assert!(snapshot_query(Some("no\"pe"), &[]).is_err());
     assert!(token_query(7).starts_with("query { token(tokenId: 7) { id precision"));
