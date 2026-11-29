@@ -32,6 +32,10 @@ export const HOME_PAGE_APP = "www";
 
 /** The interface an app's plugin exports for the feed (host:home/view). */
 export const VIEW_PLUGIN = "plugin";
+// TODO: match `host:home/view` by its fully qualified name once the loader
+// exposes it. Today a plugin's interface is found by its short name, so a
+// plugin's own interface called `view` would be called instead (its output
+// is still checked, in plugin-output.ts).
 export const VIEW_INTERFACE = "view";
 
 /**
@@ -97,6 +101,14 @@ export type PageTurn = {
     /** Who is signed in at that app; none: nobody. */
     user: string | undefined;
     /**
+     * The entries of the supervisor's storage that `user` was read from,
+     * as they were (a missing one: null). While every one of them is as it
+     * was, `user` is who is signed in; looking at them costs no plugin
+     * turn. What they hold is not readable here (it is encrypted): they
+     * only say "changed" or "not".
+     */
+    userKeys: StorageMark;
+    /**
      * `user`'s query token for the app the turn was asked for: that app
      * and no other. None if the turn names no app, nobody is signed in, or
      * the user has not signed in to that app on this device.
@@ -120,7 +132,42 @@ export type PageTurn = {
     askUser: (words: string) => boolean;
 };
 
-/** `Supervisor.asPage`, as the modules here are given it. */
+export type StorageMark = { key: string; value: string | null }[];
+
+/** Whether everything a mark was taken of is still as it was. */
+export const unchanged = (mark: StorageMark): boolean =>
+    mark.every(({ key, value }) => localStorage.getItem(key) === value);
+
+/**
+ * Runs `read` (synchronous) and gives its answer with the entries of
+ * localStorage it read. For `Supervisor.asPage` only.
+ */
+export const withStorageMark = <T>(read: () => T): [T, StorageMark] => {
+    const reads: StorageMark = [];
+    // Storage.prototype, in a browser. (Never assign to `localStorage`
+    // itself: that would store an entry called "getItem".)
+    const storage: Storage = Object.getPrototypeOf(localStorage);
+    const original = storage.getItem;
+    storage.getItem = function (key: string) {
+        const value = original.call(this, key);
+        reads.push({ key, value });
+        return value;
+    };
+    let answer: T;
+    try {
+        answer = read();
+    } finally {
+        storage.getItem = original;
+    }
+    // Of what was read, what localStorage holds (session storage is this
+    // tab's alone and is not where who is signed in is kept).
+    return [answer, reads.filter(({ key, value }) => localStorage.getItem(key) === value)];
+};
+
+/**
+ * `Supervisor.asPage`, as the modules here are given it. `run` is
+ * synchronous: the plugin instances it calls are gone when it returns.
+ */
 export type AsPage = <T>(
     pageOrigin: string,
     app: string | undefined,
