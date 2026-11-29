@@ -82,8 +82,8 @@ window.startFeed = () => {
         (message) => (window.feedError = message),
     );
 };
-window.call = (service, intf, method, params) =>
-    sup.functionCall({ service, intf, method, params }, { enabled: false, returnPath: "/" });
+window.call = (service, intf, method, params, plugin) =>
+    sup.functionCall({ service, plugin, intf, method, params }, { enabled: false, returnPath: "/" });
 window.harnessReady = true;
 </script>`;
 
@@ -299,6 +299,7 @@ await step("2", "tokens2 goes installing -> ready with a card; the supervisor's 
     check(seen.includes("loading plugin") && seen.includes("querying"), `states seen: ${seen.join(" -> ")}`);
     check(feed.apps[0].card?.title === "Tokens", `card: ${JSON.stringify(feed.apps[0].card)}`);
     check(feed.connection === "open" && feed.signedIn === true, `connection ${feed.connection}`);
+    check(feed.user === A, `the feed names ${feed.user}`);
     const opened = a.opened.slice(socketsBefore).filter((o) => o.url.includes("x-events."));
     check(opened.length === 1, `${opened.length} sockets were opened`);
     check(!opened[0].main && opened[0].host === `supervisor.${root}`, `opened by ${JSON.stringify(opened[0])}`);
@@ -405,7 +406,20 @@ await step("8", "an installed app that cannot be shown (the user has no token fo
     const after = await home.evaluate(() => window.sup.removeApp("accounts"));
     check(JSON.stringify(after) === '["tokens2"]', JSON.stringify(after));
     await waitFeed(home, () => window.feeds.at(-1).apps.length === 1);
-    return `accounts: ${failed.state}: ${failed.error}`;
+    check(failed.error?.code === "sign-in-first" && typeof failed.error.text === "string", JSON.stringify(failed.error));
+    return `accounts: ${failed.state}: ${JSON.stringify(failed.error)}`;
+});
+
+await step("8b", "retry starts one app again, on the same socket", a, async () => {
+    const sockets = a.opened.length;
+    const from = await home.evaluate(() => window.feeds.length);
+    const apps = await home.evaluate(() => window.sup.retryApp("tokens2"));
+    check(JSON.stringify(apps) === '["tokens2"]', JSON.stringify(apps));
+    await waitFeed(home, (n) => window.feeds.length > n && window.feeds.at(-1).apps[0].state === "ready" && window.feeds.slice(n).some((f) => f.apps[0].state !== "ready"), from);
+    const seen = await home.evaluate((n) => [...new Set(window.feeds.slice(n).map((f) => f.apps[0].state))], from);
+    check(a.opened.length === sockets, "another socket was opened");
+    check((await home.evaluate((n) => window.feeds.slice(n).every((f) => f.connection === "open"), from)) === true, "the connection changed");
+    return `states: ${seen.join(" -> ")}`;
 });
 
 await step("9", "what was sent to the node never reached a page: no token, no query, no answer, no event", a, async () => {
@@ -510,6 +524,31 @@ await step("12", "the home page sees who was granted and revokes it: the wallet'
     const again = await wallet.evaluate(() => window.sup.requestLiveAppsAccess().then(() => "ALLOWED", (e) => e.message));
     check(again === "Access was revoked and cannot be asked for again", again);
     return `granted: ${JSON.stringify(granted)} -> ${JSON.stringify(left)}; asking again: ${again}`;
+});
+
+await step("13", "the user signs out of the home page in ANOTHER tab: the open page loses the cards within a few blocks, with no plugin call of its own", a, async () => {
+    await home.evaluate(() => window.startFeed());
+    await waitFeed(home, () => window.feeds.at(-1)?.apps?.[0]?.state === "ready");
+    // Let it sit idle: nothing happens to tokens2, so no plugin turn runs.
+    await home.waitForTimeout(2500);
+    const before = await lastFeed(home);
+    check(before.user === A && before.apps[0].card, JSON.stringify(before));
+    const calls = before.counters.plugins[0].calls;
+    const other = await harness(a, HOME);
+    const at = Date.now();
+    await other.evaluate(() => window.call("host", "activeApp", "logout", [], "accounts"));
+    await waitFeed(home, () => window.feeds.at(-1).signedIn === false, null, 20000);
+    const took = Date.now() - at;
+    const after = await lastFeed(home);
+    check(after.apps.length === 0 && after.user === undefined && after.connection === "idle", JSON.stringify(after));
+    // Between the last message as A and the first as nobody, nothing of A's was told.
+    const tail = await home.evaluate(() => {
+        const first = window.feeds.findIndex((f) => !f.signedIn);
+        return { last: window.feeds[first - 1], count: window.feeds.length - first };
+    });
+    check(tail.last.counters.plugins[0].calls === calls, `a plugin was called: ${tail.last.counters.plugins[0].calls} calls, ${calls} before`);
+    await other.close();
+    return `signed out in another tab; the open page was told ${took} ms later (blocks are 1 s apart)`;
 });
 
 const failed = results.filter((r) => !r.ok);
