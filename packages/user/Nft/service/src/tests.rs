@@ -1,0 +1,127 @@
+//! On a simulated chain: every change is told to the accounts it is to or
+//! from and to nobody else, and an account that applies what it is sent
+//! to what it last read has what it would read now.
+
+#![allow(non_snake_case)]
+
+use crate::events::{self, Event, View};
+use crate::tables::{CreditTable, NftHolderTable, NftTable};
+use crate::Wrapper;
+use event_wire::Audience;
+use psibase::*;
+
+/// What `me` would read now.
+fn query(chain: &Chain, me: AccountNumber) -> View {
+    let lo = AccountNumber::new(0);
+    let hi = AccountNumber::new(u64::MAX);
+    let mut view = View { me: me.value, ..View::default() };
+    for nft in chain.open::<_, NftTable>().get_index_by_owner().range((me, lo, 0)..=(me, hi, u32::MAX)) {
+        view.owned.insert(nft.id);
+    }
+    let credits = chain.open::<_, CreditTable>();
+    let by_creditor = credits.get_index_by_creditor();
+    let by_debitor = credits.get_index_by_debitor();
+    let mut offers: Vec<_> = by_creditor.range((me, 0)..=(me, u32::MAX)).collect();
+    offers.extend(by_debitor.range((me, 0)..=(me, u32::MAX)));
+    for offer in offers {
+        view.offers.insert(offer.nftId, (offer.creditor.value, offer.debitor.value));
+    }
+    view.auto_accept = chain.open::<_, NftHolderTable>().get_index_pk().get(&me).map(|h| h.autodebit);
+    view
+}
+
+/// The nft service's events of the blocks finished since the last call,
+/// with their readers.
+fn emitted(chain: &Chain) -> Vec<(Audience, Event)> {
+    chain.finish_block();
+    chain
+        .take_events()
+        .into_iter()
+        .filter(|e| e.service == Wrapper::SERVICE)
+        .map(|e| {
+            let (audience, body) = event_wire::unpack(&e.event).expect("a packed event");
+            let (service, event) = events::unpack_body(body).expect("one of this service's events");
+            assert_eq!(service, Wrapper::SERVICE.value);
+            assert_eq!(e.kind, event.kind() as u32);
+            assert_eq!(audience, event.audience());
+            (audience, event)
+        })
+        .collect()
+}
+
+#[psibase::test_case(packages("Nft"))]
+fn what_an_account_is_sent_keeps_its_view_current(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let carol = account!("carol");
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    emitted(&chain);
+    let people = [alice, bob, carol];
+    let mut views: Vec<View> = people.iter().map(|p| query(&chain, *p)).collect();
+    let mut kinds_seen = std::collections::BTreeSet::new();
+
+    // After each step: deliver what was emitted to whoever may read it,
+    // and compare with a fresh query.
+    let mut settle = |views: &mut Vec<View>, step: &str| {
+        for (audience, event) in emitted(&chain) {
+            kinds_seen.insert(event.index());
+            let Audience::Accounts(readers) = &audience else { panic!("{event:?} is public") };
+            assert!(!readers.is_empty(), "{event:?} is to nobody");
+            for view in views.iter_mut() {
+                if audience.includes(Some(view.me)) {
+                    view.apply(&event);
+                }
+            }
+        }
+        for (view, person) in views.iter().zip(people) {
+            assert_eq!(*view, query(&chain, person), "{person} after {step}");
+        }
+    };
+
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+
+    let n1 = a.mint(None).get()?;
+    settle(&mut views, "mint");
+    a.credit(n1, bob, "for you".into()).get()?;
+    settle(&mut views, "credit");
+    b.debit(n1, "thanks".into()).get()?;
+    settle(&mut views, "debit");
+    assert!(views[1].owned.contains(&n1) && !views[0].owned.contains(&n1));
+
+    b.credit(n1, alice, "back".into()).get()?;
+    settle(&mut views, "credit back");
+    b.uncredit(n1, "changed my mind".into()).get()?;
+    settle(&mut views, "uncredit");
+    b.burn(n1).get()?;
+    settle(&mut views, "burn");
+    assert!(views[1].owned.is_empty());
+
+    // `transfer` is an offer that the receiver's own setting may accept
+    // at once. A person accepts by default.
+    let n2 = a.mint(None).get()?;
+    a.transfer(n2, bob, "".into()).get()?;
+    settle(&mut views, "transfer, accepted at once");
+    assert!(views[1].owned.contains(&n2) && views[1].offers.is_empty());
+
+    // Bob says he accepts by hand; the same action now only offers.
+    b.setAutoDebit(Some(false)).get()?;
+    settle(&mut views, "setAutoDebit off");
+    let n3 = a.mint(None).get()?;
+    a.transfer(n3, bob, "".into()).get()?;
+    settle(&mut views, "transfer, waiting");
+    assert_eq!(views[1].offers.get(&n3), Some(&(alice.value, bob.value)));
+    assert!(views[0].owned.contains(&n3));
+
+    b.setAutoDebit(None).get()?;
+    settle(&mut views, "setAutoDebit default");
+    b.debit(n3, "".into()).get()?;
+    settle(&mut views, "debit");
+
+    // Carol was party to nothing and was told nothing.
+    assert_eq!(views[2], View { me: carol.value, ..View::default() });
+    assert_eq!(kinds_seen.len(), 6, "every kind of event was emitted: {kinds_seen:?}");
+    Ok(())
+}

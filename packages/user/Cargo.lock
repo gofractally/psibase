@@ -1471,6 +1471,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "event-wire"
+version = "0.29.0"
+
+[[package]]
 name = "exchange"
 version = "0.29.0"
 dependencies = [
@@ -2788,6 +2792,7 @@ name = "nft"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "event-wire",
  "nft-pkg",
  "psibase",
  "psibase-user-workspace-hack",
@@ -4860,6 +4865,9 @@ dependencies = [
 [[package]]
 name = "tokens2-core"
 version = "0.29.0"
+dependencies = [
+ "event-wire",
+]
 
 [[package]]
 name = "tokens2-pkg"
