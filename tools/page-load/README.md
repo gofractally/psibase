@@ -229,3 +229,21 @@ loading; queries; the preflights of each), how many waves held a query, every
 query before the content with its start, duration and answer size, the
 WebSockets opened before the content, and the state of the prepared-plugin
 cache before and after each load.
+
+## Pages that paint a static shell first
+
+A row of `PAGES` may carry `marks` (a name and a selector each) besides its
+`marker`. For such a page the report has a further table: the first paint of
+the shell (the document's first contentful paint), each mark (for the home
+page `www`: `live`, the status strip saying the supervisor's socket is open),
+the content marker, and the requests that had started before the first paint,
+split into the page's own files and everything else (the supervisor's frame
+and scripts, plugins, queries). `needs` lists other apps the account must have
+entered on the device before the page can show its content (for `www`:
+`tokens2`, whose plugin draws the Tokens card).
+
+```sh
+node seed-wallet.mjs --target https://psibase.localhost:8573 --chain /tmp/tokens2-chain-b --services tokens2 --transfers 60
+node page-load.mjs --target https://psibase.localhost:8573 --pages www --repeats 5 --delay 40 \
+    --account <user> --key-file /tmp/page-load-seed-8573/<user>.pem --commit <commit> --tag www-d40
+```

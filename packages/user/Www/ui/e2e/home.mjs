@@ -1,0 +1,555 @@
+// The network's home page (www.<root>) end to end, in Chromium with virtual
+// passkeys, against a running node that has the Www, Tokens2 and XEvents
+// packages installed and the identity gate on (tools/page-load/boot-chain.sh).
+//
+//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   node home.mjs [port] [nameA] [nameB]
+//
+// Two people. B is the one whose home page is watched: B signs up at the
+// home page and uses the token wallet once on the same device. A signs up at
+// the wallet, makes a token and sends B some. Every step asserts what it says
+// and prints PASS or FAIL. Screenshots go to SHOTS (default /tmp/www-shots).
+//
+// Environment: SHOTS, CHROME (default: Chrome for Testing 1255), DEBUG.
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+
+const pwHome =
+    process.env.PLAYWRIGHT_CORE ??
+    path.join(os.homedir(), "psibase-page-load/tools/page-load");
+const { chromium, request } = createRequire(path.join(pwHome, "package.json"))(
+    "playwright-core",
+);
+
+const rand = () =>
+    Array.from({ length: 6 }, () =>
+        String.fromCharCode(97 + Math.floor(Math.random() * 26)),
+    ).join("");
+const port = process.argv[2] ?? "8573";
+const A = process.argv[3] ?? `hma${rand()}`;
+const B = process.argv[4] ?? `hmb${rand()}`;
+const root = `psibase.localhost:${port}`;
+const HOME = `https://www.${root}`;
+const WALLET = `https://tokens2.${root}`;
+const SUPERVISOR_HOST = `supervisor.${root}`;
+const shots = process.env.SHOTS ?? "/tmp/www-shots";
+fs.mkdirSync(shots, { recursive: true });
+const exe =
+    process.env.CHROME ??
+    path.join(
+        os.homedir(),
+        "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
+        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    );
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+// Requests made from here and not from a page. Node does not know the
+// developer CA the browser trusts, so the certificate is not checked.
+const api = await request.newContext({ ignoreHTTPSErrors: true });
+
+// ---------------------------------------------------------------------
+// People and pages
+
+const person = async (label, colorScheme = "light") => {
+    const context = await browser.newContext({
+        viewport: { width: 1200, height: 900 },
+        colorScheme,
+    });
+    const p = { context, label, log: [], opened: [] };
+    // Every WebSocket any frame constructs: who made it (the page itself or
+    // a frame inside it) and to where.
+    await context.exposeBinding("__e2eNote", ({ page, frame }, note) => {
+        p.opened.push({ page, main: frame === page.mainFrame(), host: new URL(frame.url()).host, url: note.ws });
+    });
+    await context.addInitScript(() => {
+        window.WebSocket = new Proxy(window.WebSocket, {
+            construct(target, args) {
+                window.__e2eNote?.({ ws: String(args[0]) });
+                return new target(...args);
+            },
+        });
+        // On the home page: every state the Tokens card is in, and every
+        // thing the status strip says the supervisor is doing.
+        if (window !== window.top || !location.hostname.startsWith("www.")) return;
+        window.__states = [];
+        window.__doing = [];
+        let state;
+        let doing = "";
+        const look = () => {
+            const s = document.querySelector('#apps [data-app="tokens2"]')?.getAttribute("data-state") ?? null;
+            if (s !== state) window.__states.push((state = s));
+            const d = document.getElementById("status-doing")?.textContent ?? "";
+            if (d !== doing && d) window.__doing.push(d);
+            doing = d;
+        };
+        new MutationObserver(look).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    /** A new tab, watched: its requests, its problems, how often it loaded. */
+    p.newPage = async () => {
+        const page = await context.newPage();
+        page.seen = { requests: [], problems: [], loads: 0 };
+        page.on("load", () => page.seen.loads++);
+        page.on("console", (m) => {
+            p.log.push(`console.${m.type()} ${m.text().slice(0, 300)}`);
+            if (process.env.DEBUG) console.log(`  [${label}] ${m.type()} ${m.text().slice(0, 300)}`);
+            if (m.type() === "error") page.seen.problems.push(`console.error ${m.text().slice(0, 300)}`);
+        });
+        page.on("pageerror", (e) => page.seen.problems.push(`pageerror ${e.message.slice(0, 300)}`));
+        page.on("request", (r) => {
+            let main = false;
+            try {
+                main = r.frame() === page.mainFrame();
+            } catch {
+                // A request that belongs to no frame (a worker's).
+            }
+            page.seen.requests.push({ url: r.url(), method: r.method(), type: r.resourceType(), main, navigation: r.isNavigationRequest() });
+        });
+        page.on("response", (r) => {
+            if (r.status() >= 400) page.seen.problems.push(`http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
+        });
+        const cdp = await context.newCDPSession(page);
+        await cdp.send("WebAuthn.enable");
+        await cdp.send("WebAuthn.addVirtualAuthenticator", {
+            options: {
+                protocol: "ctap2",
+                ctap2Version: "ctap2_1",
+                transport: "internal",
+                hasResidentKey: true,
+                hasUserVerification: true,
+                isUserVerified: true,
+                hasPrf: true,
+                hasLargeBlob: true,
+                automaticPresenceSimulation: true,
+            },
+        });
+        return page;
+    };
+    p.page = await p.newPage();
+    return p;
+};
+
+const results = [];
+const step = async (id, label, p, fn) => {
+    try {
+        // A wait that never ends must not hang the run.
+        let timer;
+        const out = await Promise.race([
+            fn(p?.page),
+            new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("no end after 150 s")), Number(process.env.STEP_MS ?? 150000)))),
+        ]).finally(() => clearTimeout(timer));
+        results.push({ id, ok: true });
+        console.log(`PASS ${id} ${label}${out ? " — " + out : ""}`);
+        return true;
+    } catch (e) {
+        const msg = String(e.message ?? e).split("\n")[0];
+        results.push({ id, ok: false });
+        console.log(`FAIL ${id} ${label} — ${msg}`);
+        if (p?.page) {
+            const file = `${shots}/fail-${id}-${p.label}.png`;
+            await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
+            console.log(`     at ${p.page.url()}  (${file})`);
+            const text = await p.page.locator("body").innerText().catch(() => "");
+            console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
+            for (const l of [...new Set(p.log)].slice(-8)) console.log("     " + l);
+        }
+        return false;
+    }
+};
+const check = (condition, message) => {
+    if (!condition) throw new Error(message);
+};
+const shot = async (page, name, options = {}) => {
+    const file = `${shots}/${name}.png`;
+    await page.screenshot({ path: file, fullPage: true, ...options });
+    return file;
+};
+
+/**
+ * Goes to `url` and answers whatever the sign-in page asks until the
+ * browser is on `url`'s host: creating the account `name` if it does not
+ * exist on this device, choosing it if it does.
+ */
+const enter = async (page, url, name, host = new URL(url).host) => {
+    await page.goto(url);
+    const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
+    const end = Date.now() + 120000;
+    const did = new Set();
+    const once = async (what, run) => {
+        if (did.has(what)) return false;
+        did.add(what);
+        await run();
+        return true;
+    };
+    for (;;) {
+        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${[...did].join(", ")}`);
+        const at = new URL(page.url());
+        if (at.host === host && !(await visible("#signin"))) {
+            await page.waitForTimeout(500);
+            if (new URL(page.url()).host === host) return;
+        }
+        if (await visible(`#acct-list button:has-text("${name}")`)) {
+            await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
+        } else if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.has("start")) {
+            await once("start", async () => {
+                await page.fill("#start-name", name);
+                await page.click("#btn-create");
+            });
+        } else if (await visible("#acct-providers button")) {
+            await once("provider", () => page.click("#acct-providers button >> nth=0"));
+        } else if (await visible("#login")) {
+            await once("login", async () => {
+                await page.fill("#login", name);
+                await page.click("#approve");
+            });
+        } else if (await visible("#acct-create:not([disabled])")) {
+            await once("create", () => page.click("#acct-create"));
+        }
+        await page.waitForTimeout(300);
+    }
+};
+
+// The wallet's pages (as Tokens2/ui/e2e/wallet.mjs drives them).
+const T = 30000;
+const main = (page) => page.locator("main");
+const see = (page, text, timeout = T) => main(page).getByText(text, { exact: false }).first().waitFor({ timeout });
+const nav = (page, label) => page.locator('[data-sidebar="sidebar"]').getByRole("link", { name: label, exact: true }).click();
+const toast = (page, text, timeout = T) => page.locator("[data-sonner-toast]").filter({ hasText: text }).first().waitFor({ timeout });
+const walletCard = (page, title) =>
+    main(page).locator('[data-slot="card"]').filter({ has: page.locator('[data-slot="card-title"]', { hasText: title }) }).first();
+const createToken = async (page, precision, max) => {
+    await nav(page, "Create & manage");
+    await see(page, "Create a token");
+    const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
+    await page.fill("#create-precision", precision);
+    await page.fill("#create-max", max);
+    await page.getByRole("button", { name: "Create token" }).click();
+    await toast(page, "Token created");
+    let id = 0;
+    const end = Date.now() + T;
+    while (!id) {
+        if (Date.now() > end) throw new Error("the new token is not listed");
+        const all = await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token")));
+        id = Number(all.find((t) => !known.has(t)) ?? 0);
+        if (!id) await page.waitForTimeout(250);
+    }
+    const waiting = main(page).locator(`[data-testid="pending-ownership"][data-token="${id}"]`);
+    if (await waiting.count()) {
+        await waiting.getByRole("button", { name: "Accept ownership" }).click();
+        await toast(page, "You own the token");
+    }
+    await main(page).locator(`[data-testid="owned-token"][data-token="${id}"]`).getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
+    return id;
+};
+const mint = async (page, id, amount) => {
+    await main(page).locator(`[data-testid="owned-token"][data-token="${id}"]`).getByRole("button", { name: "Mint" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("#amount-dialog-amount").fill(amount);
+    await dialog.getByRole("button", { name: "Mint", exact: true }).click();
+    await toast(page, "Minted into your balance");
+};
+const send = async (page, to, amount, memo) => {
+    await nav(page, "Send");
+    await see(page, "They may need to accept it");
+    await page.fill("#send-to", to);
+    await page.fill("#send-amount", amount);
+    await page.fill("#send-memo", memo);
+    await main(page).getByRole("button", { name: "Send", exact: true }).click();
+    await toast(page, "Sent");
+    // The toast of this send must not be taken for the next one's.
+    await page.locator("[data-sonner-toast]").filter({ hasText: "Sent" }).first().waitFor({ state: "detached", timeout: T }).catch(() => {});
+};
+
+// The home page's parts.
+const tokensCard = (page) => page.locator('#apps [data-app="tokens2"]');
+const notices = (page) => page.locator("#activity li.notice:not(.skeleton)");
+const featured = (page, app) => page.locator(`#featured [data-app="${app}"]`);
+const statesSince = (page, from = 0) => page.evaluate((n) => window.__states.slice(n), from);
+
+// ---------------------------------------------------------------------
+
+const a = await person("A", "dark");
+const b = await person("B", "light");
+let token = 0;
+
+if (
+    !(await step("0a", `A signs up as ${A} at the token wallet`, a, async (page) => {
+        await enter(page, `${WALLET}/`, A);
+        await see(page, "Your tokens", 60000);
+    })) ||
+    !(await step("0b", `B, not signed in, visits ${HOME}/ and is sent to the standard sign-in by the node; signs up as ${B} and lands on the home page`, b, async (page) => {
+        const first = await api.get(`${HOME}/`, { maxRedirects: 0, headers: { Accept: "text/html" } });
+        const to = first.headers()["location"] ?? "";
+        check(first.status() >= 300 && first.status() < 400 && to.includes(`${SUPERVISOR_HOST}/sign-in.html`), `a signed-out GET answered ${first.status()} ${to}`);
+        await enter(page, `${HOME}/`, B);
+        await page.locator("#h-apps").waitFor({ timeout: T });
+        return `the node answered ${first.status()} to ${new URL(to).pathname}?${new URL(to).searchParams}`;
+    }))
+) {
+    console.log("Nobody can go on: stopping.");
+    await browser.close();
+    process.exit(1);
+}
+
+await step("0c", "B has never used the wallet on this device: the Tokens card says so in plain words and offers Retry, Open and Remove", b, async (page) => {
+    const card = tokensCard(page);
+    await card.and(page.locator('[data-state="failed"]')).waitFor({ timeout: 60000 });
+    const text = (await card.innerText()).replace(/\s+/g, " ");
+    check(/You have not used Tokens on this device yet/.test(text), `the card says: ${text}`);
+    for (const name of ["Retry", "Remove Tokens"]) check(await card.getByRole("button", { name }).isVisible(), `no ${name} button`);
+    check((await card.getByRole("link", { name: "Open" }).getAttribute("href")) === `${WALLET}/`, "Open does not lead to the wallet");
+    return `"${text}"; ${await shot(page, "00-B-first-visit-tokens-not-used-yet")}`;
+});
+
+let bWallet;
+await step("0d", "B opens the wallet once in another tab (the account is chosen, nothing is created); back on the home page Retry fills the card in", b, async (page) => {
+    bWallet = await b.newPage();
+    await enter(bWallet, `${WALLET}/`, B);
+    await see(bWallet, "Your tokens", 60000);
+    await tokensCard(page).getByRole("button", { name: "Retry" }).click();
+    await tokensCard(page).and(page.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
+    await page.close();
+});
+
+// (a) A fresh load of the home page with the supervisor's frame held back.
+const home = await b.newPage();
+b.page = home;
+let release;
+const gate = new Promise((r) => (release = r));
+const held = [];
+const holdSupervisor = async (route) => {
+    held.push({ url: route.request().url(), at: Date.now() });
+    await gate;
+    await route.continue();
+};
+await home.route((url) => url.host === SUPERVISOR_HOST, holdSupervisor);
+
+await step("a", "the shell is painted BEFORE the supervisor's frame has loaded: header, status strip saying Connecting, the three sections, placeholders, Featured", b, async (page) => {
+    await page.goto(`${HOME}/`, { waitUntil: "domcontentloaded" });
+    // The page asks for the supervisor's frame only after it has painted;
+    // the request is held here and not answered.
+    const end = Date.now() + 20000;
+    while (!held.length && Date.now() < end) await page.waitForTimeout(50);
+    check(held.length, "the page never asked for the supervisor's frame");
+    await page.waitForTimeout(1500);
+    const seen = await page.evaluate(() => {
+        const visible = (el) => !!el && el.getClientRects().length > 0;
+        const paint = performance.getEntriesByName("first-contentful-paint")[0];
+        return {
+            paintedAt: paint ? performance.timeOrigin + paint.startTime : null,
+            paintMs: paint ? Math.round(paint.startTime) : null,
+            network: document.getElementById("network").textContent,
+            status: document.getElementById("status-conn").textContent,
+            connection: document.getElementById("status").dataset.connection,
+            headings: [...document.querySelectorAll("main h2")].filter(visible).map((h) => h.textContent),
+            placeholders: document.querySelectorAll("#apps .skel").length,
+            appsBusy: document.getElementById("apps").hasAttribute("aria-busy"),
+            activityPlaceholders: document.querySelectorAll("#activity .skeleton").length,
+            featured: [...document.querySelectorAll("#featured h3")].filter(visible).map((h) => h.textContent),
+            install: document.querySelector('#featured [data-app="tokens2"] button').disabled,
+            cards: document.querySelectorAll("#apps [data-app]").length,
+            frames: [...document.querySelectorAll("iframe")].map((f) => f.src),
+        };
+    });
+    check(seen.paintedAt !== null, "the browser reports no first contentful paint");
+    check(seen.paintedAt <= held[0].at, `the first paint (${seen.paintMs} ms) came after the supervisor's frame was asked for`);
+    check(/^Connecting/.test(seen.status) && seen.connection === "connecting", `the status strip says "${seen.status}"`);
+    check(seen.network === `psibase.localhost`, `the header says "${seen.network}"`);
+    check(JSON.stringify(seen.headings) === '["Your apps","Featured apps","Activity"]', `sections: ${seen.headings}`);
+    check(seen.appsBusy && seen.placeholders >= 4 && seen.cards === 0, `Your apps: ${seen.placeholders} placeholders, ${seen.cards} cards`);
+    check(seen.activityPlaceholders === 3, `Activity: ${seen.activityPlaceholders} placeholders`);
+    check(seen.featured[0] === "Tokens" && seen.featured.length >= 3 && seen.install, `Featured: ${seen.featured}; Install disabled: ${seen.install}`);
+    const answered = page.frames().filter((f) => f !== page.mainFrame() && f.url().startsWith("https://"));
+    check(answered.length === 0, `a frame had loaded: ${answered.map((f) => f.url())}`);
+    return `first contentful paint at ${seen.paintMs} ms, ${held[0].at - Math.round(seen.paintedAt)} ms before the supervisor's frame was asked for (held: ${held.length} request, unanswered for 1.5 s); ${await shot(page, "01-shell-before-supervisor")}`;
+});
+release();
+
+await step("b1", "Tokens is installed by default: its card goes through a loading state to showing content; the strip says Live with the block and its age, and said what the supervisor was doing", b, async (page) => {
+    await tokensCard(page).and(page.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
+    await page.locator('#status[data-connection="live"]').waitFor({ timeout: T });
+    const states = await statesSince(page);
+    const ready = states.indexOf("ready");
+    check(states.slice(0, ready).some((s) => ["installing", "loading plugin", "querying"].includes(s)), `states: ${states.join(" -> ")}`);
+    const doing = await page.evaluate(() => window.__doing);
+    check(doing.some((d) => /^(installing|loading|asking) Tokens…$/.test(d)), `the strip said: ${JSON.stringify(doing)}`);
+    await page.locator("#status-block").filter({ hasText: /^block [\d,]+ · \d+ s ago$/ }).waitFor({ timeout: T });
+    const block = await page.locator("#status-block").innerText();
+    check((await page.locator("#status-conn").innerText()) === "Live", "the strip does not say Live");
+    check((await tokensCard(page).locator("h3").innerText()) === "Tokens", "the card's title is not the plugin's");
+    check(await page.locator("#account").getByText("Signed in").isVisible(), "the account area does not say Signed in");
+    return `card states: ${states.map(String).join(" -> ")}; the strip said ${[...new Set(doing)].map((d) => `"${d}"`).join(", ")}, then "Live … ${block}"; ${await shot(page, "02-live-tokens-card")}`;
+});
+
+await step("b2", `A creates a token, mints 1000 and sends ${B} 25.5 at the wallet`, a, async (page) => {
+    token = await createToken(page, "4", "1000000");
+    await mint(page, token, "1000");
+    await send(page, B, "25.5", "lunch on friday");
+    return `Token #${token}`;
+});
+
+await step("b3", "B's home page, WITHOUT a reload, shows Waiting for you on the card and the notice in Activity, which links into the wallet", b, async (page) => {
+    const title = `${A} sent you 25.5000 of token #${token}`;
+    const notice = notices(page).filter({ hasText: title });
+    await notice.waitFor({ timeout: 60000 });
+    await tokensCard(page).locator(".line", { hasText: "Waiting for you" }).waitFor({ timeout: T });
+    const waiting = (await tokensCard(page).locator(".line", { hasText: "Waiting for you" }).locator("dd").innerText()).trim();
+    check(waiting === "1", `Waiting for you: ${waiting}`);
+    const text = (await notice.innerText()).replace(/\s+/g, " ");
+    check(text.includes("lunch on friday"), `the notice says: ${text}`);
+    check(/Tokens · \d+ (s|min) ago/.test(text), `the notice's time: ${text}`);
+    check((await notice.locator("a").getAttribute("href")) === `${WALLET}/`, "the notice does not link into the wallet");
+    check((await notices(page).first().innerText()).includes(title), "the newest notice is not first");
+    check(page.seen.loads === 1, `the page was loaded ${page.seen.loads} times`);
+    return `"${text}"; ${await shot(page, "03-notice-and-waiting")}`;
+});
+
+await step("b4", "B accepts it in the wallet tab: the home page's card shows the balance 25.5000, live", b, async (page) => {
+    await nav(bWallet, "Balances");
+    await walletCard(bWallet, "Waiting for you").getByRole("button", { name: "Accept" }).click();
+    await toast(bWallet, "Accepted");
+    const line = tokensCard(page).locator(".line", { hasText: `Token #${token}` });
+    await line.waitFor({ timeout: 60000 });
+    check((await line.locator("dd").innerText()).trim() === "25.5000", `the card says ${await line.innerText()}`);
+    await tokensCard(page).locator(".line", { hasText: "Waiting for you" }).waitFor({ state: "detached", timeout: T });
+    check(page.seen.loads === 1, `the page was loaded ${page.seen.loads} times`);
+    return await shot(page, "04-balance-on-card");
+});
+
+await step("c", "Remove: the card goes, Featured offers Install again, and no notice arrives when A sends again", b, async (page) => {
+    await tokensCard(page).getByRole("button", { name: "Remove Tokens" }).click();
+    await tokensCard(page).waitFor({ state: "detached", timeout: T });
+    await page.locator("#apps .empty").waitFor({ timeout: T });
+    const install = featured(page, "tokens2").getByRole("button", { name: "Install", exact: true });
+    await install.waitFor({ timeout: T });
+    check(await install.isEnabled(), "Install is not offered");
+    const before = await notices(page).count();
+    await send(a.page, B, "10", "after remove");
+    await page.waitForTimeout(8000);
+    const after = await notices(page).count();
+    check(after === before, `${after - before} notice(s) arrived after the app was removed`);
+    check((await tokensCard(page).count()) === 0, "the card came back");
+    return `${before} notice(s) before A's second transfer, ${after} eight seconds after it; ${await shot(page, "05-removed")}`;
+});
+
+await step("d", "Install from Featured: the card returns through a loading state and fills in (the balance, and the transfer that came meanwhile); Featured says Installed; notices arrive again", b, async (page) => {
+    const from = (await statesSince(page)).length;
+    await featured(page, "tokens2").getByRole("button", { name: "Install", exact: true }).click();
+    await tokensCard(page).and(page.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
+    const states = await statesSince(page, from);
+    check(states.slice(0, states.indexOf("ready")).some((s) => ["installing", "loading plugin", "querying"].includes(s)), `states: ${states.join(" -> ")}`);
+    const text = (await tokensCard(page).innerText()).replace(/\s+/g, " ");
+    check(text.includes("25.5000") && /Waiting for you 1/.test(text), `the card says: ${text}`);
+    const button = featured(page, "tokens2").getByRole("button", { name: "Installed" });
+    await button.waitFor({ timeout: T });
+    check(await button.isDisabled(), "Installed can be pressed");
+    await send(a.page, B, "1", "after install");
+    await notices(page).filter({ hasText: "after install" }).waitFor({ timeout: 60000 });
+    check(page.seen.loads === 1, `the page was loaded ${page.seen.loads} times`);
+    return `card states: ${states.map(String).join(" -> ")}; "${text}"; ${await shot(page, "06-installed-again")}`;
+});
+
+await step("h", "How this page loaded lists the supervisor's counters; the page at phone width and in the dark scheme", b, async (page) => {
+    await page.locator("#stats summary").click();
+    const stats = page.locator("#stats-list");
+    await stats.getByText("Questions asked of the node").waitFor({ timeout: T });
+    const text = (await stats.innerText()).replace(/\s+/g, " ");
+    for (const label of ["Page on screen after", "Live after", "Received from the node", "Blocks announced", "Tokens: plugin ready in", "Tokens: calls into its plugin"])
+        check(text.includes(label), `no "${label}" in: ${text}`);
+    const files = [await shot(page, "07-stats-desktop-light")];
+    await page.emulateMedia({ colorScheme: "dark" });
+    files.push(await shot(page, "08-desktop-dark"));
+    // At phone width, in a tab that is that narrow from the start. It is a
+    // new load of the page, so its Activity starts empty.
+    const phone = await b.newPage();
+    try {
+        await phone.setViewportSize({ width: 390, height: 844 });
+        await phone.emulateMedia({ colorScheme: "dark" });
+        await phone.goto(`${HOME}/`);
+        await tokensCard(phone).and(phone.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
+        await phone.getByText("Nothing has happened since you opened this page").waitFor({ timeout: T });
+        const fits = await phone.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+        check(fits, "the page scrolls sideways at 390 px");
+        files.push(await shot(phone, "09-phone-dark"));
+        await phone.emulateMedia({ colorScheme: "light" });
+        files.push(await shot(phone, "10-phone-light"));
+        check(phone.seen.problems.length === 0, `problems on the phone tab: ${phone.seen.problems.join(" | ")}`);
+    } finally {
+        await phone.close();
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    return `${text}; ${files.join(", ")}`;
+});
+
+await step("e", "the page itself opened no WebSocket and asked for nothing but its own static files", b, async (page) => {
+    const own = page.seen.requests.filter((r) => r.main);
+    check(own.length >= 3, `only ${own.length} requests were seen`);
+    const allowed = (r) => {
+        const u = new URL(r.url);
+        return u.origin === HOME && r.method === "GET" && (u.pathname === "/" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js") && !u.search;
+    };
+    const other = own.filter((r) => !allowed(r));
+    check(other.length === 0, `the page asked for ${other.map((r) => `${r.method} ${r.url}`).join(", ")}`);
+    const kinds = new Set(own.map((r) => r.type));
+    check([...kinds].every((k) => ["document", "script"].includes(k)), `request kinds: ${[...kinds]}`);
+    const sockets = b.opened.filter((o) => o.page === page);
+    const mine = sockets.filter((o) => o.main);
+    check(mine.length === 0, `the page opened ${mine.map((o) => o.url)}`);
+    check(sockets.length >= 1 && sockets.every((o) => o.host === SUPERVISOR_HOST), `sockets: ${JSON.stringify(sockets.map((o) => [o.host, o.url]))}`);
+    const frames = page.seen.requests.filter((r) => !r.main).length;
+    return `the page: ${own.map((r) => `${r.method} ${new URL(r.url).pathname}`).join(", ")}; everything else (${frames} requests, ${sockets.length} socket(s) to ${[...new Set(sockets.map((o) => new URL(o.url).host))]}) was the supervisor's frame`;
+});
+
+await step("f", "no console error, page error or failed request on the home page, from the held load to here", b, async (page) => {
+    const problems = [...new Set(page.seen.problems)];
+    check(problems.length === 0, problems.join(" | "));
+});
+
+// Signed out. With the identity gate on the node itself sends a signed-out
+// visitor to sign in (step 0b); with it off the page is served and says so.
+const X_HTTP = `https://x-http.${root}/identity_gate`;
+const setGate = async (required) => {
+    const r = await api.put(X_HTTP, { data: { required } });
+    check(r.ok(), `the identity gate answered ${r.status()}`);
+};
+await step("g", "with the identity gate off, a signed-out visitor gets the shell saying Not signed in, with a Sign in button that leads to the standard sign-in for this app; the catalogue's other apps are there", null, async () => {
+    const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, colorScheme: "light" });
+    try {
+        await setGate(false);
+        const page = await context.newPage();
+        const problems = [];
+        page.on("console", (m) => m.type() === "error" && problems.push(m.text().slice(0, 200)));
+        page.on("pageerror", (e) => problems.push(e.message.slice(0, 200)));
+        await page.goto(`${HOME}/`);
+        await page.locator('#status[data-connection="signed-out"]').waitFor({ timeout: 60000 });
+        check((await page.locator("#status-conn").innerText()) === "Not signed in", "the strip does not say Not signed in");
+        await page.locator("#apps .empty").getByText("Sign in to see your apps here").waitFor({ timeout: T });
+        check((await page.locator("#apps [data-app]").count()) === 0, "a card is shown to nobody");
+        check(await featured(page, "tokens2").getByRole("button", { name: "Install" }).isDisabled(), "Install can be pressed by nobody");
+        const file = await shot(page, "11-signed-out");
+        // The apps Featured only opens exist on this chain and serve a page.
+        const served = [];
+        for (const app of await page.locator("#featured [data-app]").evaluateAll((rows) => rows.map((r) => r.dataset.app))) {
+            const href = await featured(page, app).getByRole("link", { name: "Open" }).getAttribute("href");
+            check(href === `https://${app}.${root}/`, `Open for ${app} leads to ${href}`);
+            const r = await api.get(href, { maxRedirects: 0 });
+            check(r.status() === 200 && (r.headers()["content-type"] ?? "").includes("text/html"), `${href} answered ${r.status()} ${r.headers()["content-type"]}`);
+            served.push(app);
+        }
+        check(problems.length === 0, `problems: ${problems.join(" | ")}`);
+        await page.locator("#account").getByRole("button", { name: "Sign in" }).click();
+        await page.waitForURL((u) => u.host === SUPERVISOR_HOST && u.pathname === "/sign-in.html", { timeout: T });
+        const at = new URL(page.url());
+        check(at.searchParams.get("app") === "www" && at.searchParams.get("path") === "/", `sign-in was opened as ${at.search}`);
+        return `Sign in leads to ${at.pathname}${at.search}; served: ${served.join(", ")}; ${file}`;
+    } finally {
+        await setGate(true).catch((e) => console.log(`     THE IDENTITY GATE WAS NOT TURNED BACK ON: ${e.message}`));
+        await context.close();
+    }
+});
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed${failed.length ? ": " + failed.map((r) => r.id).join(", ") : ""}`);
+console.log(`accounts: ${A}, ${B}; token #${token}; screenshots in ${shots}`);
+await browser.close();
+process.exit(failed.length ? 1 : 0);
