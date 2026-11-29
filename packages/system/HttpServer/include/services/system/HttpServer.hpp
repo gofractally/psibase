@@ -114,6 +114,15 @@ namespace SystemService
       // /common/ and the login endpoints are exempt.
       void serve(std::int32_t socket, psibase::HttpRequest req);
 
+      /// The reply `req` would get, for a request that did not arrive as an
+      /// HTTP request of its own: a query sent over the events socket
+      /// (gofractally/psibase#2311). Called by x-http. The same rules as
+      /// serve: who the request is from is taken from its credentials, the
+      /// identity gate applies, and the target service's server answers.
+      /// There is no socket, so only what a server answers at once can be
+      /// asked this way; nothing where there is no answer.
+      std::optional<psibase::HttpReply> query(psibase::HttpRequest req);
+
       /// Returns the root host for a given host
       std::string rootHost(psio::pssz_view<std::string> host);
 
@@ -151,6 +160,7 @@ namespace SystemService
                 method(getServer, service),
                 method(recv, socket, data, flags),
                 method(serve, socket, req),
+                method(query, req),
                 method(rootHost, attr(host, utf8)),
                 method(getSiblingUrl, req, socket, destination, keepTarget),
                 method(setRedirect, destination),

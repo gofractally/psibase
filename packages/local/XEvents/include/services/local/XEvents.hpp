@@ -20,18 +20,42 @@ namespace LocalService
       PSIO_REFLECT(EventFilterRequest, service, mask, kinds)
    };
 
-   // A WebSocket that may subscribe to events: who it is signed in as (the
-   // empty account: nobody) and what it has asked for so far.
+   /// A query sent on the socket. It is answered with `result` (see
+   /// psibase/UiEvent.hpp) and starts a subscription to the service's
+   /// events, read as the account the socket is signed in as, from the
+   /// block after the one the answer was read at.
+   struct EventQueryRequest
+   {
+      /// The client's number for the subscription. The answer and every
+      /// event sent for it carry it.
+      std::uint32_t sub = 0;
+      /// The service asked, and whose events are subscribed to
+      psibase::AccountNumber service;
+      /// The request, as it would be made to the service's host
+      std::string                target = "/graphql";
+      std::optional<std::string> method;       // POST if there is a body, GET otherwise
+      std::optional<std::string> contentType;  // application/graphql by default
+      std::optional<std::string> body;
+      /// Which of the service's events, as in a subscribe filter
+      std::optional<std::uint64_t> mask;
+      std::optional<std::uint8_t>  kinds;
+      PSIO_REFLECT(EventQueryRequest, sub, service, target, method, contentType, body, mask, kinds)
+   };
+
+   // A WebSocket that may subscribe to events: who what it asks next is
+   // read as (the empty account: nobody) and what it has asked for so far.
    struct EventSocket
    {
       std::int32_t           socket;
       psibase::AccountNumber user;
+      // The token `user` came from: a query is made with it
+      std::string token;
       // The host the connection was made to: a token is checked as a
       // request to this host would be.
       std::string host;
       // One entry per service
       std::vector<psibase::UiEventFilter> filters;
-      PSIO_REFLECT(EventSocket, socket, user, host, filters)
+      PSIO_REFLECT(EventSocket, socket, user, token, host, filters)
    };
    using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
    PSIO_REFLECT_TYPENAME(EventSocketTable)
@@ -40,12 +64,13 @@ namespace LocalService
    /// They are applied in the order listed here.
    struct EventSocketRequest
    {
-      /// Signs the socket in: the token a query carries as
-      /// `Authorization: Bearer`. A browser cannot put a header on a
-      /// WebSocket, so this is the first message. It replaces whoever the
-      /// socket was signed in as and ends everything it had subscribed to:
-      /// what follows is read as the new account. A token that does not
-      /// check out closes the socket.
+      /// Who the queries and subscriptions that FOLLOW are read as: the
+      /// token a query carries as `Authorization: Bearer`. A browser cannot
+      /// put a header on a WebSocket, so this is the first message. What
+      /// the socket already subscribed to keeps the account it was made
+      /// under: being signed in is per app, and one socket serves every
+      /// app, so the token is sent again whenever the next app's user is a
+      /// different one. A token that does not check out closes the socket.
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;
@@ -54,7 +79,10 @@ namespace LocalService
       /// may be many of these messages over the life of a socket, one as
       /// each app's query is made.
       std::optional<std::vector<EventFilterRequest>> subscribe;
-      PSIO_REFLECT(EventSocketRequest, token, unsubscribe, subscribe)
+      /// A query, and with it the subscription to what changes its answer.
+      /// It replaces what the socket had subscribed to of that service.
+      std::optional<EventQueryRequest> query;
+      PSIO_REFLECT(EventSocketRequest, token, unsubscribe, subscribe, query)
    };
 
    /// Live events (gofractally/psibase#2311).
@@ -63,9 +91,15 @@ namespace LocalService
    /// It is the supervisor's socket: one per browser, for every app.
    ///
    ///     {"token": "..."}                                   first: who is asking
-   ///     {"subscribe": [{"service": "tokens"}]}             as each app's query is made
-   ///     {"subscribe": [{"service": "chainmail", "kinds": 1, "mask": 3}]}
+   ///     {"query": {"sub": 17, "service": "tokens", "body": "{ balances { ... } }"}}
+   ///     {"query": {"sub": 18, "service": "chainmail", "body": "..."}}
    ///     {"unsubscribe": ["tokens"]}
+   ///
+   /// A query is answered on the socket with its block, and from the block
+   /// after that the service's events follow under the query's `sub`: the
+   /// query and its subscription are one request, so nothing is missed
+   /// between them and nothing is sent twice. (`subscribe` remains for a
+   /// client that wants events without a query.)
    ///
    /// From then on the node itself writes to the socket: for each service
    /// subscribed to, its public events and the ones whose audience names

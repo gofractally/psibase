@@ -85,6 +85,8 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    check(row.has_value(), "Not a socket of this service");
    auto bytes   = data.unpack();
    auto request = psio::from_ijson<EventSocketRequest>(bytes);
+   // To tell whether this message changed what the socket receives
+   const auto before = psio::to_pssz(row->filters);
 
    if (request.token)
    {
@@ -102,9 +104,10 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
          to<XHttp>().asyncClose(socket);
          return;
       }
-      // Whatever was subscribed to was read as somebody else
-      row->user = *found;
-      row->filters.clear();
+      // What follows is read as this account. What is already subscribed
+      // to keeps the account it was made under.
+      row->user  = *found;
+      row->token = *request.token;
    }
    if (request.unsubscribe)
    {
@@ -120,17 +123,67 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
              {filter.service,
               (std::uint64_t{filter.kinds.value_or(0xff)} << eventKindShift) |
                   (filter.mask.value_or(eventTypeBits) & eventTypeBits),
-              row->user});
+              row->user, 0, 0});
       }
+   }
+   if (request.query)
+   {
+      const auto& q = *request.query;
+      // The block the answer is read at: this call sees one state, the
+      // head's, and the query below reads the same.
+      BlockNum block = 0;
+      {
+         auto mode   = KvMode::read;
+         auto prefix = std::span<const char>();
+         auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
+         if (auto status = native.open<StatusTable>().get({}); status && status->head)
+            block = status->head->header.blockNum;
+      }
+      HttpRequest http{
+          .host   = q.service.str() + "." + to<XHttp>().rootHost(row->host),
+          .method = q.method.value_or(q.body ? "POST" : "GET"),
+          .target = q.target,
+      };
+      if (q.body)
+      {
+         http.contentType = q.contentType.value_or("application/graphql");
+         http.body.assign(q.body->begin(), q.body->end());
+      }
+      if (!row->token.empty())
+         http.headers.push_back({"authorization", "Bearer " + row->token});
+      auto reply = to<XHttp>().query(std::move(http));
+
+      // [u8 result][u32 sub][u32 block][u16 status][body]
+      std::vector<char> message(11);
+      message[0]           = static_cast<char>(UiEventMessage::result);
+      std::uint16_t status = reply ? static_cast<std::uint16_t>(reply->status) : 404;
+      std::memcpy(message.data() + 1, &q.sub, 4);
+      std::memcpy(message.data() + 5, &block, 4);
+      std::memcpy(message.data() + 9, &status, 2);
+      if (reply)
+         message.insert(message.end(), reply->body.begin(), reply->body.end());
+      // Before the subscription below is made, so that the answer is on
+      // the socket ahead of the events that follow it
+      to<XHttp>().send(socket, message, WebSocketFlags::binary);
+
+      std::erase_if(row->filters, [&](const auto& f) { return f.service == q.service; });
+      row->filters.push_back({q.service,
+                              (std::uint64_t{q.kinds.value_or(0xff)} << eventKindShift) |
+                                  (q.mask.value_or(eventTypeBits) & eventTypeBits),
+                              row->user, q.sub, block + 1});
    }
    check(row->filters.size() <= maxUiEventFilters, "Too many subscriptions");
    PSIBASE_SUBJECTIVE_TX
    {
       table.put(*row);
    }
+   // A message that only says who is asking changes nothing on the node
+   if (psio::to_pssz(row->filters) == before)
+      return;
    // The node takes the whole set each time; it replaces the socket's
    // subscription between two blocks, so nothing already subscribed to is
-   // missed. It fails on a node that keeps no events: nothing to wait for.
+   // missed, and what goes on is not sent again. It fails on a node that
+   // keeps no events: nothing to wait for.
    if (!subscribe(socket, row->filters))
       to<XHttp>().asyncClose(socket);
 }

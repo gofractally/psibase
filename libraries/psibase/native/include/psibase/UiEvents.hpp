@@ -185,11 +185,18 @@ namespace psibase
       /// The subscription is in effect: the events of every block after
       /// `after` follow.
       virtual void uiSubscribed(BlockNum after) = 0;
-      /// The selected events of `block`. Returns false if the sink cannot
-      /// take them (it is too far behind); it is then unsubscribed and
-      /// uiReset is called with `unsubscribed`.
+      /// The selected events of `block` for the sink's subscription `sub`.
+      /// The selection points into the block, or into `keep` if that is
+      /// given (a block replayed to one subscription). Returns false if the
+      /// sink cannot take them (it is too far behind); it is then
+      /// unsubscribed and uiReset is called with `unsubscribed`.
       virtual bool uiEvents(const std::shared_ptr<const UiEventBlock>& block,
-                            UiSelection                                selection) = 0;
+                            UiSelection                                selection,
+                            std::uint32_t                              sub,
+                            std::shared_ptr<const void>                keep = nullptr) = 0;
+      /// Subscription `sub` asked for blocks the node no longer has;
+      /// `oldest` is the first it could have been given.
+      virtual void uiGap(std::uint32_t sub, BlockNum oldest) = 0;
       /// Events were lost. `unsubscribed`: and no more follow; the sink
       /// (a connection) closes.
       virtual void uiReset(BlockNum after, bool unsubscribed) = 0;
@@ -200,10 +207,23 @@ namespace psibase
    class UiEventDispatcher
    {
      public:
-      /// Replaces the sink's subscription. No filters: unsubscribes.
-      void subscribe(const std::shared_ptr<UiEventSink>& sink, const UiSubscription& subscription);
-      void unsubscribe(const UiEventSink* sink);
+      /// Replaces the sink's subscriptions (its filters, grouped by their
+      /// `sub`). No filters: unsubscribes. Returns the subscriptions that
+      /// are new, for replay: one whose number the sink already had goes
+      /// on from where it was. A client therefore uses a number once.
+      std::vector<std::uint32_t> subscribe(const std::shared_ptr<UiEventSink>& sink,
+                                           const UiSubscription&               subscription);
+      void                       unsubscribe(const UiEventSink* sink);
+      /// How many sinks are subscribed
       std::size_t subscribers() const { return bySink.size(); }
+      /// The first block a subscription returned by subscribe wants (0:
+      /// whatever comes next), and its number
+      BlockNum      from(std::uint32_t index) const { return subs[index].from; }
+      std::uint32_t sub(std::uint32_t index) const { return subs[index].sub; }
+      /// Gives one subscription what it is to be sent of a block that was
+      /// dispatched before it existed. False if its sink is gone or cannot
+      /// take it.
+      bool replay(std::uint32_t index, const std::shared_ptr<const UiEventBlock>& block);
 
       /// For each event of the block, in place: checks that it is a
       /// well-formed UiEvent with one type bit (one that is not is sent to
@@ -221,6 +241,8 @@ namespace psibase
       {
          std::weak_ptr<UiEventSink> sink;
          const UiEventSink*         key = nullptr;
+         std::uint32_t              sub  = 0;
+         BlockNum                   from = 0;
          std::vector<UiEventFilter> filters;
          // Scratch of dispatch
          std::uint32_t matches = 0;
@@ -263,7 +285,9 @@ namespace psibase
       std::unordered_map<Topic, std::vector<Entry>, TopicHash> topics;
       std::vector<Subscriber>                                  subs;
       std::vector<std::uint32_t>                               freeSubs;
-      std::unordered_map<const UiEventSink*, std::uint32_t>    bySink;
+      std::unordered_map<const UiEventSink*, std::vector<std::uint32_t>> bySink;
+      // The block being dispatched
+      BlockNum dispatching = 0;
       // Scratch of dispatch; capacity is kept from block to block
       std::vector<Match>         matches;
       std::vector<std::uint32_t> touched;
@@ -319,6 +343,11 @@ namespace psibase
 
       // Dispatch thread only
       UiEventDispatcher dispatcher;
+      // The last few blocks dispatched, oldest first, for a subscription
+      // that starts at a block already gone by. Emptied when the chain
+      // does not continue from the last of them.
+      static constexpr std::size_t                      keepBlocks = 16;
+      std::vector<std::shared_ptr<const UiEventBlock>> recent;
       bool              haveLast = false;
       BlockNum          lastNum  = 0;
       Checksum256       lastId   = {};

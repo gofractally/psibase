@@ -14,7 +14,7 @@ from name import account_to_number
 from predicates import *
 from services import Transact
 
-SUBSCRIBED, EVENTS, RESET = 0, 1, 2
+SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 # The type of an event: its kind in the top 8 bits, one bit each, and which
 # of the service's events it is in the low 56
 UI, HISTORY = 1, 2
@@ -33,9 +33,10 @@ def parse(message):
     kind, block = struct.unpack_from('<BI', message, 0)
     events = []
     if kind == EVENTS:
-        (n,) = struct.unpack_from('<I', message, 5)
-        sizes = struct.unpack_from('<%dI' % n, message, 9)
-        pos = 9 + 4 * n
+        # [u32 sub]: which of the socket's subscriptions these are for
+        (sub, n) = struct.unpack_from('<II', message, 5)
+        sizes = struct.unpack_from('<%dI' % n, message, 13)
+        pos = 13 + 4 * n
         for size in sizes:
             body = message[pos:pos + size]
             pos += size
@@ -222,6 +223,78 @@ class TestUiEvents(unittest.TestCase):
             await push('pub', {'bit': 0, 'text': 'after'})
             self.assertEqual([t[:2] for t in await alice.texts(1)], [('after', 1)])
             await anon.quiet()
+
+    @testutil.psinode_test
+    async def test_query_over_socket(self, cluster):
+        # The query goes over the socket and carries its subscription: it
+        # is answered with the block it was read at, and the service's
+        # events follow from the next block under the query's number.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        alice_token = transact.login('alice')
+        bob_token = transact.login('bob')
+        url = websocket_url(a, '/subscribe', service='x-events')
+        def push(method, data):
+            return asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
+        async def recv(ws, timeout=15):
+            return await asyncio.wait_for(ws.recv(), timeout)
+        async def query(ws, sub):
+            await ws.send(json.dumps({'query': {'sub': sub, 'service': EMITTER,
+                                                'method': 'GET', 'target': '/common/tapos/head'}}))
+            message = await recv(ws)
+            kind, got, block, status = struct.unpack_from('<BIIH', message, 0)
+            self.assertEqual((kind, got, status), (RESULT, sub, 200))
+            self.assertIn('refBlockSuffix', json.loads(bytes(message[11:])))
+            return block
+        async def events(ws):
+            message = await recv(ws)
+            kind, block, sub, n = struct.unpack_from('<BIII', message, 0)
+            self.assertEqual(kind, EVENTS)
+            _, _, parsed = parse(message)
+            return block, sub, [data.decode() for _, _, data in parsed]
+        async def quiet(ws, seconds=3):
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(ws.recv(), seconds)
+
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            await ws.send(json.dumps({'token': alice_token}))
+            at = await query(ws, 17)
+            self.assertLessEqual(at, a.get_block_header()['blockNum'])
+            await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'after the query'})
+            block, sub, texts = await events(ws)
+            self.assertEqual((sub, texts), (17, ['after the query']))
+            self.assertGreater(block, at)
+
+            # Asking again replaces the subscription: one stream per service
+            at2 = await query(ws, 18)
+            self.assertGreaterEqual(at2, block)
+            await push('pub', {'bit': 0, 'text': 'second'})
+            block, sub, texts = await events(ws)
+            self.assertEqual((sub, texts), (18, ['second']))
+            self.assertGreater(block, at2)
+            await quiet(ws, 1)
+
+            # The same service read as another account: what follows is
+            # bob's, and nothing of alice's is sent any more
+            await ws.send(json.dumps({'token': bob_token}))
+            await query(ws, 19)
+            await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'not for bob'})
+            await push('priv', {'bit': 0, 'audience': ['bob'], 'text': 'for bob'})
+            block, sub, texts = await events(ws)
+            self.assertEqual((sub, texts), (19, ['for bob']))
+            await quiet(ws, 1)
+
+        # With no token the query is anonymous, and so is what follows
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            await query(ws, 5)
+            await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'private'})
+            await push('pub', {'bit': 0, 'text': 'public'})
+            block, sub, texts = await events(ws)
+            self.assertEqual((sub, texts), (5, ['public']))
 
     @testutil.psinode_test
     async def test_limits(self, cluster):
