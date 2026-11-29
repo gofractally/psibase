@@ -125,6 +125,21 @@ class TestSites(unittest.TestCase):
             self.assertEqual(reply.status_code, 404)
             self.assertNotEqual(reply.headers.get('Cache-Control'), FOREVER)
 
+        # Plugin files' hashes in one request: named .wasm files only
+        def hashes(*files):
+            with a.post('/plugin-hashes', 'sites', json={'files': [{'site': s, 'path': p} for (s, p) in files]}) as reply:
+                reply.raise_for_status()
+                return reply.json()['hashes']
+        answered = hashes(('foo', '/plugin.wasm'), ('foo', '/missing.wasm'), ('nosuchacct', '/plugin.wasm'),
+                          ('foo', '/index.html'), ('foo', '/index.html?x.wasm'), ('foo', '/index.html#x.wasm'),
+                          ('foo', '/plugin.wasm?v=1'))
+        self.assertEqual(answered[0][:16].upper(), etag.upper())
+        self.assertEqual(len(answered[0]), 64)
+        self.assertEqual(answered[1:], [None] * 6)
+        self.assertEqual(hashes(), [])
+        with a.post('/plugin-hashes', 'sites', json={'files': [{'site': 'foo', 'path': '/plugin.wasm'}] * 257}) as reply:
+            self.assertGreaterEqual(reply.status_code, 400)
+
     @testutil.psinode_test
     def test_tokens_transfer_prompt(self, cluster):
         # An app's transfer is confirmed on a page of the tokens site, shown by the supervisor
