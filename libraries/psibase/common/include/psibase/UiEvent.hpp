@@ -151,28 +151,29 @@ namespace psibase
       PSIO_REFLECT(EmittedEvent, blockNum, service, kind, event)
    };
 
-   /// One service of a subscription: the events of `service` whose type bit
-   /// is in `mask`.
+   /// One service of a subscription: the events of `service` whose kind
+   /// and event bits are in `mask`, as `user` may read them.
    struct UiEventFilter
    {
       AccountNumber service;
       std::uint64_t mask = ~std::uint64_t{0};
-      PSIO_REFLECT(UiEventFilter, definitionWillNotChange(), service, mask)
+      /// The account this filter reads as: public events, and the ones
+      /// that name it. The empty account: public events only. It is per
+      /// service because being signed in is: whoever subscribes for a page
+      /// may read one service's private events as the user and not
+      /// another's. The node-local service that calls socketSubscribe has
+      /// verified it; the node trusts it.
+      AccountNumber user;
+      PSIO_REFLECT(UiEventFilter, definitionWillNotChange(), service, mask, user)
    };
 
    /// The argument of the socketSubscribe host function.
    struct UiSubscription
    {
-      /// The account the connection is signed in as; the empty account for
-      /// a connection that is not signed in, which is sent public events
-      /// only. The node-local service that calls socketSubscribe has
-      /// verified this; the node trusts it.
-      AccountNumber user;
       /// Empty: the connection is sent no more events.
       std::vector<UiEventFilter> filters;
       PSIO_REFLECT(UiSubscription,
                    definitionWillNotChange(),
-                   user,
                    attr(filters, max<maxUiEventFilters>))
    };
 

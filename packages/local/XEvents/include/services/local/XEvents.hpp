@@ -7,20 +7,7 @@
 
 namespace LocalService
 {
-   // A WebSocket that may subscribe to UI events, and who it is signed in
-   // as (the empty account: nobody).
-   struct EventSocket
-   {
-      std::int32_t           socket;
-      psibase::AccountNumber user;
-      PSIO_REFLECT(EventSocket, socket, user)
-   };
-   using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
-   PSIO_REFLECT_TYPENAME(EventSocketTable)
-
-   /// What a client sends to say which events it wants. It replaces what
-   /// the socket asked for before; an empty list ends the subscription.
-   /// A filter that names only the service asks for every event of it.
+   // What a filter asks for of one service
    struct EventFilterRequest
    {
       psibase::AccountNumber service;
@@ -32,29 +19,72 @@ namespace LocalService
       std::optional<std::uint8_t> kinds;
       PSIO_REFLECT(EventFilterRequest, service, mask, kinds)
    };
-   struct EventSubscribeRequest
+
+   // A WebSocket that may subscribe to events: who it is signed in as (the
+   // empty account: nobody) and what it has asked for so far.
+   struct EventSocket
    {
-      std::vector<EventFilterRequest> filters;
-      PSIO_REFLECT(EventSubscribeRequest, filters)
+      std::int32_t           socket;
+      psibase::AccountNumber user;
+      // The host the connection was made to: a token is checked as a
+      // request to this host would be.
+      std::string host;
+      // One entry per service
+      std::vector<psibase::UiEventFilter> filters;
+      PSIO_REFLECT(EventSocket, socket, user, host, filters)
+   };
+   using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
+   PSIO_REFLECT_TYPENAME(EventSocketTable)
+
+   /// A message from the client: text, JSON, one or more of the members.
+   /// They are applied in the order listed here.
+   struct EventSocketRequest
+   {
+      /// Signs the socket in: the token a query carries as
+      /// `Authorization: Bearer`. A browser cannot put a header on a
+      /// WebSocket, so this is the first message. It replaces whoever the
+      /// socket was signed in as and ends everything it had subscribed to:
+      /// what follows is read as the new account. A token that does not
+      /// check out closes the socket.
+      std::optional<std::string> token;
+      /// Services to stop receiving events of
+      std::optional<std::vector<psibase::AccountNumber>> unsubscribe;
+      /// Services to receive events of, in addition to those already asked
+      /// for. Naming a service again replaces what was asked of it. There
+      /// may be many of these messages over the life of a socket, one as
+      /// each app's query is made.
+      std::optional<std::vector<EventFilterRequest>> subscribe;
+      PSIO_REFLECT(EventSocketRequest, token, unsubscribe, subscribe)
    };
 
-   /// Live UI events (gofractally/psibase#2311).
+   /// Live events (gofractally/psibase#2311).
    ///
    /// `GET /subscribe` on this service's subdomain upgrades to a WebSocket.
-   /// The account is the one the request is signed in as, if any; it is
-   /// decided here, once, and cannot be changed by the client. The client
-   /// then sends a text message, an EventSubscribeRequest as JSON:
+   /// It is the supervisor's socket: one per browser, for every app.
    ///
-   ///     {"filters": [{"service": "tokens", "mask": 3, "kinds": 2}]}
+   ///     {"token": "..."}                                   first: who is asking
+   ///     {"subscribe": [{"service": "tokens"}]}             as each app's query is made
+   ///     {"subscribe": [{"service": "chainmail", "kinds": 1, "mask": 3}]}
+   ///     {"unsubscribe": ["tokens"]}
    ///
-   /// From then on the node itself writes to the socket: the public events
-   /// of those services and the ones whose audience names the account. The
-   /// messages are binary and described in psibase/UiEvent.hpp. This
-   /// service runs once per connection and once per change of
-   /// subscription, never per event.
+   /// From then on the node itself writes to the socket: for each service
+   /// subscribed to, its public events and the ones whose audience names
+   /// the account the socket is signed in as. After each message from the
+   /// client that leaves the socket subscribed to something, the node sends
+   /// `subscribed` with the block after which the events of what it is now
+   /// subscribed to follow (for a service added by that message, that is
+   /// where its events begin). The messages are binary
+   /// and described in psibase/UiEvent.hpp. This service runs once per
+   /// connection and once per message from the client, never per event.
    ///
-   /// On a node that keeps no UI events (psinode --ui-events off) the
-   /// socket is closed when it asks for a subscription.
+   /// A socket that sends no token (and was not opened with a credential
+   /// in the request) reads as nobody: public events only. That is what an
+   /// app's page gets if it opens one itself, since a page has no token.
+   /// What an app may read of the user's services is decided by the
+   /// supervisor, which owns the signed-in socket.
+   ///
+   /// On a node that keeps no events (psinode --ui-events off) the socket
+   /// is closed when it asks for a subscription.
    struct XEvents : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"x-events"};

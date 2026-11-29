@@ -53,8 +53,10 @@ class Listener:
         self.websocket = websocket
         self.after = None
         self.kinds = []
+    async def sign_in(self, token):
+        await self.websocket.send(json.dumps({'token': token}))
     async def subscribe(self, filters):
-        await self.websocket.send(json.dumps({'filters': filters}))
+        await self.websocket.send(json.dumps({'subscribe': filters}))
         kind, block, _ = parse(await asyncio.wait_for(self.websocket.recv(), 10))
         assert kind == SUBSCRIBED, kind
         self.after = block
@@ -107,6 +109,14 @@ class TestUiEvents(unittest.TestCase):
             await bob.subscribe([{'service': EMITTER, 'mask': 2}])
             # Another service's events
             await other.subscribe([{'service': 'tokens'}])
+            # What the supervisor does: a socket opened with no credential
+            # (a browser cannot send one), the token as the first message,
+            # then a subscribe message as each app is queried
+            ws_tok = await connect()
+            tok = Listener(ws_tok)
+            await tok.sign_in(alice_token)
+            await tok.subscribe([{'service': 'tokens'}])
+            await tok.subscribe([{'service': EMITTER}])
             head = a.get_block_header()['blockNum']
             self.assertLessEqual(anon.after, head)
 
@@ -118,6 +128,7 @@ class TestUiEvents(unittest.TestCase):
             # For alice only
             await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'for alice'})
             self.assertEqual([t[:2] for t in await alice.texts(1)], [('for alice', 1)])
+            self.assertEqual([t[0] for t in await tok.texts(2)], ['hello', 'for alice'])
 
             # For bob, of the type he asked for and of one he did not
             await push('priv', {'bit': 0, 'audience': ['bob'], 'text': 'not this type'})
@@ -174,8 +185,39 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual([t[0] for t in await alice.texts(4)], ['a', 'b', 'c', 'd'])
             await bob.texts(2)
 
-            # An empty subscription ends it
-            await ws_anon.send(json.dumps({'filters': []}))
+            await ws_tok.close()
+            # A token that is no good ends the connection: it is not read
+            # as nobody
+            async with connect() as ws_bad:
+                await ws_bad.send(json.dumps({'token': 'not-a-token'}))
+                with self.assertRaises(websockets.exceptions.ConnectionClosed):
+                    await asyncio.wait_for(ws_bad.recv(), 10)
+
+            # Subscriptions add up, and a service can be dropped again
+            async with connect() as ws_two:
+                two = Listener(ws_two)
+                await two.subscribe([{'service': EMITTER, 'kinds': HISTORY}])
+                await two.subscribe([{'service': 'tokens'}])
+                await push('mixed', {})
+                self.assertEqual([t[0] for t in await two.texts(2)], ['b', 'd'])
+                # Naming a service again replaces what was asked of it
+                await two.subscribe([{'service': EMITTER, 'kinds': UI}])
+                await push('mixed', {})
+                self.assertEqual([t[0] for t in await two.texts(2)], ['a', 'c'])
+                # Still subscribed to tokens: the node says from which block
+                # what remains is in effect
+                await ws_two.send(json.dumps({'unsubscribe': [EMITTER]}))
+                kind, _, _ = parse(await asyncio.wait_for(ws_two.recv(), 10))
+                self.assertEqual(kind, SUBSCRIBED)
+                await push('mixed', {})
+                await two.quiet()
+            for _ in range(3):
+                self.assertEqual([t[0] for t in await anon.texts(4)], ['a', 'b', 'c', 'd'])
+                self.assertEqual([t[0] for t in await alice.texts(4)], ['a', 'b', 'c', 'd'])
+                await bob.texts(2)
+
+            # Unsubscribing ends it
+            await ws_anon.send(json.dumps({'unsubscribe': [EMITTER]}))
             await asyncio.sleep(1)
             await push('pub', {'bit': 0, 'text': 'after'})
             self.assertEqual([t[:2] for t in await alice.texts(1)], [('after', 1)])
