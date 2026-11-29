@@ -18,8 +18,6 @@ pub enum ErrorType {
     TokenNotFound(u32),
     #[error("A memo may be at most 80 bytes")]
     MemoTooLong,
-    #[error("A sub-account name must be 1 to 80 bytes")]
-    BadSubName,
     #[error("A token may have at most 18 decimal places")]
     BadPrecision,
     #[error("An icon may be at most 32 KiB")]

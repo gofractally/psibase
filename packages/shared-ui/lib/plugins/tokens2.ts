@@ -45,8 +45,13 @@ export type PendingTransfer = {
     amount: Decimal;
 };
 
-export type SubBalance = {
-    sub: string;
+/**
+ * Tokens `custodian` (normally a service, such as an exchange) holds for
+ * `account`. The custodian controls them; the account can see them.
+ */
+export type Held = {
+    custodian: string;
+    account: string;
     tokenId: TID;
     amount: Decimal;
 };
@@ -68,8 +73,10 @@ export type Wallet = {
     autoAccept: boolean;
     keepZero: boolean;
     tokenSettings: TokenSetting[];
-    subs: string[];
-    subBalances: SubBalance[];
+    /** What others hold for the user. */
+    heldForMe: Held[];
+    /** What the user, as a custodian, holds for others. */
+    holding: Held[];
 };
 
 export type LiveView = {
@@ -88,18 +95,19 @@ export type ActivityKind =
     | "debited"
     | "uncredited"
     | "rejected"
-    | "to-sub"
-    | "from-sub";
+    | "held"
+    | "released";
 
 export type Activity = {
     cursor: string;
     kind: string;
     tokenId: TID;
+    /** For held and released: the custodian. */
     account: string;
+    /** For held and released: the account the tokens are held for. */
     counterparty: string;
     amount: Decimal;
     memo: string;
-    sub: string;
     /** ISO-8601; empty if not known. */
     time: string;
 };
@@ -163,26 +171,6 @@ class Transfer extends PluginInterface {
         return this._call<[tokenId: TID, amount: Decimal, memo: string]>(
             "burn",
         );
-    }
-
-    get toSub() {
-        return this._call<[tokenId: TID, sub: string, amount: Decimal]>(
-            "toSub",
-        );
-    }
-
-    get fromSub() {
-        return this._call<[tokenId: TID, sub: string, amount: Decimal]>(
-            "fromSub",
-        );
-    }
-
-    get createSub() {
-        return this._call<[sub: string]>("createSub");
-    }
-
-    get deleteSub() {
-        return this._call<[sub: string]>("deleteSub");
     }
 }
 
