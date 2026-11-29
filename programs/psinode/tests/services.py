@@ -28,11 +28,12 @@ class Transact(Service):
     def push_action(self, sender, service, method, data, timeout=10, flags=0, keys=[]):
         tapos = self.api.get_tapos(timeout=timeout, flags=flags)
         return self.push_transaction(Transaction(tapos, actions=[Action(sender, service, method, data)], claims=[]), keys)
-    def login(self, account, timeout=10, keys=[]):
+    def login(self, account, timeout=10, keys=[], app=None):
+        '''A token for account at app (default: this service). It is good for requests to that app's host only.'''
         import urllib3
         tapos = self.api.get_tapos(timeout=timeout, flags=1)
         rootHost = urllib3.util.parse_url(self.api.url).host
-        packed = self.api.pack_signed_transaction(Transaction(tapos, actions=[Action(account, self.service, 'loginSys', rawData=psio.to_pssz((rootHost,), tuple[str]))], claims=[]), keys)
+        packed = self.api.pack_signed_transaction(Transaction(tapos, actions=[Action(account, app or self.service, 'loginSys', rawData=psio.to_pssz((rootHost,), tuple[str]))], claims=[]), keys)
         with self.post('/login', headers={'Content-Type': 'application/octet-stream', 'Accept': 'application/json'}, data=packed) as reply:
             reply.raise_for_status()
             return reply.json()['access_token']
