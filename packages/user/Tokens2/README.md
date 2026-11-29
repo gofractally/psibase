@@ -75,7 +75,7 @@ Amounts are integers in the token's smallest unit. A memo is at most 80 bytes, a
 
 | Action | Who | Does |
 |---|---|---|
-| `create(precision, max_issued)` | anyone | A token owned by the sender (through an NFT the sender must accept); gives its number |
+| `create(precision, max_issued)` | anyone | A token owned by the sender, through an NFT. The NFT goes straight to the sender unless the sender has asked to accept NFTs by hand, in which case it waits and the wallet offers "Accept ownership". Gives the token's number |
 | `mint(token, amount, memo)` | owner | New tokens into the owner's balance |
 | `burn(token, amount, memo)` | holder | Destroys the sender's own tokens |
 | `recall`, `recallSub`, `recallPend` | owner | Destroys tokens in someone's balance, sub-account or pending amount; refused once unrecallable |
@@ -144,7 +144,9 @@ The invariant, which the tests hold for every account and for a reader who is no
 
 > `query(block n+1) == apply(query(block n), events(n+1))`
 
-A page opens a WebSocket to `/subscribe` on `x-events`, subscribes to `tokens2`, runs the query, and from then on hands each block's events to the plugin's `live.apply`. Plugin instances do not yet stay alive between calls, so the view is handed back and forth as bytes; when they do, the same code keeps it in memory.
+A page opens a WebSocket to `/subscribe` on `x-events`, subscribes to `tokens2`, runs the query, and from then on hands each block's events to the plugin's `live.apply`.
+
+**Today a page's socket is not signed in.** The session cookie belongs to the app's own address and a browser will not send it to `x-events`, so the node sends such a socket public events only. Until the node takes a credential when a socket subscribes (it has to be bound to the account and to this service, so that one app's page cannot read another service's private events), the wallet also re-reads its query whenever any event arrives and after each of its own writes. That is marked `ANONYMOUS_SOCKET_FALLBACK` in `ui/src/hooks/use-live-wallet.ts` and goes when the socket is signed in. With the socket signed in (`SIGNED_SOCKET=1` in `ui/e2e/wallet.mjs`) every step of the browser test passes through events alone. Plugin instances do not yet stay alive between calls, so the view is handed back and forth as bytes; when they do, the same code keeps it in memory.
 
 ## Policies: extending a token
 
@@ -212,6 +214,7 @@ Not built: a request page that shows the requesting app's own description of wha
 | A policy on chain | `packages/user/TokFee` (`cargo psibase test`) | The example policy overrides a transfer on a chain; a failing override fails the whole action; the policy-only actions are refused to everyone else; the lock holds |
 | Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown |
 | On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; each party of a transfer is sent it; an account's sub-accounts and settings are its alone. It records, for each connection, the query before, every block of events, and the query after. |
+| In a browser | `ui/e2e/wallet.mjs` (Chromium, two people with passkeys, a local chain) | Sign-up through the sign-in framework, create and mint, send and accept, receiving directly, history by page, a request link, sub-accounts, and that nothing private is shown signed out |
 | The recording, through the plugin | `plugin/tests/replay.rs` | For every recorded connection, the first query with the recorded events applied by the plugin's own code is the last query |
 
 Together the last two cover the path from the service to what the page would show, without a browser: service, `emitEvent`, the node's filter by reader, the socket, the plugin's decoding and reducer, and the query.
@@ -236,6 +239,7 @@ Measured once, outside the normal build: with an 8 KiB stack and memory fixed at
 
 - Own-storage policies and the hooks on read actions.
 - History events through the node's own index (they are stored through the `events` service for now), and their packed format.
+- A signed-in socket from a page (see [The live view](#the-live-view)).
 - A view kept in a plugin instance that stays alive.
 - Restricted tokens (details visible only to holders), group readers.
 - Symbols.
