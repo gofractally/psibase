@@ -913,10 +913,18 @@ namespace SystemService
       }
    }
 
-   static void processTransactionImpl(
+   // What the actions of the transaction returned, one entry per action in
+   // order; empty if none of them returned anything (the common case, which
+   // then costs nothing). This is the result of a transaction: it does not
+   // depend on a trace being kept (gofractally/psibase#2311).
+   using ActionResults = std::vector<std::vector<char>>;
+
+   static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
        bool                                                          speculative)
    {
+      ActionResults results;
+      std::size_t   actionIndex = 0;
       auto t = arg.bytes();
       // Canonical, and no members this build does not know: they would be
       // part of the transaction's id and ignored by its execution.
@@ -978,8 +986,15 @@ namespace SystemService
          static_assert(
              std::is_same_v<typename std::remove_cvref_t<decltype(act)>::format_type, psio::pssz>);
          auto data = psio::bytes(act);
-         psibase::raw::call(data.data(), data.size(), CallFlags::none);
+         if (auto size = psibase::raw::call(data.data(), data.size(), CallFlags::none))
+         {
+            results.resize(actionIndex + 1);
+            results[actionIndex] = getResult(size);
+         }
+         ++actionIndex;
       }
+      if (!results.empty())
+         results.resize(actionIndex);
 
       includedTable.put({tapos.expiration, id});
 
@@ -1023,6 +1038,7 @@ namespace SystemService
 
       if (!remainingWork.empty())
          abortMessage(std::format("Work not completed: {}", remainingWork[0].str()));
+      return results;
    }
 
    void Transact::execTrx(psio::pssz_view<psio::shared_pssz<psibase::Transaction>> transaction,
@@ -1111,7 +1127,9 @@ namespace SystemService
             "invalid arguments of processTransaction");
       auto args                   = psio::pssz_view<ProcessTransactionArgs>(packedArgs);
       psibase::internal::receiver = Transact::service;
-      processTransactionImpl(args.transaction(), false);
+      // The result of this call is the result of the transaction
+      if (auto results = processTransactionImpl(args.transaction(), false); !results.empty())
+         setRetval(results);
    }
 
    extern "C" [[clang::export_name("nextTransaction")]] void nextTransaction()
