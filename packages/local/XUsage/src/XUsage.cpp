@@ -295,7 +295,10 @@ namespace
                               .headers     = request.headers};
       if (chainIsBooted())
       {
-         if (auto user = to<RTransact>().getUser(credentials))
+         // Who pays, as x-http decided it: the account a token names,
+         // whichever app the token was issued for
+         auto session = to<RTransact>().getSession(credentials);
+         if (auto user = session.user ? session.user : session.payer)
             return UsageIdentity::account(*user);
       }
       std::optional<SocketEndpoint> endpoint;
