@@ -122,18 +122,35 @@ namespace psibase::storage
          // Recheck after a potentially long mutex wait. A cancelled caller
          // never starts mutable native work or a new publication afterward.
          accounting::Scope request(context, accounting::adoptContext);
-         if constexpr (std::is_void_v<std::invoke_result_t<F>>)
+         try
          {
-            std::forward<F>(function)();
-            accounting::check();
+            if constexpr (std::is_void_v<std::invoke_result_t<F>>)
+            {
+               std::forward<F>(function)();
+               accounting::check();
+            }
+            else
+            {
+               decltype(auto) result = std::forward<F>(function)();
+               accounting::check();
+               return result;
+            }
          }
-         else
+         catch (const psitri::storage_full& e)
          {
-            decltype(auto) result = std::forward<F>(function)();
-            accounting::check();
-            return result;
+            // Every write of the chain's and the node's data comes through
+            // here. Whoever called gets the exception; the node is told too,
+            // because most callers treat it as one failed request.
+            if (onFull)
+               onFull({.disk_bound      = e.which == psitri::storage_full::bound::disk_space,
+                       .limit_bytes     = e.limit_bytes,
+                       .size_bytes      = e.size_bytes,
+                       .disk_free_bytes = e.disk_free_bytes,
+                       .min_free_bytes  = e.disk_margin_bytes});
+            throw;
          }
       }
+      std::function<void(const full_info&)> onFull;
    };
 
    // Reader sessions, one in use per thread at a time. Reads never enter the
@@ -1152,6 +1169,11 @@ namespace psibase::storage
                 cfg.checksum_on_commit = cfg.sync_mode != psitri::sync_mode::none;
                 cfg.enable_read_cache        = false;
                 cfg.max_pinned_cache_size_mb = 0;
+                // The store's bounds (gofractally/psibase#2322): a write that
+                // needs room beyond them is refused with psitri::storage_full.
+                if (config.max_bytes)
+                   cfg.max_database_size = static_cast<std::int64_t>(config.max_bytes);
+                cfg.min_free_disk_space = static_cast<std::int64_t>(config.min_free_bytes);
                 if (!fresh && !unclean)
                 {
                    // Validate the native manifest in genuine read-only mode before
@@ -1373,6 +1395,18 @@ namespace psibase::storage
    std::optional<bool> database::is_slow() const
    {
       return std::nullopt;
+   }
+   usage_info database::usage() const
+   {
+      auto u = view->state->engine->usage();
+      return {.size_bytes      = u.size_bytes,
+              .limit_bytes     = u.limit_bytes,
+              .disk_bound      = u.bound == psitri::storage_full::bound::disk_space,
+              .blocks_reserved = u.blocks_reserved};
+   }
+   void database::on_full(std::function<void(const full_info&)> f)
+   {
+      view->state->access.onFull = std::move(f);
    }
    std::filesystem::path database::directory() const
    {

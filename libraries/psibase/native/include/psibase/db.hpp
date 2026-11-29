@@ -154,6 +154,9 @@ namespace psibase
                              SocketAutoCloseSet& closing);
 
       std::optional<bool>                isSlow() const;
+      storage::usage_info                storageUsage() const;
+      // Called each time a write finds the store full (storage::database::on_full).
+      void onStorageFull(std::function<void(const storage::full_info&)>);
       std::filesystem::path             directory() const;
 
       void               setCallbacks(DatabaseCallbacks*);

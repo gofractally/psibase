@@ -1,3 +1,4 @@
+#include <csignal>
 #include <psibase/ConfigFile.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/Mount.hpp>
@@ -1132,6 +1133,16 @@ struct DbConfig
    uint64_t cold_bytes = 32 * 1024 * 1024;
    psibase::storage::durability sync;
    std::string                  syncName;
+   // The bounds of the store (gofractally/psibase#2322). 0: no limit.
+   uint64_t max_bytes      = 0;
+   uint64_t min_free_bytes = uint64_t{1} << 30;
+};
+
+// Leaves the run loop when the store is full. Not a std::exception, like
+// consensus_failure: nothing between the handler that throws it and main
+// may take it for a request that failed.
+struct storage_full_stop
+{
 };
 
 struct TLSConfig
@@ -1202,7 +1213,7 @@ struct PsinodeConfig
           "producer", "pkcs11-modules",        "listen",       "tls-key",
           "tls-cert", "tls-trustfile",         "http-timeout", "service-threads",
           "key",      "database-cache-policy", "mount",        "passphrase-file",
-          "database-sync"};
+          "database-sync", "database-max-size",  "database-min-free-space"};
       return std::ranges::find(opts, name) != std::end(opts) || name.starts_with("logger.") ||
              name.starts_with("service.");
    }
@@ -1317,6 +1328,8 @@ void to_config(const PsinodeConfig& config, ConfigFile& file)
    file.keep("", "key");
    file.keep("", "database-cache-policy");
    file.keep("", "database-sync");
+   file.keep("", "database-max-size");
+   file.keep("", "database-min-free-space");
    file.keep("", "mount");
    file.keep("", "passphrase-file");
    //
@@ -1448,7 +1461,7 @@ void run(const std::string&              db_path,
    SharedDatabase database{
        db_path,
        {db_conf.hot_bytes, db_conf.warm_bytes, db_conf.cool_bytes, db_conf.cold_bytes,
-        db_conf.sync},
+        db_conf.sync, db_conf.max_bytes, db_conf.min_free_bytes},
        psibase::storage::open_mode::resize};
    // Compiled modules are kept under a root of the node's database that is
    // no part of the chain (PsizamPolicy.hpp).
@@ -1479,6 +1492,19 @@ void run(const std::string&              db_path,
       usageMeter->publishSettings(system->sharedDatabase, *writer);
    }
 
+   {
+      auto usage = system->sharedDatabase.storageUsage();
+      PSIBASE_LOG(psibase::loggers::generic::get(), info)
+          << "Storage size " << (usage.size_bytes >> 20) << " MiB, may grow to "
+          << (usage.limit_bytes >> 20) << " MiB ("
+          << (usage.disk_bound ? "the disk's free space less database-min-free-space"
+                               : "database-max-size")
+          << ")";
+      if (!usage.blocks_reserved)
+         PSIBASE_LOG(psibase::loggers::generic::get(), warning)
+             << "This filesystem does not reserve blocks for the database: a full disk can "
+                "end the node abruptly instead of stopping it";
+   }
    PSIBASE_LOG(psibase::loggers::generic::get(), info)
        << "Storage engine=psitri.big sync=" << db_conf.syncName
        << " read-cache=false pinned-cache-MiB=0 "
@@ -1696,6 +1722,34 @@ void run(const std::string&              db_path,
 
    RunQueue                runQueue{sharedState, std::chrono::milliseconds(proof_timeout_ms)};
    boost::asio::io_context chainContext;
+
+   // A write the store has no room for (gofractally/psibase#2322). The write
+   // is refused and whoever made it sees a failed transaction, block or
+   // request; none of them can make room, so the node stops: the run loop is
+   // left from a handler of its own, everything is destroyed in order and the
+   // store is closed. It opens again as it is, and goes on once the limit is
+   // raised or the disk has room.
+   auto storageFullSeen = std::make_shared<std::atomic<bool>>(false);
+   database.onStorageFull(
+       [&chainContext, storageFullSeen](const psibase::storage::full_info& info)
+       {
+          if (storageFullSeen->exchange(true))
+             return;
+          if (info.disk_bound)
+             PSIBASE_LOG(psibase::loggers::generic::get(), critical)
+                 << "The database cannot grow: the disk has " << (info.disk_free_bytes >> 20)
+                 << " MiB free and database-min-free-space keeps "
+                 << (info.min_free_bytes >> 20) << " MiB of it (database size "
+                 << (info.size_bytes >> 20) << " MiB). Stopping.";
+          else
+             PSIBASE_LOG(psibase::loggers::generic::get(), critical)
+                 << "The database has reached database-max-size: " << (info.size_bytes >> 20)
+                 << " MiB of " << (info.limit_bytes >> 20) << " MiB. Stopping.";
+          boost::asio::post(chainContext, [] { throw storage_full_stop{}; });
+       });
+   // Whatever still writes while the node is taken down must not post to a
+   // context that is gone.
+   auto clearStorageFull = psibase::finally{[&] { database.onStorageFull({}); }};
 
    // Usage metering: write the counters as the node runs, on this thread.
    // Declared after chainContext so that it stops, and writes once more,
@@ -2181,6 +2235,10 @@ const char usage[] = "USAGE: psinode database [OPTIONS]";
 
 int main(int argc, char* argv[])
 {
+   // Under a file size limit the kernel would end the process when the
+   // database grows past it; ignored, the growth fails and the node stops
+   // itself (gofractally/psibase#2322).
+   std::signal(SIGXFSZ, SIG_IGN);
    // Must run before any additional threads are started
    {
       auto prefix = installPrefix();
@@ -2201,6 +2259,8 @@ int main(int argc, char* argv[])
    std::string              db_cache_policy;
    std::string              db_sync;
    byte_size                db_size;
+   byte_size                db_max_size{0};
+   byte_size                db_min_free{std::size_t{1} << 30};
    Timeout                  http_timeout;
    std::size_t              service_threads;
    psibase::UsageSettings   usage_settings;
@@ -2283,6 +2343,12 @@ int main(int argc, char* argv[])
        "process crash but not a power loss or kernel crash, which is recovered from peers. "
        "flush: fsync every publication and rebuild from flushed state after a power loss. "
        "full: also flush the drive cache.");
+   opt("database-max-size", po::value(&db_max_size)->default_value(db_max_size, "0"),
+       "The most the database file may grow to, in bytes (suffixes as for other sizes). "
+       "0: no limit but the disk. A node that reaches it stops; set it at least 128 MiB above "
+       "the database's size.");
+   opt("database-min-free-space", po::value(&db_min_free)->default_value(db_min_free, "1 GiB"),
+       "Space the database leaves free on its filesystem. A node that would need it stops.");
 #ifdef PSIBASE_ENABLE_SSL
    opt("tls-trustfile", po::value(&root_ca)->default_value({}, "")->value_name("path"),
        "A list of trusted Certification Authorities in PEM format");
@@ -2483,7 +2549,10 @@ int main(int argc, char* argv[])
       while (true)
       {
          restart.args.reset();
-         run(db_path, db_template, DbConfig{db_cache_policy, db_sync}, AccountNumber{producer}, keys,
+         DbConfig dbConfig{db_cache_policy, db_sync};
+         dbConfig.max_bytes      = db_max_size.value;
+         dbConfig.min_free_bytes = db_min_free.value;
+         run(db_path, db_template, dbConfig, AccountNumber{producer}, keys,
              passphrase, pkcs11_modules, listen, mountpoints, http_timeout, service_threads,
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
              restart);
@@ -2549,6 +2618,12 @@ int main(int argc, char* argv[])
          }
       }
       return 0;
+   }
+   catch (storage_full_stop&)
+   {
+      PSIBASE_LOG(psibase::loggers::generic::get(), critical)
+          << "Stopped because the database is full; see database-max-size and "
+             "database-min-free-space";
    }
    catch (consensus_failure&)
    {

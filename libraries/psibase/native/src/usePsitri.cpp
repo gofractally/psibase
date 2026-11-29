@@ -538,6 +538,16 @@ namespace psibase
       return impl->trie->is_slow();
    }
 
+   storage::usage_info SharedDatabase::storageUsage() const
+   {
+      return impl->trie->usage();
+   }
+
+   void SharedDatabase::onStorageFull(std::function<void(const storage::full_info&)> f)
+   {
+      impl->trie->on_full(std::move(f));
+   }
+
    std::filesystem::path SharedDatabase::directory() const
    {
       return impl->trie->directory();

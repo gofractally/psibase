@@ -4,6 +4,7 @@
 // Engine types, allocator pointers and sessions never escape this interface.
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -33,6 +34,30 @@ namespace psibase::storage
       std::uint64_t cool_bytes;
       std::uint64_t cold_bytes;
       durability    sync = durability::none;
+      // The most the store's file may grow to; 0: no limit of the operator's.
+      std::uint64_t max_bytes = 0;
+      // What the store leaves free on its filesystem.
+      std::uint64_t min_free_bytes = std::uint64_t{1} << 30;
+   };
+   // A write the store had no room for (gofractally/psibase#2322). The write
+   // changed nothing and the caller gets the engine's exception; this is what
+   // the node is told so that it can stop.
+   struct full_info
+   {
+      bool          disk_bound = false;  // false: max_bytes was reached
+      std::uint64_t limit_bytes = 0;
+      std::uint64_t size_bytes = 0;
+      std::uint64_t disk_free_bytes = 0;
+      std::uint64_t min_free_bytes = 0;
+   };
+   struct usage_info
+   {
+      std::uint64_t size_bytes = 0;
+      std::uint64_t limit_bytes = 0;
+      bool          disk_bound = false;
+      // False: the filesystem does not reserve blocks, so a full disk can
+      // still end the process instead of refusing a write.
+      bool blocks_reserved = true;
    };
    enum class open_mode
    {
@@ -228,6 +253,10 @@ namespace psibase::storage
       std::shared_ptr<write_session> start_write_session();
       std::shared_ptr<read_session>  start_read_session();
       std::optional<bool>   is_slow() const;  // unknown: generic API has no pressure signal
+      usage_info            usage() const;
+      // Called, on the thread that made the write, each time a write is
+      // refused for lack of room. Set once, before the database is shared.
+      void on_full(std::function<void(const full_info&)>);
       std::filesystem::path directory() const;
       bool                  read_only() const;
       bool                  owns(const write_session&) const;
