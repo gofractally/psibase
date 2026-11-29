@@ -1098,6 +1098,16 @@ namespace
    {
       return psibase::vm::selected().name == "wasmtime";
    }
+
+   // Whether WasmCache::contains reports what is in the cache. On the JITs
+   // it does not: nothing is compiled before the first execution and no
+   // module is shared, and contains() is the constant true, meaning "never
+   // a compile to wait for" (WasmCacheImpl in ExecutionContext.cpp).
+   bool cacheReportsModules()
+   {
+      const auto name = psibase::vm::selected().name;
+      return name != "jit1" && name != "jit2";
+   }
 }  // namespace
 
 TEST_CASE("Service code is admitted when its row is written, in every execution mode")
@@ -1144,7 +1154,14 @@ TEST_CASE("Service code is admitted when its row is written, in every execution 
          else
             CHECK_THROWS_WITH(writer.put(db, code), Catch::Matchers::ContainsSubstring(reason));
          CHECK_FALSE(writer.stored(db, code));
-         CHECK_FALSE(fixture.cache.contains(CodeWriter::row(code).codeHash, {}, 0));
+         // Refused code is not compiled. Where the cache says what it holds,
+         // it does not hold it; on every engine, nothing was compiled or
+         // loaded for it (a JIT compiles only what is executed, and code
+         // that is not stored cannot be).
+         if (cacheReportsModules())
+            CHECK_FALSE(fixture.cache.contains(CodeWriter::row(code).codeHash, {}, 0));
+         CHECK(writer.compiled() == 0);
+         CHECK(writer.loaded() == 0);
       }
       // A version no float profile is defined for is refused, whatever the code.
       {
