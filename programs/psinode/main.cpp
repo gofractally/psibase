@@ -1730,7 +1730,7 @@ void run(const std::string&              db_path,
    // store is closed. It opens again as it is, and goes on once the limit is
    // raised or the disk has room.
    auto storageFullSeen = std::make_shared<std::atomic<bool>>(false);
-   database.onStorageFull(
+   system->sharedDatabase.onStorageFull(
        [&chainContext, storageFullSeen](const psibase::storage::full_info& info)
        {
           if (storageFullSeen->exchange(true))
@@ -1749,7 +1749,7 @@ void run(const std::string&              db_path,
        });
    // Whatever still writes while the node is taken down must not post to a
    // context that is gone.
-   auto clearStorageFull = psibase::finally{[&] { database.onStorageFull({}); }};
+   auto clearStorageFull = psibase::finally{[&system] { system->sharedDatabase.onStorageFull({}); }};
 
    // Usage metering: write the counters as the node runs, on this thread.
    // Declared after chainContext so that it stops, and writes once more,
