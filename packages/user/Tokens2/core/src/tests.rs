@@ -76,13 +76,19 @@ fn credit_waits_unless_the_receiver_asked_otherwise() {
     l.push(ALICE, &Action::Uncredit { token: t, to: BOB, amount: 500, memo: memo() }).unwrap();
     assert_eq!((bal(&l, ALICE, t), l.pending(ALICE, BOB, t)), (90, 0));
 
-    l.push(BOB, &Action::SetUserConf { index: 0, enabled: true }).unwrap();
+    // Accepting automatically is said for one token, never for all:
+    // accepting a token is agreeing to its terms.
+    assert_eq!(l.push(BOB, &Action::SetUserConf { index: 0, enabled: true }), Err(Error::PerTokenOnly));
+    l.push(BOB, &Action::SetBalConf { token: t, index: 0, enabled: true }).unwrap();
     credit(&mut l, ALICE, BOB, t, 5).unwrap();
     assert_eq!((bal(&l, BOB, t), l.pending(ALICE, BOB, t)), (15, 0));
     assert!(matches!(l.events.last().unwrap().1, Event::Transferred { .. }));
+    // It does not carry over to another token.
+    let other = token(&mut l, ALICE, 100);
+    credit(&mut l, ALICE, BOB, other, 5).unwrap();
+    assert_eq!((bal(&l, BOB, other), l.pending(ALICE, BOB, other)), (0, 5));
 
-    // A setting for one token replaces the general ones.
-    l.push(BOB, &Action::SetBalConf { token: t, index: 1, enabled: true }).unwrap();
+    l.push(BOB, &Action::SetBalConf { token: t, index: 0, enabled: false }).unwrap();
     credit(&mut l, ALICE, BOB, t, 5).unwrap();
     assert_eq!(l.pending(ALICE, BOB, t), 5);
     l.push(BOB, &Action::Reject { token: t, from: ALICE, memo: memo() }).unwrap();
@@ -164,7 +170,7 @@ fn burn_and_recall_reduce_supply() {
 fn untransferable_lets_only_the_owner_credit() {
     let mut l = ledger();
     let t = token(&mut l, ALICE, 100);
-    l.push(BOB, &Action::SetUserConf { index: 0, enabled: true }).unwrap();
+    l.push(BOB, &Action::SetBalConf { token: t, index: 0, enabled: true }).unwrap();
     credit(&mut l, ALICE, BOB, t, 10).unwrap();
     l.push(ALICE, &Action::SetTokenConf { token: t, index: 0, enabled: true }).unwrap();
     assert_eq!(credit(&mut l, BOB, CAROL, t, 1), Err(Error::Untransferable));
@@ -264,12 +270,19 @@ fn an_overriding_policy_acts_in_place_of_the_action() {
     let t = token(&mut l, ALICE, 100);
     l.push(ALICE, &Action::SetPolicy { token: t, policy: FEE }).unwrap();
     credit(&mut l, ALICE, BOB, t, 50).unwrap();
-    assert_eq!((bal(&l, ALICE, t), bal(&l, BOB, t), bal(&l, TREASURY, t)), (50, 45, 5));
-    assert_eq!(l.pending(ALICE, BOB, t), 0);
+    // The policy decided what left alice. It did not decide for the
+    // receivers: its moves are offers, and wait like any credit.
+    assert_eq!((bal(&l, ALICE, t), bal(&l, BOB, t), bal(&l, TREASURY, t)), (50, 0, 0));
+    assert_eq!((l.pending(ALICE, BOB, t), l.pending(ALICE, TREASURY, t)), (45, 5));
+    l.push(BOB, &Action::Debit { token: t, from: ALICE, amount: 45, memo: memo() }).unwrap();
+    // A receiver that accepts this token directly gets it directly.
+    l.push(BOB, &Action::SetBalConf { token: t, index: 0, enabled: true }).unwrap();
+    credit(&mut l, ALICE, BOB, t, 10).unwrap();
+    assert_eq!((bal(&l, ALICE, t), bal(&l, BOB, t), l.pending(ALICE, TREASURY, t)), (40, 54, 6));
     assert_eq!(l.circulation(t), (100, 100));
     // If the policy's own moves fail, the action fails and nothing stays.
-    assert_eq!(credit(&mut l, ALICE, BOB, t, 51), Err(Error::PolicyRefused));
-    assert_eq!(bal(&l, ALICE, t), 50);
+    assert_eq!(credit(&mut l, ALICE, BOB, t, 41), Err(Error::PolicyRefused));
+    assert_eq!(bal(&l, ALICE, t), 40);
 
     // Only the policy may use the policy-only actions, and only for its token.
     let steal = Action::PolicyMove { token: t, from: BOB, to: CAROL, amount: 1, memo: memo() };

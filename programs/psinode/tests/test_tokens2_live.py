@@ -177,7 +177,7 @@ class TestTokens2Live(unittest.TestCase):
         await push('alice', 'uncredit', {**t, 'debitor': 'bob', 'amount': 50, 'memo': ''})
         await push('bob', 'reject', {**t, 'creditor': 'alice', 'memo': 'too much'})
         # Bob asks for credits to arrive directly; the next one does.
-        await push('bob', 'setUserConf', {'index': 0, 'enabled': True})
+        await push('bob', 'setBalConf', {**t, 'index': 0, 'enabled': True})
         await push('alice', 'credit', {**t, 'debitor': 'bob', 'amount': 700, 'memo': 'direct'})
         # And back, which waits, because alice has not asked.
         await push('bob', 'credit', {**t, 'debitor': 'alice', 'amount': 25, 'memo': 'change'})
@@ -230,8 +230,8 @@ class TestTokens2Live(unittest.TestCase):
             self.assertEqual(bob.events().count(index), 1)
             self.assertEqual(alice.events().count(index), 1)
             self.assertNotIn(index, public.events())
-        # Bob's settings are his alone: 17 settings, 18 settings for a token.
-        for index in (17, 18):
+        # Bob's settings for a token are his alone (18).
+        for index in (18,):
             self.assertIn(index, bob.events())
             self.assertNotIn(index, alice.events())
         # There are 20 events, numbered 0 to 19.

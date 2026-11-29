@@ -138,13 +138,50 @@ fn require_owner<L: Ledger>(l: &L, token: &Token, account: Account) -> Result<()
     require(is_owner(l, token, account), Error::NotOwner)
 }
 
-/// The account's settings for this token: its own for the token if it
-/// has any, otherwise its general ones.
-fn flags_for<L: Ledger>(l: &L, account: Account, token: Tid) -> u8 {
-    match l.bal_flags(account, token) {
+/// Whether an emptied balance of this token keeps its row: the account's
+/// setting for the token if it has one, otherwise its general one.
+fn keeps_zero<L: Ledger>(l: &L, account: Account, token: Tid) -> bool {
+    let flags = match l.bal_flags(account, token) {
         Some(flags) => flags,
         None => l.user_flags(account),
+    };
+    flags & user_flag::KEEP_ZERO != 0
+}
+
+/// Whether the account has said that credits of this token are to arrive
+/// directly. There is no such setting for all tokens.
+fn auto_accepts<L: Ledger>(l: &L, account: Account, token: Tid) -> bool {
+    l.bal_flags(account, token).is_some_and(|flags| flags & user_flag::AUTO_DEBIT != 0)
+}
+
+/// `amount` has left `from`'s balance for `to`. Nothing lands in an
+/// account's balance without that account's act or its standing consent:
+/// unless `direct`, it waits as pending until `to` accepts it, `from`
+/// takes it back, or `to` sends it back.
+fn deliver<L: Ledger>(
+    l: &mut L,
+    token: Tid,
+    from: Account,
+    to: Account,
+    amount: Amount,
+    memo: &str,
+    direct: bool,
+) -> Result<()> {
+    if direct {
+        add_balance(l, to, token, amount)?;
+        l.emit(
+            Audience::of(&[from, to]),
+            Event::Transferred { token, from, to, amount, memo: memo.into() },
+        );
+    } else {
+        let now = l.pending(from, to, token).checked_add(amount).ok_or(Error::Overflow)?;
+        l.set_pending(from, to, token, now);
+        l.emit(
+            Audience::of(&[from, to]),
+            Event::Credited { token, creditor: from, debitor: to, amount, memo: memo.into() },
+        );
     }
+    Ok(())
 }
 
 fn add_balance<L: Ledger>(l: &mut L, account: Account, token: Tid, amount: Amount) -> Result<()> {
@@ -155,7 +192,7 @@ fn add_balance<L: Ledger>(l: &mut L, account: Account, token: Tid, amount: Amoun
 
 fn sub_balance<L: Ledger>(l: &mut L, account: Account, token: Tid, amount: Amount) -> Result<()> {
     let now = l.balance(account, token).unwrap_or(0).checked_sub(amount).ok_or(Error::Insufficient)?;
-    if now == 0 && flags_for(l, account, token) & user_flag::KEEP_ZERO == 0 {
+    if now == 0 && !keeps_zero(l, account, token) {
         l.set_balance(account, token, None);
     } else {
         l.set_balance(account, token, Some(now));
@@ -337,7 +374,7 @@ fn credit<L: Ledger>(
     // The receiver's side of a direct transfer is a debit, so the policy
     // is asked about that too, before anything is changed. If it deals
     // with the debit itself, the credit stays pending.
-    let direct = flags_for(l, to, token) & user_flag::AUTO_DEBIT != 0
+    let direct = auto_accepts(l, to, token)
         && ask(l, &t, hook::DEBIT, to, sender, amount, memo)?;
     // The policy may have acted: start from what is stored now.
     let t = get_token(l, token)?;
@@ -350,20 +387,7 @@ fn credit<L: Ledger>(
         require(l.account_exists(to), Error::NoSuchAccount)?;
     }
     sub_balance(l, sender, token, amount)?;
-    if direct {
-        add_balance(l, to, token, amount)?;
-        l.emit(
-            Audience::of(&[sender, to]),
-            Event::Transferred { token, from: sender, to, amount, memo: memo.into() },
-        );
-    } else {
-        let now = l.pending(sender, to, token).checked_add(amount).ok_or(Error::Overflow)?;
-        l.set_pending(sender, to, token, now);
-        l.emit(
-            Audience::of(&[sender, to]),
-            Event::Credited { token, creditor: sender, debitor: to, amount, memo: memo.into() },
-        );
-    }
+    deliver(l, token, sender, to, amount, memo, direct)?;
     Ok(None)
 }
 
@@ -487,6 +511,7 @@ fn changed(flags: u8, index: u8, enabled: bool, all: u8) -> Result<u8> {
 fn set_user_conf<L: Ledger>(l: &mut L, sender: Account, index: u8, enabled: bool) -> Result<Option<Tid>> {
     let before = l.user_flags(sender);
     let flags = changed(before, index, enabled, user_flag::ALL)?;
+    require(flags & !user_flag::FOR_ALL_TOKENS == 0, Error::PerTokenOnly)?;
     if flags != before {
         l.set_user_flags(sender, flags);
         l.emit(Audience::of(&[sender]), Event::UserConfSet { account: sender, flags });
@@ -627,11 +652,10 @@ fn policy_move<L: Ledger>(
         require(l.account_exists(to), Error::NoSuchAccount)?;
     }
     sub_balance(l, from, token, amount)?;
-    add_balance(l, to, token, amount)?;
-    l.emit(
-        Audience::of(&[from, to]),
-        Event::Transferred { token, from, to, amount, memo: memo.into() },
-    );
+    // A policy decides what leaves `from`. It does not decide for `to`:
+    // like any credit, this waits unless `to` accepts this token directly.
+    let direct = auto_accepts(l, to, token);
+    deliver(l, token, from, to, amount, memo, direct)?;
     Ok(None)
 }
 
@@ -649,7 +673,14 @@ fn policy_mint<L: Ledger>(
     if l.balance(to, token).is_none() {
         require(l.account_exists(to), Error::NoSuchAccount)?;
     }
-    issue(l, token, to, amount, memo)?;
+    // New tokens are the policy's first, and from there offered to `to`
+    // like any credit.
+    issue(l, token, sender, amount, memo)?;
+    if to != sender {
+        sub_balance(l, sender, token, amount)?;
+        let direct = auto_accepts(l, to, token);
+        deliver(l, token, sender, to, amount, memo, direct)?;
+    }
     Ok(None)
 }
 
