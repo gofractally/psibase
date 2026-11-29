@@ -16,13 +16,19 @@ struct UiEmitter : psibase::Service
    void fail(std::string text);
    // Whatever bytes the caller likes, as the event
    void raw(std::vector<char> event);
+   // A history event for the listed accounts (none: stored, not streamed)
+   void hist(std::uint8_t bit, std::vector<psibase::AccountNumber> audience, std::string text);
+   // UI, history, UI, history, all public, in that order: "a" "b" "c" "d"
+   void mixed();
 };
 PSIO_REFLECT(UiEmitter,
              method(pub, bit, text),
              method(priv, bit, audience, text),
              method(many, count, size),
              method(fail, text),
-             method(raw, event))
+             method(raw, event),
+             method(hist, bit, audience, text),
+             method(mixed))
 
 using namespace psibase;
 
@@ -52,6 +58,20 @@ void UiEmitter::fail(std::string text)
 void UiEmitter::raw(std::vector<char> event)
 {
    psibase::raw::emitEvent(static_cast<std::uint32_t>(EventKind::ui), event.data(), event.size());
+}
+
+void UiEmitter::hist(std::uint8_t bit, std::vector<AccountNumber> audience, std::string text)
+{
+   emitEvent(EventKind::history, std::uint64_t{1} << bit, audience, text);
+}
+
+void UiEmitter::mixed()
+{
+   using namespace std::string_view_literals;
+   emitPublicEvent(EventKind::ui, 1, "a"sv);
+   emitPublicEvent(EventKind::history, 1, "b"sv);
+   emitPublicEvent(EventKind::ui, 2, "c"sv);
+   emitPublicEvent(EventKind::history, 2, "d"sv);
 }
 
 PSIBASE_DISPATCH(UiEmitter)

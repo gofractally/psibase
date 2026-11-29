@@ -351,7 +351,7 @@ namespace psibase
       std::uint32_t readFile(const char* name, std::uint32_t len);
 
       /// Emits an event (gofractally/psibase#2311). `kind` is an
-      /// [EventKind]; for `EventKind::ui`, `event` is a packed [UiEvent].
+      /// [EventKind]; `event` is a packed [UiEvent].
       ///
       /// Nothing is returned and nothing a service can observe depends on
       /// what the node does with the event: a node that serves no UI drops
@@ -359,8 +359,9 @@ namespace psibase
       /// that would have delivered it. Only a transaction may emit; what a
       /// transaction that fails emitted is forgotten. An event is at most
       /// `maxUiEventSize` bytes, and a block may emit
-      /// `ConfigRow::maxUiEvents` of them; a transaction that would take it
-      /// over does not fit.
+      /// `ConfigRow::maxUiEvents` UI events and
+      /// `ConfigRow::maxHistoryEvents` history events; a transaction that
+      /// would take it over either does not fit.
       PSIBASE_NATIVE(emitEvent)
       void emitEvent(std::uint32_t kind, const char* event, std::uint32_t size);
 
@@ -838,10 +839,21 @@ namespace psibase
       return 0;
    }
 
-   /// Emits a UI event of the calling service: `type` is the one bit that
-   /// says which of its events this is, `data` its packed arguments.
-   /// `audience` are the accounts that may see it; see also
-   /// [emitPublicUiEvent]. (gofractally/psibase#2311)
+   enum class EventKind : std::uint32_t;
+
+   /// Emits an event of the calling service (gofractally/psibase#2311):
+   /// `type` is the one bit (of the low 56) that says which of its events
+   /// this is, `data` its packed arguments. `readers` are the accounts
+   /// that may see it; none means nobody, which for a history event means
+   /// it is stored and not streamed. See also [emitPublicEvent].
+   void emitEvent(EventKind                      kind,
+                  std::uint64_t                  type,
+                  std::span<const AccountNumber> readers,
+                  std::span<const char>          data);
+   /// Emits an event that anybody who can reach the node's API may see.
+   void emitPublicEvent(EventKind kind, std::uint64_t type, std::span<const char> data);
+
+   /// emitEvent for a UI event
    void emitUiEvent(std::uint64_t                  type,
                     std::span<const AccountNumber> audience,
                     std::span<const char>          data);

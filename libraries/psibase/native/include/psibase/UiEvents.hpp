@@ -36,10 +36,11 @@
 
 namespace psibase
 {
-   /// The UI events of one block: one flat buffer.
+   /// The events of one block, of every kind, in the order they were
+   /// emitted: one flat buffer.
    ///
    ///   [u32 offset] * (maxEvents + 1)   where each record starts, and the end
-   ///   records, back to back, each:     [u64 caller][packed UiEvent]
+   ///   records, back to back, each:     [u64 caller][u8 kind][packed UiEvent]
    ///
    /// The buffer is address space reserved for the most a block may hold
    /// (the chain's maxUiEvents, each at most maxUiEventSize); memory is
@@ -64,7 +65,7 @@ namespace psibase
 
       /// One copy. The caller has checked the chain's limit and that the
       /// event is no larger than maxUiEventSize.
-      void append(AccountNumber caller, std::span<const char> event);
+      void append(AccountNumber caller, EventKind kind, std::span<const char> event);
       /// For undoing the events of a transaction that failed
       struct Mark
       {
@@ -83,6 +84,11 @@ namespace psibase
 
       std::uint32_t count() const { return count_; }
       AccountNumber caller(std::uint32_t i) const;
+      EventKind     kind(std::uint32_t i) const;
+      /// Which records are history events, in order: what a consumer that
+      /// indexes history reads, without looking at the others. Written by
+      /// the chain thread as it appends.
+      const std::vector<std::uint16_t>& history() const { return history_; }
       /// The packed UiEvent as the service wrote it (see UiEventDispatcher
       /// for what has been checked and changed by the time a connection
       /// sees a block).
@@ -121,6 +127,7 @@ namespace psibase
       std::uint32_t maxEvents_  = 0;
       std::uint32_t count_      = 0;
       std::uint32_t end_        = 0;
+      std::vector<std::uint16_t> history_;
    };
 
    /// Which events of a block one connection is sent. Two forms, chosen by
@@ -243,7 +250,7 @@ namespace psibase
       struct Entry
       {
          std::uint32_t subscriber = 0;
-         std::uint64_t mask       = 0;
+         std::uint64_t mask       = 0;  // kind bits and event bits
       };
       struct Match
       {

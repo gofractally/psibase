@@ -43,10 +43,7 @@ std::int32_t psibase::socketOpen(const HttpRequest&                   request,
 
 namespace
 {
-   void emitUi(bool                           isPublic,
-               std::uint64_t                  type,
-               std::span<const AccountNumber> audience,
-               std::span<const char>          data)
+   void emit(EventKind kind, std::uint64_t type, EventAudience audience, std::span<const char> data)
    {
       // TODO (gofractally/psibase#2311): zero-copy emit. This builds the
       // body, copies it into the event, and packs the event: two encodes
@@ -55,30 +52,43 @@ namespace
       // on the stack: the fixed parts in place, the arguments packed
       // straight after them (psio::nested_of, "Packing in place" in
       // pssz.hpp), then one emitEvent. The typed front end
-      // (`emit().ui(audience).someEvent(args...)`, the type bit taken from
-      // the event's position in Events::Ui) belongs with it, and so does
-      // the Rust equivalent, which does not exist yet.
+      // (`emit().ui(audience).someEvent(args...)`, the event bit taken from
+      // the event's position in the service's event list) belongs with it,
+      // and so does the Rust equivalent, which does not exist yet.
       //
-      // The node writes the service; what is put here is not used.
+      // The node writes the service and the kind bits; what is put there
+      // is not used.
       UiEvent event{
-          .isPublic = isPublic,
-          .audience = {audience.begin(), audience.end()},
+          .audience = std::move(audience),
           .body     = psio::nested<UiEventBody>::from(
               UiEventBody{AccountNumber{}, type, {data.begin(), data.end()}}),
       };
       auto packed = psio::to_pssz(event);
-      raw::emitEvent(static_cast<std::uint32_t>(EventKind::ui), packed.data(), packed.size());
+      raw::emitEvent(static_cast<std::uint32_t>(kind), packed.data(), packed.size());
    }
 }  // namespace
+
+void psibase::emitEvent(EventKind                      kind,
+                        std::uint64_t                  type,
+                        std::span<const AccountNumber> readers,
+                        std::span<const char>          data)
+{
+   emit(kind, type, EventReaders{{readers.begin(), readers.end()}}, data);
+}
+
+void psibase::emitPublicEvent(EventKind kind, std::uint64_t type, std::span<const char> data)
+{
+   emit(kind, type, EventKey{}, data);
+}
 
 void psibase::emitUiEvent(std::uint64_t                  type,
                           std::span<const AccountNumber> audience,
                           std::span<const char>          data)
 {
-   emitUi(false, type, audience, data);
+   emitEvent(EventKind::ui, type, audience, data);
 }
 
 void psibase::emitPublicUiEvent(std::uint64_t type, std::span<const char> data)
 {
-   emitUi(true, type, {}, data);
+   emitPublicEvent(EventKind::ui, type, data);
 }

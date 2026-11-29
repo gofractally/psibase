@@ -235,6 +235,12 @@ mod service {
         unimplemented!()
     }
 
+    /// Sets the most history events a block may emit. As setMaxUiEvents.
+    #[action]
+    fn setMaxHistoryEvents(count: u32) {
+        unimplemented!()
+    }
+
     /// Adds a callback that will be run whenever the trigger happens.
     /// - onTransaction is run at the end of every transaction
     /// - onBlock runs at the end of every block
