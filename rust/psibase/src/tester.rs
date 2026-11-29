@@ -520,6 +520,17 @@ impl Chain {
         self.start_block_after(MicroSeconds::from_ticks(1_000_000))
     }
 
+    /// The UI and history events (gofractally/psibase#2311) of the blocks
+    /// finished since this was last called, in the order they were
+    /// emitted, each with its block: what a node would deliver, to whoever
+    /// the audience of each allows. Group them by `blockNum` to get what a
+    /// subscriber receives per block. The block being built is not
+    /// included until it is finished.
+    pub fn take_events(&self) -> Vec<EmittedEvent> {
+        let size = unsafe { tester_raw::takeEvents(self.chain_handle) };
+        psio::from_pssz::<Vec<EmittedEvent>>(&get_result_bytes(size)).unwrap()
+    }
+
     /// Finish a block
     ///
     /// This does nothing if a block isn't currently being produced.
@@ -1069,6 +1080,20 @@ impl ChainEmptyResult {
     pub fn match_error(self, msg: &str) -> Result<TransactionTrace, anyhow::Error> {
         self.trace.match_error(msg)
     }
+}
+
+/// An event as a test reads it back ([Chain::take_events]): what a node
+/// would hold of it once the block it was emitted in is the head. `event`
+/// is the packed event (audience and body) after the node has checked it
+/// and written the emitting service and the kind bits into its body. `kind`
+/// is 0 for a UI event and 1 for a history event.
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct EmittedEvent {
+    pub blockNum: u32,
+    pub service: AccountNumber,
+    pub kind: u32,
+    pub event: Vec<u8>,
 }
 
 pub struct ChainResult<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> {

@@ -8,6 +8,7 @@
 #include <psibase/Prover.hpp>
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/Socket.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/VmEngine.hpp>
 #include <psibase/WasmtimeHost.hpp>
 #include <psibase/Watchdog.hpp>
@@ -520,7 +521,18 @@ struct test_chain
           std::make_unique<psibase::BlockContext>(*sys, revisionAtBlockStart, writer, true);
 
       blockContext->start(time, producer, term, commitNum);
+      // A test can read back what a block emitted (takeEvents). A node
+      // gets the buffer from its hub; a test chain has none.
+      const auto maxEvents = blockContext->maxEvents[0] + blockContext->maxEvents[1];
+      if (spareEvents && spareEvents->maxEvents() == maxEvents)
+         blockContext->uiEvents = std::move(spareEvents);
+      else
+         blockContext->uiEvents = std::make_unique<psibase::UiEventBlock>(maxEvents);
    }
+
+   // The events of the blocks finished since takeEvents was last called
+   std::vector<psibase::EmittedEvent>    emittedEvents;
+   std::unique_ptr<psibase::UiEventBlock> spareEvents;
 
    void start_if_needed()
    {
@@ -538,6 +550,23 @@ struct test_chain
          nativeFunctionsActionContext.reset();
          nativeFunctionsTransactionContext.reset();
          auto [revision, blockId] = blockContext->writeRevision(NullProver{}, psibase::Claim{});
+         if (auto events = blockContext->takeUiEvents(blockId))
+         {
+            // What a node does before anybody sees them: check each event
+            // and write who emitted it and its kind
+            psibase::UiEventDispatcher::prepare(*events);
+            for (std::uint32_t i = 0; i < events->count(); ++i)
+            {
+               if (events->bodies[i].size == 0)
+                  continue;
+               auto bytes = std::as_const(*events).event(i);
+               emittedEvents.push_back({events->blockNum, events->caller(i),
+                                        static_cast<std::uint32_t>(events->kind(i)),
+                                        {bytes.begin(), bytes.end()}});
+            }
+            events->clear();
+            spareEvents = std::move(events);
+         }
          vmReplayCapture.finish(db, revision, blockContext->current);
          head                     = revision;
          db.setHead(*writer, revision);
@@ -1503,6 +1532,17 @@ struct callbacks
 
    void testerFinishBlock(uint32_t chain_index) { assert_chain(chain_index).finishBlock(); }
 
+   // The events of the blocks finished since the last call, in the order
+   // emitted: a packed std::vector<EmittedEvent>, for getResult.
+   uint32_t testerTakeEvents(uint32_t chain_index)
+   {
+      auto& chain = assert_chain(chain_index, false);
+      state.result_key.clear();
+      state.result_value = psio::to_pssz(chain.emittedEvents);
+      chain.emittedEvents.clear();
+      return state.result_value.size();
+   }
+
    uint32_t testerRunAction(uint32_t         chain_index,
                             std::uint32_t    mode,
                             bool             head,
@@ -1962,6 +2002,7 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerDestroyChain>("psibase", "destroyChain");
    rt.add<&callbacks::testerStartBlock>("psibase", "startBlock");
    rt.add<&callbacks::testerFinishBlock>("psibase", "finishBlock");
+   rt.add<&callbacks::testerTakeEvents>("psibase", "takeEvents");
    rt.add<&callbacks::checkoutSubjective>("psibase", "checkoutSubjective");
    rt.add<&callbacks::commitSubjective>("psibase", "commitSubjective");
    rt.add<&callbacks::abortSubjective>("psibase", "abortSubjective");

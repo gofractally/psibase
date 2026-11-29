@@ -475,6 +475,12 @@ void psibase::TestChain::startBlock(BlockTime tp)
    producing = true;
 }
 
+std::vector<psibase::EmittedEvent> psibase::TestChain::takeEvents()
+{
+   auto size = tester::raw::takeEvents(id);
+   return psio::from_pssz<std::vector<EmittedEvent>>(getResult(size));
+}
+
 void psibase::TestChain::finishBlock()
 {
    tester::raw::finishBlock(id);
