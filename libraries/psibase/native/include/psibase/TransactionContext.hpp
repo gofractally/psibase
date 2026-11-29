@@ -48,6 +48,9 @@ namespace psibase
       BlockContext::UiEventMark uiEventStart    = 0;
       int                       uncaughtAtStart = 0;
 
+      // Whether this context keeps a trace (SystemContext::trace)
+      const bool tracing;
+
       TransactionContext(BlockContext&            blockContext,
                          const SignedTransaction& signedTransaction,
                          TransactionTrace&        transactionTrace,
