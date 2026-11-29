@@ -987,8 +987,63 @@ namespace SystemService
       );
    }  // namespace
 
+   namespace
+   {
+      struct PluginFile
+      {
+         AccountNumber site;
+         std::string   path;
+         PSIO_REFLECT(PluginFile, site, path)
+      };
+      struct PluginHashesRequest
+      {
+         std::vector<PluginFile> files;
+         PSIO_REFLECT(PluginHashesRequest, files)
+      };
+      struct PluginHashesReply
+      {
+         /// One per file asked about, in order: the hash of what the site
+         /// serves there, or nothing
+         std::vector<std::optional<Checksum256>> hashes;
+         PSIO_REFLECT(PluginHashesReply, hashes)
+      };
+      constexpr std::size_t maxPluginHashes = 256;
+
+      // POST /plugin-hashes: the hash of each named plugin file, in one
+      // request. It says about each file what a GET of it would say (its
+      // ETag is the start of this hash), for files ending in ".wasm" only,
+      // and lists nothing: a path must be named to be answered. The
+      // supervisor asks it at start-up for the plugins it keeps copies of.
+      std::optional<HttpReply> servePluginHashes(const HttpRequest& request)
+      {
+         if (request.method != "POST" || request.path() != "/plugin-hashes")
+            return std::nullopt;
+         auto asked = psio::from_ijson<PluginHashesRequest>(request.body);
+         check(asked.files.size() <= maxPluginHashes, "too many files asked about");
+         PluginHashesReply reply;
+         reply.hashes.reserve(asked.files.size());
+         for (const auto& file : asked.files)
+         {
+            std::optional<Checksum256> hash;
+            if (file.path.ends_with(".wasm"))
+               if (auto row = getContentRow(file.site, normalizeTarget(file.path)))
+                  hash = row->contentHash;
+            reply.hashes.push_back(hash);
+         }
+         auto json = psio::to_ijson(reply);
+         return HttpReply{
+             .contentType = "application/json",
+             .body        = {json.begin(), json.end()},
+             .headers     = allowCors(),
+         };
+      }
+   }  // namespace
+
    std::optional<HttpReply> Sites::serveSitesApp(const HttpRequest& request)
    {
+      if (auto result = servePluginHashes(request))
+         return result;
+
       if (auto result = psibase::serveGraphQL(request, Query{getReceiver()}))
          return result;
 

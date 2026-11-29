@@ -101,13 +101,16 @@ describe("asking sites for the current versions", () => {
         );
 
     it("is one request, and leaves out names that are not plain", async () => {
-        answer({ data: { f0: { contentHash: V1 + "0".repeat(48) }, f1: null } });
+        answer({ hashes: [V1 + "0".repeat(48), null] });
         const versions = await currentVersions(files);
         const calls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
         expect(calls.length).toBe(1);
         const sent = String((calls[0]![1] as RequestInit).body);
-        expect(sent).toContain('f0: getContentAt(account: "tokens2"');
-        expect(sent).toContain("f1:");
+        expect(String(calls[0]![0])).toContain("/plugin-hashes");
+        expect(JSON.parse(sent).files).toEqual([
+            { site: "tokens2", path: "/plugin.wasm" },
+            { site: "accounts", path: "/plugin.wasm" },
+        ]);
         expect(sent).not.toContain("bad");
         expect(versions?.get(fileKey(files[0]!))).toBe(V1);
         expect(versions?.has(fileKey(files[1]!))).toBe(false);
