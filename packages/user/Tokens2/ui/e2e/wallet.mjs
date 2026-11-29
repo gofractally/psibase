@@ -354,7 +354,7 @@ await step("4a", "the page's socket to x-events opens (CSP lets it) and answers"
     return `cookie on the upgrade request: ${cookie ? "yes" : "no"}`;
 });
 
-await step("3a.1", "A creates a token with 4 decimal places; it is listed with Accept ownership", a, async (page) => {
+await step("3a.1", "A creates a token with 4 decimal places and owns it at once", a, async (page) => {
     await nav(page, "Create & manage");
     await see(page, "Create a token");
     await snap(a, "issuer-empty");
@@ -362,35 +362,18 @@ await step("3a.1", "A creates a token with 4 decimal places; it is listed with A
     await page.fill("#create-max", "1000000");
     await page.getByRole("button", { name: "Create token" }).click();
     await toast(page, "Token created");
-    const pending = main(page).locator('[data-testid="pending-ownership"]').first();
-    await pending.waitFor({ timeout: T });
-    token = Number(await pending.getAttribute("data-token"));
+    // The NFT that carries ownership goes straight to an account that
+    // accepts NFTs automatically, which an account does by default: the
+    // token is listed as owned, with nothing to accept.
+    const owned = main(page).locator('[data-testid="owned-token"]').first();
+    await owned.waitFor({ timeout: T });
+    token = Number(await owned.getAttribute("data-token"));
     if (!token) throw new Error("the new token's number is not on the page");
-    return `Token #${token}; ${await snap(a, "issuer-created")}`;
-});
-
-await step("3a.2", "A accepts ownership with the button on that token and owns it", a, async (page) => {
-    const accept = () => main(page).locator(`[data-testid="pending-ownership"][data-token="${token}"]`).getByRole("button", { name: "Accept ownership" }).click();
-    await accept();
-    // Accepting is a call into the nft app's plugin, which the user must
-    // first allow this app to make: the first time, the page leaves for
-    // the permission prompt and the user has to press the button again.
-    const left = await Promise.race([
-        toast(page, "You own the token").then(() => false),
-        page.waitForURL((u) => u.host !== `tokens2.${root}`, { timeout: T }).then(() => true),
-    ]);
-    let note = "no permission prompt";
-    if (left) {
-        const seen = await throughPrompts(a);
-        note = `the page left for a permission prompt (${seen.join(" -> ")}) and came back to ${new URL(page.url()).pathname}; pressed again`;
-        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
-        await nav(page, "Create & manage");
-        await accept();
-        await toast(page, "You own the token");
-    }
+    if (await main(page).locator('[data-testid="pending-ownership"]').count())
+        throw new Error("the new token is waiting for its ownership to be accepted");
+    await owned.getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
     a.loads = 0;
-    await main(page).locator(`[data-testid="owned-token"][data-token="${token}"]`).getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
-    return `${note}; ${await snap(a, "issuer-owned")}`;
+    return `Token #${token}; ${await snap(a, "issuer-owned")}`;
 });
 
 await step("3a.3", "A mints 1000 and the balance shows 1,000.0000 without a reload", a, async (page) => {
