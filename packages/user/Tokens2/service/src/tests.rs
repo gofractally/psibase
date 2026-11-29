@@ -153,7 +153,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     let mut r = Rng(0x2545_F491_4F6C_DD1D);
     let mut tokens: Vec<Tid> = Vec::new();
     let mut agreed_ok = 0;
-    for step in 0..500 {
+    for step in 0..800 {
         let (sender, action) = if tokens.len() < 3 {
             let owner = cast.users[tokens.len() % 2];
             if step % 2 == 0 || tokens.is_empty() {
@@ -162,7 +162,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
                 (owner, Action::Mint { token: *tokens.last().unwrap(), amount: 500, memo: String::new() })
             }
         } else {
-            match (r.below(2) == 0).then(|| likely_action(&mut r, &cast, &model)).flatten() {
+            match (r.below(4) != 0).then(|| likely_action(&mut r, &cast, &model)).flatten() {
                 Some(chosen) => chosen,
                 None => random_action(&mut r, &cast, &tokens),
             }
@@ -196,8 +196,8 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             assert_same_rows(&chain, &model, step);
         }
     }
-    assert_same_rows(&chain, &model, 500);
-    assert!(agreed_ok > 150, "only {agreed_ok} actions succeeded");
+    assert_same_rows(&chain, &model, 800);
+    assert!(agreed_ok > 300, "only {agreed_ok} actions succeeded");
     Ok(())
 }
 

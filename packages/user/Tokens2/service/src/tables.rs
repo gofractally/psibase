@@ -35,6 +35,14 @@ pub mod tables {
         pub policy: AccountNumber,
         pub hooks: u32,
     }
+    impl TokenRow {
+        /// From the NFT that carries ownership to the token, so that the
+        /// tokens an account owns can be listed from the NFTs it holds.
+        #[secondary_key(1)]
+        fn by_nft(&self) -> u32 {
+            self.nft
+        }
+    }
 
     /// A token's icon: the hash of a file stored by `sites`. Public.
     #[table(name = "IconTable", index = 2)]

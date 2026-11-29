@@ -179,7 +179,7 @@ interface issuer {
     /// the user.
     accept-ownership: func(token-id: u32) -> result<_, error>;
     mint: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
-    recall: func(token-id: u32, from: string, amount: string, memo: string) -> result<_, error>;
+    recall: func(token-id: u32, %from: string, amount: string, memo: string) -> result<_, error>;
     set-flag: func(token-id: u32, flag: token-flag, enabled: bool) -> result<_, error>;
     /// Stores the image and makes it the token's icon. `mime` is
     /// image/png, image/jpeg or image/webp; at most 32 KiB.

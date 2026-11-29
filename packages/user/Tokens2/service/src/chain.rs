@@ -1,7 +1,7 @@
 //! The ledger the rules run against, as this service's tables and its
 //! calls to `accounts`, `nft`, `sites` and a token's policy.
 
-use crate::policy_iface as policy;
+use tok_policy as policy;
 use crate::tables::tables::*;
 use psibase::services::accounts::Wrapper as Accounts;
 use psibase::services::nft::Wrapper as Nfts;
