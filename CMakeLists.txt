@@ -277,7 +277,8 @@ if(DEFINED WASI_SDK_PREFIX)
         Transact VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XSocketListService WSEcho XDelay ServerId)
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XSocketListService WSEcho XDelay ServerId
+        UiEmitter)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
@@ -1521,6 +1522,20 @@ psibase_package(
 )
 
 psibase_package(
+    OUTPUT ${SERVICE_DIR}/XEvents.psi
+    NAME XEvents
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Subscribes WebSockets to live UI events"
+    LOCAL
+    SERVICE x-events
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/XEvents.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XEvents-schema.json
+        FLAGS isPrivileged
+        SERVER x-events
+    DEPENDS wasm
+)
+
+psibase_package(
     OUTPUT ${SERVICE_DIR}/XTimer.psi
     NAME XTimer
     VERSION ${PSIBASE_VERSION}.0
@@ -1622,7 +1637,7 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Default set of local packages to install on a new server"
     LOCAL
-    PACKAGE_DEPENDS XHttp XAdmin XDb XIpfs XKeys XPackages XPeers XRun XSignup XSites XTimer XTransact XUsage
+    PACKAGE_DEPENDS XHttp XAdmin XDb XEvents XIpfs XKeys XPackages XPeers XRun XSignup XSites XTimer XTransact XUsage
 )
 
 function(write_package_index target dir reserve)
@@ -1652,7 +1667,7 @@ write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault ProdWithFG PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations FaucetTok Favor Fractals FractalCore FractalGen FractalTester Guilds Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Config
-    XAdmin XBasic XCommonApi XDb XDefault XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
+    XAdmin XBasic XCommonApi XDb XDefault XEvents XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
     FILES ${SERVICE_DIR}/index.json
@@ -1742,6 +1757,7 @@ install(
           ${SERVICE_DIR}/XCommonApi.psi
           ${SERVICE_DIR}/XDb.psi
           ${SERVICE_DIR}/XDefault.psi
+          ${SERVICE_DIR}/XEvents.psi
           ${SERVICE_DIR}/XHttp.psi
           ${SERVICE_DIR}/XIpfs.psi
           ${SERVICE_DIR}/XKeys.psi
@@ -1867,6 +1883,17 @@ psibase_package(
 )
 
 psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/UiEmitter.psi
+    NAME UiEmitter
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Emits UI events, for tests"
+    SERVICE ui-emitter
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/UiEmitter.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/UiEmitter-schema.json
+    DEPENDS wasm
+)
+
+psibase_package(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/WSEcho.psi
     NAME WSEcho
     VERSION ${PSIBASE_VERSION}.0
@@ -1909,7 +1936,7 @@ psibase_package(
     PACKAGE_DEPENDS "XHttp(^${PSIBASE_VERSION}.0)"
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer)
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter)
 
 ExternalProject_Add(
     reserved-names

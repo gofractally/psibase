@@ -136,6 +136,10 @@ namespace psibase::http
       uint32_t                 max_request_size = {};
       std::atomic<int64_t>     idle_timeout_us  = {};
       std::vector<listen_spec> listen           = {};
+      // UI events (gofractally/psibase#2311): whether this node keeps them
+      // and delivers them to WebSockets that subscribe. Off, an emit costs
+      // the node nothing but the call.
+      bool ui_events = true;
 #ifdef PSIBASE_ENABLE_SSL
       tls_context_ptr tls_context = {};
 #endif

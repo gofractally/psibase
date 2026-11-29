@@ -67,6 +67,9 @@ pub struct ConfigRow {
     /// The most bytes of transactions a block may hold.
     #[psio(default = 4194304)]
     pub maxBlockSize: u32,
+    /// The most UI events a block may emit.
+    #[psio(default = 8192)]
+    pub maxUiEvents: u32,
 }
 
 impl ConfigRow {

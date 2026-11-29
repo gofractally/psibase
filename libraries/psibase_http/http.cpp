@@ -7,6 +7,8 @@
 
 #include "psibase/http.hpp"
 #include "psibase/log.hpp"
+#include <psibase/SystemContext.hpp>
+#include <psibase/UiEvents.hpp>
 
 #include "http_session.hpp"
 #include "send_request.hpp"
@@ -18,6 +20,7 @@
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/local/stream_protocol.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/signal_set.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/beast/core.hpp>
@@ -105,6 +108,12 @@ namespace psibase::http
 
       void stop()
       {
+         // Nothing is posted to the strand after this
+         if (sharedState)
+         {
+            if (auto hub = sharedState->uiEvents())
+               hub->stop();
+         }
          ioc.stop();
          for (auto& t : threads)
             t.join();
@@ -460,6 +469,18 @@ namespace psibase::http
       if (!has_listener)
       {
          return false;
+      }
+
+      // UI events (gofractally/psibase#2311) are matched to subscribers on
+      // one strand of the server.
+      if (http_config->ui_events)
+      {
+         if (auto hub = sharedState->uiEvents())
+         {
+            hub->start([strand = net::make_strand(ioc)](std::function<void()> f)
+                       { net::post(strand, std::move(f)); });
+            PSIBASE_LOG(loggers::generic::get(), info) << "UI events are kept and delivered";
+         }
       }
 
       threads.reserve(http_config->num_threads);
