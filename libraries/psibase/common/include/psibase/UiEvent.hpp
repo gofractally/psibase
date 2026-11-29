@@ -220,44 +220,61 @@ namespace psibase
                    attr(filters, max<maxUiEventFilters>))
    };
 
-   // What the node writes to a subscribed WebSocket: binary messages, each
-   // starting with one of these bytes. Integers are little-endian.
-   //
-   //   subscribed  [u8 0][u32 block]
-   //      The subscription is in effect: the events of every block after
-   //      `block` follow. State read at `block` or later is a base to apply
-   //      them to; the events of blocks at or before the block the state
-   //      was read at are to be skipped.
-   //   events      [u8 1][u32 block][u32 sub][u32 n][u32 size] * n [body] * n
-   //      The events of one block for one subscription of this connection,
-   //      in the order they were emitted. Each body is a packed
-   //      UiEventBody. An event that two subscriptions of a connection
-   //      match is sent under each.
-   //   reset       [u8 2][u32 block]
-   //      Events were lost: the chain switched forks. What the client holds
-   //      is to be read again; the subscription continues with the blocks
-   //      after `block`.
-   //
-   // A connection that falls too far behind is closed. Whatever the reason
-   // a connection ends, the client connects again, reads its state again
-   // and subscribes again.
-   //   result      [u8 3][u32 sub][u32 block][u16 status][body]
-   //      The answer to a query sent on the connection (written by the
-   //      x-events service, not by the node): the reply's HTTP status and
-   //      body, and the block it was read at. The subscription the query
-   //      started is sent the events of the blocks after that one. Events
-   //      of the subscription may arrive before this does; the client
-   //      holds them until it has the result.
-   //   gap         [u8 4][u32 sub][u32 block]
-   //      The subscription asked for events from a block the node no
-   //      longer keeps (it keeps a few): nothing is sent for it. The client
-   //      asks again. `block` is the oldest block it could have started at.
-   enum class UiEventMessage : std::uint8_t
+   // What is written to a subscribed WebSocket: binary messages, each the
+   // packed (pssz) EventSocketMessage below. Nothing on this socket is text
+   // in either direction: both ends have the types.
+
+   /// A subscription made without a query is in effect: the events of
+   /// every block after `block` follow.
+   struct EventsSubscribed
    {
-      subscribed = 0,
-      events     = 1,
-      reset      = 2,
-      result     = 3,
-      gap        = 4,
+      std::uint32_t block = 0;
+      PSIO_REFLECT(EventsSubscribed, definitionWillNotChange(), block)
    };
+   /// The events of one block for one subscription of the connection, in
+   /// the order they were emitted. An event that two subscriptions of a
+   /// connection match is sent under each. (The node writes this message
+   /// without building it: the bodies go out of the block's buffer as
+   /// they lie, behind a header that makes the whole the packed form.)
+   struct EventsOfBlock
+   {
+      std::uint32_t                          block = 0;
+      std::uint32_t                          sub   = 0;
+      std::vector<psio::nested<UiEventBody>> events;
+      PSIO_REFLECT(EventsOfBlock, definitionWillNotChange(), block, sub, events)
+   };
+   /// Events were lost: the chain switched forks. What the client holds
+   /// is to be read again; its subscriptions continue with the blocks
+   /// after `block`.
+   struct EventsReset
+   {
+      std::uint32_t block = 0;
+      PSIO_REFLECT(EventsReset, definitionWillNotChange(), block)
+   };
+   /// The answer to a query sent on the connection (written by the
+   /// x-events service, not by the node): the reply's HTTP status and
+   /// body, and the block it was read at. The subscription the query
+   /// started is sent the events of the blocks after that one.
+   struct QueryResult
+   {
+      std::uint32_t     sub    = 0;
+      std::uint32_t     block  = 0;
+      std::uint16_t     status = 0;
+      std::vector<char> body;
+      PSIO_REFLECT(QueryResult, definitionWillNotChange(), sub, block, status, body)
+   };
+   /// The subscription asked for events from a block the node no longer
+   /// keeps (it keeps a few): nothing is sent for it. The client asks
+   /// again. `oldest` is the first block it could have started at.
+   struct EventsGap
+   {
+      std::uint32_t sub    = 0;
+      std::uint32_t oldest = 0;
+      PSIO_REFLECT(EventsGap, definitionWillNotChange(), sub, oldest)
+   };
+   /// A connection that falls too far behind is closed. Whatever the
+   /// reason a connection ends, the client connects again, reads its state
+   /// again and subscribes again.
+   using EventSocketMessage =
+       std::variant<EventsSubscribed, EventsOfBlock, EventsReset, QueryResult, EventsGap>;
 }  // namespace psibase

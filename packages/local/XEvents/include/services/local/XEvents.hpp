@@ -12,8 +12,7 @@ namespace LocalService
    {
       psibase::AccountNumber service;
       /// Which of the service's events, one bit each (the low 56 bits).
-      /// Absent: all of them. In JSON a value above 2^53 has to be written
-      /// as a string of digits; a bare number that large is refused.
+      /// Absent: all of them.
       std::optional<std::uint64_t> mask;
       /// Which kinds, one bit each: 1 UI events, 2 history events. Absent:
       /// every kind.
@@ -61,8 +60,10 @@ namespace LocalService
    using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
    PSIO_REFLECT_TYPENAME(EventSocketTable)
 
-   /// A message from the client: text, JSON, one or more of the members.
-   /// They are applied in the order listed here.
+   /// A message from the client: binary, this record packed (pssz), with
+   /// one or more of the members. They are applied in the order listed
+   /// here. Both ends have the types and nothing on this socket is JSON:
+   /// a text message, or bytes that are not this record, close the socket.
    struct EventSocketRequest
    {
       /// Who the queries and subscriptions that FOLLOW are read as: the
@@ -71,7 +72,8 @@ namespace LocalService
       /// the socket already subscribed to keeps the account it was made
       /// under: being signed in is per app, and one socket serves every
       /// app, so the token is sent again whenever the next app's user is a
-      /// different one. A token that does not check out closes the socket.
+      /// different one. An empty token: nobody (signed out). A token that
+      /// does not check out closes the socket.
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;
@@ -91,10 +93,13 @@ namespace LocalService
    /// `GET /subscribe` on this service's subdomain upgrades to a WebSocket.
    /// It is the supervisor's socket: one per browser, for every app.
    ///
-   ///     {"token": "..."}                                   first: who is asking
-   ///     {"query": {"sub": 17, "service": "tokens", "body": "{ balances { ... } }"}}
-   ///     {"query": {"sub": 18, "service": "chainmail", "body": "..."}}
-   ///     {"unsubscribe": ["tokens"]}
+   /// Each message from the client is a packed EventSocketRequest. Shown
+   /// here as their members:
+   ///
+   ///     {token: "..."}                                     first: who is asking
+   ///     {query: {sub: 17, service: tokens, body: "{ balances { ... } }"}}
+   ///     {query: {sub: 18, service: chainmail, body: "..."}}
+   ///     {unsubscribe: [tokens]}
    ///
    /// A query is answered on the socket with its block, and from the block
    /// after that the service's events follow under the query's `sub`: the
@@ -108,7 +113,7 @@ namespace LocalService
    /// client that leaves the socket subscribed to something, the node sends
    /// `subscribed` with the block after which the events of what it is now
    /// subscribed to follow (for a service added by that message, that is
-   /// where its events begin). The messages are binary
+   /// where its events begin). The messages are packed EventSocketMessage
    /// and described in psibase/UiEvent.hpp. This service runs once per
    /// connection and once per message from the client, never per event.
    ///
