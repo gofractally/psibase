@@ -55,19 +55,14 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
    if (request.getHeader("origin") && allowCorsSubdomains(request).empty())
       return text(HttpStatus::badRequest, "Cross-origin request refused");
 
-   // Who is asking is decided here and nowhere else.
-   AccountNumber user;
-   if (chainIsBooted())
-   {
-      if (auto found = to<RTransact>().getUser(request))
-         user = *found;
-   }
-
+   // The socket reads as nobody until it sends a token, whatever session
+   // came with the connection: a token is for one app (it is good at that
+   // app's host only), and a socket serves many.
    to<XHttp>().accept(*socket, *reply);
    auto table = open<EventSocketTable>();
    PSIBASE_SUBJECTIVE_TX
    {
-      table.put({.socket = *socket, .user = user, .host = request.host, .filters = {}});
+      table.put({.socket = *socket, .host = request.host, .filters = {}});
       to<XHttp>().setCallback(*socket, MethodNumber{"recv"}, MethodNumber{"close"});
    }
    return {};
@@ -106,33 +101,31 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    // To tell whether this message changed what the socket receives
    const auto before = psio::to_pssz(row->filters);
 
-   if (request.token && request.token->empty())
+   // The token is kept and checked where it is used: it is for one app,
+   // so whether it is any good depends on the service asked of.
+   if (request.token)
+      row->token = *request.token;
+   // Who `service` is read as: nobody without a token; with one, the
+   // account it was issued to if it was issued for `service`, checked as
+   // on a request to that service's host. Any other token is refused
+   // (false), not read as nobody: the client believes it is reading as an
+   // account, and would wait for events that never come.
+   auto readAs = [&](AccountNumber service, AccountNumber& user) -> bool
    {
-      // Signed out: what follows is read as nobody
-      row->user = {};
-      row->token.clear();
-   }
-   else if (request.token)
-   {
-      // Checked as the same token on a request to this host would be
+      user = {};
+      if (row->token.empty())
+         return true;
       auto found = to<RTransact>().getUser(HttpRequest{
-          .host    = row->host,
+          .host    = service.str() + "." + to<XHttp>().rootHost(row->host),
           .method  = "GET",
           .target  = "/",
-          .headers = {{"authorization", "Bearer " + *request.token}},
+          .headers = {{"authorization", "Bearer " + row->token}},
       });
       if (!found)
-      {
-         // Not "nobody instead": the client believes it is reading as an
-         // account, and would wait for events that never come.
-         to<XHttp>().asyncClose(socket);
-         return;
-      }
-      // What follows is read as this account. What is already subscribed
-      // to keeps the account it was made under.
-      row->user  = *found;
-      row->token = *request.token;
-   }
+         return false;
+      user = *found;
+      return true;
+   };
    if (request.unsubscribe)
    {
       for (auto service : *request.unsubscribe)
@@ -142,17 +135,29 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    {
       for (const auto& filter : *request.subscribe)
       {
+         AccountNumber user;
+         if (!readAs(filter.service, user))
+         {
+            to<XHttp>().asyncClose(socket);
+            return;
+         }
          std::erase_if(row->filters, [&](const auto& f) { return f.service == filter.service; });
          row->filters.push_back(
              {filter.service,
               (std::uint64_t{filter.kinds.value_or(0xff)} << eventKindShift) |
                   (filter.mask.value_or(eventTypeBits) & eventTypeBits),
-              row->user, 0, 0});
+              user, 0, 0});
       }
    }
    if (request.query)
    {
-      const auto& q = *request.query;
+      const auto&   q = *request.query;
+      AccountNumber user;
+      if (!readAs(q.service, user))
+      {
+         to<XHttp>().asyncClose(socket);
+         return;
+      }
       // The block the answer is read at: this call sees one state, the
       // head's, and the query below reads the same.
       BlockNum block = 0;
@@ -192,7 +197,7 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       row->filters.push_back({q.service,
                               (std::uint64_t{q.kinds.value_or(0xff)} << eventKindShift) |
                                   (q.mask.value_or(eventTypeBits) & eventTypeBits),
-                              row->user, q.sub, block + 1});
+                              user, q.sub, block + 1});
    }
    check(row->filters.size() <= maxUiEventFilters, "Too many subscriptions");
    PSIBASE_SUBJECTIVE_TX
