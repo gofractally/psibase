@@ -17,15 +17,16 @@
 //
 // Everything here is only a saving. Any failure (no Cache API, the header
 // not readable, the question refused) leaves the plain request, as before.
-import { postGraphQLGetJson, siblingUrl } from "@psibase/common-lib";
+import { siblingUrl } from "@psibase/common-lib";
 
 import { guestFetchOptions } from "../guest-session";
 
 const CACHE = "psibase-plugin-files-v1";
 // The node's ETag: the first 8 bytes of the file's hash, in hex.
 const VERSION = /^[0-9a-f]{16}$/;
-// A service name or a file path that is safe inside a GraphQL string.
+// What a service name or a plugin's path is made of.
 const PLAIN = /^[a-z0-9./_-]+$/i;
+// The node answers for at most 256.
 const MOST_FILES = 200;
 
 export interface FileId {
@@ -62,24 +63,25 @@ export const currentVersions = async (
         .filter((f) => PLAIN.test(f.service) && PLAIN.test(f.path))
         .slice(0, MOST_FILES);
     if (asked.length === 0) return new Map();
-    const query =
-        "query {" +
-        asked
-            .map(
-                (f, i) =>
-                    ` f${i}: getContentAt(account: "${f.service}", path: "${f.path}") { contentHash }`,
-            )
-            .join("") +
-        " }";
     try {
-        const url = siblingUrl(null, "sites", "/graphql");
-        const res = await postGraphQLGetJson<{
-            data?: Record<string, { contentHash?: string } | null>;
-        }>(url, query, guestFetchOptions(url));
-        if (!res.data) return undefined;
+        const url = siblingUrl(null, "sites", "/plugin-hashes");
+        const options = guestFetchOptions(url);
+        const res = await fetch(url, {
+            method: "POST",
+            headers: {
+                ...((options?.headers as Record<string, string>) ?? {}),
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+                files: asked.map((f) => ({ site: f.service, path: f.path })),
+            }),
+        });
+        if (!res.ok) return undefined;
+        const { hashes } = (await res.json()) as { hashes?: (string | null)[] };
+        if (!Array.isArray(hashes) || hashes.length !== asked.length) return undefined;
         const versions = new Map<string, string>();
         asked.forEach((f, i) => {
-            const hash = res.data?.[`f${i}`]?.contentHash;
+            const hash = hashes[i];
             const version =
                 typeof hash === "string" ? versionOf(hash.slice(0, 16)) : undefined;
             if (version) versions.set(fileKey(f), version);
