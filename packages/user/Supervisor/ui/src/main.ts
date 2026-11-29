@@ -15,6 +15,7 @@ import { AppInterface } from "./app-interface";
 import { camelToKebab } from "./case";
 import { loadClientKey } from "./client-key";
 import { createDeviceStorage } from "./device-storage";
+import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { Supervisor } from "./supervisor";
@@ -79,6 +80,11 @@ addCallHandler(callHandlers, isGetJsonRequest, (msg) =>
 // STOPGAP (#2311 phase 4): a page's own service's events. See own-events.ts.
 registerOwnEvents(callHandlers, (origin) =>
     supervisor.ownEventsIdentity(origin),
+);
+// The feed of the user's installed apps (#2311), for the home page and for
+// the apps the user granted it to. See live/home-page.ts.
+registerLiveApps(callHandlers, (origin, app, run) =>
+    supervisor.asPage(origin, app, run),
 );
 async function startup(): Promise<void> {
     try {

@@ -1,0 +1,200 @@
+// What a page asks of the supervisor about installed apps, and what it is
+// told. See home-page.ts for the whole.
+//
+// RULES enforced here:
+//   - Who is asking is the ORIGIN of the page that sent the request, as
+//     the browser reports it; nothing in a request says who is asking. A
+//     page that is no app of this network is refused at once.
+//   - Everything but asking for access goes through `granted` (grants.ts):
+//     a page whose app is not on the user's list is told `not-granted`,
+//     never prompted from here.
+//   - Everything is posted to the parent window with that page's origin
+//     as the target, never "*".
+//   - The page is sent `LiveAppsPayload` and nothing else: names of apps,
+//     each app's state and card, notices and counters. No token, no
+//     query, no answer and no event is in any of it (the token never
+//     reaches this file).
+//   - The page is told once per block, when the node's block event has had
+//     its turn behind that block's plugin calls, and at once on a change
+//     that has no block.
+import {
+    type LiveAppsPayload,
+    type LiveFeed,
+    buildLiveAppsMessage,
+    isLiveAppsRequest,
+} from "@psibase/common-lib/messaging";
+
+import { type CallHandler, addCallHandler } from "../window-messaging";
+import { type LiveApps, createLiveApps } from "./apps";
+import {
+    NotGranted,
+    granted,
+    listAccess,
+    requestAccess,
+    revokeAccess,
+} from "./grants";
+import { type AsPage, NeedsUser, appOfOrigin } from "./home-page";
+import { installApp, installedApps, removeApp } from "./installed";
+import { liveCodec } from "./psio";
+import { type LiveSocket, createLiveSocket } from "./socket";
+
+/** A request of a page, and so where its answers go. */
+type Asked = { id: string; origin: string };
+
+/** The page's subscription: one at a time, since there is one page. */
+type Feed = Asked & {
+    connection: LiveFeed["connection"];
+    /** Who the apps are shown for; none: nobody is signed in. */
+    user?: string;
+    socket?: LiveSocket;
+    apps?: LiveApps;
+};
+
+let feed: Feed | undefined;
+
+const post = (to: Asked, payload: LiveAppsPayload) =>
+    window.parent.postMessage(buildLiveAppsMessage(to.id, payload), to.origin);
+
+/** Tells the page everything; with `at`, as of the end of that block. */
+const tell = (mine: Feed, at?: { block: number; time: number }) => {
+    if (feed !== mine) return;
+    const { queries = 0, bytesSent = 0, bytesReceived = 0 } =
+        mine.socket?.counters ?? {};
+    post(mine, {
+        kind: "feed",
+        feed: {
+            connection: mine.connection,
+            signedIn: mine.user !== undefined,
+            ...at,
+            apps: mine.apps?.list() ?? [],
+            // Notices go with a block, whose time they are given.
+            notices: (at && mine.apps?.takeNotices(at)) || [],
+            counters: {
+                queries,
+                bytesSent,
+                bytesReceived,
+                ...(mine.apps?.counters() ?? { events: 0, blocks: 0, plugins: [] }),
+            },
+        },
+    });
+};
+
+const end = () => {
+    const ended = feed;
+    feed = undefined;
+    ended?.apps?.stop();
+    ended?.socket?.close();
+};
+
+/** The request failed or was refused: the page is told which. */
+const failed = (to: Asked) => (e: unknown) => {
+    if (feed?.id === to.id) end();
+    if (e instanceof NotGranted) return post(to, { kind: "not-granted" });
+    if (e instanceof NeedsUser) return post(to, { kind: "prompt" });
+    post(to, { kind: "error", message: e instanceof Error ? e.message : String(e) });
+};
+
+/**
+ * Starts the feed for the page: who is signed in, their apps, the socket.
+ * `asGranted` refuses every turn of it, from the first, unless the page's
+ * app is on the user's list.
+ */
+const begin = async (to: Asked, asGranted: AsPage) => {
+    end();
+    const mine: Feed = { ...to, connection: "idle" };
+    feed = mine;
+    const user = await asGranted(to.origin, undefined, (turn) => turn.user);
+    // Nobody is signed in: there is nothing to show and nothing to connect.
+    if (!user) return tell(mine);
+    // Loaded only when a feed is asked for: psio, and the key code that
+    // has the account numbers.
+    const [codec, { accountNumber }] = await Promise.all([
+        liveCodec(),
+        import("../sign-in/account-keys"),
+    ]);
+    // Stopped, or asked again, in the meantime.
+    if (feed !== mine) return;
+    mine.user = user;
+    const socket = createLiveSocket(codec, accountNumber, {
+        state: (state) => {
+            mine.connection = state;
+            if (state === "lost") apps.disconnected();
+            tell(mine);
+            if (state === "open") apps.connected();
+        },
+        message: (message) => apps.receive(message),
+    });
+    const apps = createLiveApps({
+        asPage: asGranted,
+        pageOrigin: to.origin,
+        user,
+        socket,
+        codec,
+        account: accountNumber,
+        changed: (at) => tell(mine, at),
+        // Somebody else signed in at the page, or its access was taken
+        // away: start over, which finds out which.
+        startOver: () => {
+            if (feed === mine) void begin(to, asGranted).catch(failed(to));
+        },
+    });
+    Object.assign(mine, { socket, apps });
+    for (const app of installedApps(user)) apps.add(app);
+    // Only now, and only because the page asked for the feed.
+    socket.open();
+};
+
+/** Takes the page's requests. */
+export const registerLiveApps = (handlers: CallHandler[], asPage: AsPage) => {
+    const asGranted = granted(asPage);
+    addCallHandler(handlers, isLiveAppsRequest, async (msg) => {
+        const request = msg.data;
+        // `msg.origin` is the browser's word for where the message came
+        // from. The request's own fields are `id`, `action` and `app`.
+        const to: Asked = { id: request.id, origin: msg.origin };
+        try {
+            if (!(await appOfOrigin(msg.origin)))
+                throw new Error("Not an app of this network");
+            switch (request.action) {
+                case "stop":
+                    // Its own feed, by the number it chose.
+                    if (feed?.id === request.id && feed?.origin === msg.origin) end();
+                    return;
+                case "subscribe":
+                    return await begin(to, asGranted);
+                case "access":
+                    // The one request a page that has no access may make.
+                    await requestAccess(asPage, msg.origin);
+                    return post(to, { kind: "access" });
+                case "granted":
+                    return post(to, {
+                        kind: "granted",
+                        apps: await asGranted(msg.origin, undefined, listAccess),
+                    });
+                case "revoke": {
+                    const { app } = request;
+                    const apps = await asGranted(msg.origin, undefined, (turn) =>
+                        revokeAccess(turn, app),
+                    );
+                    return post(to, { kind: "granted", apps });
+                }
+            }
+            const { action } = request;
+            const user = await asGranted(msg.origin, undefined, (turn) => turn.user);
+            if (!user) throw new Error("Nobody is signed in");
+            const apps =
+                action === "install"
+                    ? installApp(user, request.app)
+                    : action === "remove"
+                      ? removeApp(user, request.app)
+                      : installedApps(user);
+            post(to, { kind: "apps", apps });
+            // The feed follows the list, if it is this user's.
+            if (feed?.user !== user) return;
+            if (action === "install") feed.apps?.add(request.app);
+            if (action === "remove") feed.apps?.remove(request.app);
+        } catch (e) {
+            failed(to)(e);
+        }
+    });
+};
