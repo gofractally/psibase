@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
+#include <tuple>
 
 namespace psibase
 {
@@ -153,10 +154,11 @@ namespace psibase
       {
          if (filter.mask == 0)
             continue;
-         // Public events, and the ones that name the signed-in account
+         // Public events, and the ones that name the account this filter
+         // reads as
          one(Topic{filter.service.value, 0}, filter.mask);
-         if (sub.user.value != 0)
-            one(Topic{filter.service.value, sub.user.value}, filter.mask);
+         if (filter.user.value != 0)
+            one(Topic{filter.service.value, filter.user.value}, filter.mask);
       }
    }
 
@@ -188,15 +190,18 @@ namespace psibase
       auto& sub   = subs[index];
       sub.sink    = sink;
       sub.key     = sink.get();
-      sub.user    = subscription.user;
       sub.filters = subscription.filters;
-      // One entry per service: masks of a service named twice are joined
+      // One entry per service and account: masks of one named twice are
+      // joined
       std::sort(sub.filters.begin(), sub.filters.end(),
-                [](const auto& a, const auto& b) { return a.service.value < b.service.value; });
+                [](const auto& a, const auto& b)
+                { return std::tie(a.service.value, a.user.value) <
+                         std::tie(b.service.value, b.user.value); });
       std::size_t out = 0;
       for (std::size_t i = 0; i < sub.filters.size(); ++i)
       {
-         if (out && sub.filters[out - 1].service == sub.filters[i].service)
+         if (out && sub.filters[out - 1].service == sub.filters[i].service &&
+             sub.filters[out - 1].user == sub.filters[i].user)
             sub.filters[out - 1].mask |= sub.filters[i].mask;
          else
             sub.filters[out++] = sub.filters[i];

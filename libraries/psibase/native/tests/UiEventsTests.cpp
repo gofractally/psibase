@@ -31,6 +31,14 @@ namespace
       return psio::encode(psio::pssz{}, event);
    }
 
+   // A subscription whose filters all read as `user` (none: anonymous)
+   UiSubscription subscription(AccountNumber user, std::vector<UiEventFilter> filters)
+   {
+      for (auto& filter : filters)
+         filter.user = user;
+      return UiSubscription{std::move(filters)};
+   }
+
    struct Received
    {
       BlockNum                 block;
@@ -140,7 +148,7 @@ TEST_CASE("dispatch: the caller is the service, whatever the event claims", "[ui
 {
    UiEventDispatcher dispatcher;
    auto              sink = std::make_shared<TestSink>();
-   dispatcher.subscribe(sink, UiSubscription{{}, {{account("tokens"), ~0ull}}});
+   dispatcher.subscribe(sink, subscription({}, {{account("tokens"), ~0ull}}));
 
    auto block = makeBlock(7);
    block->append(account("tokens"), EventKind::ui, packed(account("liar"), 1, "hello", true));
@@ -161,11 +169,11 @@ TEST_CASE("dispatch: who may see an event", "[uievents]")
    auto              alice = std::make_shared<TestSink>();
    auto              bob   = std::make_shared<TestSink>();
    auto              other = std::make_shared<TestSink>();
-   dispatcher.subscribe(anon, UiSubscription{{}, {{account("tokens"), ~0ull}}});
-   dispatcher.subscribe(alice, UiSubscription{account("alice"), {{account("tokens"), ~0ull}}});
-   dispatcher.subscribe(bob, UiSubscription{account("bob"), {{account("tokens"), ~0ull}}});
+   dispatcher.subscribe(anon, subscription({}, {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(alice, subscription(account("alice"), {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(bob, subscription(account("bob"), {{account("tokens"), ~0ull}}));
    // Another service's subscriber sees none of this
-   dispatcher.subscribe(other, UiSubscription{account("alice"), {{account("symbol"), ~0ull}}});
+   dispatcher.subscribe(other, subscription(account("alice"), {{account("symbol"), ~0ull}}));
 
    auto block = makeBlock(1);
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "public", true));
@@ -199,11 +207,11 @@ TEST_CASE("dispatch: type masks", "[uievents]")
    UiEventDispatcher dispatcher;
    auto              trades = std::make_shared<TestSink>();
    auto              all    = std::make_shared<TestSink>();
-   dispatcher.subscribe(trades, UiSubscription{{}, {{account("exchange"), eventKindBits | 0b010}}});
+   dispatcher.subscribe(trades, subscription({}, {{account("exchange"), eventKindBits | 0b010}}));
    // A service named twice: the masks are joined
    dispatcher.subscribe(all,
-                        UiSubscription{{}, {{account("exchange"), eventKindBits | 0b001},
-                                            {account("exchange"), eventKindBits | 0b110}}});
+                        subscription({}, {{account("exchange"), eventKindBits | 0b001},
+                                            {account("exchange"), eventKindBits | 0b110}}));
 
    auto block = makeBlock(1);
    block->append(account("exchange"), EventKind::ui, packed({}, 0b001, "a", true));
@@ -225,7 +233,7 @@ TEST_CASE("dispatch: malformed events are sent to nobody", "[uievents]")
 {
    UiEventDispatcher dispatcher;
    auto              sink = std::make_shared<TestSink>();
-   dispatcher.subscribe(sink, UiSubscription{{}, {{account("tokens"), ~0ull}}});
+   dispatcher.subscribe(sink, subscription({}, {{account("tokens"), ~0ull}}));
 
    auto block = makeBlock(1);
    auto good  = packed({}, 1, "good", true);
@@ -256,9 +264,9 @@ TEST_CASE("dispatch: list or bitmap by how many are selected", "[uievents]")
    auto              few  = std::make_shared<TestSink>();
    auto              edge = std::make_shared<TestSink>();
    auto              many = std::make_shared<TestSink>();
-   dispatcher.subscribe(few, UiSubscription{account("few"), {{account("tokens"), ~0ull}}});
-   dispatcher.subscribe(edge, UiSubscription{account("edge"), {{account("tokens"), ~0ull}}});
-   dispatcher.subscribe(many, UiSubscription{account("many"), {{account("tokens"), ~0ull}}});
+   dispatcher.subscribe(few, subscription(account("few"), {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(edge, subscription(account("edge"), {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(many, subscription(account("many"), {{account("tokens"), ~0ull}}));
 
    // 4000 events: the bitmap is 63 words, which a list reaches at 249 events
    const std::uint32_t                   n = 4000;
@@ -313,10 +321,10 @@ TEST_CASE("dispatch: unsubscribe, replace, dead sinks, slow sinks", "[uievents]"
    auto              b = std::make_shared<TestSink>();
    auto              c = std::make_shared<TestSink>();
    auto              d = std::make_shared<TestSink>();
-   dispatcher.subscribe(a, UiSubscription{{}, {{account("tokens"), ~0ull}}});
-   dispatcher.subscribe(b, UiSubscription{{}, {{account("tokens"), ~0ull}}});
-   dispatcher.subscribe(c, UiSubscription{{}, {{account("tokens"), ~0ull}}});
-   dispatcher.subscribe(d, UiSubscription{{}, {{account("tokens"), ~0ull}}});
+   dispatcher.subscribe(a, subscription({}, {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(b, subscription({}, {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(c, subscription({}, {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(d, subscription({}, {{account("tokens"), ~0ull}}));
    CHECK(dispatcher.subscribers() == 4);
 
    auto send = [&](BlockNum num)
@@ -330,7 +338,7 @@ TEST_CASE("dispatch: unsubscribe, replace, dead sinks, slow sinks", "[uievents]"
 
    dispatcher.unsubscribe(a.get());
    // Replaced by a subscription to something else
-   dispatcher.subscribe(b, UiSubscription{{}, {{account("symbol"), ~0ull}}});
+   dispatcher.subscribe(b, subscription({}, {{account("symbol"), ~0ull}}));
    // Gone without unsubscribing
    auto* raw = c.get();
    c.reset();
@@ -391,7 +399,7 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
    publish(10, ids[0], {}, "before");
    run();
    auto sink = std::make_shared<TestSink>();
-   hub->subscribe(sink, UiSubscription{{}, {{account("tokens"), ~0ull}}});
+   hub->subscribe(sink, subscription({}, {{account("tokens"), ~0ull}}));
    run();
    CHECK(sink->subscribed == std::vector<BlockNum>{10});
    CHECK(sink->received.empty());
@@ -489,7 +497,7 @@ TEST_CASE("dispatch: an event over the bounds is sent to nobody", "[uievents]")
 {
    UiEventDispatcher dispatcher;
    auto              sink = std::make_shared<TestSink>();
-   dispatcher.subscribe(sink, UiSubscription{account("alice"), {{account("tokens"), ~0ull}}});
+   dispatcher.subscribe(sink, subscription(account("alice"), {{account("tokens"), ~0ull}}));
 
    // Built by hand: the encoder refuses to write these
    auto raw = [](std::size_t accounts, std::size_t dataSize)
@@ -541,14 +549,14 @@ TEST_CASE("kinds: one stream in the order emitted, the node says which kind", "[
    auto              history = std::make_shared<TestSink>();
    auto              ui      = std::make_shared<TestSink>();
    auto              one     = std::make_shared<TestSink>();
-   dispatcher.subscribe(all, UiSubscription{{}, {{account("tokens"), ~0ull}}});
+   dispatcher.subscribe(all, subscription({}, {{account("tokens"), ~0ull}}));
    dispatcher.subscribe(
-       history, UiSubscription{{}, {{account("tokens"), eventKindBit(EventKind::history) | eventTypeBits}}});
+       history, subscription({}, {{account("tokens"), eventKindBit(EventKind::history) | eventTypeBits}}));
    dispatcher.subscribe(
-       ui, UiSubscription{{}, {{account("tokens"), eventKindBit(EventKind::ui) | eventTypeBits}}});
+       ui, subscription({}, {{account("tokens"), eventKindBit(EventKind::ui) | eventTypeBits}}));
    // History events of one type only
    dispatcher.subscribe(
-       one, UiSubscription{{}, {{account("tokens"), eventKindBit(EventKind::history) | 0b10}}});
+       one, subscription({}, {{account("tokens"), eventKindBit(EventKind::history) | 0b10}}));
 
    auto block = makeBlock(1);
    block->append(account("tokens"), EventKind::ui, packed({}, 0b01, "u1", true));
@@ -593,7 +601,7 @@ TEST_CASE("audience: a key that is not zero names a group, sent to nobody for no
 {
    UiEventDispatcher dispatcher;
    auto              sink = std::make_shared<TestSink>();
-   dispatcher.subscribe(sink, UiSubscription{account("alice"), {{account("tokens"), ~0ull}}});
+   dispatcher.subscribe(sink, subscription(account("alice"), {{account("tokens"), ~0ull}}));
 
    auto keyed = [](std::uint8_t first)
    {
@@ -609,4 +617,26 @@ TEST_CASE("audience: a key that is not zero names a group, sent to nobody for no
    dispatcher.dispatch(block);
    REQUIRE(sink->received.size() == 1);
    CHECK(sink->received[0].events.size() == 1);
+}
+
+TEST_CASE("a socket is signed in per service", "[uievents]")
+{
+   UiEventDispatcher dispatcher;
+   auto              sink = std::make_shared<TestSink>();
+   // As alice for tokens, as nobody for symbol
+   dispatcher.subscribe(sink, UiSubscription{{{account("tokens"), ~0ull, account("alice")},
+                                              {account("symbol"), ~0ull, AccountNumber{}}}});
+
+   auto block = makeBlock(1);
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "tokens private", false, {account("alice")}));
+   block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol private", false, {account("alice")}));
+   block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol public", true));
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "tokens public", true));
+   dispatcher.dispatch(block);
+
+   REQUIRE(sink->received.size() == 1);
+   std::vector<std::string> got;
+   for (const auto& e : sink->received[0].events)
+      got.push_back(text(e));
+   CHECK(got == std::vector<std::string>{"tokens private", "symbol public", "tokens public"});
 }
