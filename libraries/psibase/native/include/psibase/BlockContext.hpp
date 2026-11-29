@@ -97,6 +97,10 @@ namespace psibase
       // The block is the head: its events, for UiEventHub::publish. Null if
       // none were kept.
       std::unique_ptr<UiEventBlock> takeUiEvents(const Checksum256& blockId);
+      // Adds the node's own event for this block (BlockEvent) to what is
+      // kept, as its last. For a node, before it publishes the block; a
+      // test reads only what services emitted.
+      static void addBlockEvent(UiEventBlock& events, const BlockHeader& header);
 
       // Both of these are supersets of the actual values,
       // as they are not reverted when a transaction fails.
