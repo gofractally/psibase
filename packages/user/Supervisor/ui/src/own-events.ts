@@ -8,8 +8,12 @@
 // of, over the node's event socket, and relays the answer and the service's
 // events from the block after it to that app's page. In the end state of
 // #2311 nothing is relayed: the state lives in the app's plugin, under the
-// supervisor, and the page is only told that it changed. The wire format
-// will change before then.
+// supervisor, and the page is only told that it changed.
+//
+// Nothing on the socket is JSON. What is sent is the packed (pssz)
+// EventSocketRequest of services/local/XEvents.hpp and what arrives is the
+// packed EventSocketMessage of psibase/UiEvent.hpp; both are declared below
+// with psio's JS and packed and unpacked by it.
 //
 // What is enforced here, because the node does not enforce it (the user's
 // query token is good for any service at the node):
@@ -39,135 +43,266 @@ export type OwnEventsIdentity = {
     token: string | undefined;
 };
 
-type Live = { id: string; origin: string; token?: string; socket: WebSocket };
+/** What is sent: any of the members, applied by the node in this order. */
+export type OwnEventsSocketRequest = {
+    /** Who what follows is read as; empty: nobody. */
+    token?: string;
+    unsubscribe?: bigint[];
+    query?: { sub: number; service: bigint; body: string };
+};
 
-// One page per supervisor, so one socket: a new request, or another token,
-// ends it, and the request after that has a socket and a number of its own.
+// psio's JS is not a package of this workspace: it is the source the build
+// fetches beside psio's C++ (cmake/PsibaseDependencies.cmake), which is
+// what the node packs and unpacks these same records with.
+type Psio = typeof import("../../../../../external/psio/js/src/index");
+
+const declare = (psio: Psio) => {
+    const { record, field, optional, list, nested, variant } = psio;
+    const { bytes, utf8, u8, u16, u32, u64 } = psio;
+    // An AccountNumber is its u64.
+    const account = u64;
+    // The records of the client: they may grow, so they are not `fixed`.
+    const EventFilterRequest = record("EventFilterRequest", {
+        service: account,
+        mask: optional(u64),
+        kinds: optional(u8),
+    });
+    const EventQueryRequest = record("EventQueryRequest", {
+        sub: u32,
+        service: account,
+        target: utf8,
+        method: optional(utf8),
+        contentType: optional(utf8),
+        body: optional(utf8),
+        mask: optional(u64),
+        kinds: optional(u8),
+    });
+    const EventSocketRequest = record("EventSocketRequest", {
+        token: optional(utf8),
+        unsubscribe: optional(list(account)),
+        subscribe: optional(list(EventFilterRequest)),
+        query: optional(EventQueryRequest),
+    });
+    // The node's: `definitionWillNotChange()`, which here is `fixed`.
+    const fixed = { fixed: true };
+    const UiEventBody = record(
+        "UiEventBody",
+        { service: account, type: u64, data: field(bytes, { max: 2048 }) },
+        fixed,
+    );
+    const EventSocketMessage = variant({
+        EventsSubscribed: record("EventsSubscribed", { block: u32 }, fixed),
+        EventsOfBlock: record(
+            "EventsOfBlock",
+            {
+                block: u32,
+                sub: u32,
+                // Each as its bytes: that is how the page is given them.
+                events: list(nested(UiEventBody, { deferred: true })),
+            },
+            fixed,
+        ),
+        EventsReset: record("EventsReset", { block: u32 }, fixed),
+        QueryResult: record(
+            "QueryResult",
+            { sub: u32, block: u32, status: u16, body: bytes },
+            fixed,
+        ),
+        EventsGap: record("EventsGap", { sub: u32, oldest: u32 }, fixed),
+    });
+
+    return {
+        /** The packed EventSocketRequest. */
+        request: ({ token, unsubscribe, query }: OwnEventsSocketRequest) =>
+            EventSocketRequest.encodeChecked({
+                token: token ?? null,
+                unsubscribe: unsubscribe ?? null,
+                subscribe: null,
+                query: query
+                    ? {
+                          ...query,
+                          // The node runs the query against the service's
+                          // `/graphql`; a body is POSTed as
+                          // application/graphql.
+                          target: "/graphql",
+                          method: null,
+                          contentType: null,
+                          mask: null,
+                          kinds: null,
+                      }
+                    : null,
+            }),
+        /**
+         * One packed EventSocketMessage and the subscription it is for
+         * (none: the whole socket), without the bodies that are not
+         * `service`'s. `EventsSubscribed` answers a plain subscribe, which
+         * is never sent here: it reads as nothing. Throws on bytes that are
+         * not the message.
+         */
+        read: (
+            data: ArrayBuffer,
+            service: bigint,
+        ): { sub?: number; message?: OwnEvents } => {
+            const { type, value } = EventSocketMessage.decode(
+                new Uint8Array(data),
+            );
+            switch (type) {
+                case "EventsSubscribed":
+                    return {};
+                case "EventsReset":
+                    return { message: { kind: "reset", block: value.block } };
+                case "EventsGap":
+                    return {
+                        sub: value.sub,
+                        message: { kind: "gap", block: value.oldest },
+                    };
+                case "QueryResult": {
+                    const { sub, block, status } = value;
+                    const body = new TextDecoder().decode(value.body);
+                    return {
+                        sub,
+                        message: { kind: "result", block, status, body },
+                    };
+                }
+                case "EventsOfBlock": {
+                    const mine = (body: Uint8Array) =>
+                        UiEventBody.validate(body).ok &&
+                        UiEventBody.view(body).get("service") === service;
+                    const bodies = value.events.filter(mine);
+                    const { sub, block } = value;
+                    return { sub, message: { kind: "events", block, bodies } };
+                }
+            }
+        },
+    };
+};
+
+let declared: Promise<ReturnType<typeof declare>> | undefined;
+/** Packs what is sent and unpacks what arrives. Loaded when first asked. */
+export const ownEventsCodec = () =>
+    (declared ??= import("../../../../../external/psio/js/src/index").then(
+        declare,
+    ));
+type Codec = Awaited<ReturnType<typeof ownEventsCodec>>;
+
+/** The page's request: one at a time, since there is one page. */
+type Live = {
+    id: string;
+    origin: string;
+    query: string;
+    /** Set once the supervisor has said whose request it is. */
+    service?: bigint;
+    token: string;
+    /** The number its query was last sent under; 0: not sent yet. */
+    sub: number;
+    /** Events that arrived before the answer wait for it. */
+    held?: OwnEvents[];
+    /** The last block it was sent an answer or events of. */
+    block: number;
+};
+
+/**
+ * The socket: one for the life of this frame, opened when a page first
+ * asks and again only if it closed. `token` is who it is signed in as
+ * (empty: nobody).
+ */
+type Socket = { socket: WebSocket; codec: Codec; token: string; ready: boolean };
+
 let live: Live | undefined;
+let wire: Socket | undefined;
 // The node wants a number used once per socket; these are used once at all.
 let lastSub = 0;
 
 const tell = (to: { id: string; origin: string }, events: OwnEvents) =>
     window.parent.postMessage(buildOwnEventsMessage(to.id, events), to.origin);
 
-const close = (which: Live | undefined) => {
-    if (!which || which !== live) return;
+/** The socket closed or cannot be understood: the request ends with it. */
+const closed = (which: Socket) => {
+    if (which !== wire) return;
+    wire = undefined;
+    const { socket } = which;
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    socket.close();
+    const ended = live;
     live = undefined;
-    which.socket.onmessage = which.socket.onclose = which.socket.onerror = null;
-    which.socket.close();
-    tell(which, { kind: "closed" });
+    if (ended) tell(ended, { kind: "closed" });
 };
 
 /**
- * One binary message of the node (little-endian) and the subscription it is
- * for (none: the whole socket), without the bodies that are not `service`'s:
- *
- *     [u8 0][u32 block]                                       subscribed
- *     [u8 1][u32 block][u32 sub][u32 n][u32 size]*n [body]*n  events
- *     [u8 2][u32 block]                                       reset
- *     [u8 3][u32 sub][u32 block][u16 status][body]            result
- *     [u8 4][u32 sub][u32 oldest block kept]                  gap
- *
- * A body of `events` is a packed UiEventBody, which begins with the u64 of
- * the service that emitted it. `subscribed` answers a plain subscribe, which
- * is never sent here: it reads as nothing. Throws on anything else.
+ * Sends the request's query, as whoever its token says, under a number of
+ * its own: what is still to arrive under the last one is dropped. The node
+ * answers it and subscribes the socket to the service's events from the
+ * block after the one it answers at: one request, no gap. A query replaces
+ * what the socket had subscribed to of the service, so asking again as
+ * another user also ends what was being sent as the last one.
  */
-export const readOwnEvents = (
-    data: ArrayBuffer,
-    service: bigint,
-): { sub?: number; message?: OwnEvents } => {
-    const view = new DataView(data);
-    const kind = view.getUint8(0);
-    const first = view.getUint32(1, true);
-    if (kind === 0 || kind === 2) {
-        if (data.byteLength !== 5) throw new Error("trailing bytes");
-        return kind === 0 ? {} : { message: { kind: "reset", block: first } };
-    }
-    const second = view.getUint32(5, true);
-    if (kind === 3) {
-        const status = view.getUint16(9, true);
-        const body = new TextDecoder().decode(data.slice(11));
-        const message = { kind: "result" as const, block: second, status, body };
-        return { sub: first, message };
-    }
-    if (kind === 4) {
-        if (data.byteLength !== 9) throw new Error("trailing bytes");
-        return { sub: first, message: { kind: "gap", block: second } };
-    }
-    if (kind !== 1) throw new Error("unknown message");
-    const count = view.getUint32(9, true);
-    let offset = 13 + count * 4;
-    if (offset > data.byteLength) throw new Error("too short");
-    const bodies: Uint8Array[] = [];
-    for (let i = 0; i < count; i++) {
-        const size = view.getUint32(13 + i * 4, true);
-        if (offset + size > data.byteLength) throw new Error("too short");
-        if (size >= 8 && view.getBigUint64(offset, true) === service)
-            bodies.push(new Uint8Array(data.slice(offset, offset + size)));
-        offset += size;
-    }
-    if (offset !== data.byteLength) throw new Error("trailing bytes");
-    return { sub: second, message: { kind: "events", block: first, bodies } };
+const ask = () => {
+    if (!live?.service || !wire?.ready) return;
+    const { socket, codec } = wire;
+    // Whose socket this is from here on. An empty token signs it out: the
+    // query is anonymous and the node sends public events only. A token the
+    // node refuses closes the socket, which the page is told.
+    if (wire.token !== live.token)
+        socket.send(codec.request({ token: (wire.token = live.token) }));
+    live.sub = ++lastSub;
+    live.held = [];
+    const { sub, service, query: body } = live;
+    socket.send(codec.request({ query: { sub, service, body } }));
 };
 
-const open = async (
-    id: string,
-    query: string,
-    { app, origin, token }: OwnEventsIdentity,
-) => {
-    // Loaded only when a page asks: it brings the key code with it.
-    const { accountNumber } = await import("./sign-in/account-keys");
-    const service = accountNumber(app);
-    if (service === 0n) throw new Error(`${app} is not an account`);
+const received = (from: Socket, data: ArrayBuffer) => {
+    if (!live?.service) return;
+    const to = live;
+    let read: ReturnType<Codec["read"]>;
+    try {
+        read = from.codec.read(data, live.service);
+    } catch {
+        return closed(from);
+    }
+    const message = read.message;
+    if (!message || (read.sub !== undefined && read.sub !== to.sub)) return;
+    if (message.kind === "result" || message.kind === "events")
+        to.block = Math.max(to.block, message.block);
+    if (message.kind === "result") {
+        tell(to, message);
+        to.held?.forEach((events) => tell(to, events));
+        to.held = undefined;
+    } else if (message.kind === "events" && to.held) to.held.push(message);
+    else tell(to, message);
+};
 
+const connect = (codec: Codec) => {
     const socket = new WebSocket(
         siblingUrl(null, "x-events", "/subscribe").replace(/^http/, "ws"),
     );
     socket.binaryType = "arraybuffer";
-    const mine: Live = { id, origin, token, socket };
-    live = mine;
-    const sub = ++lastSub;
-    // Events that arrive before the answer wait for it.
-    let held: OwnEvents[] | undefined = [];
+    const mine: Socket = { socket, codec, token: "", ready: false };
+    wire = mine;
     socket.onopen = () => {
-        // The token first: it says whose socket this is. Without one the
-        // query is anonymous and the node sends public events only. A token
-        // the node refuses closes the socket, which the page is told like
-        // any other close.
-        if (token) socket.send(JSON.stringify({ token }));
-        // The node runs the query as that account against `app`'s
-        // `/graphql`, and subscribes the socket to `app`'s events from the
-        // block after the one it answers at: one request, no gap.
-        // (The node as built wants `target` said; a body is POSTed as
-        // application/graphql.)
-        const target = "/graphql";
-        socket.send(
-            JSON.stringify({
-                query: { sub, service: app, target, body: query },
-            }),
-        );
+        mine.ready = true;
+        ask();
     };
-    socket.onmessage = (event) => {
-        try {
-            const read = readOwnEvents(event.data, service);
-            const message = read.message;
-            if (!message || (read.sub !== undefined && read.sub !== sub)) return;
-            if (message.kind === "result") {
-                tell(mine, message);
-                held?.forEach((events) => tell(mine, events));
-                held = undefined;
-            } else if (message.kind === "events" && held) held.push(message);
-            else tell(mine, message);
-        } catch {
-            close(mine);
-        }
-    };
-    socket.onclose = socket.onerror = () => close(mine);
+    socket.onmessage = (event) => received(mine, event.data);
+    socket.onclose = socket.onerror = () => closed(mine);
+};
+
+/** The page stopped, or asked something else: no more of this one. */
+const end = () => {
+    if (!live) return;
+    const { service, sub } = live;
+    tell(live, { kind: "closed" });
+    live = undefined;
+    if (service && sub && wire?.ready)
+        wire.socket.send(wire.codec.request({ unsubscribe: [service] }));
 };
 
 /**
  * The user's query token for this app as of this page's latest plugin call
- * (`undefined`: signed out). A socket signed in with another one is closed.
+ * (`undefined`: signed out). If the page's query was sent as another, the
+ * socket is told who it is now (or that it is nobody) and the query is sent
+ * again: nothing more is relayed of what was subscribed to as the user
+ * before. The page is told `reset`, because what it holds was read as that
+ * user, and then the new answer.
  *
  * GAP: this is the only way the supervisor learns of a sign-out or a change
  * of account, so one made elsewhere (another tab, the sign-in page) is not
@@ -176,7 +311,11 @@ const open = async (
  * ask again when their own current user changes.
  */
 export const ownEventsTokenIs = (token: string | undefined) => {
-    if (live && live.token !== token) close(live);
+    if (!live?.service || live.token === (token ?? "")) return;
+    live.token = token ?? "";
+    if (!live.sub) return;
+    tell(live, { kind: "reset", block: live.block });
+    ask();
 };
 
 /** Takes the page's requests: a query to run and follow, or to stop. */
@@ -187,14 +326,36 @@ export const registerOwnEvents = (
     addCallHandler(handlers, isOwnEventsRequest, async (msg) => {
         const request = msg.data;
         if (request.action === "stop") {
-            if (live?.id === request.id) close(live);
+            if (live?.id === request.id) end();
             return;
         }
-        close(live);
+        end();
+        const { id, query } = request;
+        const mine: Live = {
+            id,
+            origin: msg.origin,
+            query,
+            token: "",
+            sub: 0,
+            block: 0,
+        };
+        live = mine;
         try {
-            await open(request.id, request.query, await identify(msg.origin));
+            const { app, origin, token } = await identify(msg.origin);
+            // Loaded only when a page asks: it brings the key code with it.
+            const { accountNumber } = await import("./sign-in/account-keys");
+            const service = accountNumber(app);
+            if (service === 0n) throw new Error(`${app} is not an account`);
+            const codec = await ownEventsCodec();
+            // Stopped, or asked again, in the meantime: it was told so.
+            if (live !== mine) return;
+            Object.assign(mine, { origin, service, token: token ?? "" });
+            if (wire) ask();
+            else connect(codec);
         } catch (e) {
             console.error("Supervisor: own events:", e);
-            tell({ id: request.id, origin: msg.origin }, { kind: "closed" });
+            if (live !== mine) return;
+            live = undefined;
+            tell(mine, { kind: "closed" });
         }
     });

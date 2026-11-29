@@ -25,15 +25,20 @@ export type OwnEventsRequest = {
 /**
  * What the page is told, in the order the node said it:
  * - `result`: the answer (HTTP `status` and `body`), read at `block`. It
- *   comes once, before anything else;
+ *   comes before anything else;
  * - `events`: the events of a later `block`, each a packed UiEventBody, in
  *   the order they were emitted;
- * - `reset`: events were lost (the chain switched forks);
+ * - `reset`: events were lost (the chain switched forks), or the supervisor
+ *   saw the user sign out or change. In the second case it has run the
+ *   query again as whoever the user is now (as nobody, if signed out), and
+ *   that `result` and its events follow under the same `id`: what came
+ *   before the `reset` was the user's before;
  * - `gap`: the node could not send the events that follow the answer;
  * - `closed`: nothing more will come for this request (the socket closed or
- *   failed, the node refused the token, the user signed out or changed, or
+ *   failed, the node refused the token, another request took its place, or
  *   the page asked to stop).
- * After `reset`, `gap` or `closed`, ask again to go on.
+ * After `reset`, `gap` or `closed`, ask again to go on: a query that names
+ * the user is the wrong one after a change of user.
  */
 export type OwnEvents =
     | { kind: "result"; block: number; status: number; body: string }
