@@ -221,7 +221,6 @@ namespace psibase
       {
          std::weak_ptr<UiEventSink> sink;
          const UiEventSink*         key = nullptr;
-         AccountNumber              user;
          std::vector<UiEventFilter> filters;
          // Scratch of dispatch
          std::uint32_t matches = 0;
