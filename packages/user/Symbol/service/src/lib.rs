@@ -1,4 +1,7 @@
 #![allow(non_snake_case)]
+
+pub mod events;
+
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::{ComplexObject, SimpleObject};
@@ -71,6 +74,7 @@ pub mod tables {
         pub fn delete(&self) {
             DiffAdjust::call().delete(self.nftId);
             SymbolLengthTable::read_write().erase(&self.symbolLength);
+            crate::events::emit(&crate::events::Event::LengthDelisted { length: self.symbolLength });
         }
 
         pub fn add(symbol_length: u8, initial_price: u64, target: u32, floor_price: u64) -> Self {
@@ -97,6 +101,7 @@ pub mod tables {
             );
             let new_instance = Self::new(symbol_length, nft_id);
             new_instance.save();
+            crate::events::emit(&crate::events::Event::LengthListed { length: symbol_length, nft: nft_id });
             new_instance
         }
 
@@ -172,6 +177,11 @@ pub mod tables {
 
             let new_instance = Self::new(symbol, Nft::call().mint(None));
             new_instance.save();
+            crate::events::emit(&crate::events::Event::Created {
+                symbol: symbol.value,
+                nft: new_instance.ownerNft,
+                recipient: recipient.value,
+            });
 
             Nft::call().credit(
                 new_instance.ownerNft,
@@ -203,6 +213,10 @@ pub mod tables {
             Nft::call().debit(symbol_owner_nft, "mapping symbol to token".into());
             Nft::call().burn(symbol_owner_nft);
             Mapping::add(token_id, self.symbolId);
+            crate::events::emit(&crate::events::Event::Mapped {
+                symbol: self.symbolId.value,
+                token: token_id,
+            });
 
             crate::Wrapper::emit()
                 .history()
@@ -413,3 +427,6 @@ pub mod service {
     #[event(history)]
     fn symEvent(symbol: SID, actor: AccountNumber, action: u8) {}
 }
+
+#[cfg(test)]
+mod tests;
