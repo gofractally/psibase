@@ -145,6 +145,11 @@ namespace SystemService
       /// are routed client-side, so a route like `/page1` is considered a valid route as long as the SPA serves a root document.
       bool isValidPath(psibase::AccountNumber site, std::string path);
 
+      /// The size in bytes of the stored content with this hash, or nothing if no
+      /// content with this hash is stored. A service that is given a file by its hash
+      /// can check the size without the content passing through it.
+      std::optional<std::uint32_t> getSize(psibase::Checksum256 contentHash);
+
       /// Get file properties for a given site and path
       std::optional<SitesContentRow> getProps(psibase::AccountNumber site, std::string path);
 
@@ -216,6 +221,7 @@ namespace SystemService
        method(hardlink, path, attr(contentType, utf8), attr(contentEncoding, utf8), contentHash),
        method(remove, path),
        method(isValidPath, site, path),
+       method(getSize, contentHash),
        method(getProps, site, path),
        method(getData, site, path, decompress),
        method(enableSpa, enable),

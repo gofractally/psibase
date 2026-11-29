@@ -747,6 +747,14 @@ namespace SystemService
       return !!content;
    }
 
+   std::optional<std::uint32_t> Sites::getSize(Checksum256 contentHash)
+   {
+      auto row = Tables{Sites::service, KvMode::read}.open<SitesDataTable>().get(contentHash);
+      if (!row)
+         return std::nullopt;
+      return static_cast<std::uint32_t>(row->data.size());
+   }
+
    std::optional<SitesContentRow> Sites::getProps(AccountNumber site, std::string path)
    {
       auto target = normalizeTarget(path);

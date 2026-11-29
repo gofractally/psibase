@@ -545,6 +545,9 @@ fn run(seed: u64, blocks: u32, accepted_by_kind: &mut std::collections::BTreeMap
             deliver(view, block, &emitted, &l);
             let fresh = snapshot(&l, view.me, block, &view.watched);
             assert_eq!(*view, fresh, "seed {seed} block {block} reader {}", view.me);
+            // Held as bytes between blocks, as a page holds it.
+            *view = View::from_bytes(&view.to_bytes()).expect("a view reads its own bytes");
+            assert_eq!(*view, fresh);
         }
         for id in &tokens {
             let (circulating, held) = l.circulation(*id);
