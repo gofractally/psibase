@@ -12,7 +12,8 @@ namespace LocalService
    {
       psibase::AccountNumber service;
       /// Which of the service's events, one bit each (the low 56 bits).
-      /// Absent: all of them.
+      /// Absent: all of them. In JSON a value above 2^53 has to be written
+      /// as a string of digits; a bare number that large is refused.
       std::optional<std::uint64_t> mask;
       /// Which kinds, one bit each: 1 UI events, 2 history events. Absent:
       /// every kind.

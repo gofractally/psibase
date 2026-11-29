@@ -288,6 +288,31 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual((sub, texts), (19, ['for bob']))
             await quiet(ws, 1)
 
+        # Every block: the node's own public event, in the name of the
+        # transaction service. Subscribing to it is the tick.
+        # (A mask above 2^53 is written as a string: JSON numbers that
+        # large are not exact, and the node refuses them bare.)
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            await ws.send(json.dumps({'subscribe': [{'service': 'transact', 'mask': str(1 << 55), 'kinds': UI}]}))
+            kind, after, _ = parse(await recv(ws))
+            self.assertEqual(kind, SUBSCRIBED)
+            seen = []
+            for _ in range(3):
+                message = await recv(ws)
+                kind, block, sub, n = struct.unpack_from('<BIII', message, 0)
+                self.assertEqual((kind, n), (EVENTS, 1))
+                _, _, parsed = parse(message)
+                service, type_, data = parsed[0]
+                self.assertEqual(service, account_to_number('transact'))
+                self.assertEqual(split(type_), (UI, 1 << 55))
+                # blockNum, time (microseconds), producer, commitNum, id, previous
+                num, micros, producer, commit = struct.unpack_from('<IqQI', data, 0)
+                self.assertEqual(num, block)
+                self.assertEqual(len(data), 4 + 8 + 8 + 4 + 32 + 32)
+                self.assertLessEqual(commit, num)
+                seen.append(num)
+            self.assertEqual(seen, [after + 1, after + 2, after + 3])
+
         # With no token the query is anonymous, and so is what follows
         async with websockets.unix_connect(a.socketpath, url) as ws:
             await query(ws, 5)

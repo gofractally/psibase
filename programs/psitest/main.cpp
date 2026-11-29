@@ -523,7 +523,7 @@ struct test_chain
       blockContext->start(time, producer, term, commitNum);
       // A test can read back what a block emitted (takeEvents). A node
       // gets the buffer from its hub; a test chain has none.
-      const auto maxEvents = blockContext->maxEvents[0] + blockContext->maxEvents[1];
+      const auto maxEvents = blockContext->maxEvents[0] + blockContext->maxEvents[1] + 1;
       if (spareEvents && spareEvents->maxEvents() == maxEvents)
          blockContext->uiEvents = std::move(spareEvents);
       else
