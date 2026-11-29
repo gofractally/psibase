@@ -3,6 +3,7 @@
 #include <iostream>
 #include <psibase/Actor.hpp>
 #include <psibase/Rpc.hpp>
+#include <psibase/UiEvent.hpp>
 #include <psibase/fileUtil.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/trace.hpp>
@@ -528,6 +529,14 @@ namespace psibase
        * Finish the current pending block.  If no block is pending, creates an empty block.
        */
       void finishBlock();
+
+      /// The UI and history events (gofractally/psibase#2311) of the blocks
+      /// finished since this was last called, in the order they were
+      /// emitted, each with its block: what a node would deliver, to
+      /// whoever the audience of each allows. Group them by blockNum to
+      /// get what a subscriber receives per block. The block being built
+      /// is not included until it is finished.
+      std::vector<EmittedEvent> takeEvents();
 
       template <typename F>
       void finishBlock(F&& sign)
