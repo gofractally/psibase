@@ -427,6 +427,11 @@ struct test_chain
       // Chains of one test process can share a database directory (one is
       // cloned from another), and files are not part of a database, so each
       // chain gets a directory of its own.
+      // A test sees the trace of what it runs unless it is told not to
+      // (PSITEST_TRACE=0), which is how a node on a live chain runs
+      // (gofractally/psibase#2311).
+      if (auto trace = std::getenv("PSITEST_TRACE"))
+         sys->trace = std::string_view{trace} != "0";
       static std::atomic<unsigned> nextFileStore{0};
       sys->files = std::make_shared<psibase::FileStore>(
           this->db.directory() / "files" / std::to_string(nextFileStore++));
