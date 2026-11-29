@@ -47,6 +47,23 @@ pub fn abort_message(message: &str) -> ! {
     abort_message_bytes(message.as_bytes());
 }
 
+/// Calls a service and returns the size of its result, for
+/// [get_result_bytes].
+///
+/// Where the node gives an abort to the caller, `native_raw::call` returns
+/// `-size(error) - 1` for a call that aborted (gofractally/psibase#2311):
+/// the transaction is failed, and all the caller can still do is abort with
+/// an error of its own. This does that, with no error: nothing of what
+/// happened below is passed up by a service that did not choose to. Every
+/// call in the SDK goes through here.
+pub fn call_or_abort(action: &[u8], flags: u64) -> u32 {
+    let size = unsafe { native_raw::call(action.as_ptr(), action.len() as u32, flags) };
+    if (size as i32) < 0 {
+        abort_message_bytes(&[]);
+    }
+    size
+}
+
 /// Get the most-recent result when the size is known in advance
 ///
 /// Other functions set the result.

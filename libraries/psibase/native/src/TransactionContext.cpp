@@ -186,6 +186,7 @@ namespace psibase
          transactionTrace{transactionTrace},
          dbMode(dbMode),
          tracing(blockContext.systemContext.trace),
+         returnAborts(blockContext.systemContext.returnAborts),
          impl{std::make_unique<TransactionContextImpl>(blockContext.systemContext)}
    {
       assert(blockContext.writer || dbMode.isReadOnly());
@@ -202,6 +203,13 @@ namespace psibase
          ownedSockets.close(*blockContext.writer, *blockContext.systemContext.sockets);
          blockContext.db.clearTemporary();
       }
+   }
+
+   void TransactionContext::failIfAborting() const
+   {
+      if (aborting)
+         throw std::runtime_error(firstAbort && tracing ? *firstAbort
+                                                        : std::string("the transaction was aborted"));
    }
 
    static void execGenesisAction(TransactionContext& self, const Action& action);
@@ -314,6 +322,8 @@ namespace psibase
       {
          auto& ec = self.getExecutionContext(transactionServiceNum);
          ec.execProcessTransaction(ac);
+         // The root returned although a service below it aborted
+         self.failIfAborting();
       }
       catch (std::exception& e)
       {
@@ -374,6 +384,7 @@ namespace psibase
       {
          auto& ec = getExecutionContext(action.service);
          ec.execCalled(0, ac);
+         failIfAborting();
       }
       catch (std::exception& e)
       {
@@ -417,6 +428,7 @@ namespace psibase
             profile.created = impl->executionContexts.size() + impl->altExecContexts.size() != before;
          }
          ec.execCalled(callerFlags, ac);
+         failIfAborting();
       }
       catch (std::exception& e)
       {
@@ -549,6 +561,7 @@ namespace psibase
       {
          auto& ec = getExecutionContext(action.service);
          ec.execServe(ac);
+         failIfAborting();
       }
       catch (std::exception& e)
       {
@@ -583,6 +596,7 @@ namespace psibase
       {
          auto& ec = getExecutionContext(action.service);
          ec.exec(ac, fn);
+         failIfAborting();
       }
       catch (std::exception& e)
       {

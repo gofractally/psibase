@@ -432,6 +432,11 @@ struct test_chain
       // (gofractally/psibase#2311).
       if (auto trace = std::getenv("PSITEST_TRACE"))
          sys->trace = std::string_view{trace} != "0";
+      // An abort returns to the caller in tests, so that every suite runs
+      // on that path; PSITEST_RETURN_ABORTS=0 for the path a node takes.
+      sys->returnAborts = true;
+      if (auto value = std::getenv("PSITEST_RETURN_ABORTS"))
+         sys->returnAborts = std::string_view{value} != "0";
       static std::atomic<unsigned> nextFileStore{0};
       sys->files = std::make_shared<psibase::FileStore>(
           this->db.directory() / "files" / std::to_string(nextFileStore++));
