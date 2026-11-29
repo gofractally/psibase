@@ -51,6 +51,14 @@ const TIMEOUT = Number(opt("timeout", 90)) * 1000;
 const NOTE = opt("note", ""); // anything about this run that the reader of the table must know
 const TLS_CERT = opt("tls-cert", path.join(os.homedir(), ".psibase-dev-ca/psibase.localhost.pem"));
 const TLS_KEY = opt("tls-key", path.join(os.homedir(), ".psibase-dev-ca/psibase.localhost.key"));
+// What a COLD context holds of the supervisor's prepared-plugin cache (IndexedDB
+// `psibase-plugin-cache` on the supervisor's origin: the parsed interface and the
+// transpiled modules of every plugin, keyed by the hash of its bytes):
+//   seeded - whatever sign-in left there (what this script has always done), or
+//   empty  - nothing, as on a device that has never run a plugin.
+const PREPARED = opt("prepared", "seeded");
+const SHOTS = opt("shots", ""); // a directory: a screenshot of each page's first cold load, to check the marker by eye
+const MAX_LOAD = Number(opt("max-load", 3)); // 1-minute load average above which a batch waits (up to 5 minutes)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WAVE_GAP = 60; // ms between request starts that begins a new wave (as profile-waves.mjs)
 const IDLE_QUIET = 500; // ms with nothing in flight that counts as network idle
@@ -155,6 +163,58 @@ const PAGES = [
         // (apps/tokens/layout.tsx, components/wallet-stats.tsx).
         marker: { text: "Available", flags: "i", absent: "Loading wallet" },
         what: "the account's balances (or their empty state)",
+    },
+    {
+        id: "wallet-activity",
+        title: "Wallet (tokens): activity of the selected token",
+        signedIn: true,
+        app: "home",
+        path: () => "/tokens",
+        // The old wallet has no history page: the "Activity" panel under the
+        // send form lists the selected token's balance changes. It shows
+        // skeleton rows while its query (balChanges) is pending, then a table
+        // whose header has "Counterparty", or "No activity yet"
+        // (apps/tokens/components/credit-table.tsx). It has no paging.
+        marker: { text: "Counterparty|No activity yet", absent: "Loading wallet" },
+        what: "the selected token's activity table (all rows its query returns; there is no paging)",
+        rows: "tbody tr",
+    },
+    {
+        id: "tokens2",
+        title: "Tokens2 wallet",
+        signedIn: true,
+        app: "tokens2",
+        path: () => "/",
+        // The "Your tokens" card is rendered from the wallet the plugin's
+        // live.start returned: a row per balance ("Token #<id>" and the
+        // amount) or "You have no tokens yet" (Tokens2 ui/src/pages/balances.tsx).
+        // The sidebar also says "Your tokens", so only <main> is looked at.
+        marker: { selector: "main", text: "Your tokens[\\s\\S]*?(Token #\\d+|You have no tokens yet)" },
+        what: "the account's balances (a row per token, or the empty state)",
+    },
+    {
+        id: "tokens2-history",
+        title: "Tokens2 history (first page of 25)",
+        signedIn: true,
+        app: "tokens2",
+        path: () => "/history",
+        // The History card shows three skeletons while the plugin's
+        // queries.history is pending, then a row per entry (each names its
+        // token, "Token #<id>") or "Nothing has happened here yet"
+        // (Tokens2 ui/src/pages/history.tsx).
+        marker: { selector: "main", text: "History[\\s\\S]*?(Token #\\d+|Nothing has happened here yet)" },
+        what: "the first page of history rows (or the empty state)",
+        // then: one "Load more" (the next 25)
+        more: { button: "Load more", rows: "main ul.divide-y > li" },
+    },
+    {
+        id: "tokens-root",
+        title: "tokens.<root>/ (the old service's own subdomain)",
+        signedIn: true,
+        app: "tokens",
+        path: () => "/",
+        marker: null, // recorded to show what is there: the service publishes no page
+        what: "LCP of whatever the service's subdomain serves (it has no wallet page)",
     },
     {
         id: "contacts",
@@ -405,9 +465,18 @@ const signIn = async (apps) => {
             await page.click("#btn-create");
             await page.waitForSelector("#acct-providers button", { timeout: 60000 });
             await page.click("#acct-providers button >> nth=0");
-            await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 60000 });
-            await page.waitForSelector("#acct-create:not([disabled])", { timeout: 60000 });
-            await page.click("#acct-create");
+            // What follows depends on the build: a name form to confirm, or
+            // (newer sign-in pages with the development provider) nothing.
+            // Whatever is shown is answered until the app is reached.
+            const end = Date.now() + 120000;
+            let created = false;
+            while (new URL(page.url()).host !== appHost("home") && Date.now() < end) {
+                if (!created && (await page.locator("#acct-create:not([disabled])").isVisible().catch(() => false))) {
+                    await page.click("#acct-create").catch(() => {});
+                    created = true;
+                }
+                await sleep(250);
+            }
         }
         await page.waitForURL((u) => u.host === appHost("home"), { timeout: 120000 });
         await page.waitForLoadState("networkidle").catch(() => {});
@@ -446,10 +515,58 @@ const signIn = async (apps) => {
 // Nothing fetched or compiled during sign-in is carried over. (A real user
 // who has just signed in has the supervisor's own files and a few plugins in
 // the HTTP cache; this cold is colder than that, deliberately.)
+const PREPARED_DB = "psibase-plugin-cache";
 const coldSeed = (session) => ({
     cookies: session.state.cookies,
-    origins: session.state.origins.map((o) => ({ ...o, localStorage: o.localStorage.filter((l) => l.name !== "psibase.plugin-graph.v1") })),
+    origins: session.state.origins.map((o) => ({
+        ...o,
+        localStorage: o.localStorage.filter((l) => l.name !== "psibase.plugin-graph.v1"),
+        ...(o.indexedDB ? { indexedDB: o.indexedDB.filter((db) => PREPARED !== "empty" || db.name !== PREPARED_DB) } : {}),
+    })),
 });
+// How many plugins the seed's prepared cache holds (records of the `prepared` store).
+const preparedInSeed = (seed) =>
+    seed.origins.flatMap((o) => o.indexedDB ?? []).filter((db) => db.name === PREPARED_DB).flatMap((db) => db.stores ?? []).reduce((a, st) => a + (st.records?.length ?? 0), 0);
+// The same, read from the supervisor's frame of a loaded page (null if there is no such frame).
+const preparedInPage = async (page) => {
+    const frame = page.frames().find((f) => f.url().startsWith(`https://supervisor.${ROOT}/`));
+    if (!frame) return null;
+    return frame
+        .evaluate(async (name) => {
+            if (!(await indexedDB.databases()).some((d) => d.name === name)) return 0;
+            const db = await new Promise((res, rej) => { const r = indexedDB.open(name); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+            if (!db.objectStoreNames.contains("prepared")) { db.close(); return 0; }
+            const n = await new Promise((res) => { const r = db.transaction("prepared").objectStore("prepared").count(); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+            db.close();
+            return n;
+        }, PREPARED_DB)
+        .catch(() => null);
+};
+
+// What a request before the content was for. `doc` is the document that made it.
+//   app      the page's own files: its document, scripts, styles, fonts, and images
+//   loading  the supervisor and the plugins: the supervisor's frame and its
+//            scripts, every plugin (.wasm), the component tools (parser, jco),
+//            and what the supervisor itself asks the node in order to load
+//            plugins (its fetch() calls: the dependency map of each service
+//            from dyn-ld, the network name, the chain id)
+//   query    calls for data: what a plugin asks (plugins run inside the
+//            supervisor and call out with synchronous XHR) and what the page
+//            itself asks a service (POSTs, and GETs that are not files)
+//   preflight-loading / preflight-query
+//            the CORS preflight the browser sends before a request of that
+//            kind to another subdomain
+const STATIC_TYPES = new Set(["Document", "Script", "Stylesheet", "Font", "Image", "Manifest", "Media"]);
+const categorize = (x) => {
+    const u = new URL(x.url);
+    const fromSupervisor = (x.doc || "").startsWith(`https://supervisor.${ROOT}/`);
+    const isFile = /\.(wasm|js|mjs|css|json|html|svg|png|jpg|woff2?|ico|map|txt)$/.test(u.pathname);
+    const loading = u.pathname.endsWith(".wasm") || u.host === `supervisor.${ROOT}` || u.host === `dyn-ld.${ROOT}` || (fromSupervisor && (isFile || x.type === "Fetch" || STATIC_TYPES.has(x.type)));
+    if (x.type === "Preflight" || x.method === "OPTIONS") return u.pathname.endsWith(".wasm") || u.host === `dyn-ld.${ROOT}` ? "preflight-loading" : "preflight-query";
+    if (loading) return "loading";
+    if (x.method === "GET" && (STATIC_TYPES.has(x.type) || isFile)) return "app";
+    return "query";
+};
 
 // ---------------------------------------------------------------- one load
 const describeRequest = (u, type, method) => {
@@ -488,7 +605,7 @@ const load = async (context, p, profile, credentials, proxy) => {
     cdp.on("Network.requestWillBeSent", (ev) => {
         if (/^(data|blob|about|chrome)/.test(ev.request.url)) return;
         if (ev.redirectResponse) finish(ev.requestId, ev.redirectResponse.encodedDataLength, false);
-        const e = { url: ev.request.url, method: ev.request.method, type: ev.type, start: Date.now() };
+        const e = { id: ev.requestId, url: ev.request.url, method: ev.request.method, type: ev.type, start: Date.now(), doc: ev.documentURL, post: ev.request.postData?.slice(0, 600) };
         byId.set(ev.requestId, e);
         reqs.push(e);
         inFlight++;
@@ -500,7 +617,19 @@ const load = async (context, p, profile, credentials, proxy) => {
         e.status = ev.response.status;
         if (ev.response.fromDiskCache || ev.response.fromPrefetchCache) e.cached = true;
     });
-    cdp.on("Network.loadingFinished", (ev) => finish(ev.requestId, ev.encodedDataLength, false));
+    // The decoded size of each answer to a query (POST), which is what a page has to parse.
+    const bodies = [];
+    cdp.on("Network.loadingFinished", (ev) => {
+        finish(ev.requestId, ev.encodedDataLength, false);
+        const e = byId.get(ev.requestId);
+        if (e && e.method === "POST" && e.type !== "Preflight")
+            bodies.push(cdp.send("Network.getResponseBody", { requestId: ev.requestId }).then((r) => (e.bodyLen = r.base64Encoded ? Math.floor((r.body.length * 3) / 4) : Buffer.byteLength(r.body))).catch(() => {}));
+    });
+    // WebSockets: opened, and frames each way
+    const sockets = new Map();
+    cdp.on("Network.webSocketCreated", (ev) => sockets.set(ev.requestId, { url: ev.url, at: Date.now(), out: [], in: [] }));
+    cdp.on("Network.webSocketFrameSent", (ev) => sockets.get(ev.requestId)?.out.push({ t: Date.now(), n: ev.response.payloadData.length }));
+    cdp.on("Network.webSocketFrameReceived", (ev) => sockets.get(ev.requestId)?.in.push({ t: Date.now(), n: ev.response.payloadData.length }));
     cdp.on("Network.loadingFailed", (ev) => {
         if (byId.get(ev.requestId)) byId.get(ev.requestId).error = ev.errorText;
         finish(ev.requestId, 0, true);
@@ -557,8 +686,58 @@ const load = async (context, p, profile, credentials, proxy) => {
         w.count = w.items.length;
         w.items = Object.entries(c).map(([k, v]) => (v > 1 ? `${k}×${v}` : k));
     }
+    const preparedAfter = await preparedInPage(page);
+    if (SHOTS && context.__shot) {
+        fs.mkdirSync(SHOTS, { recursive: true });
+        await page.screenshot({ path: path.join(SHOTS, `${context.__shot}.png`), fullPage: true }).catch(() => {});
+    }
+    await Promise.all(bodies);
+    const rel = (x) => ({ at: x.start - t0, ms: x.end ? x.end - x.start : null, method: x.method, type: x.type, url: x.url.replace(`.${ROOT}`, "").replace("https://", ""), from: x.doc ? new URL(x.doc).host.split(".")[0] : "", cat: categorize(x), kb: +((x.bytes || 0) / 1024).toFixed(1), ...(x.bodyLen != null ? { body: x.bodyLen } : {}), ...(x.post ? { post: x.post.replace(/\s+/g, " ") } : {}), ...(x.cached ? { cached: true } : {}) });
+    const categories = {};
+    for (const x of before) categories[categorize(x)] = (categories[categorize(x)] || 0) + 1;
+    // waves per category: a wave is counted for a category when it holds a request of that category
+    const catWaves = {};
+    {
+        let last = -1e9, seen = new Set();
+        const flush = () => { for (const c of seen) catWaves[c] = (catWaves[c] || 0) + 1; seen = new Set(); };
+        for (const x of before) {
+            if (x.start - last > WAVE_GAP) flush();
+            last = x.start;
+            seen.add(categorize(x));
+        }
+        flush();
+    }
+    const queries = before.filter((x) => categorize(x) === "query").map(rel);
+    const socketsBefore = [...sockets.values()].filter((sk) => content == null || sk.at - t0 <= content).map((sk) => ({ url: sk.url.replace(`.${ROOT}`, ""), at: sk.at - t0, framesOutBeforeContent: sk.out.filter((f) => content == null || f.t - t0 <= content).length, framesInBeforeContent: sk.in.filter((f) => content == null || f.t - t0 <= content).length }));
+    const rowsOnPage = p.rows ? await page.locator(p.rows).count().catch(() => null) : undefined;
+    // One further step on the loaded page (history: "Load more")
+    let more;
+    if (p.more && markerAt != null) {
+        const rows0 = await page.locator(p.more.rows).count();
+        const from = reqs.length;
+        const button = page.getByRole("button", { name: p.more.button });
+        if (await button.count()) {
+            const m0 = Date.now();
+            await button.click();
+            await page.waitForFunction(([sel, n]) => document.querySelectorAll(sel).length > n, [p.more.rows, rows0], { timeout: 30000 }).catch(() => {});
+            const ms = Date.now() - m0;
+            await sleep(600);
+            await Promise.all(bodies);
+            const made = reqs.slice(from).filter((x) => !x.cached);
+            more = { rowsBefore: rows0, rowsAfter: await page.locator(p.more.rows).count(), ms, requests: made.length, list: made.map(rel).map((r) => ({ ...r, at: r.at - (m0 - t0) })) };
+        } else more = { rowsBefore: rows0, note: `no "${p.more.button}" button` };
+    }
+    const requestList = network.map(rel);
     await page.close();
     return {
+        categories,
+        categoryWaves: catWaves,
+        queriesBeforeContent: queries,
+        socketsBeforeContent: socketsBefore,
+        preparedPluginsAfter: preparedAfter,
+        rows: p.more ? more?.rowsBefore : rowsOnPage,
+        more,
+        requestList,
         content,
         lcp: probe?.lcp ? Math.round(probe.lcp.at - t0) : null,
         lcpElement: probe?.lcp?.el,
@@ -636,6 +815,11 @@ const results = [];
 for (const profileName of PROFILES) {
     const profile = PROFILE[profileName];
     if (!profile) throw new Error("unknown profile " + profileName);
+    // Timed loads start only on a settled machine: the 1-minute load average
+    // must be under --max-load (waits up to 5 minutes; the value seen is recorded).
+    for (let waited = 0; os.loadavg()[0] >= MAX_LOAD && waited < 300; waited += 5) await sleep(5000);
+    meta.loadAverage1m = { ...(meta.loadAverage1m ?? {}), [profileName]: +os.loadavg()[0].toFixed(2) };
+    console.error(`${profileName}: 1-minute load average ${os.loadavg()[0].toFixed(2)} at the start`);
     let proxy = null,
         launchArgs = [];
     if (profile.delay > 0 && DELAY_METHOD === "proxy") {
@@ -668,18 +852,24 @@ for (const profileName of PROFILES) {
         for (let i = 0; i < REPEATS; i++) {
             // COLD: a new context (see coldSeed); WARM: the same page again in
             // that context, in a new tab, straight after the cold load went idle.
-            const context = await newContext(p.signedIn ? coldSeed(session) : null);
+            const seed = p.signedIn ? coldSeed(session) : null;
+            const context = await newContext(seed);
             try {
-                cold.push(await load(context, p, profile, p.signedIn ? session.credentials : null, proxy));
-                warm.push(await load(context, p, profile, p.signedIn ? session.credentials : null, proxy));
+                context.__shot = i === 0 ? `${profileName}-${p.id}-cold` : null;
+                cold.push({ preparedPluginsBefore: seed ? preparedInSeed(seed) : 0, ...(await load(context, p, profile, p.signedIn ? session.credentials : null, proxy)) });
+                context.__shot = null;
+                warm.push({ preparedPluginsBefore: cold.at(-1).preparedPluginsAfter, ...(await load(context, p, profile, p.signedIn ? session.credentials : null, proxy)) });
             } finally {
                 await context.close();
             }
             const c = cold.at(-1),
                 w = warm.at(-1);
-            console.error(`${profileName} ${p.id} #${i + 1}: cold content ${c.content ?? "-"} lcp ${c.lcp ?? "-"} idle ${c.idle ?? "-"} req ${c.requests} (${(c.bytes / 1024) | 0} KB) waves ${c.waves} proxy ${c.requestsSeenByProxy ?? '-'} undelayed ${c.undelayed.length}${c.note ? " [" + c.note + "]" : ""} | warm content ${w.content ?? "-"} lcp ${w.lcp ?? "-"} idle ${w.idle ?? "-"} req ${w.requests} cached ${w.cached} waves ${w.waves} proxy ${w.requestsSeenByProxy ?? '-'}${w.note ? " [" + w.note + "]" : ""}`);
+            console.error(`${profileName} ${p.id} #${i + 1}: cold content ${c.content ?? "-"} lcp ${c.lcp ?? "-"} idle ${c.idle ?? "-"} req ${c.requests} (${(c.bytes / 1024) | 0} KB) waves ${c.waves} before-content ${c.requestsBeforeContent} ${JSON.stringify(c.categories)} prepared ${c.preparedPluginsBefore}->${c.preparedPluginsAfter} proxy ${c.requestsSeenByProxy ?? '-'} undelayed ${c.undelayed.length}${c.note ? " [" + c.note + "]" : ""} | warm content ${w.content ?? "-"} lcp ${w.lcp ?? "-"} idle ${w.idle ?? "-"} req ${w.requests} cached ${w.cached} waves ${w.waves} proxy ${w.requestsSeenByProxy ?? '-'}${w.note ? " [" + w.note + "]" : ""}`);
         }
-        const sum = (loads) => Object.fromEntries(["content", "lcp", "idle", "requests", "preflights", "cached", "bytes", "waves", "requestsBeforeContent", "wasm"].map((k) => [k, summary(loads, k)]));
+        const sum = (loads) => {
+            const flat = loads.map((l) => ({ ...l, catApp: l.categories.app ?? 0, catLoading: l.categories.loading ?? 0, catQuery: l.categories.query ?? 0, catPreflightLoading: l.categories["preflight-loading"] ?? 0, catPreflightQuery: l.categories["preflight-query"] ?? 0, queryWaves: l.categoryWaves.query ?? 0, moreMs: l.more?.ms, moreRequests: l.more?.requests }));
+            return Object.fromEntries(["content", "lcp", "idle", "requests", "preflights", "cached", "bytes", "waves", "requestsBeforeContent", "wasm", "catApp", "catLoading", "catQuery", "catPreflightLoading", "catPreflightQuery", "queryWaves", "preparedPluginsBefore", "preparedPluginsAfter", "moreMs", "moreRequests", "rows"].map((k) => [k, summary(flat, k)]));
+        };
         rows.push({ id: p.id, title: p.title, url: pageUrl(p), signedIn: p.signedIn, primary: p.marker ? "content" : "lcp", marker: p.marker, what: p.what, cold: { summary: sum(cold), loads: cold }, warm: { summary: sum(warm), loads: warm } });
     }
     await browser.close();
@@ -699,6 +889,8 @@ let md = `# Page load: ${meta.target} (${meta.kind})\n\n`;
 md += `- node commit: \`${meta.nodeCommit}\`; script commit: \`${meta.scriptCommit}\`; date: ${meta.date}\n`;
 md += `- machine: ${meta.machine}; CPU idle ${meta.cpuIdleBeforePct}% before the run and ${meta.cpuIdleDuringPct}% during it; ${meta.browser}, headless\n`;
 if (meta.busy) md += `- **the machine was busy with other work during this run: treat these figures as upper bounds, not as a reference**\n`;
+if (meta.loadAverage1m) md += `- 1-minute load average at the start of each profile: ${Object.entries(meta.loadAverage1m).map(([k, v]) => `${k} ${v}`).join(", ")} (a batch waits while it is ${MAX_LOAD} or more)\n`;
+if (meta.account) md += `- account: \`${meta.account}\`${KEY_FILE ? " (signed in by importing its key file)" : " (signed up by this script: an empty account)"}; prepared-plugin cache of a cold context: ${PREPARED}\n`;
 if (meta.note) md += `- note: ${meta.note}\n`;
 md += `- ${meta.repeats} cold and ${meta.repeats} warm loads per page; each cell is **median (min–max)**; times in seconds from the start of navigation\n`;
 md += `- cold = new browser context holding only the sign-in session; warm = the same page again in that context (README.md has the exact definition)\n\n`;
@@ -716,6 +908,37 @@ for (const r of results) {
             return `${first} | ${row.primary === "lcp" ? `**${range(s.lcp)}**` : range(s.lcp)} | ${range(s.idle)} | ${int(s.requests.median)} / ${kb(s.bytes.median)} / ${int(s.waves.median)}`;
         };
         md += `| ${row.title} | ${cell(row.cold)} | ${cell(row.warm)} |\n`;
+    }
+    // before the content: what the requests were for
+    const m = (x) => (x.median == null ? "—" : x.min === x.max ? int(x.median) : `${int(x.median)} (${int(x.min)}–${int(x.max)})`);
+    md += `\n### Requests before the content, by purpose\n\nMedian (min–max) over the loads. app = the page's own files; loading = the supervisor's frame and scripts, the plugins (.wasm), and what the supervisor asks the node in order to load them (dependency maps from dyn-ld, network name, chain id); query = calls for data, by a plugin or by the page; "+ preflight" = the CORS preflights sent before requests of that kind. "waves with a query" = how many of the waves held at least one query. "prepared" = plugins in the supervisor's prepared-plugin cache before → after the load (a cold context starts with that cache \`${PREPARED}\`).\n\n`;
+    md += `| Page | | before content | app | loading | + preflight | query | + preflight | waves | waves with a query | .wasm fetched (whole load) | prepared |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n`;
+    for (const row of r.rows) {
+        if (row.skipped) continue;
+        for (const [name, k] of [["cold", row.cold], ["warm", row.warm]]) {
+            const q = k.summary;
+            md += `| ${row.title} | ${name} | ${m(q.requestsBeforeContent)} | ${m(q.catApp)} | ${m(q.catLoading)} | ${m(q.catPreflightLoading)} | ${m(q.catQuery)} | ${m(q.catPreflightQuery)} | ${m(q.waves)} | ${m(q.queryWaves)} | ${m(q.wasm)} | ${m(q.preparedPluginsBefore)} → ${m(q.preparedPluginsAfter)} |\n`;
+        }
+    }
+    const withRows = r.rows.filter((row) => !row.skipped && row.cold.summary.rows.median != null);
+    if (withRows.length) md += `\nRows on screen when the page had gone quiet: ${withRows.map((row) => `${row.title}: ${m(row.cold.summary.rows)}`).join("; ")}\n`;
+    const withMore = r.rows.filter((row) => !row.skipped && row.cold.loads.some((l) => l.more));
+    if (withMore.length) {
+        md += `\n### One "Load more" on the loaded page\n\n| Page | rows before → after | time to the new rows, s | requests | the requests (cold load 1) |\n|---|---|---|---|---|\n`;
+        for (const row of withMore) {
+            const l = row.cold.loads.find((l) => l.more);
+            md += `| ${row.title} | ${l.more.rowsBefore} → ${l.more.rowsAfter ?? "—"} | ${range(row.cold.summary.moreMs)} | ${m(row.cold.summary.moreRequests)} | ${(l.more.list ?? []).map((x) => `${x.method} ${x.url.slice(0, 60)}${x.body != null ? ` (${x.body} B answer)` : ""}`).join("; ") || l.more.note || ""} |\n`;
+        }
+    }
+    md += `\n### Queries before the content, in the cold load nearest the median\n\n\`at\` is ms from the start of navigation, \`ms\` how long it took, \`answer\` its decoded size.\n\n`;
+    for (const row of r.rows) {
+        if (row.skipped || row.primary !== "content") continue;
+        const t = row.cold.summary.content.median;
+        const pick = [...row.cold.loads].filter((l) => l.content != null).sort((a, b) => Math.abs(a.content - t) - Math.abs(b.content - t))[0];
+        if (!pick) continue;
+        md += `**${row.title}** (${pick.queriesBeforeContent.length} queries; sockets opened before content: ${pick.socketsBeforeContent.map((k) => `${k.url} at ${k.at} ms, ${k.framesOutBeforeContent} frames out / ${k.framesInBeforeContent} in`).join("; ") || "none"})\n\n\`\`\`\n`;
+        for (const q of pick.queriesBeforeContent) md += `@${String(q.at).padStart(6)} ms ${String(q.ms ?? "?").padStart(5)} ms  answer ${String(q.body ?? "?").padStart(7)} B  ${q.method.padEnd(4)} ${q.type.padEnd(5)} from ${q.from.padEnd(10)} ${q.url.slice(0, 44).padEnd(44)} ${(q.post ?? "").slice(0, 130)}\n`;
+        md += "```\n\n";
     }
     md += `\nWhat "first chain content" is on each page:\n\n`;
     for (const row of r.rows) if (!row.skipped) md += `- ${row.title} (\`${row.url.replace("https://", "")}\`): ${row.what}\n`;
