@@ -83,18 +83,22 @@ def query(sub, body):
     return request(query=Query(sub, account_to_number(SERVICE), body=body))
 
 # What the node sends: the packed EventSocketMessage of psibase/UiEvent.hpp,
-# the alternative's number and then its record.
+# the alternative's number and then its record. Every record starts with the
+# size of its fixed part (it can gain members), and what says where something
+# is counts from the end of that size, as in test_ui_events.py.
 def parse_result(message):
-    '''A packed QueryResult -> (sub, block, status, body)'''
-    (kind, sub, block, status, at) = struct.unpack_from('<BIIHI', message, 0)
-    assert (kind, at) == (RESULT, 14), (kind, at)
-    return sub, block, status, bytes(message[1 + at:])
+    '''A packed QueryResult, [u32 14] sub block status [where the body is]
+    -> (sub, block, status, body)'''
+    (kind, fixed, sub, block, status, at) = struct.unpack_from('<BIIIHI', message, 0)
+    assert (kind, fixed, at) == (RESULT, 14, 14), (kind, fixed, at)
+    return sub, block, status, bytes(message[5 + at:])
 
 def parse_events(message):
-    '''A packed EventsOfBlock -> (block, sub, [body]), each body a packed UiEventBody'''
-    (kind, block, sub, at) = struct.unpack_from('<BIII', message, 0)
-    assert (kind, at) == (EVENTS, 12), (kind, at)
-    items = message[1 + at:]
+    '''A packed EventsOfBlock, [u32 12] block sub [where the list is]
+    -> (block, sub, [body]), each body a packed UiEventBody as it came'''
+    (kind, fixed, block, sub, at) = struct.unpack_from('<BIIII', message, 0)
+    assert (kind, fixed, at) == (EVENTS, 12, 12), (kind, fixed, at)
+    items = message[5 + at:]
     bodies = []
     if items:
         # A list of variable-size items: where each begins, then the items
@@ -106,8 +110,11 @@ def parse_events(message):
     return block, sub, bodies
 
 def event_index(body):
-    '''which of the service's events a body is'''
-    (_, type_) = struct.unpack_from('<QQ', body, 0)
+    '''which of the service's events a body is: a packed UiEventBody,
+    [u16 18] service type [where the data is]'''
+    (fixed, service, type_, at) = struct.unpack_from('<HQQH', body, 0)
+    assert (fixed, service) == (18, account_to_number(SERVICE)), body.hex()
+    assert 18 <= at and 2 + at <= len(body), body.hex()
     low = type_ & ((1 << 56) - 1)
     assert low and low & (low - 1) == 0, type_
     return low.bit_length() - 1

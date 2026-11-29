@@ -36,57 +36,69 @@ const PYTHON = {
     // UiEventBody(myapp, 1 << 56 | 2, b'\x01\x02\x03'),
     // UiEventBody(other, 1 << 56 | 1, b'\x04'), UiEventBody(myapp, 2 << 56 | 1, b'')
     bodies: [
-        "00e94b92c3b88b0a02000000000000011200010203",
-        "00bc3835279e670b0100000000000001120004",
-        "00e94b92c3b88b0a01000000000000021200",
+        "120000e94b92c3b88b0a02000000000000011200010203",
+        "120000bc3835279e670b0100000000000001120004",
+        "120000e94b92c3b88b0a01000000000000021200",
     ],
     // EventsSubscribed(7)
-    subscribed: "0007000000",
+    subscribed: "000407000000",
     // EventsOfBlock(300, 17, [the three bodies]), EventsOfBlock(300, 17, [])
     events:
-        "012c010000110000000c0000000c0000002100000034000000" +
-        "00e94b92c3b88b0a02000000000000011200010203" +
-        "00bc3835279e670b0100000000000001120004" +
-        "00e94b92c3b88b0a01000000000000021200",
-    noEvents: "012c010000110000000c000000",
+        "010c0000002c010000110000000c0000000c0000002300000038000000" +
+        "120000e94b92c3b88b0a02000000000000011200010203" +
+        "120000bc3835279e670b0100000000000001120004" +
+        "120000e94b92c3b88b0a01000000000000021200",
+    noEvents: "010c0000002c010000110000000c000000",
     // EventsReset(9)
-    reset: "0209000000",
+    reset: "020409000000",
     // QueryResult(17, 300, 200, '{"data":"é"}'), QueryResult(1, 2, 404, b'')
-    result: "03110000002c010000c8000e0000007b2264617461223a22c3a9227d",
-    noResult: "03010000000200000094010e000000",
+    result:
+        "030e000000110000002c010000c8000e0000007b2264617461223a22c3a9227d",
+    noResult: "030e000000010000000200000094010e000000",
     // EventsGap(17, 250)
-    gap: "0411000000fa000000",
+    gap: "040811000000fa000000",
 };
 
 // The same messages laid out here, for the numbers the relay test needs.
-// Each layout is held against Python's bytes below.
+// Each layout is held against Python's bytes below. Every record starts
+// with the size of its fixed part (it can gain members); what says where
+// something is counts from the end of that size.
 const u16 = (n: number) => [n & 255, (n >> 8) & 255];
 const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];
 const u64 = (n: bigint) =>
     Array.from({ length: 8 }, (_, i) => Number((n >> BigInt(8 * i)) & 255n));
 const message = (...parts: number[][]) => new Uint8Array(parts.flat()).buffer;
-/** A packed UiEventBody: service, type, where the data is, the data. */
+/** A packed UiEventBody: [18], service, type, where the data is, the data. */
 const body = (service: bigint, type: bigint, ...data: number[]) => [
+    ...u16(18),
     ...u64(service),
     ...u64(type),
     ...u16(18),
     ...data,
 ];
-/** [1][block][sub][where the list is][where each body is]*n [body]*n */
+/** [1][12][block][sub][where the list is][where each body is]*n [body]*n */
 const events = (block: number, sub: number, ...bodies: number[][]) => {
     let at = 4 * bodies.length;
     const starts = bodies.map((b) => u32((at += b.length) - b.length));
-    return message([1], u32(block), u32(sub), u32(12), ...starts, ...bodies);
+    return message(
+        [1],
+        u32(12),
+        u32(block),
+        u32(sub),
+        u32(12),
+        ...starts,
+        ...bodies,
+    );
 };
-/** [3][sub][block][status][where the body is][body] */
+/** [3][14][sub][block][status][where the body is][body] */
 const result = (sub: number, block: number, status: number, text: string) =>
-    message([3], u32(sub), u32(block), u16(status), u32(14), [
+    message([3], u32(14), u32(sub), u32(block), u16(status), u32(14), [
         ...new TextEncoder().encode(text),
     ]);
-const subscribed = (block: number) => message([0], u32(block));
-const reset = (block: number) => message([2], u32(block));
+const subscribed = (block: number) => message([0], [4], u32(block));
+const reset = (block: number) => message([2], [4], u32(block));
 const gap = (sub: number, oldest: number) =>
-    message([4], u32(sub), u32(oldest));
+    message([4], [8], u32(sub), u32(oldest));
 
 const UI = 1n << 56n;
 const mine = body(MINE, UI | 2n, 1, 2, 3);
@@ -172,19 +184,24 @@ describe("the packed messages", () => {
             expect(() => read(message(...parts), MINE)).toThrow();
         bad();
         bad([0]);
-        bad([5], u32(1), u32(1));
-        bad([0], u32(1), [0]);
-        bad([2], u32(1), [0]);
+        bad([5], [8], u32(1), u32(1));
+        // What the node sent before its records could grow: no size first
+        bad([0], u32(1));
+        bad([4], u32(1), u32(1));
+        // A fixed part shorter than it says, and bytes after the record
+        bad([0], [4], [1, 0, 0]);
+        bad([0], [4], u32(1), [0]);
+        bad([2], [4], u32(1), [0]);
         // A result without its status, or whose body is somewhere else; a
         // gap that is too long
-        bad([3], u32(1), u32(1), [0]);
-        bad([3], u32(1), u32(1), u16(200), u32(15), [0]);
-        bad([4], u32(1), u32(1), [0]);
+        bad([3], u32(14), u32(1), u32(1), [0]);
+        bad([3], u32(14), u32(1), u32(1), u16(200), u32(15), [0]);
+        bad([4], [8], u32(1), u32(1), [0]);
         // Events: no list; a body that begins past the end; one that begins
         // before the one before it
-        bad([1], u32(1), u32(1));
-        bad([1], u32(1), u32(1), u32(12), u32(40), mine);
-        bad([1], u32(1), u32(1), u32(12), u32(8), u32(4), mine);
+        bad([1], u32(12), u32(1), u32(1));
+        bad([1], u32(12), u32(1), u32(1), u32(12), u32(40), mine);
+        bad([1], u32(12), u32(1), u32(1), u32(12), u32(8), u32(4), mine);
         // Text is not spoken here: as bytes it is nothing.
         expect(() => read("{}" as unknown as ArrayBuffer, MINE)).toThrow();
     });
@@ -375,7 +392,7 @@ describe("the relay", () => {
             query(sub + 5, "{ q }"),
         ]);
         // So is a message that cannot be read, and that socket is closed.
-        say(second, message([9], u32(1), u32(1)));
+        say(second, message([9], [8], u32(1), u32(1)));
         expect(second.closed).toBe(true);
         // Nobody signed in: no token is sent on a new socket.
         token = undefined;

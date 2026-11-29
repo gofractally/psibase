@@ -83,32 +83,29 @@ const declare = (psio: Psio) => {
         subscribe: optional(list(EventFilterRequest)),
         query: optional(EventQueryRequest),
     });
-    // The node's: `definitionWillNotChange()`, which here is `fixed`.
-    const fixed = { fixed: true };
-    const UiEventBody = record(
-        "UiEventBody",
-        { service: account, type: u64, data: field(bytes, { max: 2048 }) },
-        fixed,
-    );
+    // The node's: they may grow too, so neither are they. Each starts with
+    // the size of its fixed part, which psio writes and steps over.
+    const UiEventBody = record("UiEventBody", {
+        service: account,
+        type: u64,
+        data: field(bytes, { max: 2048 }),
+    });
     const EventSocketMessage = variant({
-        EventsSubscribed: record("EventsSubscribed", { block: u32 }, fixed),
-        EventsOfBlock: record(
-            "EventsOfBlock",
-            {
-                block: u32,
-                sub: u32,
-                // Each as its bytes: that is how the page is given them.
-                events: list(nested(UiEventBody, { deferred: true })),
-            },
-            fixed,
-        ),
-        EventsReset: record("EventsReset", { block: u32 }, fixed),
-        QueryResult: record(
-            "QueryResult",
-            { sub: u32, block: u32, status: u16, body: bytes },
-            fixed,
-        ),
-        EventsGap: record("EventsGap", { sub: u32, oldest: u32 }, fixed),
+        EventsSubscribed: record("EventsSubscribed", { block: u32 }),
+        EventsOfBlock: record("EventsOfBlock", {
+            block: u32,
+            sub: u32,
+            // Each as its bytes: that is how the page is given them.
+            events: list(nested(UiEventBody, { deferred: true })),
+        }),
+        EventsReset: record("EventsReset", { block: u32 }),
+        QueryResult: record("QueryResult", {
+            sub: u32,
+            block: u32,
+            status: u16,
+            body: bytes,
+        }),
+        EventsGap: record("EventsGap", { sub: u32, oldest: u32 }),
     });
 
     return {

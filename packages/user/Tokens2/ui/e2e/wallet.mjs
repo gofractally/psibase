@@ -386,15 +386,17 @@ const describeFrames = (sock) =>
                 return `out ${b.length} bytes ${b.subarray(0, 24).toString("hex")}`;
             }
             // The packed EventSocketMessage (psibase/UiEvent.hpp): which, then
-            // subscribed/reset [u32 block]; events [u32 block][u32 sub][the
-            // list: where each body is, the bodies]; result [u32 sub]
-            // [u32 block][u16 status][the body]; gap [u32 sub][u32 oldest]
+            // the record, which starts with the size of its fixed part:
+            // subscribed/reset [u8 4][u32 block]; events [u32 12][u32 block]
+            // [u32 sub][u32 12][the list: where each body is, the bodies];
+            // result [u32 14][u32 sub][u32 block][u16 status][u32 14][the
+            // body]; gap [u8 8][u32 sub][u32 oldest]
             const kind = ["subscribed", "events", "reset", "result", "gap"][b[0]] ?? `kind ${b[0]}`;
             const u32 = (at) => (b.length >= at + 4 ? b.readUInt32LE(at) : -1);
-            if (b[0] === 1) return `in events block=${u32(1)} sub=${u32(5)} n=${b.length > 13 ? u32(13) / 4 : 0}`;
-            if (b[0] === 3) return `in result sub=${u32(1)} block=${u32(5)} status=${b.length >= 11 ? b.readUInt16LE(9) : -1} (${b.length - 15} bytes)`;
-            if (b[0] === 4) return `in gap sub=${u32(1)} oldest=${u32(5)}`;
-            return `in ${kind} block=${u32(1)}`;
+            if (b[0] === 1) return `in events block=${u32(5)} sub=${u32(9)} n=${b.length > 17 ? u32(17) / 4 : 0}`;
+            if (b[0] === 3) return `in result sub=${u32(5)} block=${u32(9)} status=${b.length >= 15 ? b.readUInt16LE(13) : -1} (${b.length - 19} bytes)`;
+            if (b[0] === 4) return `in gap sub=${u32(2)} oldest=${u32(6)}`;
+            return `in ${kind} block=${u32(2)}`;
         })
         .join("; ");
 
@@ -443,15 +445,16 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
         throw new Error("the second message is not one query to tokens2: " + describeFrames(sock));
     if (!q.body.includes(`wallet(user: "${A}"`)) throw new Error("the query is not A's wallet: " + q.body.slice(0, 120));
     if (q.body.includes(readToken(out[0]))) throw new Error("the query carries the token");
-    // The node's answer (a packed QueryResult: its body begins 14 bytes
-    // in), then the page is told it, with the same block.
+    // The node's answer (a packed QueryResult: [u32 14], the size of its
+    // fixed part, then sub, block, status and where the body is, 14 bytes
+    // from the sub), then the page is told it, with the same block.
     const answer = sock.frames.filter((f) => f.dir === "in").map((f) => Buffer.from(f.data)).find((d) => d[0] === 3);
     if (!answer) throw new Error("the socket was sent no result: " + describeFrames(sock));
-    if (answer.readUInt32LE(1) !== q.sub || answer.readUInt16LE(9) !== 200 || answer.readUInt32LE(11) !== 14)
+    if (answer.readUInt32LE(1) !== 14 || answer.readUInt32LE(5) !== q.sub || answer.readUInt16LE(13) !== 200 || answer.readUInt32LE(15) !== 14)
         throw new Error("the result is not a 200 for the query's number: " + describeFrames(sock));
     const told = a.relayed.filter((r) => r.main);
     const first = told[0];
-    if (first?.kind !== "result" || first.status !== 200 || first.block !== answer.readUInt32LE(5))
+    if (first?.kind !== "result" || first.status !== 200 || first.block !== answer.readUInt32LE(9))
         throw new Error("the page was not told the result first: " + JSON.stringify(told.slice(0, 3)));
     if (a.walletOverHttp.length) throw new Error("the wallet was also read over HTTP: " + a.walletOverHttp[0]);
     const stranger = a.relayed.find((r) => !r.main || r.origin !== `https://supervisor.${root}`);
