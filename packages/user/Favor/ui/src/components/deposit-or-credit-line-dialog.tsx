@@ -4,6 +4,7 @@ import { AssetField, amountUnit } from "@/components/form-fields";
 import { useForwardOffers } from "@/hooks/use-favor-data";
 import {
     useCreateInvite,
+    useDeposit,
     useRemoveCreditLine,
     useSetCreditLine,
     useSetGlobalForwardOffer,
@@ -28,7 +29,13 @@ import {
     DialogTitle,
 } from "@shared/shadcn/ui/dialog";
 
-export function CreditLineDialog({
+/**
+ * Add a deposit, a credit line, or both, for one account. With an account,
+ * the line and the deposit are booked directly. With none (and
+ * `onInviteCreated`), they ride on an invite for whoever claims it. Editing an
+ * existing line is the same dialog, line only.
+ */
+export function DepositOrCreditLineDialog({
     open,
     onOpenChange,
     assets,
@@ -69,6 +76,7 @@ export function CreditLineDialog({
     // TODO: creating an invite costs a network fee (refunded when the invite
     // is revoked or removed). Show the cost in this dialog.
     const createInvite = useCreateInvite();
+    const bookDeposit = useDeposit();
     const { data: forwardOffers = [] } = useForwardOffers();
     const nowSec = Math.floor(Date.now() / 1000);
     const isEdit = !!editing;
@@ -78,7 +86,7 @@ export function CreditLineDialog({
         defaultValues: {
             debtor: "",
             assetId: undefined as number | undefined,
-            limit: "100",
+            limit: "",
             deplete: false,
             allowForward: true,
             deposit: "",
@@ -87,14 +95,19 @@ export function CreditLineDialog({
             const debtor = isEdit ? editing!.debtor : value.debtor.trim();
             const assetId = isEdit ? editing!.assetId : value.assetId;
             if (assetId === undefined) return;
+            const limit = value.limit.trim();
+            const deposit = value.deposit.trim();
+            // A new entry may be a line, a deposit, or both. Editing is a line.
+            const wantsLine = isEdit || limit !== "";
+            const wantsDeposit = !isEdit && isPositiveAmount(deposit);
 
             if (!debtor) {
                 if (!allowInvite) return;
                 const created = await createInvite.mutateAsync({
                     assetId,
-                    limit: value.limit.trim(),
+                    limit: limit || "0",
                     depleteOnDebit: value.deplete,
-                    deposit: value.deposit.trim() || "0",
+                    deposit: deposit || "0",
                 });
                 rememberInviteToken(created.inviteId, created.inviteToken);
                 onOpenChange(false);
@@ -103,13 +116,25 @@ export function CreditLineDialog({
                 return;
             }
 
-            await setLine.mutateAsync({
-                debtor,
-                assetId,
-                limit: value.limit.trim(),
-                depleteOnDebit: value.deplete,
-            });
+            if (wantsLine) {
+                await setLine.mutateAsync({
+                    debtor,
+                    assetId,
+                    limit,
+                    depleteOnDebit: value.deplete,
+                });
+            }
+            // You received something from them, so you owe them. It nets on
+            // its own against anything they owed you.
+            if (wantsDeposit) {
+                await bookDeposit.mutateAsync({
+                    depositor: debtor,
+                    assetId,
+                    amount: deposit,
+                });
+            }
             if (
+                wantsLine &&
                 value.allowForward &&
                 !liveGlobalForward(forwardOffers, assetId, nowSec)
             ) {
@@ -148,7 +173,7 @@ export function CreditLineDialog({
             form.reset({
                 debtor: prefillDebtor ?? "",
                 assetId: lockedAssetId,
-                limit: prefillLimit ?? "100",
+                limit: prefillLimit ?? "",
                 deplete: prefillDeplete ?? false,
                 allowForward: true,
                 deposit: "",
@@ -183,12 +208,12 @@ export function CreditLineDialog({
                     <DialogTitle>
                         {isEdit
                             ? `Edit credit line · ${editing!.debtor} · ${editSymbol}`
-                            : "Offer a credit line"}
+                            : "Deposit or credit line"}
                     </DialogTitle>
                     <DialogDescription>
                         {isEdit
                             ? `Update limit or revolving terms for ${editing!.debtor} in ${editSymbol}. A zero limit still keeps them as a known counterparty (needed if they may hold a claim on you). Remove the line to drop that.`
-                            : `Set how much${lockedSymbol ? ` ${lockedSymbol}` : ""} they may draw against you. A zero limit still keeps the line.`}
+                            : `Record a deposit you owe them, offer a line so they can owe you${lockedSymbol ? ` ${lockedSymbol}` : ""}, or both.${allowInvite ? " Leave the account empty to invite someone new." : ""}`}
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -208,7 +233,7 @@ export function CreditLineDialog({
                                 })}
                                 children={(field) => (
                                     <field.TextField
-                                        label="Who can draw"
+                                        label="Account"
                                         placeholder={
                                             allowInvite
                                                 ? "account, or leave empty to invite someone new"
@@ -245,45 +270,24 @@ export function CreditLineDialog({
                             const symbol = assets
                                 .find((asset) => asset.id === aid)
                                 ?.symbol.toUpperCase();
-                            // An invite needs a real limit, unless it carries a
-                            // deposit. A line may be zero.
+                            // A new entry may leave the limit empty (deposit
+                            // only). A line may be zero. Editing needs a limit.
                             const validator =
                                 aid !== undefined
                                     ? amountFieldValidator(precisionOf(aid), {
-                                          allowZero:
-                                              !inviting ||
-                                              isPositiveAmount(values.deposit),
+                                          allowEmpty: !isEdit,
                                       })
                                     : undefined;
                             const depositValidator =
                                 aid !== undefined
                                     ? amountFieldValidator(precisionOf(aid), {
                                           allowEmpty: true,
+                                          allowZero: false,
                                       })
                                     : undefined;
                             return (
                                 <>
-
-                                    <form.AppField
-                                        name="limit"
-                                        validators={
-                                            validator
-                                                ? {
-                                                      onChange: validator,
-                                                      onSubmit: validator,
-                                                  }
-                                                : undefined
-                                        }
-                                        children={(field) => (
-                                            <field.TextField
-                                                label="Limit"
-                                                inputMode="decimal"
-                                                required
-                                                endContent={amountUnit(symbol)}
-                                            />
-                                        )}
-                                    />
-                                    {inviting ? (
+                                    {!isEdit ? (
                                         <form.AppField
                                             name="deposit"
                                             validators={
@@ -298,8 +302,12 @@ export function CreditLineDialog({
                                             }
                                             children={(field) => (
                                                 <field.TextField
-                                                    label="You owe them (optional)"
-                                                    description="Something they gave you. They start with a claim on you, booked when they claim the invite. Leave the limit at 0 for a deposit only."
+                                                    label="Deposit: you owe them (optional)"
+                                                    description={
+                                                        inviting
+                                                            ? "Something they gave you. They start with a claim on you, booked when they claim the invite."
+                                                            : "Something they gave you. You owe them this once it is saved, and it nets against anything they owed you."
+                                                    }
                                                     inputMode="decimal"
                                                     placeholder="0"
                                                     endContent={amountUnit(symbol)}
@@ -307,25 +315,63 @@ export function CreditLineDialog({
                                             )}
                                         />
                                     ) : null}
+                                    <form.AppField
+                                        name="limit"
+                                        validators={
+                                            validator
+                                                ? {
+                                                      onChange: validator,
+                                                      onSubmit: validator,
+                                                  }
+                                                : undefined
+                                        }
+                                        children={(field) => (
+                                            <field.TextField
+                                                label={
+                                                    isEdit
+                                                        ? "Limit"
+                                                        : "Credit line: they may owe you up to (optional)"
+                                                }
+                                                description={
+                                                    isEdit
+                                                        ? undefined
+                                                        : "Leave empty for no line."
+                                                }
+                                                inputMode="decimal"
+                                                required={isEdit}
+                                                placeholder={isEdit ? undefined : "0"}
+                                                endContent={amountUnit(symbol)}
+                                            />
+                                        )}
+                                    />
                                 </>
                             );
                         }}
                     />
-                    <form.AppField
-                        name="deplete"
-                        children={(field) => (
-                            <field.CheckboxField label="Shrink the limit with each draw" />
-                        )}
+                    <form.Subscribe
+                        selector={(s) => s.values.limit.trim() !== ""}
+                        children={(hasLimit) =>
+                            isEdit || hasLimit ? (
+                                <form.AppField
+                                    name="deplete"
+                                    children={(field) => (
+                                        <field.CheckboxField label="Shrink the limit with each draw" />
+                                    )}
+                                />
+                            ) : null
+                        }
                     />
                     <form.Subscribe
                         selector={(s) => ({
                             assetId: isEdit ? editing!.assetId : s.values.assetId,
                             inviting:
                                 allowInvite && !s.values.debtor.trim(),
+                            hasLimit: isEdit || s.values.limit.trim() !== "",
                         })}
-                        children={({ assetId, inviting }) => {
-                            // Forwarding needs an account. An invite has none yet.
-                            if (inviting) return null;
+                        children={({ assetId, inviting, hasLimit }) => {
+                            // Forwarding needs an account and a line. An invite
+                            // has no account yet, and a deposit alone needs none.
+                            if (inviting || !hasLimit) return null;
                             const already = liveGlobalForward(
                                 forwardOffers,
                                 assetId,
@@ -416,6 +462,17 @@ export function CreditLineDialog({
                                 const debtorOk = isEdit
                                     ? true
                                     : allowInvite || !!values.debtor.trim();
+                                const limit = values.limit.trim();
+                                const depositSet = isPositiveAmount(
+                                    values.deposit,
+                                );
+                                // An invite needs a real line or a deposit. A
+                                // known account may also get a zero line.
+                                const hasSomething = isEdit
+                                    ? true
+                                    : inviting
+                                      ? isPositiveAmount(limit) || depositSet
+                                      : limit !== "" || depositSet;
                                 return (
                                     <form.AppForm>
                                         <form.SubmitButton
@@ -430,19 +487,18 @@ export function CreditLineDialog({
                                                             "Create invite",
                                                             "Creating…",
                                                         ]
-                                                      : [
-                                                            "Save credit line",
-                                                            "Saving…",
-                                                        ]
+                                                      : ["Save", "Saving…"]
                                             }
                                             loading={
                                                 setLine.isPending ||
                                                 setForward.isPending ||
-                                                createInvite.isPending
+                                                createInvite.isPending ||
+                                                bookDeposit.isPending
                                             }
                                             disabled={
                                                 assetId === undefined ||
-                                                !debtorOk
+                                                !debtorOk ||
+                                                !hasSomething
                                             }
                                         />
                                     </form.AppForm>

@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Contact, ExternalLink, HandCoins, Receipt, Search } from "lucide-react";
 
 import { BookExpenseDialog } from "@/components/book-expense-dialog";
-import { NewDepositLoanDialog } from "@/components/new-deposit-loan-dialog";
+import { DepositOrCreditLineDialog@/components/deposit-or-credit-line-dialogr-credit-line-dialog";
 import { PageHeader } from "@/components/page-header";
 import { useAssetMap } from "@/hooks/use-assets";
 import { useBookAuths } from "@/hooks/use-favor-data";
@@ -84,7 +84,7 @@ function PayeeRow({
                     onClick={onPay}
                 >
                     <HandCoins className="size-4" />
-                    Deposit
+                    Deposit or credit line
                 </Button>
             </div>
         </div>
@@ -181,7 +181,7 @@ export function PayeesPage() {
                 }
             />
 
-            <NewDepositLoanDialog
+            <DepositOrCreditLineDialog
                 open={dialogOpen}
                 onOpenChange={(open) => {
                     setDialogOpen(open);
@@ -189,7 +189,8 @@ export function PayeesPage() {
                 }}
                 assets={assets}
                 precisionOf={precisionOf}
-                initialAccount={selectedAccount}
+                editing={null}
+                prefillDebtor={selectedAccount}
             />
 
             {needsAuth ? (

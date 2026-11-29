@@ -27,7 +27,7 @@ import { AccountTrades } from "@/components/account-trades";
 import { ActivityFeed } from "@/components/activity-feed";
 import { BookAuthDialog } from "@/components/book-auth-dialog";
 import { BookExpenseDialog } from "@/components/book-expense-dialog";
-import { CreditLineDialog } from "@/components/credit-line-dialog";
+import { DepositOrCreditLineDialog@/components/deposit-or-credit-line-dialogr-credit-line-dialog";
 import {
     ActionMenu,
     CurrencyCard,
@@ -65,7 +65,7 @@ import {
     SellClaimDialog,
     type SellClaimTarget,
 } from "@/components/sell-claim-dialog";
-import { NewDepositLoanDialog } from "@/components/new-deposit-loan-dialog";
+
 import { PayAuthDialog } from "@/components/pay-auth-dialog";
 import { TransferDialog } from "@/components/transfer-dialog";
 import { useAssetMap } from "@/hooks/use-assets";
@@ -131,7 +131,7 @@ export function AccountDetailPage() {
 
     const [transferOpen, setTransferOpen] = useState(false);
     const [payAuthOpen, setPayAuthOpen] = useState(false);
-    const [depositOpen, setDepositOpen] = useState(false);
+
     const [creditLineOpen, setCreditLineOpen] = useState(false);
     const [editingLine, setEditingLine] = useState<CreditLine | null>(null);
     // Their line to you, being copied as your line back to them.
@@ -567,17 +567,10 @@ export function AccountDetailPage() {
             title: "Record or offer",
             items: [
                 {
-                    key: "deposit",
-                    label: "Record a deposit",
-                    description:
-                        "Record something you received. You owe the person who gave it.",
-                    icon: HandCoins,
-                    onClick: () => setDepositOpen(true),
-                },
-                {
                     key: "credit-line",
-                    label: "Offer a credit line",
-                    description: "Let them owe you, up to a limit you choose.",
+                    label: "Deposit or credit line",
+                    description:
+                        "Record something you received so you owe them, let them owe you up to a limit, or both.",
                     icon: Landmark,
                     onClick: openNewLine,
                 },
@@ -666,17 +659,7 @@ export function AccountDetailPage() {
                             onClick={openNewLine}
                         >
                             <Landmark className="size-4" />
-                            Offer a credit line
-                        </Button>
-                        <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="gap-1.5"
-                            onClick={() => setDepositOpen(true)}
-                        >
-                            <HandCoins className="size-4" />
-                            Record a deposit
+                            Deposit or credit line
                         </Button>
                     </div>
                 </div>
@@ -732,13 +715,7 @@ export function AccountDetailPage() {
                 onOpenChange={setTransferOpen}
                 prefill={{ payee: account }}
             />
-            <NewDepositLoanDialog
-                open={depositOpen}
-                onOpenChange={setDepositOpen}
-                assets={assets}
-                precisionOf={precisionOf}
-                initialAccount={account}
-            />
+
             <PayAuthDialog
                 open={payAuthOpen}
                 onOpenChange={setPayAuthOpen}
@@ -746,7 +723,7 @@ export function AccountDetailPage() {
                 assets={assets}
                 precisionOf={precisionOf}
             />
-            <CreditLineDialog
+            <DepositOrCreditLineDialog
                 open={creditLineOpen}
                 onOpenChange={(open) => {
                     setCreditLineOpen(open);

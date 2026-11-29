@@ -8,17 +8,15 @@ import {
     ArrowUpRight,
     ChevronRight,
     GitBranch,
-    HandCoins,
-    Landmark,
     Plus,
     Route,
     UserPlus,
 } from "lucide-react";
 
-import { ActionMenu } from "@/components/currency-card";
+
 import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
 import { ForwardBanner } from "@/components/forward-banner";
-import { CreditLineDialog } from "@/components/credit-line-dialog";
+import { DepositOrCreditLineDialog@/components/deposit-or-credit-line-dialogr-credit-line-dialog";
 import { InviteShareDialog } from "@/components/invite-share-dialog";
 import {
     LinesToReturn,
@@ -27,7 +25,7 @@ import {
 
 import { TransferDialog } from "@/components/transfer-dialog";
 import { transferPrefillFromSearch } from "@/lib/transfer-url";
-import { NewDepositLoanDialog } from "@/components/new-deposit-loan-dialog";
+
 import { PageHeader } from "@/components/page-header";
 import { PositionSummary } from "@/components/position-summary";
 import { defaultAssetId } from "@/components/asset-select";
@@ -102,7 +100,7 @@ export function AccountsPage() {
 
     const nowSec = Math.floor(Date.now() / 1000);
 
-    const [createOpen, setCreateOpen] = useState(false);
+
     const [creditLineOpen, setCreditLineOpen] = useState(false);
 
     const [shareInviteId, setShareInviteId] = useState<number | null>(null);
@@ -378,7 +376,7 @@ export function AccountsPage() {
             />
 
 
-            <CreditLineDialog
+            <DepositOrCreditLineDialog
                 open={creditLineOpen}
                 onOpenChange={setCreditLineOpen}
                 assets={assets}
@@ -389,7 +387,7 @@ export function AccountsPage() {
                 onSaved={() => setShowEmpty(true)}
             />
 
-            <CreditLineDialog
+            <DepositOrCreditLineDialog
                 open={returning !== null}
                 onOpenChange={(open) => {
                     if (!open) setReturning(null);
@@ -413,14 +411,6 @@ export function AccountsPage() {
                 onClose={() => setShareInviteId(null)}
             />
 
-            <NewDepositLoanDialog
-                open={createOpen}
-                onOpenChange={setCreateOpen}
-                assets={assets}
-                precisionOf={precisionOf}
-                assetId={selectedAssetId}
-                onInviteCreated={setShareInviteId}
-            />
 
             {!isLoading && !isError ? (
                 <LinesToReturn
@@ -449,33 +439,17 @@ export function AccountsPage() {
                             </Badge>
                         ) : null}
                     </h2>
-                    <ActionMenu
-                        label="Add"
-                        icon={Plus}
-                        groups={[
-                            {
-                                title: "Add",
-                                items: [
-                                    {
-                                        key: "credit-line",
-                                        label: "Credit line",
-                                        description:
-                                            `Let someone owe you ${currencySymbol || "money"}, up to a limit.`,
-                                        icon: Landmark,
-                                        onClick: () => setCreditLineOpen(true),
-                                    },
-                                    {
-                                        key: "deposit",
-                                        label: "Deposit",
-                                        description:
-                                            `Record ${currencySymbol || "something"} you received. You owe the person who gave it.`,
-                                        icon: HandCoins,
-                                        onClick: () => setCreateOpen(true),
-                                    },
-                                ],
-                            },
-                        ]}
-                    />
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 gap-1.5 sm:h-8"
+                        title={`Record a ${currencySymbol || ""} deposit you owe, offer a credit line, or both. Leave the account empty to invite someone new.`}
+                        onClick={() => setCreditLineOpen(true)}
+                    >
+                        <Plus className="size-4" />
+                        Deposit or credit line
+                    </Button>
                 </div>
 
                 <ClaimedInviteNicks returnPath="/accounts" />
