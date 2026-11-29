@@ -1,0 +1,88 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>B. People first</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+ .screen { background: #fff; color: #14161a; }
+ .switch { display: flex; gap: 8px; padding: 6px 16px 0; overflow: hidden; }
+ .switch span { padding: 7px 13px; border-radius: 999px; background: #f1f2f5; font-size: 13px; font-weight: 600; white-space: nowrap; }
+ .switch span.on { background: #14161a; color: #fff; }
+ .balance { text-align: center; padding: 26px 20px 8px; }
+ .balance .n { font-size: 46px; font-weight: 800; letter-spacing: -.03em; }
+ .balance .u { font-size: 14px; color: #6a7080; font-weight: 600; }
+ .two { display: flex; gap: 12px; padding: 14px 20px 18px; }
+ .two a { flex: 1; background: #00c16a; color: #fff; border-radius: 28px; padding: 15px 0; text-align: center; font-weight: 700;
+          font-size: 16px; text-decoration: none; }
+ .two a.alt { background: #eef0f4; color: #14161a; }
+ .need { margin: 0 16px 10px; border-radius: 18px; padding: 14px 16px; background: #fff8e1; }
+ .need .t { font-weight: 700; } .need .btn { padding: 8px 16px; border-radius: 18px; font-size: 13px; }
+ .ok { background: #14161a; color: #fff; } .no { background: transparent; color: #14161a; text-decoration: underline; }
+ .feed h3 { font-size: 13px; color: #6a7080; margin: 12px 20px 4px; font-weight: 600; }
+ .item { padding: 11px 20px; }
+ .face { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; flex: none; }
+ .item .who { font-weight: 700; } .item .amt { font-weight: 700; font-variant-numeric: tabular-nums; }
+ .tabbar { border-top: 1px solid #eef0f4; }
+ .sheet { background: #f6f7fa; height: 100%; padding: 14px 20px; }
+ .sheet .to { background: #fff; border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
+ .amount { text-align: center; font-size: 54px; font-weight: 800; letter-spacing: -.03em; margin: 22px 0 4px; }
+ .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; text-align: center; font-size: 22px; font-weight: 600; margin-top: 16px; }
+ .keys div { padding: 12px 0; }
+ .go { display: block; background: #00c16a; color: #fff; border-radius: 28px; padding: 15px 0; text-align: center; font-weight: 700; margin-top: 12px; }
+</style>
+<div class="page">
+<h1>B. People first</h1>
+<p class="lede">After Cash App, Venmo and Revolut. The wallet is about paying people; the token is a setting at the top. One balance at a time, two big buttons, and a feed that reads like a conversation. <a href="index.html">All layouts</a></p>
+<div class="screens">
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span style="color:#00a35a">● Live</span></div>
+   <div class="scroll">
+    <div class="switch"><span class="on">Coffee Points</span><span>Ride Credit</span><span>Garden Share</span><span>+2</span></div>
+    <div class="balance"><div class="n">1,204.50</div><div class="u">Coffee Points · CFE</div></div>
+    <div class="two"><a class="alt">Request</a><a>Pay</a></div>
+    <div class="need"><div class="row"><div class="face c5">B</div><div class="grow"><div class="t">bob sent you 25.50</div><div class="small muted">"lunch on friday"</div></div></div>
+     <div class="row" style="margin-top:10px"><a class="btn ok">Accept</a><a class="btn no">Decline</a></div></div>
+    <div class="feed">
+     <h3>Today</h3>
+     <div class="item row"><div class="face c2">C</div><div class="grow"><div class="who">carol paid you</div><div class="small muted nowrap">thanks for the beans</div></div><div class="amt pos">+10.00</div></div>
+     <div class="item row"><div class="face c3">D</div><div class="grow"><div class="who">You paid dave</div><div class="small muted">waiting for dave · Cancel</div></div><div class="amt muted">4.00</div></div>
+     <h3>Yesterday</h3>
+     <div class="item row"><div class="face c5">B</div><div class="grow"><div class="who">You paid bob</div><div class="small muted nowrap">two flat whites</div></div><div class="amt">7.50</div></div>
+     <div class="item row"><div class="face c6">★</div><div class="grow"><div class="who">Coffee Points gave you</div><div class="small muted">monthly points</div></div><div class="amt pos">+100.00</div></div>
+    </div>
+   </div>
+   <div class="tabbar"><div class="on"><i>$</i>Pay</div><div><i>≡</i>Activity</div><div><i>◎</i>Tokens</div><div><i>☺</i>Me</div></div>
+  </div></div>
+  <p class="caption"><b>Home.</b> The chips at the top choose the token; the balance, the buttons and the feed below are all for that token, so a token's history is simply the feed you are looking at. What needs your answer is a card above the feed.</p>
+ </div>
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span></span></div>
+   <div class="scroll"><div class="sheet">
+    <div class="row" style="justify-content:space-between"><b>✕</b><b>Pay</b><span class="pill" style="background:#14161a;color:#fff">Coffee Points ▾</span></div>
+    <div class="amount">7.50</div><div class="small muted" style="text-align:center">You have 1,204.50</div>
+    <div class="to row" style="margin-top:18px"><div class="face c5" style="width:34px;height:34px">B</div><div class="grow"><b>bob</b></div><span class="muted">Change</span></div>
+    <div class="to"><span class="muted">For</span> &nbsp;two flat whites</div>
+    <div class="small muted">bob may need to accept it before it arrives.</div>
+    <div class="keys"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div><div>7</div><div>8</div><div>9</div><div>.</div><div>0</div><div>⌫</div></div>
+    <a class="go">Pay bob 7.50</a>
+   </div></div>
+  </div></div>
+  <p class="caption"><b>Pay.</b> Amount first, in large type, then who and what for. The button says exactly what will happen. "Request" is the same screen and ends in a link or code to share.</p>
+ </div>
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span style="color:#00a35a">● Live</span></div>
+   <div class="scroll">
+    <div style="padding:10px 20px 6px;font-weight:800;font-size:22px">Tokens</div>
+    <div class="item row"><div class="mark c1">C</div><div class="grow"><div class="who">Coffee Points</div><div class="small muted">CFE</div></div><div class="amt">1,204.50</div></div>
+    <div class="item row"><div class="mark c3">R</div><div class="grow"><div class="who">Ride Credit</div><div class="small muted">RIDE · 40.00 held by exchange</div></div><div class="amt">312.40</div></div>
+    <div class="item row"><div class="mark c2">G</div><div class="grow"><div class="who">Garden Share</div><div class="small muted">GRDN</div></div><div class="amt">88</div></div>
+    <div class="item row"><div class="mark c4">V</div><div class="grow"><div class="who">Voter Badge</div><div class="small muted">VOTE · cannot be sent</div></div><div class="amt">1</div></div>
+    <div class="item row"><div class="mark c5">N</div><div class="grow"><div class="who">Network Token</div><div class="small muted">NET</div></div><div class="amt">0.04</div></div>
+    <div style="margin:16px 20px;padding:14px 16px;border-radius:16px;background:#f1f2f5;font-size:13px"><b>Make your own token</b><br><span class="muted">Points, shares, tickets. Takes a minute.</span></div>
+   </div>
+   <div class="tabbar"><div><i>$</i>Pay</div><div><i>≡</i>Activity</div><div class="on"><i>◎</i>Tokens</div><div><i>☺</i>Me</div></div>
+  </div></div>
+  <p class="caption"><b>Tokens.</b> The full list is a tab, for people with more than a few. Tapping one makes it the token on the home screen. Creating a token is an invitation at the bottom, not a menu for engineers.</p>
+ </div>
+</div>
+</div></html>
