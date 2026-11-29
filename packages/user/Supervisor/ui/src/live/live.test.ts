@@ -184,6 +184,13 @@ const plugin = (query: string) => ({
 type Plugin = { [method: string]: (...params: any[]) => unknown };
 
 /** The tokens: secrets that must reach the node and nothing else. */
+// What the node admits the socket with (the guest's token).
+const ADMISSION = "SECRET-admission";
+// The first message: PYTHON.first with the admission token in it.
+const FIRST =
+    "0c0000000c0000001d0000001e00000001" +
+    toHex(new TextEncoder().encode(ADMISSION)) +
+    "0001040000000a008c95ac26bcac0d0a12000000000000800001";
 const TOKENS: Record<string, string> = {
     "tokens2:alice": "SECRET-alice-tokens2",
     "chat:alice": "SECRET-alice-chat",
@@ -233,6 +240,7 @@ const setUp = () => {
                 return true;
             },
             user: world.user,
+            admission: () => ADMISSION,
             token: (world.user && app && TOKENS[`${app}:${world.user}`]) || undefined,
             loadMs: 3,
             view: (method, params) => {
@@ -600,8 +608,8 @@ describe("each installed app", () => {
 
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         socket.onopen!();
-        // First: as nobody, the block event, alone under number 0.
-        expect(socket.sent.map(toHex)).toEqual([PYTHON.first]);
+        // First: the admission token and the block event, alone under number 0.
+        expect(socket.sent.map(toHex)).toEqual([FIRST]);
         await run();
         // Then each app's query, with THAT app's token in the same message.
         expect(socket.read(1)).toEqual([
@@ -905,7 +913,7 @@ describe("each installed app", () => {
                 },
             },
         ]);
-        expect(socket.sent.map(toHex)).toEqual([PYTHON.first]);
+        expect(socket.sent.map(toHex)).toEqual([FIRST]);
         expect(t.world.calls).toEqual([]);
     });
 
@@ -1197,7 +1205,7 @@ describe("the connection", () => {
         const second = FakeSocket.all[1];
         second.onopen!();
         await run();
-        expect(second.sent.map(toHex)[0]).toBe(PYTHON.first);
+        expect(second.sent.map(toHex)[0]).toBe(FIRST);
         expect(second.read(1)).toMatchObject([
             { token: "SECRET-alice-tokens2", query: { sub: 2, service: TOKENS2 } },
         ]);

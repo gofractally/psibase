@@ -105,9 +105,10 @@ const begin = async (to: Asked, asGranted: AsPage) => {
     end();
     const mine: Feed = { ...to, connection: "idle" };
     feed = mine;
-    const { user, userKeys } = await asGranted(to.origin, undefined, (turn) => ({
+    const { user, userKeys, admission } = await asGranted(to.origin, undefined, (turn) => ({
         user: turn.user,
         userKeys: turn.userKeys,
+        admission: turn.admission(),
     }));
     // Nobody is signed in: there is nothing to show and nothing to connect.
     if (!user) return tell(mine);
@@ -128,7 +129,7 @@ const begin = async (to: Asked, asGranted: AsPage) => {
             if (state === "open") apps.connected();
         },
         message: (message) => apps.receive(message),
-    });
+    }, () => admission);
     const apps = createLiveApps({
         asPage: asGranted,
         pageOrigin: to.origin,
