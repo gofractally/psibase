@@ -3,6 +3,7 @@
 #include <boost/algorithm/string.hpp>
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
+#include <psibase/UiEvent.hpp>
 #include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/serveActionTemplates.hpp>
@@ -358,6 +359,17 @@ namespace SystemService
       }
 
       // returns true if the link target exists
+      void fileChanged(AccountNumber site, std::string path, const Checksum256& contentHash)
+      {
+         // A path that would not fit is left out, not refused: storing a
+         // file does not fail because of the notice about it.
+         if (path.size() > maxUiEventData - 64)
+            path.clear();
+         auto data = psio::to_pssz(
+             SiteFileChanged{.site = site, .path = std::move(path), .contentHash = contentHash});
+         emitPublicUiEvent(SiteFileChanged::eventBit, data);
+      }
+
       bool linkImpl(Sites::Tables&             tables,
                     std::string                path,
                     std::string                contentType,
@@ -405,6 +417,8 @@ namespace SystemService
             ++refs.refs;
             refsTable.put(refs);
          }
+
+         fileChanged(getSender(), path, contentHash);
 
          SitesContentRow row{
              .account         = getSender(),
@@ -722,6 +736,7 @@ namespace SystemService
 
          auto refsTable = tables.open<SitesDataRefTable>();
          decRef(tables, refsTable, existing->contentHash);
+         fileChanged(existing->account, existing->path, Checksum256{});
       }
    }
 

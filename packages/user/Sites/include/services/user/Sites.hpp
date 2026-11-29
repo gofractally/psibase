@@ -35,6 +35,25 @@ namespace SystemService
    };
    PSIO_REFLECT(SitesDataRow, hash, data)
 
+   /// The public UI event the service emits (gofractally/psibase#2311) when
+   /// the file a site serves at a path is stored, replaced or removed. It
+   /// says what the service's query already tells anybody who asks, so that
+   /// whoever keeps a copy of a site's files (the supervisor keeps plugins)
+   /// knows when one is stale without asking for each of them.
+   struct SiteFileChanged
+   {
+      /// The event bit of this event among the service's
+      static constexpr std::uint64_t eventBit = 1;
+
+      psibase::AccountNumber site;
+      /// Empty: some file of the site changed, and the path was too long
+      /// to fit in an event
+      std::string path;
+      /// All zeros: the file was removed
+      psibase::Checksum256 contentHash = {};
+   };
+   PSIO_REFLECT(SiteFileChanged, site, path, contentHash)
+
    using SitesDataTable = psibase::Table<SitesDataRow, &SitesDataRow::hash>;
    PSIO_REFLECT_TYPENAME(SitesDataTable)
 
