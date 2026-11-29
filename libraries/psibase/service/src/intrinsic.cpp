@@ -57,12 +57,12 @@ namespace psibase
 
    std::vector<char> call(const char* action, uint32_t len, CallFlags flags)
    {
-      return getResult(raw::call(action, len, flags));
+      return getResult(callOrAbort(action, len, flags));
    }
 
    std::vector<char> call(std::span<const char> action, CallFlags flags)
    {
-      return getResult(raw::call(action.data(), action.size(), flags));
+      return getResult(callOrAbort(action.data(), action.size(), flags));
    }
 
    std::vector<char> call(const Action& action, CallFlags flags)

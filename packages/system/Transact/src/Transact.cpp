@@ -986,7 +986,7 @@ namespace SystemService
          static_assert(
              std::is_same_v<typename std::remove_cvref_t<decltype(act)>::format_type, psio::pssz>);
          auto data = psio::bytes(act);
-         if (auto size = psibase::raw::call(data.data(), data.size(), CallFlags::none))
+         if (auto size = psibase::callOrAbort(data.data(), data.size(), CallFlags::none))
          {
             results.resize(actionIndex + 1);
             results[actionIndex] = getResult(size);

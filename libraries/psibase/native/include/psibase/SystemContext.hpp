@@ -36,6 +36,13 @@ namespace psibase
       // error, if any) and a result (what its actions returned), and
       // nothing is built, copied or timed per call.
       bool trace = true;
+      // Whether a service's abort returns to the service that called it
+      // before it ends the transaction (gofractally/psibase#2311): the
+      // caller is told with the negative size from `call` and may replace
+      // the error with its own; it can do nothing else that lasts. Off, an
+      // abort unwinds straight to the top and no caller runs again. It is
+      // only worth the time where somebody will read the error.
+      bool returnAborts = false;
 
       void setNumMemories(size_t n)
       {
