@@ -3,47 +3,131 @@ import { buildOwnEventsRequest } from "@psibase/common-lib/messaging";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+    ownEventsCodec,
     ownEventsTokenIs,
-    readOwnEvents,
     registerOwnEvents,
 } from "./own-events";
 import { accountNumber } from "./sign-in/account-keys";
 import { type CallHandler } from "./window-messaging";
 
+const MINE = accountNumber("myapp");
+const OTHER = accountNumber("other");
+
+const fromHex = (hex: string) =>
+    Uint8Array.from(hex.match(/../g) ?? [], (byte) => parseInt(byte, 16));
+const toHex = (bytes: Uint8Array) =>
+    Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+// What the Python client (programs/psinode/tests/test_ui_events.py) and
+// Python psio pack for the same values: its `Request` records, and the
+// messages of psibase/UiEvent.hpp declared the same way, with
+// `account_to_number("myapp")` and `("other")` as the services.
+const PYTHON = {
+    // Request(token='tok'), Request(token='')
+    token: "040000000400000001746f6b",
+    signOut: "040000000400000001",
+    // Request(query=Query(1, myapp, body='{ mine }')): target '/graphql'
+    query:
+        "10000000100000001100000012000000130000000000001c000000" +
+        "0100000000e94b92c3b88b0a1c000000240000002500000026000000" +
+        "2f6772617068716c0000017b206d696e65207d",
+    // Request(unsubscribe=[myapp])
+    unsubscribe: "080000000800000009000000000100e94b92c3b88b0a",
+    // UiEventBody(myapp, 1 << 56 | 2, b'\x01\x02\x03'),
+    // UiEventBody(other, 1 << 56 | 1, b'\x04'), UiEventBody(myapp, 2 << 56 | 1, b'')
+    bodies: [
+        "00e94b92c3b88b0a02000000000000011200010203",
+        "00bc3835279e670b0100000000000001120004",
+        "00e94b92c3b88b0a01000000000000021200",
+    ],
+    // EventsSubscribed(7)
+    subscribed: "0007000000",
+    // EventsOfBlock(300, 17, [the three bodies]), EventsOfBlock(300, 17, [])
+    events:
+        "012c010000110000000c0000000c0000002100000034000000" +
+        "00e94b92c3b88b0a02000000000000011200010203" +
+        "00bc3835279e670b0100000000000001120004" +
+        "00e94b92c3b88b0a01000000000000021200",
+    noEvents: "012c010000110000000c000000",
+    // EventsReset(9)
+    reset: "0209000000",
+    // QueryResult(17, 300, 200, '{"data":"é"}'), QueryResult(1, 2, 404, b'')
+    result: "03110000002c010000c8000e0000007b2264617461223a22c3a9227d",
+    noResult: "03010000000200000094010e000000",
+    // EventsGap(17, 250)
+    gap: "0411000000fa000000",
+};
+
+// The same messages laid out here, for the numbers the relay test needs.
+// Each layout is held against Python's bytes below.
 const u16 = (n: number) => [n & 255, (n >> 8) & 255];
 const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];
 const u64 = (n: bigint) =>
     Array.from({ length: 8 }, (_, i) => Number((n >> BigInt(8 * i)) & 255n));
-const text = (s: string) => Array.from(new TextEncoder().encode(s));
 const message = (...parts: number[][]) => new Uint8Array(parts.flat()).buffer;
-/** An events message: [u8 1][u32 block][u32 sub][u32 n][u32 size]*n [body]*n */
-const events = (block: number, sub: number, ...bodies: number[][]) =>
-    message(
-        [1],
-        u32(block),
-        u32(sub),
-        u32(bodies.length),
-        ...bodies.map((b) => u32(b.length)),
-        ...bodies,
-    );
-const result = (sub: number, block: number, status: number, body: string) =>
-    message([3], u32(sub), u32(block), u16(status), text(body));
+/** A packed UiEventBody: service, type, where the data is, the data. */
+const body = (service: bigint, type: bigint, ...data: number[]) => [
+    ...u64(service),
+    ...u64(type),
+    ...u16(18),
+    ...data,
+];
+/** [1][block][sub][where the list is][where each body is]*n [body]*n */
+const events = (block: number, sub: number, ...bodies: number[][]) => {
+    let at = 4 * bodies.length;
+    const starts = bodies.map((b) => u32((at += b.length) - b.length));
+    return message([1], u32(block), u32(sub), u32(12), ...starts, ...bodies);
+};
+/** [3][sub][block][status][where the body is][body] */
+const result = (sub: number, block: number, status: number, text: string) =>
+    message([3], u32(sub), u32(block), u16(status), u32(14), [
+        ...new TextEncoder().encode(text),
+    ]);
+const subscribed = (block: number) => message([0], u32(block));
+const reset = (block: number) => message([2], u32(block));
+const gap = (sub: number, oldest: number) =>
+    message([4], u32(sub), u32(oldest));
 
-const MINE = 0x0102030405060708n;
-const OTHER = 0x0102030405060709n;
+const UI = 1n << 56n;
+const mine = body(MINE, UI | 2n, 1, 2, 3);
+const other = body(OTHER, UI | 1n, 4);
+const empty = body(MINE, (2n << 56n) | 1n);
 
-describe("readOwnEvents", () => {
-    it("reads reset, and subscribed as nothing", () => {
-        expect(readOwnEvents(message([0], u32(7)), MINE)).toEqual({});
-        expect(readOwnEvents(message([2], u32(9)), MINE)).toEqual({
-            message: { kind: "reset", block: 9 },
-        });
+describe("the packed messages", () => {
+    it("lays the test's messages out as Python packs them", () => {
+        const same = (built: ArrayBuffer, hex: string) =>
+            expect(toHex(new Uint8Array(built))).toBe(hex);
+        expect([mine, other, empty].map((b) => toHex(new Uint8Array(b)))).toEqual(
+            PYTHON.bodies,
+        );
+        same(subscribed(7), PYTHON.subscribed);
+        same(events(300, 17, mine, other, empty), PYTHON.events);
+        same(events(300, 17), PYTHON.noEvents);
+        same(reset(9), PYTHON.reset);
+        same(result(17, 300, 200, '{"data":"é"}'), PYTHON.result);
+        same(result(1, 2, 404, ""), PYTHON.noResult);
+        same(gap(17, 250), PYTHON.gap);
     });
 
-    it("reads a result: its subscription, block, status and body", () => {
+    it("packs requests as the Python client does", async () => {
+        const { request } = await ownEventsCodec();
+        expect(toHex(request({ token: "tok" }))).toBe(PYTHON.token);
+        expect(toHex(request({ token: "" }))).toBe(PYTHON.signOut);
         expect(
-            readOwnEvents(result(17, 300, 200, '{"data":"é"}'), MINE),
-        ).toEqual({
+            toHex(request({ query: { sub: 1, service: MINE, body: "{ mine }" } })),
+        ).toBe(PYTHON.query);
+        expect(toHex(request({ unsubscribe: [MINE] }))).toBe(PYTHON.unsubscribe);
+    });
+
+    it("reads each message Python packs", async () => {
+        const { read } = await ownEventsCodec();
+        const from = (hex: string) => read(fromHex(hex).buffer, MINE);
+        // `subscribed` answers a plain subscribe, never sent here.
+        expect(from(PYTHON.subscribed)).toEqual({});
+        expect(from(PYTHON.reset)).toEqual({
+            message: { kind: "reset", block: 9 },
+        });
+        expect(from(PYTHON.result)).toEqual({
             sub: 17,
             message: {
                 kind: "result",
@@ -53,52 +137,56 @@ describe("readOwnEvents", () => {
             },
         });
         // A refused or unknown query has a status and may have no body.
-        expect(readOwnEvents(result(1, 2, 404, ""), MINE).message).toEqual({
-            kind: "result",
-            block: 2,
-            status: 404,
-            body: "",
+        expect(from(PYTHON.noResult)).toEqual({
+            sub: 1,
+            message: { kind: "result", block: 2, status: 404, body: "" },
         });
-    });
-
-    it("reads a gap", () => {
-        expect(readOwnEvents(message([4], u32(17), u32(250)), MINE)).toEqual({
+        expect(from(PYTHON.gap)).toEqual({
             sub: 17,
             message: { kind: "gap", block: 250 },
         });
-    });
-
-    it("keeps the bodies of the app's own service, in order, and no others", () => {
-        const a = [...u64(MINE), 1, 2, 3];
-        const other = [...u64(OTHER), 4];
-        const b = [...u64(MINE)];
-        const short = [1, 2, 3];
-        expect(readOwnEvents(events(300, 17, a, other, b, short), MINE)).toEqual({
+        // The bodies of the app's own service, in order, and no others.
+        expect(from(PYTHON.events)).toEqual({
             sub: 17,
             message: {
                 kind: "events",
                 block: 300,
-                bodies: [new Uint8Array(a), new Uint8Array(b)],
+                bodies: [fromHex(PYTHON.bodies[0]), fromHex(PYTHON.bodies[2])],
             },
+        });
+        expect(from(PYTHON.noEvents)).toEqual({
+            sub: 17,
+            message: { kind: "events", block: 300, bodies: [] },
+        });
+        // Bytes that are not a UiEventBody are nobody's.
+        expect(read(events(1, 2, [1, 2, 3], mine), MINE).message).toEqual({
+            kind: "events",
+            block: 1,
+            bodies: [new Uint8Array(mine)],
         });
     });
 
-    it("refuses what it cannot read", () => {
+    it("refuses what is not a message", async () => {
+        const { read } = await ownEventsCodec();
         const bad = (...parts: number[][]) =>
-            expect(() => readOwnEvents(message(...parts), MINE)).toThrow();
+            expect(() => read(message(...parts), MINE)).toThrow();
+        bad();
         bad([0]);
         bad([5], u32(1), u32(1));
         bad([0], u32(1), [0]);
         bad([2], u32(1), [0]);
-        // A result without its status; a gap that is too long
+        // A result without its status, or whose body is somewhere else; a
+        // gap that is too long
         bad([3], u32(1), u32(1), [0]);
+        bad([3], u32(1), u32(1), u16(200), u32(15), [0]);
         bad([4], u32(1), u32(1), [0]);
-        // Events: no count; more sizes than bytes; a size past the end;
-        // bytes after the last body
+        // Events: no list; a body that begins past the end; one that begins
+        // before the one before it
         bad([1], u32(1), u32(1));
-        bad([1], u32(1), u32(1), u32(0xffffffff));
-        bad([1], u32(1), u32(1), u32(1), u32(4), [1, 2]);
-        bad([1], u32(1), u32(1), u32(1), u32(1), [1, 2]);
+        bad([1], u32(1), u32(1), u32(12), u32(40), mine);
+        bad([1], u32(1), u32(1), u32(12), u32(8), u32(4), mine);
+        // Text is not spoken here: as bytes it is nothing.
+        expect(() => read("{}" as unknown as ArrayBuffer, MINE)).toThrow();
     });
 });
 
@@ -107,15 +195,17 @@ class FakeSocket {
     sent: string[] = [];
     closed = false;
     binaryType = "";
-    onopen?: () => void;
+    onopen?: (() => void) | null;
     onmessage?: ((message: { data: ArrayBuffer }) => void) | null;
     onclose?: (() => void) | null;
     onerror?: (() => void) | null;
     constructor(readonly url: string) {
         FakeSocket.all.push(this);
     }
-    send(text: string) {
-        this.sent.push(text);
+    send(data: unknown) {
+        // Only bytes are sent: a string would be a text frame.
+        expect(data).toBeInstanceOf(Uint8Array);
+        this.sent.push(toHex(data as Uint8Array));
     }
     close() {
         this.closed = true;
@@ -123,8 +213,9 @@ class FakeSocket {
 }
 
 describe("the relay", () => {
-    it("signs in first, queries the page's app only, holds events until the result, posts to the page's origin only, and ends when the user changes", async () => {
+    it("keeps one socket: signs in first, queries the page's app only, holds events until the result, posts to the page's origin only, and asks again as whoever the user becomes", async () => {
         vi.stubGlobal("WebSocket", FakeSocket);
+        const { request } = await ownEventsCodec();
         const PAGE = "https://myapp.psibase.localhost";
         const posted: { data: any; target: unknown }[] = [];
         vi.spyOn(window.parent, "postMessage").mockImplementation(((
@@ -155,44 +246,42 @@ describe("the relay", () => {
                 expect(FakeSocket.all).toHaveLength(n);
                 return FakeSocket.all[n - 1];
             });
+        /** What the socket was sent from its `from`th message on. */
+        const sent = (socket: FakeSocket, from: number, count: number) =>
+            vi.waitFor(() => {
+                expect(socket.sent).toHaveLength(from + count);
+                return socket.sent.slice(from);
+            });
         const payloads = (from: number) =>
             posted.slice(from).map((p) => p.data.payload);
+        const query = (sub: number, body: string) =>
+            toHex(request({ query: { sub, service: MINE, body } }));
+        const say = (socket: FakeSocket, data: ArrayBuffer) =>
+            socket.onmessage!({ data });
 
         ask("one", "{ mine }");
         const first = await socketNo(1);
         expect(asked).toEqual([PAGE]);
         expect(first.url).toMatch(/^wss?:\/\/x-events[.:].*\/subscribe$/);
+        expect(first.binaryType).toBe("arraybuffer");
+        expect(first.sent).toEqual([]);
         first.onopen!();
-        const sent = first.sent.map((t) => JSON.parse(t));
-        const sub: number = sent[1].query.sub;
-        expect(sent).toEqual([
-            { token: "tok" },
-            {
-                query: {
-                    sub,
-                    service: "myapp",
-                    target: "/graphql",
-                    body: "{ mine }",
-                },
-            },
-        ]);
-
-        const mine = [...u64(accountNumber("myapp")), 7];
-        const other = [...u64(accountNumber("other")), 8];
-        const say = (socket: FakeSocket, data: ArrayBuffer) =>
-            socket.onmessage!({ data });
+        // The token alone, then the query: to the page's app, at /graphql,
+        // under the first number. Byte for byte what Python packs.
+        expect(first.sent).toEqual([PYTHON.token, PYTHON.query]);
+        const sub = 1;
 
         // Before the result: this subscription's events wait; another's,
         // and another's result and gap, are dropped for good.
         say(first, events(6, sub, other, mine));
         say(first, events(6, sub + 1, mine));
         say(first, result(sub + 1, 5, 200, "not mine"));
-        say(first, message([4], u32(sub + 1), u32(3)));
-        say(first, message([0], u32(5)));
+        say(first, gap(sub + 1, 3));
+        say(first, subscribed(5));
         expect(posted).toEqual([]);
 
         say(first, result(sub, 5, 200, '{"data":1}'));
-        say(first, events(7, sub, mine, mine));
+        say(first, events(7, sub, mine, empty));
         say(first, events(7, sub + 1, mine));
         expect(payloads(0)).toEqual([
             { kind: "result", block: 5, status: 200, body: '{"data":1}' },
@@ -200,75 +289,108 @@ describe("the relay", () => {
             {
                 kind: "events",
                 block: 7,
-                bodies: [new Uint8Array(mine), new Uint8Array(mine)],
+                bodies: [new Uint8Array(mine), new Uint8Array(empty)],
             },
         ]);
         expect(posted.every((p) => p.data.id === "one")).toBe(true);
         expect(posted[0].data.type).toBe("OWN_EVENTS_MESSAGE");
 
         // A reset is the whole socket's; a gap is this subscription's.
-        say(first, message([2], u32(8)));
-        say(first, message([4], u32(sub), u32(4)));
+        say(first, reset(8));
+        say(first, gap(sub, 4));
         expect(payloads(3)).toEqual([
             { kind: "reset", block: 8 },
             { kind: "gap", block: 4 },
         ]);
 
-        // The same user: nothing happens. Signed out: it ends.
+        // The same user: nothing happens.
         ownEventsTokenIs("tok");
-        expect(first.closed).toBe(false);
+        expect(first.sent).toHaveLength(2);
+        // Signed out: the same socket is told it is nobody's now and asked
+        // again under a new number; the page is told that what it holds is
+        // to be read again, and then the new answer.
         ownEventsTokenIs(undefined);
-        expect(first.closed).toBe(true);
-        expect(payloads(5)).toEqual([{ kind: "closed" }]);
+        expect(first.closed).toBe(false);
+        expect(first.sent.slice(2)).toEqual([
+            PYTHON.signOut,
+            query(sub + 1, "{ mine }"),
+        ]);
+        expect(payloads(5)).toEqual([{ kind: "reset", block: 7 }]);
+        // What was still on its way as the user before is dropped.
+        say(first, events(8, sub, mine));
+        say(first, result(sub, 8, 200, "old"));
+        say(first, events(9, sub + 1, mine));
+        expect(payloads(6)).toEqual([]);
+        say(first, result(sub + 1, 8, 200, "as nobody"));
+        expect(payloads(6)).toEqual([
+            { kind: "result", block: 8, status: 200, body: "as nobody" },
+            { kind: "events", block: 9, bodies: [new Uint8Array(mine)] },
+        ]);
+        // Somebody else signs in: the same again, with their token.
+        ownEventsTokenIs("tok2");
+        expect(first.sent.slice(4)).toEqual([
+            toHex(request({ token: "tok2" })),
+            query(sub + 2, "{ mine }"),
+        ]);
+        expect(payloads(8)).toEqual([{ kind: "reset", block: 9 }]);
+        expect(FakeSocket.all).toHaveLength(1);
 
-        // Nobody signed in: no token is sent, and the number is a new one.
-        token = undefined;
+        // A new request ends the one before it, on the same socket: its
+        // user is the socket's already, so no token is sent again.
+        token = "tok2";
         ask("two", "{ again }");
+        expect(await sent(first, 6, 2)).toEqual([
+            PYTHON.unsubscribe,
+            query(sub + 3, "{ again }"),
+        ]);
+        expect(posted.slice(9).map((p) => [p.data.id, p.data.payload])).toEqual([
+            ["one", { kind: "closed" }],
+        ]);
+        say(first, result(sub + 2, 9, 200, "one's"));
+        say(first, result(sub + 3, 9, 200, "two's"));
+        expect(posted.slice(10).map((p) => [p.data.id, p.data.payload.body])).toEqual(
+            [["two", "two's"]],
+        );
+
+        // The page can stop it: the socket stays, with nothing asked of it.
+        ask("two");
+        expect(await sent(first, 8, 1)).toEqual([PYTHON.unsubscribe]);
+        say(first, events(10, sub + 3, mine));
+        expect(posted.slice(11).map((p) => [p.data.id, p.data.payload])).toEqual([
+            ["two", { kind: "closed" }],
+        ]);
+        expect(first.closed).toBe(false);
+
+        // The socket closing by itself (a refused token, a node gone) is
+        // told, and the next request opens another, which is nobody's until
+        // it is told whose it is.
+        ask("three", "{ q }");
+        expect(await sent(first, 9, 1)).toEqual([query(sub + 4, "{ q }")]);
+        first.onclose!();
+        ask("four", "{ q }");
         const second = await socketNo(2);
         second.onopen!();
-        const again = second.sent.map((t) => JSON.parse(t));
-        expect(again).toEqual([
-            {
-                query: {
-                    sub: again[0].query.sub,
-                    service: "myapp",
-                    target: "/graphql",
-                    body: "{ again }",
-                },
-            },
+        expect(second.sent).toEqual([
+            toHex(request({ token: "tok2" })),
+            query(sub + 5, "{ q }"),
         ]);
-        expect(again[0].query.sub).not.toBe(sub);
-        // What comes under the old number is dropped.
-        say(second, result(sub, 9, 200, "old"));
-        say(second, events(10, sub, mine));
-        expect(payloads(6)).toEqual([]);
-        // A reset before the result is told at once.
-        say(second, message([2], u32(9)));
-        expect(payloads(6)).toEqual([{ kind: "reset", block: 9 }]);
-
-        // A new request ends the one before it; the page can stop it; a
-        // socket that closes by itself (a refused token) says so too, and
-        // so does a message that cannot be read.
-        ask("three", "{ q }");
-        const third = await socketNo(3);
+        // So is a message that cannot be read, and that socket is closed.
+        say(second, message([9], u32(1), u32(1)));
         expect(second.closed).toBe(true);
-        ask("three");
-        await vi.waitFor(() => expect(third.closed).toBe(true));
-        ask("four", "{ q }");
-        const fourth = await socketNo(4);
-        fourth.onclose!();
+        // Nobody signed in: no token is sent on a new socket.
+        token = undefined;
         ask("five", "{ q }");
-        const fifth = await socketNo(5);
-        say(fifth, message([9], u32(1), u32(1)));
-        expect(fifth.closed).toBe(true);
-        expect(posted.slice(-4).map((p) => [p.data.id, p.data.payload.kind])).toEqual(
-            [
-                ["two", "closed"],
-                ["three", "closed"],
-                ["four", "closed"],
-                ["five", "closed"],
-            ],
-        );
+        const third = await socketNo(3);
+        third.onopen!();
+        expect(third.sent).toEqual([query(sub + 6, "{ q }")]);
+        // A reset before the result is told at once.
+        say(third, reset(9));
+        expect(posted.slice(12).map((p) => [p.data.id, p.data.payload])).toEqual([
+            ["three", { kind: "closed" }],
+            ["four", { kind: "closed" }],
+            ["five", { kind: "reset", block: 9 }],
+        ]);
+
         // A request that is not a query or a stop is not taken at all.
         const taken = (data: object) =>
             handlers[0].checkType({ type: "OWN_EVENTS_REQUEST", ...data });
@@ -279,6 +401,9 @@ describe("the relay", () => {
         expect(taken({ id: "six", action: "subscribe" })).toBe(false);
         expect(taken({ action: "stop" })).toBe(false);
 
+        // Nothing but bytes went to the node, the token in none of what
+        // went to the page, and all of that to the page's origin.
+        expect(JSON.stringify(posted)).not.toContain("tok");
         expect(posted.every((p) => p.target === PAGE)).toBe(true);
         vi.unstubAllGlobals();
     });
