@@ -51,6 +51,27 @@ namespace psibase
       // Whether this context keeps a trace (SystemContext::trace)
       const bool tracing;
 
+      // A service's abort (gofractally/psibase#2311). With returnAborts
+      // (SystemContext::returnAborts) it stops at the call that reached the
+      // aborting service and that call returns -size(error) - 1.
+      const bool returnAborts;
+      // Set by abortMessage as it throws: the exception in flight is a
+      // service's abort and not a failure of the node (a limit, a timeout,
+      // a trap), which is never given to a caller.
+      bool serviceAbort = false;
+      // What the service that aborted last passed to abortMessage
+      std::vector<char> abortError;
+      // A service has aborted and a caller was told. The transaction is
+      // failed whatever happens next.
+      bool aborting = false;
+      // The first abort, as the transaction's error reads today. A trace
+      // is a developer's view, so with one the transaction's error stays
+      // this whatever the callers above replaced it with.
+      std::optional<std::string> firstAbort;
+      // Throws the transaction's failure if a service has aborted: for
+      // whatever would otherwise go on as if nothing had happened.
+      void failIfAborting() const;
+
       TransactionContext(BlockContext&            blockContext,
                          const SignedTransaction& signedTransaction,
                          TransactionTrace&        transactionTrace,
