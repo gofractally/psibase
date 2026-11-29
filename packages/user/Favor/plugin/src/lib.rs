@@ -31,7 +31,7 @@ define_trust! {
             - Create or cancel invoices and please-book requests
             - Create or cancel a repeating payment
             - Buy or sell claims under a posted claim offer
-            - Post cash quotes, fund/withdraw the cash vault, cash_in (from your vault)
+            - Post cash quotes (an out quote may put tokens in your cash vault), withdraw from the cash vault, cash_in (sell tokens from your wallet)
             - Post or remove a Favor relay or a token relay
             - Create or revoke Favor invites (onboard + extend a credit line and/or record a deposit you owe, one claimee)
             - Register a new asset
@@ -82,7 +82,6 @@ define_trust! {
             buy_claim,
             set_cash_quote,
             remove_cash_quote,
-            cash_fund,
             cash_withdraw,
             cash_in,
             set_relay,
@@ -872,6 +871,7 @@ impl Api for FavorPlugin {
         to_rate: String,
         remaining: String,
         expires_at_seconds: u32,
+        fund_tokens: String,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_cash_quote)?;
         let token_prec = query::fetch_asset::fetch_token_precision(token_id)?;
@@ -898,6 +898,7 @@ impl Api for FavorPlugin {
             fx_rate,
             remaining,
             expires_at: time_point(expires_at_seconds),
+            fund_tokens: parse_token_amount(token_id, &fund_tokens)?,
         }
         .packed();
         add_action_to_transaction(favor::action_structs::st_csh_qte::ACTION_NAME, &packed)
@@ -912,13 +913,6 @@ impl Api for FavorPlugin {
         }
         .packed();
         add_action_to_transaction(favor::action_structs::rm_csh_qte::ACTION_NAME, &packed)
-    }
-
-    fn cash_fund(token_id: u32, amount: String) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::cash_fund)?;
-        let amount = parse_token_amount_nonzero(token_id, &amount)?;
-        let packed = favor::action_structs::csh_fund { token_id, amount }.packed();
-        add_action_to_transaction(favor::action_structs::csh_fund::ACTION_NAME, &packed)
     }
 
     fn cash_withdraw(token_id: u32, amount: String) -> Result<(), Error> {

@@ -15,6 +15,10 @@ use crate::tables::tables::{VaultToken, VaultTokenTab};
 
 /// Memo on every token move that funds or pays out a pool.
 pub(crate) const RELAY_MEMO: &str = "relay";
+/// Memo when a cash quote funds the poster's vault.
+pub(crate) const CASH_QUOTE_MEMO: &str = "cash_quote";
+/// Memo when a `cash_in` sends the taker's tokens into the cashier's vault.
+pub(crate) const CASH_IN_MEMO: &str = "cash_in";
 
 fn token_memo(kind: &str) -> Memo {
     kind.to_string().try_into().expect("token memo")
@@ -56,7 +60,7 @@ pub(crate) fn pay_from_sub(
 /// Put `amount` tokens into `owner`'s cash vault and record the token in the
 /// vault index. Every credit to a vault comes through here, so the index stays
 /// whole.
-pub(crate) fn to_vault(owner: AccountNumber, token_id: u32, amount: Quantity) {
+fn to_vault(owner: AccountNumber, token_id: u32, amount: Quantity) {
     Tokens::call().toSub(token_id, cash_sub(owner, token_id), amount);
     VaultTokenTab::read_write()
         .put(&VaultToken { owner, token_id })
@@ -64,14 +68,23 @@ pub(crate) fn to_vault(owner: AccountNumber, token_id: u32, amount: Quantity) {
 }
 
 /// Take `amount` tokens out of `owner`'s cash vault onto the Favor primary balance.
-pub(crate) fn from_vault(owner: AccountNumber, token_id: u32, amount: Quantity) {
+fn from_vault(owner: AccountNumber, token_id: u32, amount: Quantity) {
     Tokens::call().fromSub(token_id, cash_sub(owner, token_id), amount);
 }
 
-/// Shared(`from`, Favor) → `from`'s cash vault.
-pub fn fund_vault(from: AccountNumber, token_id: u32, amount: Quantity, memo: &str) {
+/// Shared(`from`, Favor) → `owner`'s cash vault. `from` and `owner` are the
+/// same account when a quote funds its own poster's vault. There is no
+/// standalone deposit: tokens only enter a vault inside an action that needs
+/// them, from the credit the signer gave Favor first.
+pub(crate) fn debit_into_vault(
+    from: AccountNumber,
+    owner: AccountNumber,
+    token_id: u32,
+    amount: Quantity,
+    memo: &str,
+) {
     debit_credit(from, token_id, amount, memo);
-    to_vault(from, token_id, amount);
+    to_vault(owner, token_id, amount);
 }
 
 /// `owner`'s cash vault → credit `to`. The recipient debits to take the

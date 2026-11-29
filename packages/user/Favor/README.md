@@ -183,10 +183,10 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `st_tok_relay` / `rm_tok_relay` | Post / remove a Favor↔token relay |
 | `tok_relay_out` / `tok_relay_in` | Draw Favor on the owner for tokens / sell tokens (from the sender's credit to Favor, not the vault) for Favor owed by the owner |
 | `path_cash` | Path-pay that ends by selling the last hop’s Favor for tokens from their relay |
-| `st_csh_qte` / `rm_csh_qte` | Post / remove a Favor↔Tokens cash quote (`is_out` true = out) |
-| `csh_fund` / `csh_wd` | Fund / withdraw Tokens sub-account `{poster}/{token_id}` on Favor |
+| `st_csh_qte` / `rm_csh_qte` | Post / remove a Favor↔Tokens cash quote (`is_out` true = out). `st_csh_qte` takes `fund_tokens` for an out quote |
+| `csh_wd` | Withdraw from the cash vault, Tokens sub-account `{owner}/{token_id}` on Favor. Tokens go in only through `st_csh_qte` (`fund_tokens`) and `cash_in`; there is no standalone deposit |
 | `cash_out` | Draw Favor on the cashier; tokens from their vault |
-| `cash_in` | Take tokens from the sender’s vault; book Favor onto the cashier; tokens stay in the cashier’s vault |
+| `cash_in` | Take tokens from the sender’s credit to Favor (`tokens.credit` first); book Favor onto the cashier; tokens go into the cashier’s vault |
 | `get_exposure` | What a debtor owes a creditor in an asset |
 | `add_asset` | Register an asset (anyone) |
 

@@ -27,7 +27,7 @@ pub use helpers::{
 pub use path::{path_required_send, run_path};
 #[cfg(test)]
 pub(crate) use path::{peek_hop_amounts, peek_required_send};
-pub use vault::{fund_vault, pay_from_vault, vault_balance};
+pub use vault::{pay_from_vault, vault_balance};
 
 #[psibase::service_tables]
 pub mod tables {

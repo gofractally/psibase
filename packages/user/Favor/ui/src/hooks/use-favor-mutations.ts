@@ -892,6 +892,10 @@ export function useRemoveFxOffers() {
     });
 }
 
+/**
+ * Post a rate. `fundTokens` is added to your cash vault, which an out rate
+ * pays from. It comes from your wallet, and `"0"` adds none.
+ */
 export function useSetCashQuote() {
     const invalidate = useInvalidateFavor();
     return useMutation({
@@ -903,16 +907,30 @@ export function useSetCashQuote() {
             toRate: string;
             remaining: string;
             expiresAtSeconds: number;
-        }) =>
-            favorCall("setCashQuote", [
-                p.assetId,
-                p.tokenId,
-                p.isOut,
-                p.feeFixed,
-                p.toRate,
-                p.remaining,
-                p.expiresAtSeconds,
-            ]),
+            fundTokens: string;
+        }) => {
+            const post = () =>
+                favorCall("setCashQuote", [
+                    p.assetId,
+                    p.tokenId,
+                    p.isOut,
+                    p.feeFixed,
+                    p.toRate,
+                    p.remaining,
+                    p.expiresAtSeconds,
+                    p.fundTokens,
+                ]);
+            if (!isPositive(p.fundTokens)) return post();
+            return withTokenCredit(
+                {
+                    tokenId: p.tokenId,
+                    amount: p.fundTokens,
+                    memo: "cash_quote",
+                    failure: "The rate was not saved.",
+                },
+                post,
+            );
+        },
         onSuccess: () => {
             invalidate();
             toast.success("Rate saved");
@@ -937,11 +955,7 @@ export function useRemoveCashQuote() {
     });
 }
 
-async function tokensCredit(
-    tokenId: number,
-    amount: string,
-    memo = "csh_fund",
-) {
+async function tokensCredit(tokenId: number, amount: string, memo: string) {
     await supervisor.functionCall({
         service: "tokens",
         intf: "user",
@@ -950,11 +964,7 @@ async function tokensCredit(
     });
 }
 
-async function tokensUncredit(
-    tokenId: number,
-    amount: string,
-    memo = "csh_fund",
-) {
+async function tokensUncredit(tokenId: number, amount: string, memo: string) {
     await supervisor.functionCall({
         service: "tokens",
         intf: "user",
@@ -963,30 +973,34 @@ async function tokensUncredit(
     });
 }
 
-export function useCashFund() {
-    const invalidate = useInvalidateFavor();
-    return useMutation({
-        mutationFn: async (p: { tokenId: number; amount: string }) => {
-            await tokensCredit(p.tokenId, p.amount);
-            try {
-                await favorCall("cashFund", [p.tokenId, p.amount]);
-            } catch (e) {
-                try {
-                    await tokensUncredit(p.tokenId, p.amount);
-                } catch {
-                    throw new Error(
-                        `The vault move did not finish. Tokens are still credited to ${FAVOR_SERVICE} and the rollback failed.`,
-                    );
-                }
-                throw e;
-            }
-        },
-        onSuccess: () => {
-            invalidate();
-            toast.success("Tokens added");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
+/** True when a human decimal amount is more than zero. */
+function isPositive(amount: string): boolean {
+    return /[1-9]/.test(amount);
+}
+
+/**
+ * Favor takes tokens only inside the action that needs them, from the credit
+ * the signer gave it first: there is no standalone deposit. Credit `amount`,
+ * run `call`, and take the credit back if `call` fails. `failure` leads the
+ * message when even that rollback fails.
+ */
+async function withTokenCredit<T>(
+    credit: { tokenId: number; amount: string; memo: string; failure: string },
+    call: () => Promise<T>,
+): Promise<T> {
+    await tokensCredit(credit.tokenId, credit.amount, credit.memo);
+    try {
+        return await call();
+    } catch (e) {
+        try {
+            await tokensUncredit(credit.tokenId, credit.amount, credit.memo);
+        } catch {
+            throw new Error(
+                `${credit.failure} Tokens are still credited to ${FAVOR_SERVICE} and the rollback failed.`,
+            );
+        }
+        throw e;
+    }
 }
 
 export function useCashWithdraw() {
@@ -1027,6 +1041,7 @@ export function useCashOut() {
     });
 }
 
+/** Sell tokens from your wallet at a cashier's rate. */
 export function useCashIn() {
     const invalidate = useInvalidateFavor();
     return useMutation({
@@ -1037,13 +1052,22 @@ export function useCashIn() {
             amountTokens: string;
             minFavor: string;
         }) =>
-            favorCall("cashIn", [
-                p.cashier,
-                p.assetId,
-                p.tokenId,
-                p.amountTokens,
-                p.minFavor,
-            ]),
+            withTokenCredit(
+                {
+                    tokenId: p.tokenId,
+                    amount: p.amountTokens,
+                    memo: "cash_in",
+                    failure: "The sale did not go through.",
+                },
+                () =>
+                    favorCall("cashIn", [
+                        p.cashier,
+                        p.assetId,
+                        p.tokenId,
+                        p.amountTokens,
+                        p.minFavor,
+                    ]),
+            ),
         onSuccess: () => {
             invalidate();
             toast.success("IOU received");
@@ -1218,27 +1242,23 @@ export function useSetTokenRelay() {
             tokenId: number;
             reserveFavor: string;
             reserveTokens: string;
-        }) => {
+        }) =>
             // The service debits this credit into `{sender}/{asset}/{token}`.
-            await tokensCredit(p.tokenId, p.reserveTokens, "relay");
-            try {
-                await favorCall("setTokenRelay", [
-                    p.assetId,
-                    p.tokenId,
-                    p.reserveFavor,
-                    p.reserveTokens,
-                ]);
-            } catch (e) {
-                try {
-                    await tokensUncredit(p.tokenId, p.reserveTokens, "relay");
-                } catch {
-                    throw new Error(
-                        `The pool was not posted. Tokens are still credited to ${FAVOR_SERVICE} and the rollback failed.`,
-                    );
-                }
-                throw e;
-            }
-        },
+            withTokenCredit(
+                {
+                    tokenId: p.tokenId,
+                    amount: p.reserveTokens,
+                    memo: "relay",
+                    failure: "The pool was not posted.",
+                },
+                () =>
+                    favorCall("setTokenRelay", [
+                        p.assetId,
+                        p.tokenId,
+                        p.reserveFavor,
+                        p.reserveTokens,
+                    ]),
+            ),
         onSuccess: () => {
             invalidate();
             toast.success("Token pool posted");
@@ -1276,27 +1296,23 @@ export function useTokenRelayIn() {
             amountTokens: string;
             /** Human decimal IOU you will take at least. */
             minFavor: string;
-        }) => {
-            await tokensCredit(p.tokenId, p.amountTokens, "relay");
-            try {
-                await favorCall("tokenRelayIn", [
-                    p.owner,
-                    p.assetId,
-                    p.tokenId,
-                    p.amountTokens,
-                    p.minFavor,
-                ]);
-            } catch (e) {
-                try {
-                    await tokensUncredit(p.tokenId, p.amountTokens, "relay");
-                } catch {
-                    throw new Error(
-                        `The swap did not go through. Tokens are still credited to ${FAVOR_SERVICE} and the rollback failed.`,
-                    );
-                }
-                throw e;
-            }
-        },
+        }) =>
+            withTokenCredit(
+                {
+                    tokenId: p.tokenId,
+                    amount: p.amountTokens,
+                    memo: "relay",
+                    failure: "The swap did not go through.",
+                },
+                () =>
+                    favorCall("tokenRelayIn", [
+                        p.owner,
+                        p.assetId,
+                        p.tokenId,
+                        p.amountTokens,
+                        p.minFavor,
+                    ]),
+            ),
         onSuccess: () => {
             invalidate();
             toast.success("Swap succeeded");

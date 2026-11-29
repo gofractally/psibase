@@ -343,7 +343,7 @@ Favor claims stay claims. Tokens stay Tokens. A **cash quote** is the edge: the 
 | true | Favor | tokens | `cash_out`: draw on the poster’s line, receive tokens from their vault |
 | false | tokens | Favor | `cash_in`: send tokens into the poster’s vault, book a deposit onto the poster |
 
-Inventory is Favor’s Tokens sub-account `{account}/{token_id}`. `csh_fund` is credit Favor, then Favor `toSub` into **your** bucket. `csh_wd` is `fromSub` back to you. `cash_in` `fromSub`s the taker and `toSub`s the cashier (same bucket `cash_out` spends). No Favor vault table.
+Inventory is Favor’s Tokens sub-account `{account}/{token_id}`, the cash vault. There is no standalone deposit: tokens only enter a vault inside an action that needs them, from a `tokens.credit` to Favor made first. `st_csh_qte` on an out quote takes `fund_tokens` into the poster’s vault (zero adds none, and posting again tops it up). `cash_in` takes the taker’s tokens from their credit and `toSub`s them into the cashier’s vault, the same bucket `cash_out` spends. `csh_wd` is `fromSub` back to you. Favor keeps a small index of which tokens each vault holds (`VaultTokenTab`), because the Tokens tables are not Favor’s to read.
 
 Out uses the same capacity / remaining as a path draw. In is the same book as deposit (repay if you owe them; otherwise you hold a claim on them). The quote’s own `remaining` is the taker’s input still available: Favor units on the way out, token units on the way in. A take spends it and leaves the row at 0 so the cashier can top up. The poster’s quote is consent. Tokens history records the coin move; Favor activity is `cash_out` / `cash_in`.
 

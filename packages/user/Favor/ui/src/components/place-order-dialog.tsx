@@ -55,7 +55,7 @@ const CHOICES: {
     {
         step: "token",
         title: "Trade an IOU for tokens",
-        description: "Buy or sell an IOU for tokens through your vault.",
+        description: "Buy or sell an IOU for tokens.",
         icon: Coins,
     },
     {

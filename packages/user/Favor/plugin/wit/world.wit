@@ -358,6 +358,10 @@ interface api {
     /// `fee-fixed` is a human decimal in Favor units (out) or token units (in).
     /// `to-rate` is how many **to** units per 1 **from** unit (same as
     /// `set-fx-offer`).
+    /// `fund-tokens` is a human decimal of tokens to add to the sender's cash
+    /// vault, which an out quote pays from. The UI credits Favor that amount
+    /// first. Only an out quote may fund. `"0"` adds none, so posting again
+    /// with an amount tops the vault up. There is no standalone deposit.
     set-cash-quote: func(
         asset-id: u16,
         token-id: u32,
@@ -366,14 +370,11 @@ interface api {
         to-rate: string,
         remaining: string,
         expires-at-seconds: u32,
+        fund-tokens: string,
     ) -> result<_, error>;
 
     /// Remove a cash quote.
     remove-cash-quote: func(asset-id: u16, token-id: u32, is-out: bool) -> result<_, error>;
-
-    /// Move tokens already credited to Favor into `{sender}/{token-id}`.
-    /// The UI credits Favor first, then calls this.
-    cash-fund: func(token-id: u32, amount: string) -> result<_, error>;
 
     /// Withdraw tokens from `{sender}/{token-id}` on Favor.
     cash-withdraw: func(token-id: u32, amount: string) -> result<_, error>;
@@ -388,8 +389,8 @@ interface api {
         min-tokens: string,
     ) -> result<_, error>;
 
-    /// Send tokens from the sender's `{sender}/{token-id}` vault (filled by
-    /// `cash-fund`) at `cashier`'s in quote.
+    /// Sell tokens at `cashier`'s in quote. They come from the sender's credit
+    /// to Favor, which the UI makes first, and move into the cashier's vault.
     /// `amount-tokens` / `min-favor` are human decimals.
     cash-in: func(
         cashier: string,

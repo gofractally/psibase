@@ -198,7 +198,7 @@ export function TradeNetworkDialog({
         if (iou?.kind === "favor") {
             if (pair.tokenSide === "sell") {
                 summary =
-                    "Anyone with tokens in their vault can fill this. No credit line is needed.";
+                    "Anyone with the tokens in their wallet can fill this. No credit line is needed.";
             } else {
                 const accounts = tokenBuyFillers(
                     lines,

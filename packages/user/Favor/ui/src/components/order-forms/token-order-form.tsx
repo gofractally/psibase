@@ -4,17 +4,23 @@ import { useStore } from "@tanstack/react-form";
 
 import { ChevronDown } from "lucide-react";
 
+import { BalanceLabel } from "@/components/balance-label";
 import { CanFillHint } from "@/components/can-fill-hint";
 import {
     AssetField,
     ExpiresField,
     amountUnit,
 } from "@/components/form-fields";
-import { useTokenPrecisionMap } from "@/hooks/use-favor-data";
+import {
+    useTokenPrecisionMap,
+    useWalletBalance,
+} from "@/hooks/use-favor-data";
 import { useSetCashQuote } from "@/hooks/use-favor-mutations";
 import {
     amountPlaceholder,
     convertAtQuotedRate,
+    displayAmount,
+    humanToRaw,
     invertQuotedRate,
 } from "@/lib/amount";
 import { amountFieldValidator, useAppForm } from "@/lib/form";
@@ -67,6 +73,7 @@ export function TokenOrderForm({
             price: "",
             quantity: "",
             fee: "",
+            fundTokens: "",
             expiresAtSeconds: 0,
         },
         onSubmit: async ({ value }) => {
@@ -91,6 +98,7 @@ export function TokenOrderForm({
                     toRate: value.price.trim(),
                     remaining: value.quantity.trim(),
                     expiresAtSeconds: value.expiresAtSeconds,
+                    fundTokens: value.fundTokens.trim() || "0",
                 });
                 onDone();
                 return;
@@ -120,6 +128,8 @@ export function TokenOrderForm({
                 toRate: rate,
                 remaining,
                 expiresAtSeconds: value.expiresAtSeconds,
+                // A rate that buys tokens pays none out, so nothing to put up.
+                fundTokens: "0",
             });
             onDone();
         },
@@ -129,6 +139,8 @@ export function TokenOrderForm({
     const tokenId = parseTokenId(tokenRaw);
     const { precision: tokenPrecisions } = useTokenPrecisionMap([tokenId ?? 0]);
     tokenPrecisionRef.current = tokenPrecisions;
+    const { data: walletBalance, isSuccess: walletReady } =
+        useWalletBalance(tokenId);
 
     return (
         <form
@@ -140,8 +152,9 @@ export function TokenOrderForm({
             }}
         >
             <p className="text-muted-foreground text-sm">
-                Trade an IOU for tokens at a price you set. The tokens move
-                through your vault. Add tokens on the{" "}
+                Trade an IOU for tokens at a price you set. Tokens you pay out
+                come from your cash vault, which you can add to when you post.
+                Tokens you receive go into it, and you can take them out on the{" "}
                 <Link to="/tokens" className="underline underline-offset-4">
                     Tokens page
                 </Link>
@@ -162,6 +175,22 @@ export function TokenOrderForm({
                             ? tokenPrecisions.get(tokenId)
                             : undefined;
                     const selling = values.direction === "sell";
+                    const fundTokensError = (value: string) => {
+                        if (tokenPrec === undefined) return undefined;
+                        const invalid = amountFieldValidator(tokenPrec, {
+                            allowEmpty: true,
+                        })({ value });
+                        if (invalid) return invalid;
+                        if (
+                            value.trim() &&
+                            walletReady &&
+                            humanToRaw(value, tokenPrec) >
+                                humanToRaw(walletBalance ?? "0", tokenPrec)
+                        ) {
+                            return `More than your balance (${displayAmount(walletBalance ?? "0")}).`;
+                        }
+                        return undefined;
+                    };
                     const ready =
                         values.assetId !== undefined &&
                         tokenId !== undefined &&
@@ -284,6 +313,48 @@ export function TokenOrderForm({
                                     />
                                 )}
                             />
+
+                            {selling ? null : (
+                                <form.AppField
+                                    name="fundTokens"
+                                    validators={{
+                                        onChange: ({ value }) =>
+                                            fundTokensError(value),
+                                        onSubmit: ({ value }) =>
+                                            fundTokensError(value),
+                                    }}
+                                    children={(field) => (
+                                        <field.TextField
+                                            label={`Tokens to put up (${tokenName})`}
+                                            description="Added to your vault from your wallet when you post, and paid out as people fill this. Optional: post again to add more."
+                                            inputMode="decimal"
+                                            placeholder={
+                                                tokenPrec !== undefined
+                                                    ? amountPlaceholder(
+                                                          tokenPrec,
+                                                      )
+                                                    : "0"
+                                            }
+                                            rightLabel={
+                                                tokenId === undefined ||
+                                                !walletReady ? null : (
+                                                    <BalanceLabel
+                                                        balance={
+                                                            walletBalance
+                                                        }
+                                                        precision={tokenPrec}
+                                                        onUse={(b) =>
+                                                            field.handleChange(
+                                                                b,
+                                                            )
+                                                        }
+                                                    />
+                                                )
+                                            }
+                                        />
+                                    )}
+                                />
+                            )}
 
                             {selling ? (
                                 <CanFillHint kind="token-sell" />

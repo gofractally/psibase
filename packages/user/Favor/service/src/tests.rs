@@ -5837,18 +5837,24 @@ mod tests {
         token_id
     }
 
-    fn fund_vault(chain: &psibase::Chain, poster: AccountNumber, token_id: u32, amount: u64) {
-        psibase::services::tokens::Wrapper::push_from(chain, poster)
+    /// Credit Favor so the next action can take the tokens. There is no
+    /// standalone vault deposit: a cash quote takes them into the poster's
+    /// vault (memo `cash_quote`), and a `cash_in` takes them from the seller
+    /// (memo `cash_in`).
+    fn credit_favor(
+        chain: &psibase::Chain,
+        from: AccountNumber,
+        token_id: u32,
+        amount: u64,
+        memo: &str,
+    ) {
+        psibase::services::tokens::Wrapper::push_from(chain, from)
             .credit(
                 token_id,
                 Wrapper::SERVICE,
                 Quantity::new(amount),
-                "fund".to_string().try_into().unwrap(),
+                memo.to_string().try_into().unwrap(),
             )
-            .get()
-            .unwrap();
-        Wrapper::push_from(chain, poster)
-            .csh_fund(token_id, Quantity::new(amount))
             .get()
             .unwrap();
     }
@@ -5932,7 +5938,19 @@ mod tests {
         let aud = Asset::get_by_symbol_assert(account!("aud")).id;
         let gas = mint_gas(&chain, john, john, 30_000);
         post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
-        fund_vault(&chain, john, gas, 5_000);
+        credit_favor(&chain, john, gas, 5_000, "cash_quote");
+        Wrapper::push_from(&chain, john)
+            .st_csh_qte(
+                aud,
+                gas,
+                true,
+                0.into(),
+                RATE_SCALE,
+                Quantity::new(1),
+                never(),
+                Quantity::new(5_000),
+            )
+            .get()?;
 
         let pools = favor_gql(&chain, "{ tokenRelays { owner tokenReserve } }")?;
         assert_eq!(gql_error(&pools), "(no error)", "{pools}");
@@ -6057,7 +6075,7 @@ mod tests {
         chain.new_account(bob).unwrap();
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         let gas = mint_gas(&chain, bob, bob, 10_000_000);
-        fund_vault(&chain, bob, gas, 5_000_000);
+        credit_favor(&chain, bob, gas, 5_000_000, "cash_quote");
 
         Wrapper::push_from(&chain, bob)
             .st_crd_lne(alice, usd, Quantity::new(1_000_000), false)
@@ -6071,6 +6089,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(5_000_000),
             )
             .get()?;
         Wrapper::push_from(&chain, bob)
@@ -6082,6 +6101,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(0),
             )
             .get()?;
 
@@ -6099,7 +6119,7 @@ mod tests {
         assert_eq!(vault_bal(&chain, bob, gas), 4_000_000);
         take_from_favor(&chain, alice, gas, 1_000_000);
 
-        fund_vault(&chain, alice, gas, 1_000_000);
+        credit_favor(&chain, alice, gas, 1_000_000, "cash_in");
         Wrapper::push_from(&chain, alice)
             .cash_in(
                 bob,
@@ -6126,7 +6146,7 @@ mod tests {
         chain.new_account(bob).unwrap();
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         let gas = mint_gas(&chain, bob, bob, 10_000_000);
-        fund_vault(&chain, bob, gas, 5_000_000);
+        credit_favor(&chain, bob, gas, 5_000_000, "cash_quote");
         // 1 USD raw → 2 gas raw
         let rate = RATE_SCALE * 2;
 
@@ -6142,6 +6162,7 @@ mod tests {
                 rate,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(5_000_000),
             )
             .get()?;
 
@@ -6179,9 +6200,10 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(0),
             )
             .get()?;
-        fund_vault(&chain, alice, gas, 500_000);
+        credit_favor(&chain, alice, gas, 500_000, "cash_in");
         Wrapper::push_from(&chain, alice)
             .cash_in(
                 bob,
@@ -6191,11 +6213,99 @@ mod tests {
                 Quantity::new(500_000),
             )
             .get()?;
-        // Alice paid gas from her vault; Bob owes Alice USD. Gas stays in Bob's vault.
+        // Alice paid gas from her credit to Favor; Bob owes Alice USD. Gas stays in Bob's vault.
         assert_eq!(exp(&chain, alice, bob, usd), 500_000);
         assert_eq!(vault_bal(&chain, alice, gas), 0);
         assert_eq!(vault_bal(&chain, bob, gas), 500_000);
         assert_eq!(token_balance(&chain, gas, bob), 0);
+        Ok(())
+    }
+
+    /// There is no standalone vault deposit. A cash quote funds its poster's
+    /// vault from the credit they gave Favor, and a `cash_in` takes the
+    /// seller's tokens from theirs.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_cash_quote_funds_the_vault_and_cash_in_takes_credit(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let bob = account!("bob");
+        chain.new_account(alice).unwrap();
+        chain.new_account(bob).unwrap();
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let gas = mint_gas(&chain, bob, bob, 1_000);
+        psibase::services::tokens::Wrapper::push_from(&chain, bob)
+            .credit(
+                gas,
+                alice,
+                Quantity::new(300),
+                "sell".to_string().try_into().unwrap(),
+            )
+            .get()?;
+        psibase::services::tokens::Wrapper::push_from(&chain, alice)
+            .debit(
+                gas,
+                bob,
+                Quantity::new(300),
+                "take".to_string().try_into().unwrap(),
+            )
+            .get()?;
+
+        let post = |is_out: bool, fund: u64| {
+            Wrapper::push_from(&chain, bob)
+                .st_csh_qte(
+                    usd,
+                    gas,
+                    is_out,
+                    0.into(),
+                    RATE_SCALE,
+                    Quantity::new(1_000),
+                    never(),
+                    Quantity::new(fund),
+                )
+                .get()
+        };
+
+        // Funding with nothing credited fails, and leaves no quote behind.
+        assert!(post(true, 500).is_err());
+        assert!(crate::tables::CashQuoteTab::read()
+            .get_index_pk()
+            .get(&(bob, usd, gas, true))
+            .is_none());
+
+        // The credit becomes the vault when the quote is posted.
+        credit_favor(&chain, bob, gas, 500, "cash_quote");
+        post(true, 500)?;
+        assert_eq!(vault_bal(&chain, bob, gas), 500);
+        assert_eq!(token_balance(&chain, gas, bob), 200);
+
+        // Posting again with an amount tops the vault up. Zero adds none.
+        credit_favor(&chain, bob, gas, 100, "cash_quote");
+        post(true, 100)?;
+        assert_eq!(vault_bal(&chain, bob, gas), 600);
+        post(true, 0)?;
+        assert_eq!(vault_bal(&chain, bob, gas), 600);
+
+        // An in quote pays nothing out, so it takes no deposit.
+        credit_favor(&chain, bob, gas, 100, "cash_quote");
+        assert!(post(false, 100).is_err());
+        assert_eq!(vault_bal(&chain, bob, gas), 600);
+        post(false, 0)?;
+
+        // Selling into an in quote takes the credit, not a vault.
+        let sell = || {
+            Wrapper::push_from(&chain, alice)
+                .cash_in(bob, usd, gas, Quantity::new(300), Quantity::new(0))
+                .get()
+        };
+        assert!(sell().is_err(), "nothing was credited to Favor");
+        credit_favor(&chain, alice, gas, 300, "cash_in");
+        sell()?;
+        assert_eq!(token_balance(&chain, gas, alice), 0);
+        assert_eq!(vault_bal(&chain, alice, gas), 0);
+        assert_eq!(vault_bal(&chain, bob, gas), 900);
+        assert_eq!(exp(&chain, alice, bob, usd), 300);
         Ok(())
     }
 
@@ -6222,6 +6332,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(0),
             )
             .get()?;
         let err = Wrapper::push_from(&chain, alice)
@@ -6243,7 +6354,7 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Favor"))]
-    fn test_cash_in_requires_vault(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn test_cash_in_requires_a_credit(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
         let alice = account!("alice");
         let bob = account!("bob");
@@ -6262,16 +6373,11 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(0),
             )
             .get()?;
-        psibase::services::tokens::Wrapper::push_from(&chain, alice)
-            .credit(
-                gas,
-                Wrapper::SERVICE,
-                Quantity::new(100_000),
-                "no fund".to_string().try_into().unwrap(),
-            )
-            .get()?;
+        // The tokens are in Alice's wallet. Selling them takes a credit to
+        // Favor, and she has made none.
         let err = Wrapper::push_from(&chain, alice)
             .cash_in(
                 bob,
@@ -6283,10 +6389,11 @@ mod tests {
             .get()
             .unwrap_err();
         assert!(
-            err.to_string().contains("Insufficient sub-account balance")
-                || err.to_string().contains("has no sub-account"),
+            err.to_string().contains("Shared balance does not exist"),
             "got {err}"
         );
+        assert_eq!(token_balance(&chain, gas, alice), 100_000);
+        assert_eq!(vault_bal(&chain, bob, gas), 0);
         Ok(())
     }
 
@@ -6296,7 +6403,20 @@ mod tests {
         let bob = account!("bob");
         chain.new_account(bob).unwrap();
         let gas = mint_gas(&chain, bob, bob, 1_000_000);
-        fund_vault(&chain, bob, gas, 400_000);
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        credit_favor(&chain, bob, gas, 400_000, "cash_quote");
+        Wrapper::push_from(&chain, bob)
+            .st_csh_qte(
+                usd,
+                gas,
+                true,
+                0.into(),
+                RATE_SCALE,
+                Quantity::new(1),
+                never(),
+                Quantity::new(400_000),
+            )
+            .get()?;
         assert_eq!(vault_bal(&chain, bob, gas), 400_000);
         assert_eq!(token_balance(&chain, gas, bob), 600_000);
 
@@ -6320,7 +6440,7 @@ mod tests {
         chain.new_account(bob).unwrap();
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         let gas = mint_gas(&chain, bob, bob, 1_000_000);
-        fund_vault(&chain, bob, gas, 500_000);
+        credit_favor(&chain, bob, gas, 500_000, "cash_quote");
         Wrapper::push_from(&chain, bob)
             .st_crd_lne(alice, usd, Quantity::new(100_000), true)
             .get()?;
@@ -6333,6 +6453,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(100_000),
                 never(),
+                Quantity::new(500_000),
             )
             .get()?;
 
@@ -6366,7 +6487,20 @@ mod tests {
         let bob = account!("bob");
         chain.new_account(bob).unwrap();
         let gas = mint_gas(&chain, bob, bob, 1_000_000);
-        fund_vault(&chain, bob, gas, 400_000);
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        credit_favor(&chain, bob, gas, 400_000, "cash_quote");
+        Wrapper::push_from(&chain, bob)
+            .st_csh_qte(
+                usd,
+                gas,
+                true,
+                0.into(),
+                RATE_SCALE,
+                Quantity::new(1),
+                never(),
+                Quantity::new(400_000),
+            )
+            .get()?;
         psibase::services::tokens::Wrapper::push_from(&chain, bob)
             .setUserConf(
                 psibase::services::tokens::BalanceFlags::AUTO_DEBIT.index(),
@@ -6389,9 +6523,7 @@ mod tests {
         let james = account!("james");
         chain.new_account(james).unwrap();
         let gas = mint_gas(&chain, james, james, 1_000_000);
-        fund_vault(&chain, james, gas, 400_000);
-        assert_eq!(vault_bal(&chain, james, gas), 400_000);
-        assert_eq!(token_balance(&chain, gas, james), 600_000);
+        credit_favor(&chain, james, gas, 400_000, "cash_quote");
 
         // james friend Bob comes along
         let bob = account!("bob");
@@ -6413,8 +6545,11 @@ mod tests {
                 out_rate,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(400_000),
             )
             .get()?;
+        assert_eq!(vault_bal(&chain, james, gas), 400_000);
+        assert_eq!(token_balance(&chain, gas, james), 600_000);
 
         // James gives his friend Bob a credit line so he can access funds
         Wrapper::push_from(&chain, james)
@@ -6441,10 +6576,11 @@ mod tests {
                 in_rate,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(0),
             )
             .get()?;
 
-        fund_vault(&chain, bob, gas, 500);
+        credit_favor(&chain, bob, gas, 500, "cash_in");
 
         Wrapper::push_from(&chain, bob)
             .cash_in(james, usd, gas, 500.into(), 4_500.into())
@@ -7050,7 +7186,7 @@ mod tests {
         chain.new_account(bob).unwrap();
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         let gas = mint_gas(&chain, bob, bob, 1_000);
-        fund_vault(&chain, bob, gas, 1_000);
+        credit_favor(&chain, bob, gas, 1_000, "cash_quote");
         Wrapper::push_from(&chain, bob)
             .st_crd_lne(alice, usd, Quantity::new(1_000), false)
             .get()?;
@@ -7063,6 +7199,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(0),
                 never(),
+                Quantity::new(0),
             )
             .get()
             .is_err());
@@ -7075,6 +7212,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(100),
                 never(),
+                Quantity::new(1_000),
             )
             .get()?;
 
@@ -7103,6 +7241,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(50),
                 never(),
+                Quantity::new(0),
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
@@ -7116,7 +7255,7 @@ mod tests {
         assert_eq!(shared_from_favor(&chain, gas, alice), 150);
         take_from_favor(&chain, alice, gas, 150);
 
-        fund_vault(&chain, alice, gas, 80);
+        credit_favor(&chain, alice, gas, 80, "cash_in");
         Wrapper::push_from(&chain, bob)
             .st_csh_qte(
                 usd,
@@ -7126,6 +7265,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(80),
                 never(),
+                Quantity::new(0),
             )
             .get()?;
         assert!(Wrapper::push_from(&chain, alice)
@@ -8949,7 +9089,7 @@ mod tests {
         let aud = Asset::get_by_symbol_assert(account!("aud")).id;
         let gas = mint_gas(&chain, john, john, 20_000);
         post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
-        fund_vault(&chain, john, gas, 2_000);
+        credit_favor(&chain, john, gas, 2_000, "cash_quote");
         Wrapper::push_from(&chain, john)
             .st_crd_lne(alice, aud, Quantity::new(100_000), false)
             .get()?;
@@ -8962,6 +9102,7 @@ mod tests {
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
                 never(),
+                Quantity::new(2_000),
             )
             .get()?;
 

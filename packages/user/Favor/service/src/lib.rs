@@ -10,14 +10,14 @@ pub mod tables;
 #[psibase::service(name = "favor", tables = "tables::tables")]
 pub mod service {
     use crate::tables::{
-        assert_account_exists, emit_pair_activity, fund_vault, path_required_send, pay_from_vault,
-        run_path, vault_balance, ActivityKind, Asset, BookAuth, CashQuote, ClaimOffer, Connection,
+        assert_account_exists, emit_pair_activity, path_required_send, pay_from_vault, run_path,
+        vault_balance, ActivityKind, Asset, BookAuth, CashQuote, ClaimOffer, Connection,
         FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow, InitTable, Pair, PayAuth,
         PayRequest, RouteKey, RouteKeyTable, TokenRelay,
     };
     use psibase::{
         services::events,
-        services::tokens::{Precision, Quantity, Wrapper as Tokens},
+        services::tokens::{Precision, Quantity},
         AccountNumber, EventDb, MethodNumber, TimePointSec, *,
     };
 
@@ -632,6 +632,11 @@ pub mod service {
     /// tokens, books a Favor deposit onto the poster.
     /// `fee_fixed` is in Favor units for out, token units for in.
     /// `fx_rate`: `to = (from − fee) * fx_rate / RATE_SCALE`.
+    ///
+    /// `fund_tokens` is added to the sender's cash vault, which an out quote
+    /// pays from. The sender must `tokens.credit` Favor that amount first.
+    /// Only an out quote may fund. Zero adds none, so re-posting with an
+    /// amount tops the vault up. There is no standalone deposit.
     #[action]
     fn st_csh_qte(
         asset_id: u16,
@@ -641,6 +646,7 @@ pub mod service {
         fx_rate: u64,
         remaining: Quantity,
         expires_at: TimePointSec,
+        fund_tokens: Quantity,
     ) {
         CashQuote::upsert(
             get_sender(),
@@ -651,6 +657,7 @@ pub mod service {
             fx_rate,
             remaining,
             expires_at,
+            fund_tokens,
         );
     }
 
@@ -658,15 +665,6 @@ pub mod service {
     #[action]
     fn rm_csh_qte(asset_id: u16, token_id: u32, is_out: bool) {
         CashQuote::get_assert(get_sender(), asset_id, token_id, is_out).remove();
-    }
-
-    /// Move tokens from shared(sender, Favor) into Favor's Tokens sub-account
-    /// `{sender}/{token_id}`. Sender must `tokens.credit` Favor first.
-    #[action]
-    fn csh_fund(token_id: u32, amount: Quantity) {
-        assert!(amount.value > 0, "csh_fund amount must be positive");
-        Tokens::call().getToken(token_id);
-        fund_vault(get_sender(), token_id, amount, "csh_fund");
     }
 
     /// Tokens in `owner`'s cash vault. Read-only. The query service cannot
@@ -707,9 +705,10 @@ pub mod service {
         );
     }
 
-    /// Send tokens from the sender's `{sender}/{token_id}` vault at
-    /// `cashier`'s in quote; book Favor deposit onto the cashier. Tokens
-    /// move into the cashier's vault. Sender fills their vault with `csh_fund`.
+    /// Sell tokens at `cashier`'s in quote; book a Favor deposit onto the
+    /// cashier. The tokens come from the sender's credit to Favor, so
+    /// `tokens.credit` Favor `amount_tokens` first. They move into the
+    /// cashier's vault.
     #[action]
     fn cash_in(
         cashier: AccountNumber,

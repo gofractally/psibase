@@ -3,7 +3,7 @@ use psibase::{
     AccountNumber, ServiceWrapper, Table, TimePointSec,
 };
 
-use super::vault::{from_vault, pay_from_vault, to_vault};
+use super::vault::{debit_into_vault, pay_from_vault, CASH_IN_MEMO, CASH_QUOTE_MEMO};
 use super::{apply_rate, emit_pair_activity, expires_live, ActivityKind, Connection};
 use crate::tables::tables::{Asset, CashQuote, CashQuoteTab};
 
@@ -37,6 +37,9 @@ impl CashQuote {
         q
     }
 
+    /// Post or replace a quote. `fund_tokens` is added to the poster's vault
+    /// from the credit they gave Favor, and only an out quote (one that pays
+    /// tokens) has a use for it. Zero adds none.
     pub fn upsert(
         poster: AccountNumber,
         asset_id: u16,
@@ -46,11 +49,19 @@ impl CashQuote {
         fx_rate: u64,
         remaining: Quantity,
         expires_at: TimePointSec,
+        fund_tokens: Quantity,
     ) {
         Asset::get_assert(asset_id);
         Tokens::call().getToken(token_id);
         assert!(fx_rate > 0, "fx_rate must be positive");
         assert!(remaining.value > 0, "cash-quote remaining must be positive");
+        if fund_tokens.value > 0 {
+            assert!(
+                is_out,
+                "only a quote that pays out tokens takes a vault deposit"
+            );
+            debit_into_vault(poster, poster, token_id, fund_tokens, CASH_QUOTE_MEMO);
+        }
         Self {
             poster,
             asset_id,
@@ -113,8 +124,9 @@ impl CashQuote {
         );
     }
 
-    /// Taker sends `amount_tokens` from `{taker}/{token_id}` (filled by
-    /// `csh_fund`) into the poster's vault; books a deposit onto the poster.
+    /// Taker sends `amount_tokens` into the poster's vault, straight from the
+    /// credit they gave Favor (`tokens.credit` first), and books a deposit
+    /// onto the poster. The taker needs no vault of their own.
     pub fn cash_in(&mut self, taker: AccountNumber, amount_tokens: Quantity, min_favor: Quantity) {
         assert!(!self.is_out, "cash quote is not in");
         assert!(taker != self.poster, "cannot cash_in with self");
@@ -129,8 +141,13 @@ impl CashQuote {
                 favor_amt.value, min_favor.value
             )
         );
-        from_vault(taker, self.token_id, amount_tokens);
-        to_vault(self.poster, self.token_id, amount_tokens);
+        debit_into_vault(
+            taker,
+            self.poster,
+            self.token_id,
+            amount_tokens,
+            CASH_IN_MEMO,
+        );
         let netted = Connection::get_live(taker, self.poster, self.asset_id).deposit(favor_amt);
         emit_pair_activity(
             taker,

@@ -26,7 +26,7 @@ type Props =
  * asset and theirs to you in the other.
  * Buying an IOU with tokens: the taker draws on your line, or unwinds an IOU
  * you already owe them.
- * Selling an IOU for tokens: anyone with tokens in their vault. No line.
+ * Selling an IOU for tokens: anyone with the tokens in their wallet. No line.
  */
 export function CanFillHint(props: Props) {
     const { user, label } = useFavorContacts("/trade");
@@ -37,8 +37,8 @@ export function CanFillHint(props: Props) {
     if (props.kind === "token-sell") {
         return (
             <Note ok>
-                Anyone with tokens in their vault can fill this. No credit line
-                is needed.
+                Anyone with the tokens in their wallet can fill this. No credit
+                line is needed.
             </Note>
         );
     }
