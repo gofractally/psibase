@@ -117,7 +117,7 @@ describe("describeActivity", () => {
             effect: "in",
         });
         expect(say("credited", "alice", "bob")).toEqual({
-            title: "Waiting for bob to accept",
+            title: "Sent to bob, for them to accept",
             effect: "out",
         });
         expect(say("credited", "bob", "alice").effect).toBe("none");

@@ -283,4 +283,36 @@ describe("LiveSession", () => {
         expect(h.wallets).toHaveLength(0);
         expect(h.failures()).toBe(0);
     });
+
+    it("refresh (the fallback) asks again after what is queued, on the same socket", async () => {
+        const h = harness();
+        h.session.refresh(); // before the first wallet: nothing
+        h.session.receive({ type: "subscribed", block: 10 });
+        h.session.refresh(); // still before the first wallet: nothing
+        h.calls[0].done.resolve(view(10, []));
+        await tick();
+        expect(h.calls).toHaveLength(1);
+
+        h.session.receive(events(11));
+        h.session.refresh();
+        h.session.refresh();
+        await tick();
+        // The events first, then one query.
+        expect(h.calls.map((c) => c.kind)).toEqual(["start", "apply"]);
+        h.calls[1].done.resolve(view(11, [11]));
+        await tick();
+        expect(h.calls.map((c) => c.kind)).toEqual(["start", "apply", "start"]);
+        h.session.receive(events(12)); // while the query is in flight
+        h.calls[2].done.resolve(view(12, [11, 12]));
+        await tick();
+        // The query already covers block 12: it is not applied again.
+        expect(h.calls).toHaveLength(3);
+        expect(h.wallets.at(-1)).toEqual({ block: 12, applied: [11, 12] });
+        expect(h.failures()).toBe(0);
+
+        h.session.stop();
+        h.session.refresh();
+        await tick();
+        expect(h.calls).toHaveLength(3);
+    });
 });

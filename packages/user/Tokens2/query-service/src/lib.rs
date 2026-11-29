@@ -10,6 +10,9 @@ mod types;
 
 /// The most ids one query takes, and the most rows one list returns.
 pub const MAX_IDS: usize = 100;
+/// How many tokens, newest first, a search for what an account owns
+/// looks at.
+pub const OWNER_SCAN: usize = 500;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
 
@@ -21,11 +24,10 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
 #[psibase::service(name = "tokens2+1")]
 #[allow(non_snake_case)]
 mod service {
-    use crate::types::{Activity, Token, WalletSnapshot};
-    use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
+    use crate::types::{Activity, OwnedToken, Token, WalletSnapshot};
+    use crate::{page_size, DEFAULT_PAGE, MAX_IDS, OWNER_SCAN};
     use async_graphql::*;
-    use nft::tables::NftTable;
-    use psibase::services::{http_server, nft as nft_service, transact};
+    use psibase::services::{http_server, transact};
     use psibase::*;
     use std::collections::BTreeSet;
     use tokens2::chain::Chain;
@@ -109,30 +111,40 @@ mod service {
             Ok(ids.into_iter().map(|id| read_token(&chain, id)).collect())
         }
 
-        /// The tokens whose owner NFT `user` holds, at most 100. Public.
+        /// The tokens `user` owns, and those whose ownership has been
+        /// sent to `user` and waits to be accepted (`ownershipPending`):
+        /// a token `user` has just created, or one its owner is handing
+        /// over. By number, at most 100. Public.
         ///
-        /// Ownership is the `nft` service's state: this follows that
-        /// service's events, not this one's. There is no index from an
-        /// NFT to its token, so only the first 500 tokens are looked at.
-        async fn ownedTokens(&self, user: AccountNumber) -> Vec<Token> {
-            // The NFTs `user` holds that this service minted, by the nft
-            // service's (owner, issuer, id) index.
-            let issuer = tokens2::SERVICE;
-            let held: BTreeSet<u32> = NftTable::with_service(nft_service::SERVICE)
-                .get_index_by_owner()
-                .range((user, issuer, 0)..=(user, issuer, u32::MAX))
-                .take(MAX_IDS)
-                .map(|nft| nft.id)
-                .collect();
-            if held.is_empty() {
-                return Vec::new();
-            }
+        /// Whoever holds a token's NFT owns it, and that is the `nft`
+        /// service's state, which only that service reads: it is asked
+        /// about each token's NFT in turn. So only the newest 500 tokens
+        /// are looked at. (An action of `nft` listing an account's NFTs
+        /// and pending credits would make this one call.)
+        async fn ownedTokens(&self, user: AccountNumber) -> Vec<OwnedToken> {
             let chain = ledger();
-            let by_nft = TokenTable::with_service(tokens2::SERVICE).get_index_by_nft();
-            held.into_iter()
-                .filter_map(|nft| by_nft.get(&nft))
-                .filter_map(|token| read_token(&chain, token.id))
-                .collect()
+            let nfts = nft::Wrapper::call();
+            let mut found: Vec<OwnedToken> = TokenTable::with_service(tokens2::SERVICE)
+                .get_index_pk()
+                .iter()
+                .rev()
+                .take(OWNER_SCAN)
+                .filter_map(|row| {
+                    let owner = nfts.getNft(row.nft)?.owner;
+                    let ownership_pending = if owner == user {
+                        false
+                    } else if nfts.getCredRecord(row.nft)?.debitor == user {
+                        true
+                    } else {
+                        return None;
+                    };
+                    let token = read_token(&chain, row.id)?;
+                    Some(OwnedToken { token, ownership_pending })
+                })
+                .take(MAX_IDS)
+                .collect();
+            found.reverse();
+            found
         }
 
         /// The stored history of `user`'s holdings: the events that name
