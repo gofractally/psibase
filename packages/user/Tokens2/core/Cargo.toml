@@ -1,0 +1,14 @@
+[package]
+name = "tokens2-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "The token ledger's rules, events and live view, with no dependency on the chain"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+# The in-memory ledger the tests run against, for other crates' tests.
+model = []
