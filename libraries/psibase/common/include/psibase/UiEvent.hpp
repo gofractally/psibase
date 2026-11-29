@@ -136,6 +136,21 @@ namespace psibase
                    attr(body, max<maxUiEventBodySize>))
    };
 
+   /// An event as a test reads it back from the tester (TestChain::takeEvents):
+   /// what a node would hold of it once the block it was emitted in is the
+   /// head. `event` is the packed UiEvent after the node has checked it
+   /// and written the service and the kind bits into its body, so the
+   /// audience is there too. An event a node would send to nobody because
+   /// it is malformed is not reported.
+   struct EmittedEvent
+   {
+      std::uint32_t     blockNum = 0;
+      AccountNumber     service;
+      std::uint32_t     kind = 0;  // EventKind
+      std::vector<char> event;
+      PSIO_REFLECT(EmittedEvent, blockNum, service, kind, event)
+   };
+
    /// One service of a subscription: the events of `service` whose type bit
    /// is in `mask`.
    struct UiEventFilter
