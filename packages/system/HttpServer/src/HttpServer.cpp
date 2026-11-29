@@ -319,11 +319,12 @@ namespace SystemService
          // The network's name, which the supervisor needs to start.
          if (app == AccountNumber{"branding"})
             return path == "/graphql";
-         // Which version of each plugin file is current, so the supervisor
-         // uses the copies it keeps instead of asking for every file. It
-         // says about code what the files themselves say.
+         // Which version of each named plugin file is current, so the
+         // supervisor uses the copies it keeps instead of asking for every
+         // file. It says about each what a GET of it (allowed above) says,
+         // and lists nothing.
          if (app == AccountNumber{"sites"})
-            return path == "/graphql";
+            return path == "/plugin-hashes";
          // Whether an account exists and which service authorizes it.
          if (app == AccountNumber{"accounts"})
             return path == "/graphql";

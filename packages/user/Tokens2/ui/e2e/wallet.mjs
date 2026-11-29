@@ -933,7 +933,7 @@ await step("4.1", "loading the wallet again asks for no plugin file, and asks si
     const seen = (r) => {
         const url = r.url();
         if (r.method() === "GET" && /\.wasm(\?|$)/.test(url)) wasm.push(url);
-        if (r.method() === "POST" && url.includes("//sites.") && (r.postData() ?? "").includes("getContentAt"))
+        if (r.method() === "POST" && url.includes("//sites.") && url.includes("/plugin-hashes"))
             versions.push(url);
     };
     const answers = [];
