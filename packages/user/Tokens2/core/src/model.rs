@@ -279,3 +279,150 @@ impl LedgerRead for MemLedger {
             .collect()
     }
 }
+
+/// Random sequences of actions, for tests that hold the rules to an
+/// invariant or compare two ledgers.
+pub mod fuzz {
+    use super::MemLedger;
+    use crate::actions::Action;
+    use crate::events::Source;
+    use crate::ledger::{IconType, Ledger};
+    use crate::{Account, Amount, Tid};
+
+    /// The accounts a sequence is played by.
+    pub struct Cast {
+        pub users: [Account; 4],
+        pub service: Account,
+        /// What `SetPolicy` is tried with; 0 is "none".
+        pub policies: [Account; 5],
+        /// A policy account that also sends policy-only actions.
+        pub fee: Account,
+        pub treasury: Account,
+        /// An account that does not exist.
+        pub nobody: Account,
+    }
+
+    pub struct Rng(pub u64);
+    impl Rng {
+        pub fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        pub fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        pub fn pick<T: Clone>(&mut self, items: &[T]) -> T {
+            items[self.below(items.len() as u64) as usize].clone()
+        }
+    }
+
+    pub fn random_action(r: &mut Rng, c: &Cast, tokens: &[Tid]) -> (Account, Action) {
+        let [alice, bob, carol, dave] = c.users;
+        let sender = r.pick(&[alice, bob, carol, dave, alice, bob, c.service, c.fee]);
+        let other = r.pick(&[alice, bob, carol, dave, c.treasury, c.nobody]);
+        let token = if r.below(20) == 0 { 99 } else { r.pick(tokens) };
+        let amount = r.pick(&[0, 1, 1, 2, 3, 5, 8, 13, 40, 1000]);
+        let sub = r.pick(&["a", "b", ""]).to_string();
+        let memo = r.pick(&["", "rent", "thanks"]).to_string();
+        let index = r.below(4) as u8;
+        let third = r.pick(&c.users);
+        let enabled = r.below(2) == 0;
+        let action = match r.below(40) {
+            0..=9 => Action::Credit { token, to: other, amount, memo },
+            10..=13 => Action::Debit { token, from: other, amount, memo },
+            14..=15 => Action::Uncredit { token, to: other, amount, memo },
+            16..=17 => Action::Reject { token, from: other, memo },
+            18..=19 => Action::Mint { token, amount: amount * 10, memo },
+            20 => Action::Burn { token, amount, memo },
+            21..=23 => Action::Recall {
+                token,
+                from: other,
+                source: r.pick(&[Source::Balance, Source::Sub(sub), Source::Pending(third)]),
+                amount,
+                memo,
+            },
+            24..=25 => Action::ToSub { token, sub, amount },
+            26..=27 => Action::FromSub { token, sub, amount },
+            28 => Action::CreateSub { sub },
+            29 => Action::DeleteSub { sub },
+            30..=31 => Action::SetUserConf { index, enabled },
+            32 => Action::SetBalConf { token, index, enabled },
+            33 => Action::DelBalConf { token },
+            34 => Action::SetTokenConf { token, index, enabled: enabled || r.below(3) > 0 },
+            35 => Action::SetIcon { token, hash: [r.below(4) as u8; 32], kind: IconType::Webp },
+            36 => Action::RemoveIcon { token },
+            37 => Action::SetSysToken { token },
+            38 => Action::SetPolicy { token, policy: r.pick(&c.policies) },
+            _ => r.pick(&[
+                Action::PolicyMove { token, from: sender, to: other, amount, memo: String::new() },
+                Action::PolicyMint { token, to: other, amount, memo: String::new() },
+                Action::PolicyBurn { token, from: other, amount, memo: String::new() },
+                Action::Create { precision: 2, max_issued: 500 },
+            ]),
+        };
+        (sender, action)
+    }
+
+    /// An action chosen by looking at the ledger, so that it usually
+    /// succeeds: random arguments alone are refused too often to reach the
+    /// deeper states.
+    pub fn likely_action(r: &mut Rng, c: &Cast, l: &MemLedger) -> Option<(Account, Action)> {
+        let [alice, bob, carol, dave] = c.users;
+        let memo = r.pick(&["", "ok"]).to_string();
+        let small = |r: &mut Rng, most: Amount| 1 + r.below(most.min(9));
+        match r.below(8) {
+            0 | 1 => {
+                let rows: Vec<_> = l.state.pending.iter().map(|(k, v)| (*k, *v)).collect();
+                if rows.is_empty() {
+                    return None;
+                }
+                let ((creditor, debitor, token), amount) = r.pick(&rows);
+                let amount = small(r, amount);
+                Some(match r.below(4) {
+                    0 | 1 => (debitor, Action::Debit { token, from: creditor, amount, memo }),
+                    2 => (creditor, Action::Uncredit { token, to: debitor, amount, memo }),
+                    _ => {
+                        let owner = l.nft_owner(l.token(token)?.nft)?;
+                        (owner, Action::Recall { token, from: creditor, source: Source::Pending(debitor), amount, memo })
+                    }
+                })
+            }
+            2 | 3 => {
+                let rows: Vec<_> = l.state.sub_balances.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                if rows.is_empty() {
+                    return None;
+                }
+                let ((account, sub, token), amount) = r.pick(&rows);
+                let amount = small(r, amount);
+                Some(if r.below(3) > 0 {
+                    (account, Action::FromSub { token, sub, amount })
+                } else {
+                    let owner = l.nft_owner(l.token(token)?.nft)?;
+                    (owner, Action::Recall { token, from: account, source: Source::Sub(sub), amount, memo })
+                })
+            }
+            _ => {
+                let rows: Vec<_> = l.state.balances.iter().filter(|(_, v)| **v > 0).map(|(k, v)| (*k, *v)).collect();
+                if rows.is_empty() {
+                    return None;
+                }
+                let ((account, token), amount) = r.pick(&rows);
+                let amount = small(r, amount);
+                let t = l.token(token)?;
+                let to = r.pick(&[alice, bob, carol, dave]);
+                Some(match r.below(6) {
+                    0 | 1 => (account, Action::Credit { token, to, amount, memo }),
+                    2 => (account, Action::ToSub { token, sub: r.pick(&["a", "b"]).into(), amount }),
+                    3 => (l.nft_owner(t.nft)?, Action::Recall { token, from: account, source: Source::Balance, amount, memo }),
+                    4 => (t.policy, Action::PolicyMove { token, from: account, to, amount, memo }),
+                    _ => (t.policy, r.pick(&[
+                        Action::PolicyBurn { token, from: account, amount, memo: String::new() },
+                        Action::PolicyMint { token, to, amount, memo: String::new() },
+                    ])),
+                })
+            }
+        }
+    }
+}

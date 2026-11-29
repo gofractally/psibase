@@ -1,0 +1,221 @@
+package tokens2:plugin;
+
+/// What the wallet shows. Account names are strings. Amounts are decimal
+/// strings with exactly the token's number of decimal places ("1.2500").
+interface types {
+    record token-info {
+        id: u32,
+        precision: u8,
+        /// Only the owner may send it.
+        untransferable: bool,
+        /// The owner can no longer take it back from holders.
+        unrecallable: bool,
+        /// The owner can no longer change the policy.
+        policy-locked: bool,
+        /// Ever minted, ever destroyed, and the most that may be minted.
+        issued: string,
+        burned: string,
+        max-issued: string,
+        /// The service asked before this token's actions; empty for none.
+        policy: string,
+        /// Whether that policy may move any balance of the token.
+        policy-overrides: bool,
+        /// Hex sha-256 of the icon, served at /icon/<id> on the tokens2
+        /// site; empty for none.
+        icon-hash: string,
+    }
+
+    record balance {
+        token-id: u32,
+        amount: string,
+    }
+
+    /// Sent by `creditor` to `debitor` and not yet accepted.
+    record pending-transfer {
+        token-id: u32,
+        creditor: string,
+        debitor: string,
+        amount: string,
+    }
+
+    record sub-balance {
+        sub: string,
+        token-id: u32,
+        amount: string,
+    }
+
+    /// The user's settings for one token, replacing the general ones.
+    record token-setting {
+        token-id: u32,
+        auto-accept: bool,
+        keep-zero: bool,
+    }
+
+    /// Everything the signed-in user may see, as of the end of `block`.
+    record wallet {
+        user: string,
+        block: u32,
+        /// The token the network charges in; 0 if none is set.
+        sys-token: u32,
+        /// The details of every token the lists below mention.
+        tokens: list<token-info>,
+        balances: list<balance>,
+        pending: list<pending-transfer>,
+        /// Credits arrive directly instead of waiting to be accepted.
+        auto-accept: bool,
+        keep-zero: bool,
+        token-settings: list<token-setting>,
+        /// Sub-accounts the user created by hand.
+        subs: list<string>,
+        sub-balances: list<sub-balance>,
+    }
+
+    /// A live view: `state` is opaque and is handed back to `apply`
+    /// unchanged; `wallet` is what to show.
+    record live-view {
+        state: list<u8>,
+        wallet: wallet,
+        /// The view could not be kept current (an event did not fit what
+        /// it held): call `start` again.
+        restart: bool,
+    }
+
+    /// One entry of an account's history.
+    record activity {
+        /// Where this entry is, for `page`'s `after`.
+        cursor: string,
+        /// minted, burned, recalled, transferred, credited, debited,
+        /// uncredited, rejected, to-sub, from-sub
+        kind: string,
+        token-id: u32,
+        /// The accounts involved; `counterparty` may be empty.
+        account: string,
+        counterparty: string,
+        amount: string,
+        memo: string,
+        sub: string,
+        /// When, as an ISO-8601 time; empty if not known.
+        time: string,
+    }
+
+    record activity-page {
+        items: list<activity>,
+        /// Pass as `after` for the next page; empty at the end.
+        next: string,
+    }
+
+    enum token-flag {
+        untransferable,
+        unrecallable,
+        policy-locked,
+    }
+}
+
+/// The wallet kept current without asking again: ask once, then apply
+/// what the node sends.
+///
+/// The page opens a WebSocket to `/subscribe` on the `x-events` site,
+/// sends the text `subscription()` gives, waits for the "subscribed"
+/// message, calls `start`, and from then on hands each "events" message
+/// whose block is later than the wallet's block to `apply`. On a "reset"
+/// message, on `restart`, or when the socket closes, it starts again.
+interface live {
+    use host:types/types.{error};
+    use types.{live-view};
+
+    /// The JSON text to send on the socket.
+    subscription: func() -> string;
+
+    /// The signed-in user's wallet as of now. `watch` lists tokens whose
+    /// details are wanted whether or not the user holds them.
+    start: func(watch: list<u32>) -> result<live-view, error>;
+
+    /// The wallet after the events of `block`. `events` are the bodies
+    /// of that block's message, in order.
+    apply: func(state: list<u8>, block: u32, events: list<list<u8>>) -> result<live-view, error>;
+}
+
+/// Moving tokens. Each call is one transaction as the signed-in user.
+interface transfer {
+    use host:types/types.{error};
+
+    /// Sends `amount` of a token to `to`. It waits for `to` to accept
+    /// unless they have chosen to receive directly.
+    send: func(token-id: u32, to: string, amount: string, memo: string) -> result<_, error>;
+    /// Accepts `amount` of what `from` sent and is waiting.
+    accept: func(token-id: u32, creditor: string, amount: string, memo: string) -> result<_, error>;
+    /// Sends back everything `from` sent and is waiting.
+    decline: func(token-id: u32, creditor: string, memo: string) -> result<_, error>;
+    /// Takes back up to `amount` of what was sent to `to` and is waiting.
+    cancel: func(token-id: u32, debitor: string, amount: string, memo: string) -> result<_, error>;
+    burn: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
+
+    to-sub: func(token-id: u32, sub: string, amount: string) -> result<_, error>;
+    from-sub: func(token-id: u32, sub: string, amount: string) -> result<_, error>;
+    create-sub: func(sub: string) -> result<_, error>;
+    delete-sub: func(sub: string) -> result<_, error>;
+}
+
+/// The user's own settings.
+interface settings {
+    use host:types/types.{error};
+
+    set-auto-accept: func(enabled: bool) -> result<_, error>;
+    set-keep-zero: func(enabled: bool) -> result<_, error>;
+    set-token-auto-accept: func(token-id: u32, enabled: bool) -> result<_, error>;
+    /// Back to the general settings for this token.
+    clear-token-settings: func(token-id: u32) -> result<_, error>;
+}
+
+/// For a token's owner.
+interface issuer {
+    use host:types/types.{error};
+    use types.{token-flag};
+
+    /// Creates a token owned by the user. `max-issued` is a decimal
+    /// string with at most `precision` places.
+    create: func(precision: u8, max-issued: string) -> result<_, error>;
+    /// Accepts ownership of a token that was created for, or sent to,
+    /// the user.
+    accept-ownership: func(token-id: u32) -> result<_, error>;
+    mint: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
+    recall: func(token-id: u32, from: string, amount: string, memo: string) -> result<_, error>;
+    set-flag: func(token-id: u32, flag: token-flag, enabled: bool) -> result<_, error>;
+    /// Stores the image and makes it the token's icon. `mime` is
+    /// image/png, image/jpeg or image/webp; at most 32 KiB.
+    set-icon: func(token-id: u32, image: list<u8>, mime: string) -> result<_, error>;
+    remove-icon: func(token-id: u32) -> result<_, error>;
+    /// Names the service asked before this token's actions; empty for none.
+    set-policy: func(token-id: u32, policy: string) -> result<_, error>;
+}
+
+/// Reads that are not part of the live view.
+interface queries {
+    use host:types/types.{error};
+    use types.{token-info, activity-page};
+
+    /// A token's public details.
+    token: func(token-id: u32) -> result<option<token-info>, error>;
+    /// The tokens the signed-in user owns.
+    owned-tokens: func() -> result<list<token-info>, error>;
+    /// The signed-in user's history, newest first, `first` entries
+    /// starting after `after` (empty for the newest). `token-id` 0 is
+    /// every token.
+    history: func(token-id: u32, first: u32, after: string) -> result<activity-page, error>;
+}
+
+/// Authorized queries to this app's own query service.
+interface authorized {
+    use host:types/types.{error};
+    graphql: func(query: string) -> result<string, error>;
+}
+
+world imports {
+    import types;
+    import live;
+    import transfer;
+    import settings;
+    import issuer;
+    import queries;
+    import authorized;
+}
