@@ -78,6 +78,7 @@ members = [
     "Tokens/service",
     "Tokens/plugin",
     "Tokens/query-service",
+    "Tokens2/core",
     "TokenStream",
     "TokenStream/service",
     "TokenStream/plugin",
