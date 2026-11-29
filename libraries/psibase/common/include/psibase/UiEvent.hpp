@@ -15,6 +15,7 @@
 #include <array>
 #include <cstdint>
 #include <psibase/AccountNumber.hpp>
+#include <psibase/crypto.hpp>
 #include <psio/nested.hpp>
 #include <psio/reflect.hpp>
 #include <variant>
@@ -135,6 +136,36 @@ namespace psibase
                    audience,
                    attr(body, max<maxUiEventBodySize>))
    };
+
+   /// The node's own event: a block became the head. It is an ordinary
+   /// public UI event, in the name of the transaction service with the
+   /// event bit `blockEventBit`, the last of its block: subscribing to it
+   /// is how a connection is told of every block, including one that held
+   /// nothing else for it, so it is also how a page knows the node is
+   /// alive and that what it holds is current as of that block. The node
+   /// adds it when it delivers a block; no service emits it and it is not
+   /// counted against a block's limit.
+   struct BlockEvent
+   {
+      std::uint32_t blockNum = 0;
+      /// Microseconds since the epoch
+      std::int64_t  time = 0;
+      AccountNumber producer;
+      /// The last block that cannot be undone, as of this one
+      std::uint32_t commitNum = 0;
+      Checksum256   blockId   = {};
+      Checksum256   previous  = {};
+      PSIO_REFLECT(BlockEvent,
+                   definitionWillNotChange(),
+                   blockNum,
+                   time,
+                   producer,
+                   commitNum,
+                   blockId,
+                   previous)
+   };
+   inline constexpr AccountNumber blockEventService{"transact"};
+   inline constexpr std::uint64_t blockEventBit = std::uint64_t{1} << 55;
 
    /// An event as a test reads it back from the tester (TestChain::takeEvents):
    /// what a node would hold of it once the block it was emitted in is the
