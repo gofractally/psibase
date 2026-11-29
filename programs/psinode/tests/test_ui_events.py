@@ -6,6 +6,10 @@
 import asyncio
 import json
 import struct
+from dataclasses import dataclass
+from typing import Optional
+import psio
+from psio import u8, u32, u64
 import testutil
 import unittest
 import urllib3
@@ -27,26 +31,63 @@ def websocket_url(node, path='/', service=None):
     host = service + '.' + url.host if service is not None else url.host
     return urllib3.util.Url('ws', url.auth, host, url.port, path).url
 
+# What a client sends: binary messages, the packed (pssz) EventSocketRequest
+# of services/local/XEvents.hpp. Nothing on this socket is JSON.
+@dataclass
+class Filter:
+    service: u64
+    mask: Optional[u64] = None
+    kinds: Optional[u8] = None
+
+@dataclass
+class Query:
+    sub: u32
+    service: u64
+    target: str = '/graphql'
+    method: Optional[str] = None
+    contentType: Optional[str] = None
+    body: Optional[str] = None
+    mask: Optional[u64] = None
+    kinds: Optional[u8] = None
+
+@dataclass
+class Request:
+    token: Optional[str] = None
+    unsubscribe: Optional[list[u64]] = None
+    subscribe: Optional[list[Filter]] = None
+    query: Optional[Query] = None
+
+def filters(items):
+    return [Filter(account_to_number(f['service']), f.get('mask'), f.get('kinds')) for f in items]
+
+def request(**members):
+    return psio.to_pssz(Request(**members))
+
 def parse(message):
-    '''(kind, block, [(service, type, data)])'''
+    '''(kind, block, [(service, type, data)]) of a packed EventSocketMessage.
+    Kinds 0 subscribed [u32 block], 1 events [u32 block][u32 sub][u32 where
+    the list is][list of bodies], 2 reset [u32 block]; 3 and 4 are read
+    where they are expected.'''
     assert isinstance(message, bytes), message
     kind, block = struct.unpack_from('<BI', message, 0)
     events = []
     if kind == EVENTS:
-        # [u32 sub]: which of the socket's subscriptions these are for
-        (sub, n) = struct.unpack_from('<II', message, 5)
-        sizes = struct.unpack_from('<%dI' % n, message, 13)
-        pos = 13 + 4 * n
-        for size in sizes:
-            body = message[pos:pos + size]
-            pos += size
-            # A packed UiEventBody: service, type, where the data starts
-            # (2 bytes, from the start of the body), then the data
-            service, type_, offset = struct.unpack_from('<QQH', body, 0)
-            events.append((service, type_, bytes(body[offset:])))
-        assert pos == len(message)
+        (sub, at) = struct.unpack_from('<II', message, 5)
+        assert at == 12
+        items = message[1 + at:]
+        if items:
+            # A list of variable-size items: where each begins, then the items
+            (first,) = struct.unpack_from('<I', items, 0)
+            n = first // 4
+            starts = list(struct.unpack_from('<%dI' % n, items, 0)) + [len(items)]
+            for k in range(n):
+                body = items[starts[k]:starts[k + 1]]
+                # A packed UiEventBody: service, type, where the data starts
+                # (2 bytes, from the start of the body), then the data
+                service, type_, offset = struct.unpack_from('<QQH', body, 0)
+                events.append((service, type_, bytes(body[offset:])))
     else:
-        assert len(message) == 5
+        assert kind in (SUBSCRIBED, RESET) and len(message) == 5, message
     return kind, block, events
 
 class Listener:
@@ -55,9 +96,9 @@ class Listener:
         self.after = None
         self.kinds = []
     async def sign_in(self, token):
-        await self.websocket.send(json.dumps({'token': token}))
-    async def subscribe(self, filters):
-        await self.websocket.send(json.dumps({'subscribe': filters}))
+        await self.websocket.send(request(token=token))
+    async def subscribe(self, items):
+        await self.websocket.send(request(subscribe=filters(items)))
         kind, block, _ = parse(await asyncio.wait_for(self.websocket.recv(), 10))
         assert kind == SUBSCRIBED, kind
         self.after = block
@@ -190,7 +231,7 @@ class TestUiEvents(unittest.TestCase):
             # A token that is no good ends the connection: it is not read
             # as nobody
             async with connect() as ws_bad:
-                await ws_bad.send(json.dumps({'token': 'not-a-token'}))
+                await ws_bad.send(request(token='not-a-token'))
                 with self.assertRaises(websockets.exceptions.ConnectionClosed):
                     await asyncio.wait_for(ws_bad.recv(), 10)
 
@@ -207,7 +248,7 @@ class TestUiEvents(unittest.TestCase):
                 self.assertEqual([t[0] for t in await two.texts(2)], ['a', 'c'])
                 # Still subscribed to tokens: the node says from which block
                 # what remains is in effect
-                await ws_two.send(json.dumps({'unsubscribe': [EMITTER]}))
+                await ws_two.send(request(unsubscribe=[account_to_number(EMITTER)]))
                 kind, _, _ = parse(await asyncio.wait_for(ws_two.recv(), 10))
                 self.assertEqual(kind, SUBSCRIBED)
                 await push('mixed', {})
@@ -218,7 +259,7 @@ class TestUiEvents(unittest.TestCase):
                 await bob.texts(2)
 
             # Unsubscribing ends it
-            await ws_anon.send(json.dumps({'unsubscribe': [EMITTER]}))
+            await ws_anon.send(request(unsubscribe=[account_to_number(EMITTER)]))
             await asyncio.sleep(1)
             await push('pub', {'bit': 0, 'text': 'after'})
             self.assertEqual([t[:2] for t in await alice.texts(1)], [('after', 1)])
@@ -243,16 +284,17 @@ class TestUiEvents(unittest.TestCase):
         async def recv(ws, timeout=15):
             return await asyncio.wait_for(ws.recv(), timeout)
         async def query(ws, sub):
-            await ws.send(json.dumps({'query': {'sub': sub, 'service': EMITTER,
-                                                'method': 'GET', 'target': '/common/tapos/head'}}))
+            await ws.send(request(query=Query(sub, account_to_number(EMITTER),
+                                              target='/common/tapos/head', method='GET')))
             message = await recv(ws)
-            kind, got, block, status = struct.unpack_from('<BIIH', message, 0)
-            self.assertEqual((kind, got, status), (RESULT, sub, 200))
-            self.assertIn('refBlockSuffix', json.loads(bytes(message[11:])))
+            # A packed QueryResult: sub, block, status, where the body is
+            kind, got, block, status, at = struct.unpack_from('<BIIHI', message, 0)
+            self.assertEqual((kind, got, status, at), (RESULT, sub, 200, 14))
+            self.assertIn('refBlockSuffix', json.loads(bytes(message[1 + at:])))
             return block
         async def events(ws):
             message = await recv(ws)
-            kind, block, sub, n = struct.unpack_from('<BIII', message, 0)
+            kind, block, sub = struct.unpack_from('<BII', message, 0)
             self.assertEqual(kind, EVENTS)
             _, _, parsed = parse(message)
             return block, sub, [data.decode() for _, _, data in parsed]
@@ -261,7 +303,7 @@ class TestUiEvents(unittest.TestCase):
                 await asyncio.wait_for(ws.recv(), seconds)
 
         async with websockets.unix_connect(a.socketpath, url) as ws:
-            await ws.send(json.dumps({'token': alice_token}))
+            await ws.send(request(token=alice_token))
             at = await query(ws, 17)
             self.assertLessEqual(at, a.get_block_header()['blockNum'])
             await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'after the query'})
@@ -280,7 +322,7 @@ class TestUiEvents(unittest.TestCase):
 
             # The same service read as another account: what follows is
             # bob's, and nothing of alice's is sent any more
-            await ws.send(json.dumps({'token': bob_token}))
+            await ws.send(request(token=bob_token))
             await query(ws, 19)
             await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'not for bob'})
             await push('priv', {'bit': 0, 'audience': ['bob'], 'text': 'for bob'})
@@ -290,18 +332,15 @@ class TestUiEvents(unittest.TestCase):
 
         # Every block: the node's own public event, in the name of the
         # transaction service. Subscribing to it is the tick.
-        # (A mask above 2^53 is written as a string: JSON numbers that
-        # large are not exact, and the node refuses them bare.)
         async with websockets.unix_connect(a.socketpath, url) as ws:
-            await ws.send(json.dumps({'subscribe': [{'service': 'transact', 'mask': str(1 << 55), 'kinds': UI}]}))
+            await ws.send(request(subscribe=[Filter(account_to_number('transact'), 1 << 55, UI)]))
             kind, after, _ = parse(await recv(ws))
             self.assertEqual(kind, SUBSCRIBED)
             seen = []
             for _ in range(3):
                 message = await recv(ws)
-                kind, block, sub, n = struct.unpack_from('<BIII', message, 0)
-                self.assertEqual((kind, n), (EVENTS, 1))
-                _, _, parsed = parse(message)
+                kind, block, parsed = parse(message)
+                self.assertEqual((kind, len(parsed)), (EVENTS, 1))
                 service, type_, data = parsed[0]
                 self.assertEqual(service, account_to_number('transact'))
                 self.assertEqual(split(type_), (UI, 1 << 55))
@@ -312,6 +351,27 @@ class TestUiEvents(unittest.TestCase):
                 self.assertLessEqual(commit, num)
                 seen.append(num)
             self.assertEqual(seen, [after + 1, after + 2, after + 3])
+
+        # Text is not spoken here, and neither is anything that is not the
+        # packed request: the socket closes, so the client knows at once
+        for bad in (json.dumps({'subscribe': [{'service': EMITTER}]}), b'\x01\x02\x03'):
+            async with websockets.unix_connect(a.socketpath, url) as ws:
+                await ws.send(bad)
+                with self.assertRaises(websockets.exceptions.ConnectionClosed):
+                    await recv(ws)
+
+        # Signing out on the same socket: an empty token, and what is
+        # asked next is read as nobody
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            await ws.send(request(token=alice_token))
+            await query(ws, 30)
+            await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'signed in'})
+            self.assertEqual((await events(ws))[1:], (30, ['signed in']))
+            await ws.send(request(token=''))
+            await query(ws, 31)
+            await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'signed out'})
+            await push('pub', {'bit': 0, 'text': 'public'})
+            self.assertEqual((await events(ws))[1:], (31, ['public']))
 
         # With no token the query is anonymous, and so is what follows
         async with websockets.unix_connect(a.socketpath, url) as ws:
