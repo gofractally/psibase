@@ -10,6 +10,7 @@ import { Plugin as Packages } from "./packages";
 import { Plugin as Profiles } from "./profiles";
 import { Plugin as TokenSwap } from "./token-swap";
 import { Plugin as Tokens } from "./tokens";
+import { Plugin as Tokens2 } from "./tokens2";
 
 const config = new Config("config");
 const homepage = new Homepage("homepage");
@@ -17,6 +18,7 @@ const packages = new Packages("packages");
 const nameMarket = new NameMarket("namemarket");
 const tokenSwap = new TokenSwap("token-swap");
 const tokens = new Tokens("tokens");
+const tokens2 = new Tokens2("tokens2");
 const profiles = new Profiles("profiles");
 
 const invite = new AuthorizedGraphqlPlugin("invite");
@@ -38,6 +40,7 @@ export {
     nameMarket,
     tokenSwap,
     tokens,
+    tokens2,
     profiles,
     vserver,
     invite,

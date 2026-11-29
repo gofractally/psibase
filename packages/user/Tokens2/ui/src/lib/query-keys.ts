@@ -1,0 +1,17 @@
+type QueryKeyGenerator<Prefix extends string = string> = (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ...args: any[]
+) => readonly [prefix: Prefix, ...specifiers: unknown[]];
+
+type OptionalUser = string | undefined | null;
+
+const QueryKey = {
+    /** Every history list of a user, whatever the token. */
+    historyOf: (user: OptionalUser) => ["history", user] as const,
+    history: (user: OptionalUser, tokenId: number) =>
+        ["history", user, tokenId] as const,
+    ownedTokens: (user: OptionalUser) => ["ownedTokens", user] as const,
+    token: (tokenId: number | undefined) => ["token", tokenId] as const,
+} as const satisfies Record<string, QueryKeyGenerator>;
+
+export default QueryKey;
