@@ -93,6 +93,16 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       return;
    }
    auto request = psio::from_pssz<EventSocketRequest>(psio::trusted{packed});
+   // A query is a small request. One that is not is refused the same way.
+   if (request.query &&
+       (request.query->target.size() > maxQueryTarget ||
+        (request.query->body && request.query->body->size() > maxQueryBody) ||
+        (request.query->method && request.query->method->size() > 16) ||
+        (request.query->contentType && request.query->contentType->size() > 128)))
+   {
+      to<XHttp>().asyncClose(socket);
+      return;
+   }
    // To tell whether this message changed what the socket receives
    const auto before = psio::to_pssz(row->filters);
 

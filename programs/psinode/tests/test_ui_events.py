@@ -365,6 +365,14 @@ class TestUiEvents(unittest.TestCase):
                 with self.assertRaises(websockets.exceptions.ConnectionClosed):
                     await recv(ws)
 
+        # So is a query that is not a small request
+        for big in (Query(9, account_to_number(EMITTER), target='/' + 'a' * 2048, method='GET'),
+                    Query(9, account_to_number(EMITTER), body='a' * (64 * 1024 + 1))):
+            async with websockets.unix_connect(a.socketpath, url) as ws:
+                await ws.send(request(query=big))
+                with self.assertRaises(websockets.exceptions.ConnectionClosed):
+                    await recv(ws)
+
         # Signing out on the same socket: an empty token, and what is
         # asked next is read as nobody
         async with websockets.unix_connect(a.socketpath, url) as ws:
