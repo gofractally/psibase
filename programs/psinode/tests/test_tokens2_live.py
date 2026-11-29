@@ -84,8 +84,12 @@ class Reader:
             q = '{ wallet(user: "%s", watch: %s) { %s } }' % (self.name, watch, SNAPSHOT)
         return self.node.graphql(SERVICE, q, token=self.token)
     async def start(self, connect):
-        self.websocket = await connect(self.token)
-        await self.websocket.send(json.dumps({'filters': [{'service': SERVICE}]}))
+        # As a supervisor does it: the socket is opened with no credential,
+        # signed in by its first message, and then subscribed.
+        self.websocket = await connect()
+        if self.token is not None:
+            await self.websocket.send(json.dumps({'token': self.token}))
+        await self.websocket.send(json.dumps({'subscribe': [{'service': SERVICE}]}))
         kind, block, _ = parse(await asyncio.wait_for(self.websocket.recv(), 10))
         assert kind == SUBSCRIBED, kind
         self.after = block
@@ -131,9 +135,8 @@ class TestTokens2Live(unittest.TestCase):
         transact = Transact(a)
         tokens = {name: transact.login(name) for name in ('alice', 'bob')}
         url = websocket_url(a, '/subscribe', service='x-events')
-        def connect(token=None):
-            headers = {'Authorization': 'Bearer ' + token} if token else {}
-            return websockets.unix_connect(a.socketpath, url, additional_headers=headers)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
         def push_and_wait(sender, service, method, data):
             # One action to a block, so that each is applied before the
             # next is sent and the order of the events is the order here.
