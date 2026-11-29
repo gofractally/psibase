@@ -7,8 +7,11 @@ import { formatExpiresAt } from "@/components/expires-at-picker";
 import { InvoiceQrDialog } from "@/components/invoice-qr-dialog";
 import { PageHeader } from "@/components/page-header";
 import { PayAuthCollectDialog } from "@/components/pay-auth-collect-dialog";
+import { QueryError } from "@/components/query-error";
 import { RequestDialog } from "@/components/request-dialog";
 import { useAssetMap } from "@/hooks/use-assets";
+import { useConfirm } from "@/hooks/use-confirm";
+import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { usePayAuths, useRequests } from "@/hooks/use-favor-data";
 import {
     useCancelPayAuth,
@@ -29,6 +32,7 @@ import {
     seriesEnded,
 } from "@/lib/pay-auth";
 import { invoicePaySearch } from "@/lib/invoice-url";
+import { isOpenRequest } from "@/lib/requests";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { Button } from "@shared/shadcn/ui/button";
@@ -55,19 +59,24 @@ function kindLabel(kind: number): string {
     return `Kind ${kind}`;
 }
 
-function isOpen(r: PayRequest, nowSec: number): boolean {
-    const rem = Number(r.remaining);
-    const leftover = Number.isFinite(rem)
-        ? rem > 0
-        : displayAmount(r.remaining) !== "0";
-    return leftover && (r.expiresAt === 0 || r.expiresAt >= nowSec);
-}
 
 export function RequestsPage() {
     const { data: user } = useCurrentUser();
     const { assets, symbolOf, precisionOf } = useAssetMap();
-    const { data: requests = [], isLoading } = useRequests();
-    const { data: payAuths = [], isLoading: payAuthsLoading } = usePayAuths();
+    const { label } = useFavorContacts("/requests");
+    const { confirm, confirmDialog } = useConfirm();
+    const {
+        data: requests = [],
+        isLoading,
+        isError: requestsError,
+        refetch: refetchRequests,
+    } = useRequests();
+    const {
+        data: payAuths = [],
+        isLoading: payAuthsLoading,
+        isError: payAuthsError,
+        refetch: refetchPayAuths,
+    } = usePayAuths();
     const cancel = useCancelRequest();
     const cancelPayAuth = useCancelPayAuth();
     const deposit = useDeposit();
@@ -82,12 +91,15 @@ export function RequestsPage() {
     const incoming = useMemo(
         () =>
             requests.filter(
-                (r) => r.counterparty === user && isOpen(r, nowSec),
+                (r) => r.counterparty === user && isOpenRequest(r, nowSec),
             ),
         [requests, user, nowSec],
     );
     const outgoing = useMemo(
-        () => requests.filter((r) => r.poster === user && isOpen(r, nowSec)),
+        () =>
+            requests.filter(
+                (r) => r.poster === user && isOpenRequest(r, nowSec),
+            ),
         [requests, user, nowSec],
     );
 
@@ -115,6 +127,29 @@ export function RequestsPage() {
         } finally {
             setBookingId(null);
         }
+    };
+
+    const cancelRequest = async (r: PayRequest) => {
+        const ok = await confirm({
+            title: `Cancel this ${kindLabel(r.kind).toLowerCase()}?`,
+            description:
+                "They will no longer be able to act on it. You can post a new one later.",
+            confirmLabel: "Cancel request",
+            cancelLabel: "Keep it",
+            destructive: true,
+        });
+        if (ok) cancel.mutate(r.id);
+    };
+
+    const cancelSeries = async (row: PayAuth, other: string) => {
+        const ok = await confirm({
+            title: "Delete this repeating payment?",
+            description: `The series with ${other} stops. Nothing is due right now, so nothing is lost.`,
+            confirmLabel: "Delete",
+            cancelLabel: "Keep it",
+            destructive: true,
+        });
+        if (ok) cancelPayAuth.mutate({ id: row.id, forceCancel: false });
     };
 
     const renderRows = (
@@ -150,11 +185,11 @@ export function RequestsPage() {
                                 <TableCell>{kindLabel(r.kind)}</TableCell>
                                 <TableCell>
                                     {role === "in"
-                                        ? r.poster
+                                        ? label(r.poster)
                                         : !r.counterparty ||
                                             r.counterparty === "0"
                                           ? "Anyone"
-                                          : r.counterparty}
+                                          : label(r.counterparty)}
                                 </TableCell>
                                 <TableCell>{symbolOf(r.assetId)}</TableCell>
                                 <TableCell className="text-right font-mono">
@@ -174,7 +209,7 @@ export function RequestsPage() {
                                             size="sm"
                                             onClick={() => fulfillInvoice(r)}
                                         >
-                                            Path-pay
+                                            Pay
                                         </Button>
                                     ) : null}
                                     {role === "in" &&
@@ -208,7 +243,8 @@ export function RequestsPage() {
                                             type="button"
                                             size="sm"
                                             variant="outline"
-                                            onClick={() => cancel.mutate(r.id)}
+                                            disabled={cancel.isPending}
+                                            onClick={() => void cancelRequest(r)}
                                         >
                                             Cancel
                                         </Button>
@@ -248,6 +284,11 @@ export function RequestsPage() {
                 <h2 className="font-medium">Incoming</h2>
                 {isLoading ? (
                     <p className="text-muted-foreground text-sm">Loading…</p>
+                ) : requestsError ? (
+                    <QueryError
+                        what="your requests"
+                        onRetry={() => void refetchRequests()}
+                    />
                 ) : (
                     renderRows(
                         incoming,
@@ -259,7 +300,9 @@ export function RequestsPage() {
 
             <section className="space-y-3">
                 <h2 className="font-medium">You posted</h2>
-                {renderRows(outgoing, "out", "No open requests.")}
+                {requestsError
+                    ? null
+                    : renderRows(outgoing, "out", "No open requests.")}
             </section>
 
             <section className="space-y-3">
@@ -273,6 +316,11 @@ export function RequestsPage() {
                 ) : null}
                 {payAuthsLoading ? (
                     <p className="text-muted-foreground text-sm">Loading…</p>
+                ) : payAuthsError ? (
+                    <QueryError
+                        what="your repeating payments"
+                        onRetry={() => void refetchPayAuths()}
+                    />
                 ) : payAuths.length === 0 ? (
                     <p className="text-muted-foreground text-sm">
                         No repeating payments.
@@ -305,7 +353,7 @@ export function RequestsPage() {
                                     const ended = seriesEnded(row);
                                     return (
                                         <TableRow key={row.id}>
-                                            <TableCell>{other}</TableCell>
+                                            <TableCell>{label(other)}</TableCell>
                                             <TableCell>
                                                 {symbolOf(row.assetId)}
                                             </TableCell>
@@ -347,10 +395,10 @@ export function RequestsPage() {
                                                             );
                                                             return;
                                                         }
-                                                        cancelPayAuth.mutate({
-                                                            id: row.id,
-                                                            forceCancel: false,
-                                                        });
+                                                        void cancelSeries(
+                                                            row,
+                                                            label(other),
+                                                        );
                                                     }}
                                                 >
                                                     Cancel
@@ -369,10 +417,13 @@ export function RequestsPage() {
                 row={collecting}
                 nowSec={nowSec}
                 symbolOf={symbolOf}
+                label={label}
                 onOpenChange={(open) => {
                     if (!open) setCollecting(null);
                 }}
             />
+
+            {confirmDialog}
 
             <Dialog
                 open={dropPayAuth !== null}

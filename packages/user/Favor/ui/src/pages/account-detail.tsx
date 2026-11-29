@@ -27,7 +27,7 @@ import { AccountTrades } from "@/components/account-trades";
 import { ActivityFeed } from "@/components/activity-feed";
 import { BookAuthDialog } from "@/components/book-auth-dialog";
 import { BookExpenseDialog } from "@/components/book-expense-dialog";
-import { DepositOrCreditLineDialog@/components/deposit-or-credit-line-dialogr-credit-line-dialog";
+import { DepositOrCreditLineDialog } from "@/components/deposit-or-credit-line-dialog";
 import {
     ActionMenu,
     CurrencyCard,

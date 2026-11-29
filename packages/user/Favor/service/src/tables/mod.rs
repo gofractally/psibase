@@ -449,6 +449,24 @@ pub mod tables {
         }
     }
 
+    /// A token a poster has put in their cash vault, so the vault can be
+    /// listed. The Tokens service owns the balances and the platform only lets
+    /// a service read its own tables, so Favor keeps this index itself and asks
+    /// for each balance by action.
+    #[table(name = "VaultTokenTab", index = 14)]
+    #[derive(Default, Pack, Unpack, ToSchema, Serialize, Deserialize, Debug, Clone)]
+    pub struct VaultToken {
+        pub poster: AccountNumber,
+        pub token_id: u32,
+    }
+
+    impl VaultToken {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.poster, self.token_id)
+        }
+    }
+
     /// Service routing key for sealed routes. This is objective state and
     /// the secret arrives as an action argument, so any service and anyone
     /// reading history can read it and open a route. The seal keeps hops out

@@ -5,11 +5,13 @@ import { Plus } from "lucide-react";
 
 import { AssetField } from "@/components/form-fields";
 import { PoolPriceFields } from "@/components/pool-price-fields";
+import { QueryError } from "@/components/query-error";
 import { useAssetMap } from "@/hooks/use-assets";
 import {
     useFavorRelays,
     useTokenPrecisionMap,
     useTokenRelays,
+    useWalletBalance,
 } from "@/hooks/use-favor-data";
 import {
     useRemoveRelay,
@@ -17,7 +19,7 @@ import {
     useSetRelay,
     useSetTokenRelay,
 } from "@/hooks/use-favor-mutations";
-import { amountPlaceholder, displayAmount } from "@/lib/amount";
+import { amountPlaceholder, displayAmount, humanToRaw } from "@/lib/amount";
 import {
     amountFieldValidator,
     useAppForm,
@@ -25,6 +27,7 @@ import {
 import type { Asset, FavorRelay, TokenRelay } from "@/lib/graphql";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
+
 import { Button } from "@shared/shadcn/ui/button";
 import {
     Dialog,
@@ -367,6 +370,11 @@ function TokenPoolForm({
         pending: tokenId !== undefined && tokenPending.has(tokenId),
         failed: tokenId !== undefined && tokenFailed.has(tokenId),
     };
+    // The reserve is taken from your wallet: the UI credits Favor from it, and
+    // the service moves that credit into the pool. It is not the cash vault.
+    const { data: walletBalance, isSuccess: walletReady } =
+        useWalletBalance(tokenId);
+
     const tokenReserveError = ({
         value,
     }: {
@@ -379,9 +387,19 @@ function TokenPoolForm({
                 ? `Couldn't load precision for token #${state.tokenId}.`
                 : `Token #${state.tokenId} precision is still loading.`;
         }
-        return amountFieldValidator(state.precision, { allowZero: false })({
-            value,
-        });
+        const invalid = amountFieldValidator(state.precision, {
+            allowZero: false,
+        })({ value });
+        if (invalid) return invalid;
+        const have = walletBalance
+            ? humanToRaw(walletBalance, state.precision)
+            : 0n;
+        if (walletReady && humanToRaw(value, state.precision) > have) {
+            return have > 0n
+                ? `More than your balance (${displayAmount(walletBalance!)}).`
+                : `You have none of token #${state.tokenId}.`;
+        }
+        return undefined;
     };
 
     return (
@@ -402,10 +420,8 @@ function TokenPoolForm({
                             : 0;
                     const reserveBlocked =
                         tokenId !== undefined &&
-                        (tokenPrecision === undefined ||
-                            amountFieldValidator(tokenPrecision, {
-                                allowZero: false,
-                            })({ value: reserveTokensRaw }) !== undefined);
+                        tokenReserveError({ value: reserveTokensRaw }) !==
+                            undefined;
                     return (
                         <>
                             <div className="grid gap-4 sm:grid-cols-2">
@@ -509,7 +525,35 @@ function TokenPoolForm({
                                                           tokenPrecision,
                                                       )
                                             }
-                                            description="Deposited into this pool. The same pair cannot be posted twice."
+                                            rightLabel={
+                                                tokenId === undefined ||
+                                                tokenPrecision === undefined ||
+                                                !walletReady ? null : walletBalance &&
+                                                  humanToRaw(
+                                                      walletBalance,
+                                                      tokenPrecision,
+                                                  ) > 0n ? (
+                                                    <button
+                                                        type="button"
+                                                        className="text-muted-foreground hover:text-foreground cursor-pointer text-xs hover:underline"
+                                                        onClick={() =>
+                                                            form.setFieldValue(
+                                                                "reserveTokens",
+                                                                walletBalance,
+                                                            )
+                                                        }
+                                                    >
+                                                        Balance:{" "}
+                                                        {displayAmount(
+                                                            walletBalance,
+                                                        )}
+                                                    </button>
+                                                ) : (
+                                                    <span className="text-muted-foreground text-xs">
+                                                        Balance: 0
+                                                    </span>
+                                                )
+                                            }
                                             required
                                         />
                                     )}
@@ -755,11 +799,13 @@ export function PoolsSection() {
         data: relays = [],
         isLoading: relaysLoading,
         isError: relaysError,
+        refetch: refetchRelays,
     } = useFavorRelays();
     const {
         data: tokenRelays = [],
         isLoading: tokenLoading,
         isError: tokenError,
+        refetch: refetchTokenRelays,
     } = useTokenRelays();
     const [open, setOpen] = useState(false);
     const [kind, setKind] = useState<"iou" | "token">("iou");
@@ -792,9 +838,13 @@ export function PoolsSection() {
                 </Button>
             </div>
             {relaysError || tokenError ? (
-                <p className="text-sm text-destructive" role="alert">
-                    Couldn't load pools.
-                </p>
+                <QueryError
+                    what="pools"
+                    onRetry={() => {
+                        if (relaysError) void refetchRelays();
+                        if (tokenError) void refetchTokenRelays();
+                    }}
+                />
             ) : null}
             <IouPools
                 mine={mine}
@@ -821,7 +871,8 @@ export function PoolsSection() {
                         ) : (
                             <DialogDescription>
                                 The IOU reserve is virtual. You deposit
-                                the token reserve into this pool. A direct swap
+                                the token reserve into this pool from your
+                                wallet. A direct swap
                                 with you pays your forwarding fee on that IOU. A
                                 payment that only delivers the tokens does not pay
                                 it again.

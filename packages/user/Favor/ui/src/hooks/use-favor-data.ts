@@ -9,6 +9,7 @@ import {
     fetchFavorRelays,
     fetchCashQuotes,
     fetchCashVault,
+    fetchWalletBalance,
     fetchTokenRelays,
     fetchCreditLines,
     fetchFxOffers,
@@ -203,6 +204,18 @@ export function useCashVault(): UseQueryResult<CashVault[], Error> {
         queryKey: QueryKey.cashVault(user),
         queryFn: () => fetchCashVault(user!),
         enabled: !!user,
+    });
+}
+
+/** Tokens in your wallet, as a human decimal. Undefined until loaded. */
+export function useWalletBalance(
+    tokenId: number | undefined,
+): UseQueryResult<string, Error> {
+    const { data: user } = useCurrentUser();
+    return useQuery({
+        queryKey: QueryKey.walletBalance(user, tokenId ?? 0),
+        queryFn: () => fetchWalletBalance(user!, tokenId!),
+        enabled: !!user && tokenId !== undefined && tokenId > 0,
     });
 }
 

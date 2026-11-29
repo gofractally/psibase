@@ -60,7 +60,9 @@ const defaultFees = (assetId?: number): FeeFields => ({
     hopFeePct: "0",
 
     expiresAtSeconds: 0,
-    allowUnknown: true,
+    // Off unless the user opts in: by default only people you already know
+    // (a line to them, or a debt to them) can be your next hop.
+    allowUnknown: false,
 });
 
 function offerLive(p: ForwardOffer, nowSec: number): boolean {
@@ -556,7 +558,7 @@ export function RoutingPolicyDialog({
             globalForm.setFieldValue("hopFeePct", "0");
 
             globalForm.setFieldValue("expiresAtSeconds", 0);
-            globalForm.setFieldValue("allowUnknown", true);
+            globalForm.setFieldValue("allowUnknown", false);
         }
     };
 

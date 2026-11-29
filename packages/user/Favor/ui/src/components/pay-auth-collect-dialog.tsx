@@ -23,11 +23,14 @@ export function PayAuthCollectDialog({
     row,
     nowSec,
     symbolOf,
+    label = (account) => account,
     onOpenChange,
 }: {
     row: PayAuth | null;
     nowSec: number;
     symbolOf: (id: number) => string;
+    /** Shows a contact's nickname. Defaults to the account name. */
+    label?: (account: string) => string;
     onOpenChange: (open: boolean) => void;
 }) {
     const open = row !== null;
@@ -107,7 +110,7 @@ export function PayAuthCollectDialog({
                     <DialogTitle>Collect repeating payment</DialogTitle>
                     <DialogDescription>
                         {row
-                            ? `${displayAmount(row.amount)} ${symbolOf(row.assetId)} from ${row.payer} to ${row.payee}.`
+                            ? `${displayAmount(row.amount)} ${symbolOf(row.assetId)} from ${label(row.payer)} to ${label(row.payee)}.`
                             : "Collect a due period."}
                     </DialogDescription>
                 </DialogHeader>

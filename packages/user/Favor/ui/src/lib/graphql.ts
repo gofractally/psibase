@@ -365,6 +365,44 @@ export async function fetchCashVault(poster: string): Promise<CashVault[]> {
     return zCashVault.array().parse(data.cashVault);
 }
 
+const zTokenSwapQuote = z.object({
+    favor: z.string(),
+    tokens: z.string(),
+    owed: z.string(),
+});
+
+/** What a token pool does with an amount. Every number is raw units. */
+export type TokenSwapQuote = z.infer<typeof zTokenSwapQuote>;
+
+/**
+ * What `owner`'s pool pays or takes for `amountRaw`, with the owner's forward
+ * applied. `tokensIn` false: `amountRaw` is Favor and tokens come out. True:
+ * `amountRaw` is tokens and Favor comes out. Signed in only.
+ */
+export async function fetchTokenSwapQuote(
+    owner: string,
+    assetId: number,
+    tokenId: number,
+    amountRaw: string,
+    tokensIn: boolean,
+): Promise<TokenSwapQuote> {
+    const data = await gqlAuth<{ tokenSwapQuote: TokenSwapQuote }>(
+        `{ tokenSwapQuote(owner: ${JSON.stringify(owner)}, assetId: ${assetId}, tokenId: ${tokenId}, amount: ${JSON.stringify(amountRaw)}, tokensIn: ${tokensIn}) { favor tokens owed } }`,
+    );
+    return zTokenSwapQuote.parse(data.tokenSwapQuote);
+}
+
+/** Tokens in your own wallet, as a human decimal. Only you may ask. */
+export async function fetchWalletBalance(
+    account: string,
+    tokenId: number,
+): Promise<string> {
+    const data = await gqlAuth<{ walletBalance: string }>(
+        `{ walletBalance(account: "${account}", tokenId: ${tokenId}) }`,
+    );
+    return z.string().parse(data.walletBalance);
+}
+
 export async function fetchTokenPrecision(tokenId: number): Promise<number> {
     const data = await gql<{ tokenPrecision: number }>(
         `{ tokenPrecision(tokenId: ${tokenId}) }`,

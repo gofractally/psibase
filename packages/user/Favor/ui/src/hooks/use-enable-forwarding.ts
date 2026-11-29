@@ -4,12 +4,16 @@ import { useSetGlobalForwardOffer } from "@/hooks/use-favor-mutations";
 
 import { toast } from "@shared/shadcn/ui/sonner";
 
-/** What "turn forwarding on" means when the user has not chosen terms. */
+/**
+ * What "turn forwarding on" means when the user has not chosen terms. No
+ * fee, no expiry, and only people you already know as the next hop, the same
+ * as the credit-line and invite flows.
+ */
 export const DEFAULT_FORWARD = {
     feeFixed: "0",
     feePercentPpm: 0,
     expiresAtSeconds: 0,
-    allowUnknown: true,
+    allowUnknown: false,
 } as const;
 
 /** Shared with the nudge so turning it on replaces that toast. */

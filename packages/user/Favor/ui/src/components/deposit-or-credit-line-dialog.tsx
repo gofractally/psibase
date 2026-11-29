@@ -33,7 +33,8 @@ import {
  * Add a deposit, a credit line, or both, for one account. With an account,
  * the line and the deposit are booked directly. With none (and
  * `onInviteCreated`), they ride on an invite for whoever claims it. Editing an
- * existing line is the same dialog, line only.
+ * existing line is the same dialog, line only. `lineOnly` offers just the
+ * credit line, for a caller that only needs one.
  */
 export function DepositOrCreditLineDialog({
     open,
@@ -45,6 +46,7 @@ export function DepositOrCreditLineDialog({
     prefillLimit,
     prefillDeplete,
     assetId: lockedAssetId,
+    lineOnly = false,
     onInviteCreated,
     onSaved,
 }: {
@@ -62,6 +64,8 @@ export function DepositOrCreditLineDialog({
     prefillDeplete?: boolean;
     /** Page currency. Hides the picker on a new line. */
     assetId?: number;
+    /** Offer only a credit line: no deposit field, and a limit is required. */
+    lineOnly?: boolean;
     /**
      * When set, leaving the account empty invites someone new instead of
      * offering a line to an existing account. Called with the new invite's id.
@@ -81,6 +85,9 @@ export function DepositOrCreditLineDialog({
     const nowSec = Math.floor(Date.now() / 1000);
     const isEdit = !!editing;
     const allowInvite = !isEdit && !!onInviteCreated;
+    const showDeposit = !isEdit && !lineOnly;
+    // Editing, or offering only a line, needs a limit. Otherwise it is optional.
+    const limitRequired = isEdit || lineOnly;
 
     const form = useAppForm({
         defaultValues: {
@@ -99,7 +106,7 @@ export function DepositOrCreditLineDialog({
             const deposit = value.deposit.trim();
             // A new entry may be a line, a deposit, or both. Editing is a line.
             const wantsLine = isEdit || limit !== "";
-            const wantsDeposit = !isEdit && isPositiveAmount(deposit);
+            const wantsDeposit = showDeposit && isPositiveAmount(deposit);
 
             if (!debtor) {
                 if (!allowInvite) return;
@@ -208,12 +215,16 @@ export function DepositOrCreditLineDialog({
                     <DialogTitle>
                         {isEdit
                             ? `Edit credit line · ${editing!.debtor} · ${editSymbol}`
-                            : "Deposit or credit line"}
+                            : lineOnly
+                              ? "Offer a credit line"
+                              : "Deposit or credit line"}
                     </DialogTitle>
                     <DialogDescription>
                         {isEdit
                             ? `Update limit or revolving terms for ${editing!.debtor} in ${editSymbol}. A zero limit still keeps them as a known counterparty (needed if they may hold a claim on you). Remove the line to drop that.`
-                            : `Record a deposit you owe them, offer a line so they can owe you${lockedSymbol ? ` ${lockedSymbol}` : ""}, or both.${allowInvite ? " Leave the account empty to invite someone new." : ""}`}
+                            : lineOnly
+                              ? `Set how much${lockedSymbol ? ` ${lockedSymbol}` : ""} they may owe you. A zero limit still keeps them as a known counterparty.`
+                              : `Record a deposit you owe them, offer a line so they can owe you${lockedSymbol ? ` ${lockedSymbol}` : ""}, or both.${allowInvite ? " Leave the account empty to invite someone new." : ""}`}
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -275,7 +286,7 @@ export function DepositOrCreditLineDialog({
                             const validator =
                                 aid !== undefined
                                     ? amountFieldValidator(precisionOf(aid), {
-                                          allowEmpty: !isEdit,
+                                          allowEmpty: !limitRequired,
                                       })
                                     : undefined;
                             const depositValidator =
@@ -287,7 +298,7 @@ export function DepositOrCreditLineDialog({
                                     : undefined;
                             return (
                                 <>
-                                    {!isEdit ? (
+                                    {showDeposit ? (
                                         <form.AppField
                                             name="deposit"
                                             validators={
@@ -328,18 +339,20 @@ export function DepositOrCreditLineDialog({
                                         children={(field) => (
                                             <field.TextField
                                                 label={
-                                                    isEdit
+                                                    limitRequired
                                                         ? "Limit"
                                                         : "Credit line: they may owe you up to (optional)"
                                                 }
                                                 description={
-                                                    isEdit
+                                                    limitRequired
                                                         ? undefined
                                                         : "Leave empty for no line."
                                                 }
                                                 inputMode="decimal"
-                                                required={isEdit}
-                                                placeholder={isEdit ? undefined : "0"}
+                                                required={limitRequired}
+                                                placeholder={
+                                                    limitRequired ? undefined : "0"
+                                                }
                                                 endContent={amountUnit(symbol)}
                                             />
                                         )}
@@ -470,7 +483,9 @@ export function DepositOrCreditLineDialog({
                                 // known account may also get a zero line.
                                 const hasSomething = isEdit
                                     ? true
-                                    : inviting
+                                    : lineOnly
+                                      ? limit !== ""
+                                      : inviting
                                       ? isPositiveAmount(limit) || depositSet
                                       : limit !== "" || depositSet;
                                 return (

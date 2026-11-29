@@ -2,6 +2,7 @@ import { Copy, UserPlus } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 
 import { useAssetMap } from "@/hooks/use-assets";
+import { useConfirm } from "@/hooks/use-confirm";
 import { useInvites } from "@/hooks/use-favor-data";
 import { useDeleteInvite } from "@/hooks/use-favor-mutations";
 import { displayAmount } from "@/lib/amount";
@@ -46,6 +47,7 @@ export function InviteShareDialog({
     const { symbolOf } = useAssetMap();
     const { data: invites = [] } = useInvites();
     const deleteInvite = useDeleteInvite();
+    const { confirm, confirmDialog } = useConfirm();
 
     const invite =
         inviteId !== null ? invites.find((i) => i.id === inviteId) : undefined;
@@ -67,13 +69,16 @@ export function InviteShareDialog({
 
     const revoke = async () => {
         if (inviteId === null) return;
-        if (
-            !window.confirm(
-                "Revoke this invite? The link will stop working and the invite is deleted.",
-            )
-        ) {
-            return;
-        }
+        const ok = await confirm({
+            title: "Revoke this invite?",
+            description: hasDeposit && !invite?.claimedBy
+                ? "The link will stop working and the invite is deleted. Nothing has been booked yet, so there is nothing to undo."
+                : "The link will stop working and the invite is deleted.",
+            confirmLabel: "Revoke",
+            cancelLabel: "Keep it",
+            destructive: true,
+        });
+        if (!ok) return;
         await deleteInvite.mutateAsync({ inviteId });
         onClose();
     };
@@ -151,6 +156,7 @@ export function InviteShareDialog({
                     </Button>
                 </DialogFooter>
             </DialogContent>
+            {confirmDialog}
         </Dialog>
     );
 }

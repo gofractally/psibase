@@ -3,8 +3,9 @@ import { useMemo, useState } from "react";
 import { Contact, ExternalLink, HandCoins, Receipt, Search } from "lucide-react";
 
 import { BookExpenseDialog } from "@/components/book-expense-dialog";
-import { DepositOrCreditLineDialog@/components/deposit-or-credit-line-dialogr-credit-line-dialog";
+import { DepositOrCreditLineDialog } from "@/components/deposit-or-credit-line-dialog";
 import { PageHeader } from "@/components/page-header";
+import { QueryError } from "@/components/query-error";
 import { useAssetMap } from "@/hooks/use-assets";
 import { useBookAuths } from "@/hooks/use-favor-data";
 import {
@@ -95,7 +96,11 @@ export function PayeesPage() {
     const { data: user } = useCurrentUser();
     const { data: networkName } = useBranding();
     const { assets, precisionOf, symbolOf } = useAssetMap();
-    const { data: bookAuths = [] } = useBookAuths();
+    const {
+        data: bookAuths = [],
+        isError: bookAuthsError,
+        refetch: refetchBookAuths,
+    } = useBookAuths();
 
     const { data: hasPermission, isPending: permissionPending } =
         useHasProfilesReadPermission({
@@ -108,6 +113,7 @@ export function PayeesPage() {
         isLoading: contactsLoading,
         isError: contactsError,
         error: contactsErr,
+        refetch: refetchContacts,
     } = useContacts(
         user,
         { enabled: !!user && !!hasPermission, call: profilesContactsGet },
@@ -223,14 +229,23 @@ export function PayeesPage() {
                     ))}
                 </div>
             ) : contactsError ? (
-                <p className="text-destructive text-sm">
-                    Could not load contacts:{" "}
-                    {contactsErr instanceof Error
-                        ? contactsErr.message
-                        : "unknown error"}
-                </p>
+                <QueryError
+                    what="your contacts"
+                    detail={
+                        contactsErr instanceof Error
+                            ? contactsErr.message
+                            : undefined
+                    }
+                    onRetry={() => void refetchContacts()}
+                />
             ) : (
                 <div className="space-y-3">
+                    {bookAuthsError ? (
+                        <QueryError
+                            what="your expense permissions"
+                            onRetry={() => void refetchBookAuths()}
+                        />
+                    ) : null}
                     <div className="relative max-w-md">
                         <Search className="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
                         <Input

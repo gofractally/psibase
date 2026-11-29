@@ -3,16 +3,17 @@
 mod service {
     use async_graphql::*;
     use favor::tables::{
-        relay_sub, Asset, AssetTable, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
+        Asset, AssetTable, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
         BookAuth, BookAuthTab, CashQuote, CashQuoteTab, ClaimOffer, ClaimOfferTab, Connection,
         ForwardOffer, ForwardOfferTab, FxOffer, FxOfferTab, Line, Pair, PairTable, PayAuth,
-        PayAuthTab, PayRequest, RequestTab, TokenRelayTable, PPM_SCALE, RATE_SCALE,
+        PayAuthTab, PayRequest, RequestTab, TokenRelayTable, VaultTokenTab, PPM_SCALE,
+        RATE_SCALE,
     };
     use psibase::services::tokens::{Decimal, Precision, Quantity, Wrapper as Tokens};
     use psibase::*;
     use serde::Deserialize;
     use serde_aux::field_attributes::deserialize_number_from_string;
-    use tokens::tables::tables::{SubAccountBalanceTable, SubAccountTable};
+
 
     fn time_sec(t: TimePointSec) -> i64 {
         t.seconds as i64
@@ -280,20 +281,6 @@ mod service {
         Tokens::call().getToken(token_id).precision
     }
 
-    fn named_sub_balance(name: &str, token_id: u32) -> Quantity {
-        let Some(sa) = SubAccountTable::with_service(Tokens::SERVICE)
-            .get_index_pk()
-            .iter()
-            .find(|sa| sa.account == favor::SERVICE && sa.sub_account == name)
-        else {
-            return Quantity::new(0);
-        };
-        SubAccountBalanceTable::with_service(Tokens::SERVICE)
-            .get_index_pk()
-            .get(&(sa.id, token_id))
-            .map(|b| b.balance)
-            .unwrap_or_else(|| Quantity::new(0))
-    }
 
     #[derive(SimpleObject)]
     struct FavorRelayView {
@@ -323,6 +310,20 @@ mod service {
         tokenId: u32,
         reserveFavor: Decimal,
         tokenReserve: Decimal,
+    }
+
+    /// What a token pool does with an amount, all in raw units.
+    #[derive(SimpleObject)]
+    struct TokenSwapQuoteView {
+        /// Buying tokens: the Favor the pool prices. Selling: the Favor the
+        /// curve pays out, before the owner's forward.
+        favor: String,
+        /// Buying: tokens you receive. Selling: tokens you send.
+        tokens: String,
+        /// Buying: the Favor you owe, after the owner's global forward. Only
+        /// a direct swap pays that forward. Selling: the Favor the owner owes
+        /// you, after it.
+        owed: String,
     }
 
     #[derive(SimpleObject)]
@@ -776,29 +777,33 @@ mod service {
         }
 
         /// Tokens in Favor's `{poster}/{token_id}` sub-account (cash window).
+        /// The tokens a poster has used come from Favor's own index, and each
+        /// balance is asked of Favor: the Tokens tables are not ours to read.
         async fn cashVault(&self, poster: AccountNumber) -> Vec<CashVaultView> {
-            let prefix = format!("{poster}/");
-            SubAccountTable::with_service(Tokens::SERVICE)
+            VaultTokenTab::with_service(favor::SERVICE)
                 .get_index_pk()
-                .iter()
-                .filter(|sa| sa.account == favor::SERVICE && sa.sub_account.starts_with(&prefix))
-                .filter_map(|sa| {
-                    // `{poster}/{token}` is the cash vault. A pool is `{poster}/{asset}/{token}`.
-                    let rest = sa.sub_account.strip_prefix(&prefix)?;
-                    if rest.contains('/') {
+                .range((poster, 0)..=(poster, u32::MAX))
+                .filter_map(|v| {
+                    let balance = favor::Wrapper::call().csh_vault_bal(poster, v.token_id);
+                    if balance.value == 0 {
                         return None;
                     }
-                    let token_id: u32 = rest.parse().ok()?;
-                    let bal = SubAccountBalanceTable::with_service(Tokens::SERVICE)
-                        .get_index_pk()
-                        .get(&(sa.id, token_id))?;
                     Some(CashVaultView {
                         poster,
-                        tokenId: token_id,
-                        balance: Decimal::new(bal.balance, token_precision(token_id)),
+                        tokenId: v.token_id,
+                        balance: Decimal::new(balance, token_precision(v.token_id)),
                     })
                 })
                 .collect()
+        }
+
+        /// Tokens in `account`'s own wallet, for funding a pool or the vault.
+        /// Read through the Tokens service, which owns them. Only the account
+        /// itself may ask.
+        async fn walletBalance(&self, account: AccountNumber, tokenId: u32) -> Result<Decimal> {
+            self.require(account, "your wallet balance")?;
+            let balance = Tokens::call().getBalance(tokenId, account);
+            Ok(Decimal::new(balance, token_precision(tokenId)))
         }
 
         /// FX quotes posted by `poster` (middle man / claim holder).
@@ -946,6 +951,65 @@ mod service {
                 hopCount: hops.len() as u8,
             })
         }
+        /// What `owner`'s token pool for `assetId` and `tokenId` pays or takes
+        /// for `amount` (raw units), with the owner's global forward applied.
+        /// `tokensIn` false: `amount` is Favor and tokens come out. True:
+        /// `amount` is tokens and Favor comes out. Signed in only, like a path
+        /// quote: the forward fee shows up in the result.
+        async fn tokenSwapQuote(
+            &self,
+            owner: AccountNumber,
+            assetId: u16,
+            tokenId: u32,
+            amount: String,
+            tokensIn: bool,
+        ) -> Result<TokenSwapQuoteView> {
+            self.user()?;
+            let amount: u64 = amount
+                .trim()
+                .parse()
+                .map_err(|_| async_graphql::Error::new("amount must be a whole raw number"))?;
+            if amount == 0 {
+                return Err(async_graphql::Error::new("amount must be positive"));
+            }
+            let relay = TokenRelayTable::with_service(favor::SERVICE)
+                .get_index_pk()
+                .get(&(owner, assetId, tokenId))
+                .ok_or_else(|| async_graphql::Error::new("that pool does not exist"))?;
+            let tokens = favor::Wrapper::call()
+                .tok_pair_bal(owner, assetId, tokenId)
+                .value;
+            let cannot = || async_graphql::Error::new("the pool cannot fill that amount");
+            if tokensIn {
+                let favor_out =
+                    favor::math::try_swap_out(tokens, relay.reserve_favor.value, amount, 0)
+                        .ok_or_else(cannot)?;
+                let owed = favor::tables::TokenRelay::neighbor_receives(
+                    owner,
+                    assetId,
+                    Quantity::new(favor_out),
+                );
+                Ok(TokenSwapQuoteView {
+                    favor: favor_out.to_string(),
+                    tokens: amount.to_string(),
+                    owed: owed.value.to_string(),
+                })
+            } else {
+                let out = favor::math::try_swap_out(relay.reserve_favor.value, tokens, amount, 0)
+                    .ok_or_else(cannot)?;
+                let owed = favor::tables::TokenRelay::neighbor_owes(
+                    owner,
+                    assetId,
+                    Quantity::new(amount),
+                );
+                Ok(TokenSwapQuoteView {
+                    favor: amount.to_string(),
+                    tokens: out.to_string(),
+                    owed: owed.value.to_string(),
+                })
+            }
+        }
+
         /// Constant-product Favor relays. Omit `owner` for every relay.
         async fn favorRelays(&self, owner: Option<AccountNumber>) -> Vec<FavorRelayView> {
             FavorRelayTable::with_service(favor::SERVICE)
@@ -964,8 +1028,12 @@ mod service {
                 .iter()
                 .filter(|r| owner.map(|o| r.owner == o).unwrap_or(true))
                 .map(|r| {
-                    let tokens =
-                        named_sub_balance(&relay_sub(r.owner, r.asset_id, r.token_id), r.token_id);
+                    // The Tokens tables are not ours to read, so ask Favor.
+                    let tokens = favor::Wrapper::call().tok_pair_bal(
+                        r.owner,
+                        r.asset_id,
+                        r.token_id,
+                    );
                     TokenRelayView {
                         owner: r.owner,
                         assetId: r.asset_id,

@@ -328,7 +328,7 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 `st_relay` posts a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions; posting again replaces them. If the previous hop’s creditor has a relay for the pair, a path that changes asset there uses the curve instead of an FX offer. The curve has no fee: a path that continues pays the forward fee.
 
-`st_tok_relay` is the Favor↔token version: `reserve_favor` is a virtual reserve, and `reserve_tokens` is pulled into a Tokens sub-account `{owner}/{asset_id}/{token_id}`. `tok_relay_out` draws Favor on the owner for tokens; `tok_relay_in` sends tokens from the sender’s vault for Favor the owner owes. A live global forward on the asset is applied to direct swaps. `path_cash` ends a path by selling the last hop’s Favor for tokens from that account’s relay.
+`st_tok_relay` is the Favor↔token version: `reserve_favor` is a virtual reserve, and `reserve_tokens` is pulled into a Tokens sub-account `{owner}/{asset_id}/{token_id}`. `tok_relay_out` draws Favor on the owner for tokens; `tok_relay_in` sells tokens into the pool for Favor the owner owes, taking them from the sender’s credit to Favor, as when a pool is funded, not from the vault. A live global forward on the asset is applied to direct swaps. `path_cash` ends a path by selling the last hop’s Favor for tokens from that account’s relay.
 
 ---
 

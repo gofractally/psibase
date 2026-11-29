@@ -181,7 +181,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `take_fx` | Take a posted FX order (rebook, or open both legs) |
 | `st_relay` / `rm_relay` | Post / remove a Favor↔Favor relay curve |
 | `st_tok_relay` / `rm_tok_relay` | Post / remove a Favor↔token relay |
-| `tok_relay_out` / `tok_relay_in` | Draw Favor on the owner for tokens / send tokens for Favor owed by the owner |
+| `tok_relay_out` / `tok_relay_in` | Draw Favor on the owner for tokens / sell tokens (from the sender's credit to Favor, not the vault) for Favor owed by the owner |
 | `path_cash` | Path-pay that ends by selling the last hop’s Favor for tokens from their relay |
 | `st_csh_qte` / `rm_csh_qte` | Post / remove a Favor↔Tokens cash quote (`is_out` true = out) |
 | `csh_fund` / `csh_wd` | Fund / withdraw Tokens sub-account `{poster}/{token_id}` on Favor |

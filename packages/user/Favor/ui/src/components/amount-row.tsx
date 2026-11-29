@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-import { CurrencyPicker } from "@/components/currency-picker";
+import { CurrencyPicker, type TokenOption } from "@/components/currency-picker";
 import type { Asset } from "@/lib/graphql";
 
 import { Input } from "@shared/shadcn/ui/input";
@@ -27,6 +27,9 @@ export function AmountRow({
     assets,
     assetId,
     onAsset,
+    tokenOptions,
+    tokenId,
+    onToken,
 }: {
     label: string;
     amount: string;
@@ -40,6 +43,11 @@ export function AmountRow({
     assets: Asset[];
     assetId: number | undefined;
     onAsset: (id: number) => void;
+    /** Tokens that can be picked next to the IOUs. */
+    tokenOptions?: TokenOption[];
+    /** The chosen token. When set, no IOU is chosen. */
+    tokenId?: number;
+    onToken?: (id: number) => void;
 }) {
     const inputId = useId();
     return (
@@ -73,6 +81,9 @@ export function AmountRow({
                         assets={assets}
                         assetId={assetId}
                         onAssetId={onAsset}
+                        tokenOptions={tokenOptions}
+                        tokenId={tokenId}
+                        onTokenId={onToken}
                         disabled={disabled || assetLocked}
                     />
                 </div>

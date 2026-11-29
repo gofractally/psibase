@@ -16,7 +16,7 @@ import {
 
 import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
 import { ForwardBanner } from "@/components/forward-banner";
-import { DepositOrCreditLineDialog@/components/deposit-or-credit-line-dialogr-credit-line-dialog";
+import { DepositOrCreditLineDialog } from "@/components/deposit-or-credit-line-dialog";
 import { InviteShareDialog } from "@/components/invite-share-dialog";
 import {
     LinesToReturn,
@@ -37,6 +37,7 @@ import {
 import { useAssetMap } from "@/hooks/use-assets";
 import { useAccountGroups } from "@/hooks/use-account-groups";
 import { useEnableForwarding } from "@/hooks/use-enable-forwarding";
+import { useLinesToReturn } from "@/hooks/use-lines-to-return";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { useForwardOffers, useInvites } from "@/hooks/use-favor-data";
 import { useInvalidateLedger } from "@/hooks/use-favor-mutations";
@@ -203,28 +204,10 @@ export function AccountsPage() {
                 : rowsInCurrency.filter((r) => r.hasBalance),
         [rowsInCurrency, showEmpty],
     );
-    // Lines other people extended to you that you have not returned, in any
-    // currency. "Not now" is remembered on this device.
-    const [dismissedReturns, setDismissedReturns] = useLocalStorage<string[]>(
-        "favor.accounts.dismissedReturns",
-        [],
-    );
+    // Lines other people extended to you that you have not returned. The
+    // sidebar counts the same list.
+    const { items: linesToReturn, dismiss: dismissReturn } = useLinesToReturn();
     const [returning, setReturning] = useState<ReturnableLine | null>(null);
-    const linesToReturn = useMemo<ReturnableLine[]>(
-        () =>
-            mergeCounterparties(savingsAll, loansAll)
-                .filter((r) => r.lineFromThem && !r.lineToThem)
-                .map((r) => ({
-                    key: `${r.counterparty}:${r.assetId}`,
-                    counterparty: r.counterparty,
-                    title: label(r.counterparty),
-                    symbol: symbolOf(r.assetId),
-                    precision: precisionOf(r.assetId),
-                    line: r.lineFromThem!,
-                }))
-                .filter((item) => !dismissedReturns.includes(item.key)),
-        [savingsAll, loansAll, dismissedReturns, label, symbolOf, precisionOf],
-    );
     const { data: invites = [] } = useInvites();
     // Claimed invites are already real credit lines. They show as account
     // rows, plus a card from ClaimedInviteNicks until the inviter finishes it.
@@ -416,13 +399,7 @@ export function AccountsPage() {
                 <LinesToReturn
                     items={linesToReturn}
                     onReturn={setReturning}
-                    onDismiss={(item) =>
-                        setDismissedReturns((prev) =>
-                            prev.includes(item.key)
-                                ? prev
-                                : [...prev, item.key],
-                        )
-                    }
+                    onDismiss={dismissReturn}
                 />
             ) : null}
 

@@ -4,7 +4,7 @@ use psibase::{
 };
 
 use super::{apply_rate, cash_sub, emit_pair_activity, expires_live, Connection};
-use crate::tables::tables::{Asset, CashQuote, CashQuoteTab};
+use crate::tables::tables::{Asset, CashQuote, CashQuoteTab, VaultToken, VaultTokenTab};
 
 impl CashQuote {
     fn save(&self) {
@@ -83,17 +83,21 @@ impl CashQuote {
 
     fn to_sub(poster: AccountNumber, token_id: u32, amount: Quantity) {
         Tokens::call().toSub(token_id, cash_sub(poster, token_id), amount);
+        // Every credit to a vault comes through here, so the index stays whole.
+        VaultTokenTab::read_write()
+            .put(&VaultToken { poster, token_id })
+            .unwrap();
+    }
+
+    /// Tokens in `poster`'s cash vault. Zero when there is none.
+    pub fn vault_balance(poster: AccountNumber, token_id: u32) -> Quantity {
+        Tokens::call()
+            .getSubBal(token_id, cash_sub(poster, token_id))
+            .unwrap_or_else(|| Quantity::new(0))
     }
 
     fn from_sub(poster: AccountNumber, token_id: u32, amount: Quantity) {
         Tokens::call().fromSub(token_id, cash_sub(poster, token_id), amount);
-    }
-
-    /// Move tokens from one Favor sub-account to another.
-    pub(crate) fn move_named(from_sub: String, to_sub: String, token_id: u32, amount: Quantity) {
-        let tokens = Tokens::call();
-        tokens.fromSub(token_id, from_sub, amount);
-        tokens.toSub(token_id, to_sub, amount);
     }
 
     /// Shared(`from`, Favor) → `sub` on Favor.

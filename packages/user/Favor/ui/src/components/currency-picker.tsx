@@ -28,16 +28,31 @@ import {
 } from "@shared/shadcn/ui/dialog";
 import { Input } from "@shared/shadcn/ui/input";
 
+/** A token you can pick next to the IOUs. Tokens have an id, not a symbol. */
+export type TokenOption = {
+    id: number;
+    label: string;
+    detail: string;
+};
+
 export function CurrencyPicker({
     assets,
     assetId,
     onAssetId,
+    tokenOptions,
+    tokenId,
+    onTokenId,
     variant = "summary",
     disabled = false,
 }: {
     assets: Asset[];
     assetId?: number;
     onAssetId: (id: number) => void;
+    /** Tokens offered in their own group. Choosing one clears the IOU. */
+    tokenOptions?: TokenOption[];
+    /** The chosen token. When set, no IOU is chosen. */
+    tokenId?: number;
+    onTokenId?: (id: number) => void;
     /** `summary` is the accounts header. `field` matches a form control. `pill` sits in an amount row. */
     variant?: "summary" | "field" | "pill";
     disabled?: boolean;
@@ -59,7 +74,24 @@ export function CurrencyPicker({
     const shownId =
         variant === "field" && !valueInList ? fallbackId : assetId;
     const pushedFallback = useRef<number | undefined>(undefined);
-    const selected = assets.find((asset) => asset.id === shownId);
+    const selectedToken =
+        tokenId === undefined
+            ? undefined
+            : (tokenOptions?.find((option) => option.id === tokenId) ?? {
+                  id: tokenId,
+                  label: `Token #${tokenId}`,
+                  detail: "",
+              });
+    const selected = selectedToken
+        ? undefined
+        : assets.find((asset) => asset.id === shownId);
+    const needle = query.trim().toLowerCase();
+    const tokenRows = (tokenOptions ?? []).filter(
+        (option) =>
+            !needle ||
+            option.label.toLowerCase().includes(needle) ||
+            String(option.id) === needle.replace(/^#/, ""),
+    );
     const glyph = selected ? currencyGlyph(selected.symbol) : null;
     const usage = useMemo(
         () => currencyUsage(assets, savings, loans, events),
@@ -71,6 +103,11 @@ export function CurrencyPicker({
 
     const choose = (id: number) => {
         onAssetId(id);
+        setOpen(false);
+        setQuery("");
+    };
+    const chooseToken = (id: number) => {
+        onTokenId?.(id);
         setOpen(false);
         setQuery("");
     };
@@ -113,9 +150,11 @@ export function CurrencyPicker({
                 }
                 aria-haspopup="dialog"
                 aria-label={
-                    selected
-                        ? `Currency, ${selected.symbol.toUpperCase()}, ${selected.description}`
-                        : "Choose a currency"
+                    selectedToken
+                        ? `Token, ${selectedToken.label}`
+                        : selected
+                          ? `Currency, ${selected.symbol.toUpperCase()}, ${selected.description}`
+                          : "Choose a currency"
                 }
                 onClick={() => setOpen(true)}
             >
@@ -134,11 +173,13 @@ export function CurrencyPicker({
                                     "text-muted-foreground italic",
                             )}
                         >
-                            {selected
-                                ? selected.symbol.toUpperCase()
-                                : variant === "pill"
-                                  ? "Select"
-                                  : "Currency"}
+                            {selectedToken
+                                ? selectedToken.label
+                                : selected
+                                  ? selected.symbol.toUpperCase()
+                                  : variant === "pill"
+                                    ? "Select"
+                                    : "Currency"}
                         </span>
                     </span>
                 ) : (
@@ -149,12 +190,16 @@ export function CurrencyPicker({
                                     {glyph}
                                 </span>
                             ) : null}
-                            {selected
-                                ? selected.symbol.toUpperCase()
-                                : "Currency"}
+                            {selectedToken
+                                ? selectedToken.label
+                                : selected
+                                  ? selected.symbol.toUpperCase()
+                                  : "Currency"}
                         </span>
                         <span className="text-muted-foreground block truncate text-xs font-normal">
-                            {selected?.description || "Choose a currency"}
+                            {selectedToken
+                                ? selectedToken.detail || "Token"
+                                : selected?.description || "Choose a currency"}
                         </span>
                     </span>
                 )}
@@ -217,7 +262,9 @@ export function CurrencyPicker({
                                         <CurrencySection
                                             title="Currencies"
                                             rows={filtered}
-                                            selectedId={shownId}
+                                            selectedId={
+                                                selectedToken ? undefined : shownId
+                                            }
                                             onChoose={choose}
                                         />
                                     </>
@@ -226,7 +273,8 @@ export function CurrencyPicker({
                                     <p className="text-muted-foreground text-sm">
                                         Loading…
                                     </p>
-                                ) : filtered.length === 0 ? (
+                                ) : filtered.length === 0 &&
+                                  tokenRows.length === 0 ? (
                                     <p className="text-muted-foreground text-sm">
                                         No currency matches that.
                                     </p>
@@ -235,24 +283,93 @@ export function CurrencyPicker({
                                         <CurrencySection
                                             title="In use"
                                             rows={active}
-                                            selectedId={shownId}
+                                            selectedId={
+                                                selectedToken ? undefined : shownId
+                                            }
                                             onChoose={choose}
                                         />
                                         <CurrencySection
                                             title="No activity"
                                             rows={unused}
-                                            selectedId={shownId}
+                                            selectedId={
+                                                selectedToken ? undefined : shownId
+                                            }
                                             onChoose={choose}
                                             quiet
                                         />
                                     </>
                                 )}
+                                <TokenSection
+                                    rows={tokenRows}
+                                    selectedId={tokenId}
+                                    onChoose={chooseToken}
+                                />
                             </div>
                         </>
                     )}
                 </DialogContent>
             </Dialog>
         </>
+    );
+}
+
+function TokenSection({
+    rows,
+    selectedId,
+    onChoose,
+}: {
+    rows: TokenOption[];
+    selectedId?: number;
+    onChoose: (id: number) => void;
+}) {
+    if (rows.length === 0) return null;
+    return (
+        <section>
+            <h3 className="text-muted-foreground mb-1.5 px-1 text-[10px] font-medium tracking-wide uppercase sm:text-xs">
+                Tokens
+                <span className="ml-1.5 font-normal tabular-nums">
+                    {rows.length}
+                </span>
+            </h3>
+            <ul className="space-y-0.5">
+                {rows.map((row) => {
+                    const selected = row.id === selectedId;
+                    return (
+                        <li key={row.id}>
+                            <button
+                                type="button"
+                                className={cn(
+                                    "flex w-full items-start gap-3 rounded-lg px-2.5 py-2 text-left",
+                                    selected ? "bg-muted" : "hover:bg-muted/60",
+                                )}
+                                aria-pressed={selected}
+                                onClick={() => onChoose(row.id)}
+                            >
+                                <span className="min-w-0 flex-1">
+                                    <span className="font-mono text-sm font-semibold tracking-tight">
+                                        {row.label}
+                                    </span>
+                                    <span className="text-muted-foreground mt-0.5 block text-xs leading-snug">
+                                        {row.detail}
+                                    </span>
+                                </span>
+                                {selected ? (
+                                    <Check
+                                        className="mt-0.5 size-4 shrink-0"
+                                        aria-hidden
+                                    />
+                                ) : (
+                                    <span
+                                        className="size-4 shrink-0"
+                                        aria-hidden
+                                    />
+                                )}
+                            </button>
+                        </li>
+                    );
+                })}
+            </ul>
+        </section>
     );
 }
 

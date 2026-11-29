@@ -10,11 +10,14 @@ import { formatExpiresAt } from "@/components/expires-at-picker";
 import { PageHeader } from "@/components/page-header";
 import { OfferRepayDialog } from "@/components/currency-deal-dialog";
 import { PlaceOrderDialog } from "@/components/place-order-dialog";
+import { QueryError } from "@/components/query-error";
 import {
     TradeNetworkDialog,
     type TradePair,
 } from "@/components/trade-network-dialog";
 import { useAssetMap } from "@/hooks/use-assets";
+import { useConfirm } from "@/hooks/use-confirm";
+import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import {
     useCashQuotes,
     useClaimOffers,
@@ -49,8 +52,18 @@ import {
 export function PoliciesPage() {
     const { data: user } = useCurrentUser();
     const { assets, byId, symbolOf, precisionOf } = useAssetMap();
-    const { data: currency = [] } = useFxOffers();
-    const { data: claimOffers = [] } = useClaimOffers();
+    const { label } = useFavorContacts("/trade");
+    const { confirm, confirmDialog } = useConfirm();
+    const {
+        data: currency = [],
+        isError: currencyError,
+        refetch: refetchCurrency,
+    } = useFxOffers();
+    const {
+        data: claimOffers = [],
+        isError: claimError,
+        refetch: refetchClaims,
+    } = useClaimOffers();
     const removeBuy = useRemoveBuyClaimOffer();
     const removeSell = useRemoveSellClaimOffer();
     const removeGlobalBuy = useRemoveGlobalBuyClaimOffer();
@@ -59,7 +72,17 @@ export function PoliciesPage() {
     const [claimPrefill, setClaimPrefill] = useState<BuyClaimPrefill | null>(
         null,
     );
-    const { data: cashQuotes = [] } = useCashQuotes(user ?? null);
+    const {
+        data: cashQuotes = [],
+        isError: cashError,
+        refetch: refetchCash,
+    } = useCashQuotes(user ?? null);
+    const loadError = currencyError || claimError || cashError;
+    const retryLoad = () => {
+        if (currencyError) void refetchCurrency();
+        if (claimError) void refetchClaims();
+        if (cashError) void refetchCash();
+    };
     const removeOffer = useRemoveFxOffer();
     const removeOffers = useRemoveFxOffers();
     const removeCash = useRemoveCashQuote();
@@ -101,6 +124,36 @@ export function PoliciesPage() {
         }
     };
 
+    const askRemove = (what: string, run: () => void) => {
+        void confirm({
+            title: `Remove ${what}?`,
+            description:
+                "People will no longer be able to use it. You can post it again later.",
+            confirmLabel: "Remove",
+            cancelLabel: "Keep it",
+            destructive: true,
+        }).then((ok) => {
+            if (ok) run();
+        });
+    };
+    const askRemoveOffers = (
+        what: string,
+        rows: Parameters<typeof removeOffers.mutate>[0],
+    ) => askRemove(what, () => removeOffers.mutate(rows));
+    const askRemoveOffer = (
+        what: string,
+        vars: Parameters<typeof removeOffer.mutate>[0],
+    ) => askRemove(what, () => removeOffer.mutate(vars));
+    const askRemoveCash = (
+        what: string,
+        vars: Parameters<typeof removeCash.mutate>[0],
+    ) => askRemove(what, () => removeCash.mutate(vars));
+    const askRemoveClaim = (o: ClaimOffer) =>
+        askRemove(
+            `your offer to ${o.isSell ? "sell" : "buy"} ${symbolOf(o.assetId)} claims`,
+            () => removeClaim(o),
+        );
+
     const iou = (assetId: number) => ({
         kind: "favor" as const,
         assetId,
@@ -114,6 +167,7 @@ export function PoliciesPage() {
         )} ${symbolOf(to)}`;
 
     const empty =
+        !loadError &&
         orders.length === 0 &&
         cashQuotes.length === 0 &&
         claimOffers.length === 0;
@@ -135,6 +189,10 @@ export function PoliciesPage() {
                     </Button>
                 }
             />
+
+            {loadError ? (
+                <QueryError what="your offers" onRetry={retryLoad} />
+            ) : null}
 
             <section>
                 <div className="overflow-x-auto rounded-md border">
@@ -243,7 +301,8 @@ export function PoliciesPage() {
                                                         size="sm"
                                                         disabled={removing}
                                                         onClick={() =>
-                                                            removeOffers.mutate(
+                                                            askRemoveOffers(
+                                                                `the ${symbolOf(order.a)} ⇄ ${symbolOf(order.b)} rate`,
                                                                 order.rows.map(
                                                                     (r) => ({
                                                                         fromAsset:
@@ -339,7 +398,9 @@ export function PoliciesPage() {
                                                     size="sm"
                                                     disabled={removing}
                                                     onClick={() =>
-                                                        removeOffer.mutate({
+                                                        askRemoveOffer(
+                                                            `the ${symbolOf(p.fromAsset)} → ${symbolOf(p.toAsset)} order`,
+                                                            {
                                                             fromAsset:
                                                                 p.fromAsset,
                                                             toAsset: p.toAsset,
@@ -370,7 +431,7 @@ export function PoliciesPage() {
                                         <TableCell>
                                             {o.isGlobal
                                                 ? `${sym} on anyone`
-                                                : `${sym} on ${o.debtor}`}
+                                                : `${sym} on ${label(o.debtor)}`}
                                         </TableCell>
                                         <TableCell className="text-muted-foreground text-right text-sm">
                                             {Number(pct) === 0
@@ -403,7 +464,7 @@ export function PoliciesPage() {
                                                     variant="outline"
                                                     size="sm"
                                                     disabled={removing}
-                                                    onClick={() => removeClaim(o)}
+                                                    onClick={() => askRemoveClaim(o)}
                                                 >
                                                     Remove
                                                 </Button>
@@ -496,7 +557,9 @@ export function PoliciesPage() {
                                                     size="sm"
                                                     disabled={removing}
                                                     onClick={() =>
-                                                        removeCash.mutate({
+                                                        askRemoveCash(
+                                                            `your ${from} → ${to} quote`,
+                                                            {
                                                             assetId: q.assetId,
                                                             tokenId: q.tokenId,
                                                             isOut: q.isOut,
@@ -550,6 +613,7 @@ export function PoliciesPage() {
                 editPolicy={editingOffer}
                 posterIsCreditor={editingOffer?.posterIsCreditor ?? false}
             />
+            {confirmDialog}
             <TradeNetworkDialog
                 pair={network}
                 onOpenChange={(open) => {

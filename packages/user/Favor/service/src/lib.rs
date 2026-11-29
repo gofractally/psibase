@@ -602,9 +602,11 @@ pub mod service {
         );
     }
 
-    /// Send tokens from the sender's vault into `owner`'s relay.
+    /// Sell tokens into `owner`'s relay.
     /// The curve prices the full amount. A live global forward on `asset_id`
-    /// is taken off the Favor `owner` owes. Fund the vault first.
+    /// is taken off the Favor `owner` owes. The tokens come from the sender's
+    /// credit to Favor, so `tokens.credit` Favor `amount_tokens` first, as for
+    /// `st_tok_relay`. They do not go through the cash vault.
     #[action]
     fn tok_relay_in(
         owner: AccountNumber,
@@ -665,6 +667,20 @@ pub mod service {
         Tokens::call().getToken(token_id);
         let poster = get_sender();
         CashQuote::take_tokens(poster, token_id, amount, "csh_fund");
+    }
+
+    /// Tokens in `poster`'s cash vault. Read-only. The query service cannot
+    /// read the Tokens tables, so it asks Favor, which can ask Tokens.
+    #[action]
+    fn csh_vault_bal(poster: AccountNumber, token_id: u32) -> Quantity {
+        CashQuote::vault_balance(poster, token_id)
+    }
+
+    /// Tokens in the pool sub-account `{owner}/{asset_id}/{token_id}`.
+    /// Read-only, for the same reason as [`csh_vault_bal`].
+    #[action]
+    fn tok_pair_bal(owner: AccountNumber, asset_id: u16, token_id: u32) -> Quantity {
+        TokenRelay::token_balance(owner, asset_id, token_id)
     }
 
     /// Return tokens from Favor's `{sender}/{token_id}` sub-account.

@@ -442,9 +442,10 @@ interface api {
         max-owed: string,
     ) -> result<_, error>;
 
-    /// Send tokens from the sender's cash vault into `owner`'s pair. The curve
-    /// prices the full amount. A live global forward on that IOU is taken off
-    /// the Favor `owner` owes. Fund the cash vault first.
+    /// Sell tokens into `owner`'s pair. The curve prices the full amount. A
+    /// live global forward on that IOU is taken off the Favor `owner` owes.
+    /// The tokens come from the sender's credit to Favor, which the UI makes
+    /// first. They do not go through the cash vault.
     token-relay-in: func(
         owner: string,
         asset-id: u16,

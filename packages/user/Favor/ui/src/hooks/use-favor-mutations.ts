@@ -45,6 +45,7 @@ export function useInvalidateLedger() {
         void qc.invalidateQueries({
             queryKey: QueryKey.cashVault(user),
         });
+        void qc.invalidateQueries({ queryKey: ["favor", "walletBalance"] });
     }, [qc, user]);
 }
 
@@ -1256,6 +1257,34 @@ export function useRemoveTokenRelay() {
             toast.success("Token pool removed");
         },
         onError: (e: Error) => toast.error(e.message),
+    });
+}
+
+/** Send tokens from your cash vault into a pool for the IOU it owes you. */
+export function useTokenRelayIn() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            owner: string;
+            assetId: number;
+            tokenId: number;
+            /** Human decimal tokens. */
+            amountTokens: string;
+            /** Human decimal IOU you will take at least. */
+            minFavor: string;
+        }) =>
+            favorCall("tokenRelayIn", [
+                p.owner,
+                p.assetId,
+                p.tokenId,
+                p.amountTokens,
+                p.minFavor,
+            ]),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Swap succeeded");
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
 }
 

@@ -1,21 +1,42 @@
-import { useEffect, useRef, useState } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
 import { ArrowDownUp, Route } from "lucide-react";
 
 import { AmountRow } from "@/components/amount-row";
+import type { TokenOption } from "@/components/currency-picker";
+import { DepositOrCreditLineDialog } from "@/components/deposit-or-credit-line-dialog";
 import { PageHeader } from "@/components/page-header";
 import { PoolsSection } from "@/components/pools-section";
+import { QueryError } from "@/components/query-error";
+import { SwapReadinessNote } from "@/components/swap-readiness-note";
 
 import { useAssetMap } from "@/hooks/use-assets";
+import {
+    useCashVault,
+    useCreditLines,
+    useObligations,
+    useTokenPrecisionMap,
+    useTokenRelays,
+} from "@/hooks/use-favor-data";
 
 import {
+    usePathCash,
     usePathPay,
     useQuotePath,
+    useTokenRelayIn,
     type PathQuote,
 } from "@/hooks/use-favor-mutations";
-import { amountPlaceholder, formatRawAmount } from "@/lib/amount";
+import {
+    useTokenSwapQuote,
+    type TokenSwapSide,
+} from "@/hooks/use-token-swap-quote";
+import {
+    amountPlaceholder,
+    formatRawAmount,
+    humanToRaw,
+} from "@/lib/amount";
 import { assetIdBySymbol } from "@/lib/transfer-url";
 import {
     NO_ROUTE_DETAIL,
@@ -23,6 +44,7 @@ import {
     NO_ROUTE_TITLE,
 } from "@/lib/favor-errors";
 import { amountFieldValidator } from "@/lib/form";
+import { swapReadiness } from "@/lib/swap-readiness";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { Button } from "@shared/shadcn/ui/button";
@@ -31,6 +53,9 @@ import { Separator } from "@shared/shadcn/ui/separator";
 
 /** A return through one middleman is 2 hops. Eight is search room under the plugin cap of 12. */
 const SWAP_MAX_HOPS = 8;
+
+const NO_ROUTE_TOKEN_DETAIL =
+    "Buying tokens needs a route to a pool's owner: someone on the way must have lined you in the IOU you pay with, with forwarding on. A smaller amount may help.";
 
 /** `from` / `to` may be a symbol (`AUD`) or a numeric asset id. */
 function assetFromQuery(
@@ -45,12 +70,43 @@ function assetFromQuery(
     return assets.some((a) => a.id === id) ? id : undefined;
 }
 
+/** `from` / `to` may also name a token: `token:3`. */
+function tokenFromQuery(raw: string | null): number | undefined {
+    const match = raw?.trim().match(/^token:(\d+)$/i);
+    if (!match) return undefined;
+    const id = Number(match[1]);
+    return id > 0 ? id : undefined;
+}
+
+/** Each side of the swap is an IOU or a token, never both. */
+type Sides = {
+    payAsset: number | null;
+    payToken: number | null;
+    receiveAsset: number | null;
+    receiveToken: number | null;
+};
+
 export function SwapPage() {
     const { data: user } = useCurrentUser();
-    const { assets, byId, symbolOf, precisionOf } = useAssetMap();
+    const {
+        assets,
+        byId,
+        symbolOf,
+        precisionOf,
+        isError: assetsError,
+        refetch: refetchAssets,
+    } = useAssetMap();
+
+    const { data: lines, isSuccess: linesReady } = useCreditLines();
+    const { data: obligations, isSuccess: obligationsReady } = useObligations();
+    const { data: pools = [] } = useTokenRelays();
+    const { data: vault = [] } = useCashVault();
+    const [offerLineOpen, setOfferLineOpen] = useState(false);
 
     const { mutate: quotePath, isPending: quoting } = useQuotePath();
     const pathPay = usePathPay();
+    const pathCash = usePathCash();
+    const relayIn = useTokenRelayIn();
     const [searchParams, setSearchParams] = useSearchParams();
     const { hash } = useLocation();
     // /relays redirects to /swap#pools; the router does not scroll to a hash.
@@ -67,30 +123,110 @@ export function SwapPage() {
         "favor.swap.toAsset",
         null,
     );
+    const [payToken, setPayToken] = useLocalStorage<number | null>(
+        "favor.swap.fromToken",
+        null,
+    );
+    const [receiveToken, setReceiveToken] = useLocalStorage<number | null>(
+        "favor.swap.toToken",
+        null,
+    );
     const fromParam = searchParams.get("from");
     const toParam = searchParams.get("to");
     const fromQuery = assetFromQuery(fromParam, assets);
     const toQuery = assetFromQuery(toParam, assets);
+    const fromTokenQuery = tokenFromQuery(fromParam);
+    const toTokenQuery = tokenFromQuery(toParam);
 
     useEffect(() => {
-        if (fromQuery !== undefined && fromQuery !== payAsset) {
-            setPayAsset(fromQuery);
+        if (fromTokenQuery !== undefined) {
+            if (fromTokenQuery !== payToken) setPayToken(fromTokenQuery);
+            if (payAsset !== null) setPayAsset(null);
+        } else if (fromQuery !== undefined) {
+            if (fromQuery !== payAsset) setPayAsset(fromQuery);
+            if (payToken !== null) setPayToken(null);
         }
-        if (toQuery !== undefined && toQuery !== receiveAsset) {
-            setReceiveAsset(toQuery);
+        if (toTokenQuery !== undefined) {
+            if (toTokenQuery !== receiveToken) setReceiveToken(toTokenQuery);
+            if (receiveAsset !== null) setReceiveAsset(null);
+        } else if (toQuery !== undefined) {
+            if (toQuery !== receiveAsset) setReceiveAsset(toQuery);
+            if (receiveToken !== null) setReceiveToken(null);
         }
-    }, [fromQuery, toQuery, payAsset, receiveAsset, setPayAsset, setReceiveAsset]);
+    }, [
+        fromQuery,
+        toQuery,
+        fromTokenQuery,
+        toTokenQuery,
+        payAsset,
+        receiveAsset,
+        payToken,
+        receiveToken,
+        setPayAsset,
+        setReceiveAsset,
+        setPayToken,
+        setReceiveToken,
+    ]);
 
-    const writePair = (from: number | null, to: number | null) => {
-        const next = new URLSearchParams(searchParams);
-        const fromSymbol = from != null ? symbolOf(from) : "";
-        const toSymbol = to != null ? symbolOf(to) : "";
-        if (fromSymbol) next.set("from", fromSymbol);
-        else next.delete("from");
-        if (toSymbol) next.set("to", toSymbol);
-        else next.delete("to");
-        setSearchParams(next, { replace: true });
+    const sideParam = (asset: number | null, token: number | null) =>
+        token != null
+            ? `token:${token}`
+            : asset != null
+              ? symbolOf(asset)
+              : "";
+    const writePair = (next: Sides) => {
+        const params = new URLSearchParams(searchParams);
+        const from = sideParam(next.payAsset, next.payToken);
+        const to = sideParam(next.receiveAsset, next.receiveToken);
+        if (from) params.set("from", from);
+        else params.delete("from");
+        if (to) params.set("to", to);
+        else params.delete("to");
+        setSearchParams(params, { replace: true });
     };
+    const current: Sides = { payAsset, payToken, receiveAsset, receiveToken };
+    const apply = (next: Sides) => {
+        setPayAsset(next.payAsset);
+        setPayToken(next.payToken);
+        setReceiveAsset(next.receiveAsset);
+        setReceiveToken(next.receiveToken);
+        writePair(next);
+    };
+    // A token swaps for an IOU. Two tokens have no pool, so picking a token on
+    // one side drops the token on the other.
+    const choosePayAsset = (id: number) =>
+        apply({ ...current, payAsset: id, payToken: null });
+    const choosePayToken = (id: number) =>
+        apply({
+            ...current,
+            payToken: id,
+            payAsset: null,
+            receiveToken: null,
+        });
+    const chooseReceiveAsset = (id: number) =>
+        apply({ ...current, receiveAsset: id, receiveToken: null });
+    const chooseReceiveToken = (id: number) =>
+        apply({
+            ...current,
+            receiveToken: id,
+            receiveAsset: null,
+            payToken: null,
+        });
+
+    const tokenOptions = useMemo<TokenOption[]>(() => {
+        const counts = new Map<number, number>();
+        for (const pool of pools) {
+            counts.set(pool.tokenId, (counts.get(pool.tokenId) ?? 0) + 1);
+        }
+        return [...counts.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([id, n]) => ({
+                id,
+                label: `Token #${id}`,
+                detail: `${n} pool${n === 1 ? "" : "s"}`,
+            }));
+    }, [pools]);
+
     const [payAmount, setPayAmount] = useState("");
     const [quote, setQuote] = useState<PathQuote | null>(null);
     const [quoteError, setQuoteError] = useState<string | null>(null);
@@ -101,18 +237,41 @@ export function SwapPage() {
         amount: "",
         payAsset: null as number | null,
         receiveAsset: null as number | null,
+        payToken: null as number | null,
+        receiveToken: null as number | null,
     });
     draft.current = {
         amount: payAmount,
         payAsset,
         receiveAsset,
+        payToken,
+        receiveToken,
     };
-    const paying = pathPay.isPending;
+    const paying =
+        pathPay.isPending || pathCash.isPending || relayIn.isPending;
+
+    // IOU for a token ("buy") or a token for an IOU ("sell").
+    const side: TokenSwapSide | null =
+        payAsset != null && receiveToken != null
+            ? "buy"
+            : payToken != null && receiveAsset != null
+              ? "sell"
+              : null;
+    const swapAssetId = side === "buy" ? payAsset : receiveAsset;
+    const swapTokenId = side === "buy" ? receiveToken : payToken;
+    const shownTokenId = receiveToken ?? payToken;
+    const { precision: tokenPrecisions } = useTokenPrecisionMap(
+        shownTokenId != null ? [shownTokenId] : [],
+    );
+    const tokenPrecision =
+        shownTokenId != null ? tokenPrecisions.get(shownTokenId) : undefined;
 
     const payPrecision =
-        payAsset != null && byId.has(payAsset)
-            ? precisionOf(payAsset)
-            : undefined;
+        side === "sell"
+            ? tokenPrecision
+            : payAsset != null && byId.has(payAsset)
+              ? precisionOf(payAsset)
+              : undefined;
     const amountError = payAmount.trim()
         ? amountFieldValidator(payPrecision ?? 0, { allowZero: false })({
               value: payAmount,
@@ -167,25 +326,169 @@ export function SwapPage() {
         return () => window.clearTimeout(timer);
     }, [canQuote, payAmount, payAsset, quotePath, receiveAsset, user]);
 
-    const paySymbol = payAsset != null ? symbolOf(payAsset) : "";
-    const receiveSymbol = receiveAsset != null ? symbolOf(receiveAsset) : "";
-    const receiveShown = quote
-        ? formatRawAmount(
-              quote.amountOut,
-              receiveAsset != null ? precisionOf(receiveAsset) : 0,
-          )
-        : "";
-    const canSwap = !!quote && canQuote && !searching && !paying;
+    const tokenSwap = useTokenSwapQuote({
+        user,
+        side,
+        assetId: swapAssetId,
+        tokenId: swapTokenId,
+        amount: amountError ? "" : payAmount,
+        assetPrecision: swapAssetId != null ? precisionOf(swapAssetId) : 0,
+        tokenPrecision,
+        maxHops: SWAP_MAX_HOPS,
+    });
+    const plan = tokenSwap.plan;
+
+    const tokenLabel = (id: number | null) => (id != null ? `Token #${id}` : "");
+    const paySymbol =
+        payToken != null
+            ? tokenLabel(payToken)
+            : payAsset != null
+              ? symbolOf(payAsset)
+              : "";
+    const receiveSymbol =
+        receiveToken != null
+            ? tokenLabel(receiveToken)
+            : receiveAsset != null
+              ? symbolOf(receiveAsset)
+              : "";
+    const receiveShown = plan
+        ? plan.side === "buy"
+            ? tokenPrecision !== undefined
+                ? formatRawAmount(plan.tokensOut, tokenPrecision)
+                : ""
+            : receiveAsset != null
+              ? formatRawAmount(plan.favorOut, precisionOf(receiveAsset))
+              : ""
+        : quote
+          ? formatRawAmount(
+                quote.amountOut,
+                receiveAsset != null ? precisionOf(receiveAsset) : 0,
+            )
+          : "";
+
+    // Tokens you sell leave your cash vault, not your wallet.
+    const vaultBalance =
+        payToken != null
+            ? vault.find((v) => v.tokenId === payToken)?.balance
+            : undefined;
+    const vaultShort =
+        side === "sell" &&
+        tokenPrecision !== undefined &&
+        !amountError &&
+        payAmount.trim() !== "" &&
+        humanToRaw(vaultBalance ?? "0", tokenPrecision) <
+            humanToRaw(payAmount, tokenPrecision);
+
+    const searchingAny = searching || quoting || tokenSwap.searching;
+    const shownError = quoteError ?? tokenSwap.error;
+    const iouReady = !!quote && canQuote && !searching && !paying;
+    const tokenReady =
+        !!plan &&
+        !!user &&
+        !amountError &&
+        !tokenSwap.searching &&
+        !paying &&
+        !vaultShort;
+    const canSwap = side ? tokenReady : iouReady;
+    // Your own side of the credit a swap needs, checked as soon as both IOUs
+    // are chosen. Once a route is found there is nothing to warn about.
+    const readiness =
+        user &&
+        distinct &&
+        payAsset != null &&
+        receiveAsset != null &&
+        byId.has(payAsset) &&
+        byId.has(receiveAsset) &&
+        linesReady &&
+        obligationsReady
+            ? swapReadiness({
+                  lines: lines ?? [],
+                  obligations: obligations ?? [],
+                  user,
+                  fromAsset: payAsset,
+                  toAsset: receiveAsset,
+                  precisionOf,
+              })
+            : null;
 
     let action = "Swap";
-    if (!distinct) action = "Select assets";
+    if (!distinct && side === null) action = "Select assets";
     else if (!payAmount.trim() || amountError) action = "Enter an amount";
-    else if (searching || quoting) action = "Searching…";
-    else if (quoteError) action = "No route";
+    else if (searchingAny) action = "Searching…";
+    else if (vaultShort) action = "Add tokens first";
+    else if (shownError) action = side === "sell" ? "Can't fill" : "No route";
+
+    /** Clear the amount once a swap goes through, unless you have moved on. */
+    const clearIfUnchanged = (sent: typeof draft.current) => {
+        const now = draft.current;
+        if (
+            now.amount !== sent.amount ||
+            now.payAsset !== sent.payAsset ||
+            now.receiveAsset !== sent.receiveAsset ||
+            now.payToken !== sent.payToken ||
+            now.receiveToken !== sent.receiveToken
+        ) {
+            return;
+        }
+        setPayAmount("");
+        setQuote(null);
+    };
+
+    const swap = () => {
+        const sent = { ...draft.current };
+        if (side && plan && user) {
+            if (plan.side === "buy" && receiveToken != null) {
+                pathCash.mutate(
+                    {
+                        route: plan.route,
+                        amount: plan.amountIn,
+                        tokenId: receiveToken,
+                        recipient: user,
+                        minTokens: plan.minTokens,
+                        maxOwed: plan.owed,
+                    },
+                    { onSuccess: () => clearIfUnchanged(sent) },
+                );
+            } else if (
+                plan.side === "sell" &&
+                payToken != null &&
+                receiveAsset != null
+            ) {
+                relayIn.mutate(
+                    {
+                        owner: plan.owner,
+                        assetId: receiveAsset,
+                        tokenId: payToken,
+                        amountTokens: plan.amountTokens,
+                        minFavor: plan.minFavor,
+                    },
+                    { onSuccess: () => clearIfUnchanged(sent) },
+                );
+            }
+            return;
+        }
+        if (!quote) return;
+        pathPay.mutate(
+            {
+                route: quote.route,
+                amount: quote.amountIn,
+                minReturn: quote.minReturn,
+            },
+            { onSuccess: () => clearIfUnchanged(sent) },
+        );
+    };
 
     return (
         <div>
             <PageHeader title="Swap" />
+            {assetsError ? (
+                <div className="mx-auto mb-4 w-full max-w-md">
+                    <QueryError
+                        what="the list of IOUs"
+                        onRetry={() => void refetchAssets()}
+                    />
+                </div>
+            ) : null}
             <Card className="mx-auto w-full max-w-md gap-0 overflow-hidden py-0">
                 <div className="flex flex-col gap-4 p-4">
                     <AmountRow
@@ -200,10 +503,10 @@ export function SwapPage() {
                         }
                         assets={assets}
                         assetId={payAsset ?? undefined}
-                        onAsset={(id) => {
-                            setPayAsset(id);
-                            writePair(id, receiveAsset);
-                        }}
+                        onAsset={choosePayAsset}
+                        tokenOptions={tokenOptions}
+                        tokenId={payToken ?? undefined}
+                        onToken={choosePayToken}
                     />
                     {amountError ? (
                         <p className="text-destructive -mt-2 text-xs">
@@ -222,17 +525,16 @@ export function SwapPage() {
                             aria-label="Switch assets"
                             disabled={paying}
                             onClick={() => {
-                                setPayAsset(receiveAsset);
-                                setReceiveAsset(payAsset);
-                                writePair(receiveAsset, payAsset);
-                                if (quote) {
+                                apply({
+                                    payAsset: receiveAsset,
+                                    payToken: receiveToken,
+                                    receiveAsset: payAsset,
+                                    receiveToken: payToken,
+                                });
+                                // What you would receive is what you now offer.
+                                if (receiveShown) {
                                     setPayAmount(
-                                        formatRawAmount(
-                                            quote.amountOut,
-                                            payAsset != null
-                                                ? precisionOf(payAsset)
-                                                : 0,
-                                        ),
+                                        receiveShown.replace(/,/g, ""),
                                     );
                                 }
                             }}
@@ -245,18 +547,91 @@ export function SwapPage() {
                         amount={receiveShown}
                         readOnly
                         disabled={paying}
-                        placeholder={searching ? "Searching…" : "0.0"}
+                        placeholder={searchingAny ? "Searching…" : "0.0"}
                         assets={assets}
                         assetId={receiveAsset ?? undefined}
-                        onAsset={(id) => {
-                            setReceiveAsset(id);
-                            writePair(payAsset, id);
-                        }}
+                        onAsset={chooseReceiveAsset}
+                        tokenOptions={tokenOptions}
+                        tokenId={receiveToken ?? undefined}
+                        onToken={chooseReceiveToken}
                     />
                     {payAsset != null && payAsset === receiveAsset ? (
                         <p className="text-destructive text-sm">
                             Pick two different IOUs.
                         </p>
+                    ) : null}
+                    {readiness && !quote ? (
+                        <SwapReadinessNote
+                            readiness={readiness}
+                            fromSymbol={paySymbol}
+                            toSymbol={receiveSymbol}
+                            onOfferLine={() => setOfferLineOpen(true)}
+                        />
+                    ) : null}
+                    {vaultShort ? (
+                        <p
+                            className="text-sm text-amber-800 dark:text-amber-300"
+                            role="status"
+                        >
+                            Selling tokens sends them from your vault, which has{" "}
+                            {vaultBalance ?? "0"} of {paySymbol}. Add tokens on
+                            the{" "}
+                            <Link
+                                to="/tokens"
+                                className="underline underline-offset-4"
+                            >
+                                Tokens page
+                            </Link>{" "}
+                            first.
+                        </p>
+                    ) : null}
+                    {plan && user && side ? (
+                        <div className="bg-muted/30 space-y-3 rounded-lg border px-3 py-3">
+                            <div className="text-muted-foreground flex justify-between gap-3 text-xs">
+                                <span>Rate</span>
+                                <span className="text-right font-mono">
+                                    {payAmount.trim()} {paySymbol} →{" "}
+                                    {receiveShown} {receiveSymbol}
+                                </span>
+                            </div>
+                            <div className="text-muted-foreground flex justify-between gap-3 text-xs">
+                                <span>Pool</span>
+                                <span className="text-right">
+                                    {plan.owner}
+                                    {plan.side === "buy" && plan.hopCount > 1
+                                        ? ` · ${plan.hopCount} hops`
+                                        : ""}
+                                </span>
+                            </div>
+                            <div className="text-muted-foreground flex justify-between gap-3 text-xs">
+                                <span>At least</span>
+                                <span className="text-right font-mono">
+                                    {plan.side === "buy"
+                                        ? plan.minTokens
+                                        : plan.minFavor}{" "}
+                                    {receiveSymbol}
+                                </span>
+                            </div>
+                            {plan.side === "buy" &&
+                            plan.hopCount <= 1 &&
+                            BigInt(plan.owed) > BigInt(plan.amountIn) &&
+                            payAsset != null ? (
+                                <div className="text-muted-foreground flex justify-between gap-3 text-xs">
+                                    <span>You will owe</span>
+                                    <span className="text-right font-mono">
+                                        {formatRawAmount(
+                                            plan.owed,
+                                            precisionOf(payAsset),
+                                        )}{" "}
+                                        {paySymbol}
+                                        <span className="block font-sans">
+                                            includes the pool owner's
+                                            forwarding fee
+                                        </span>
+                                    </span>
+                                </div>
+                            ) : null}
+                        </div>
                     ) : null}
                     {quote && user && distinct ? (
                         <div className="bg-muted/30 space-y-3 rounded-lg border px-3 py-3">
@@ -280,8 +655,8 @@ export function SwapPage() {
 
                         </div>
                     ) : null}
-                    {quoteError ? (
-                        quoteError === NO_ROUTE_MESSAGE ? (
+                    {shownError ? (
+                        shownError === NO_ROUTE_MESSAGE ? (
                             <div
                                 className="bg-muted/30 flex items-start gap-3 rounded-lg border px-3 py-3"
                                 role="status"
@@ -295,7 +670,9 @@ export function SwapPage() {
                                         {NO_ROUTE_TITLE}
                                     </p>
                                     <p className="text-muted-foreground">
-                                        {NO_ROUTE_DETAIL}
+                                        {side === "buy"
+                                            ? NO_ROUTE_TOKEN_DETAIL
+                                            : NO_ROUTE_DETAIL}
                                     </p>
                                 </div>
                             </div>
@@ -304,7 +681,7 @@ export function SwapPage() {
                                 className="text-destructive text-sm break-words"
                                 role="alert"
                             >
-                                {quoteError}
+                                {shownError}
                             </p>
                         )
                     ) : null}
@@ -315,40 +692,21 @@ export function SwapPage() {
                         size="lg"
                         className="h-10 w-full text-sm font-semibold"
                         disabled={!canSwap}
-                        onClick={() => {
-                            if (!quote) return;
-                            const sent = {
-                                amount: payAmount,
-                                payAsset,
-                                receiveAsset,
-                            };
-                            pathPay.mutate(
-                                {
-                                    route: quote.route,
-                                    amount: quote.amountIn,
-                                    minReturn: quote.minReturn,
-                                },
-                                {
-                                    onSuccess: () => {
-                                        const now = draft.current;
-                                        if (
-                                            now.amount !== sent.amount ||
-                                            now.payAsset !== sent.payAsset ||
-                                            now.receiveAsset !== sent.receiveAsset
-                                        ) {
-                                            return;
-                                        }
-                                        setPayAmount("");
-                                        setQuote(null);
-                                    },
-                                },
-                            );
-                        }}
+                        onClick={swap}
                     >
                         {paying ? "Swapping…" : action}
                     </Button>
                 </div>
             </Card>
+            <DepositOrCreditLineDialog
+                open={offerLineOpen}
+                onOpenChange={setOfferLineOpen}
+                assets={assets}
+                precisionOf={precisionOf}
+                editing={null}
+                assetId={receiveAsset ?? undefined}
+                lineOnly
+            />
             <Separator className="my-10" />
             <PoolsSection />
         </div>

@@ -5853,6 +5853,20 @@ mod tests {
             .unwrap();
     }
 
+    /// Credit Favor with memo "relay". A pool sale takes its tokens from this
+    /// credit, the way posting a pool does, not from the cash vault.
+    fn credit_relay(chain: &psibase::Chain, from: AccountNumber, token_id: u32, amount: u64) {
+        psibase::services::tokens::Wrapper::push_from(chain, from)
+            .credit(
+                token_id,
+                Wrapper::SERVICE,
+                Quantity::new(amount),
+                "relay".to_string().try_into().unwrap(),
+            )
+            .get()
+            .unwrap();
+    }
+
     fn vault_bal(chain: &psibase::Chain, poster: AccountNumber, token_id: u32) -> u64 {
         psibase::services::tokens::Wrapper::push_from(chain, Wrapper::SERVICE)
             .getSubBal(token_id, crate::tables::cash_sub(poster, token_id))
@@ -5903,6 +5917,135 @@ mod tests {
             )
             .get()
             .unwrap();
+    }
+
+    /// The query service may not read the Tokens service's tables: the
+    /// platform only lets a service read its own prefix. The pool and vault
+    /// listings must get their balances through Favor instead.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_pool_and_vault_listings_do_not_read_tokens_tables(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let john = account!("john");
+        chain.new_account(john).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(&chain, john, john, 30_000);
+        post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
+        fund_vault(&chain, john, gas, 5_000);
+
+        let pools = favor_gql(&chain, "{ tokenRelays { owner tokenReserve } }")?;
+        assert_eq!(gql_error(&pools), "(no error)", "{pools}");
+        assert_eq!(
+            pools.pointer("/data/tokenRelays/0/tokenReserve"),
+            Some(&serde_json::json!("1.5000")),
+            "{pools}"
+        );
+
+        let vault = favor_gql(
+            &chain,
+            r#"{ cashVault(poster: "john") { tokenId balance } }"#,
+        )?;
+        assert_eq!(gql_error(&vault), "(no error)", "{vault}");
+        assert_eq!(
+            vault.pointer("/data/cashVault/0/balance"),
+            Some(&serde_json::json!("0.5000")),
+            "{vault}"
+        );
+        assert_eq!(
+            vault
+                .pointer("/data/cashVault")
+                .and_then(|v| v.as_array())
+                .map(|v| v.len()),
+            Some(1),
+            "the pool's tokens are not in the vault: {vault}"
+        );
+
+        // What is left in the wallet: 3.0000 minted, 1.5000 in the pool and
+        // 0.5000 in the vault. Only the owner may ask.
+        let own = favor_gql_as(
+            &chain,
+            john,
+            &format!(r#"{{ walletBalance(account: "john", tokenId: {gas}) }}"#),
+        )?;
+        assert_eq!(gql_error(&own), "(no error)", "{own}");
+        assert_eq!(
+            own.pointer("/data/walletBalance"),
+            Some(&serde_json::json!("1.0000")),
+            "{own}"
+        );
+        let other = favor_gql(
+            &chain,
+            &format!(r#"{{ walletBalance(account: "john", tokenId: {gas}) }}"#),
+        )?;
+        assert!(gql_error(&other).contains("sign in"), "{other}");
+        Ok(())
+    }
+
+    /// The swap page quotes a token pool through the query service. What it
+    /// says must be what the swap then does, forward fee included.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_swap_quote_matches_the_swap(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let john = account!("john");
+        chain.new_account(alice).unwrap();
+        chain.new_account(john).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(&chain, john, john, 30_000);
+        post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
+        Wrapper::push_from(&chain, john)
+            .st_glb_fwd(aud, Quantity::new(0), PPM_SCALE / 10, never(), true)
+            .get()?;
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(alice, aud, Quantity::new(100_000), false)
+            .get()?;
+
+        let quote = |amount: u64, tokens_in: bool| {
+            format!(
+                r#"{{ tokenSwapQuote(owner: "john", assetId: {aud}, tokenId: {gas}, amount: "{amount}", tokensIn: {tokens_in}) {{ favor tokens owed }} }}"#
+            )
+        };
+        let field = |reply: &serde_json::Value, name: &str| -> u64 {
+            reply
+                .pointer(&format!("/data/tokenSwapQuote/{name}"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| panic!("no {name}: {reply}"))
+                .parse()
+                .unwrap()
+        };
+
+        let buy = favor_gql_as(&chain, alice, &quote(1_000, false))?;
+        assert_eq!(gql_error(&buy), "(no error)", "{buy}");
+        let tokens = field(&buy, "tokens");
+        let owed = field(&buy, "owed");
+        assert_eq!(field(&buy, "favor"), 1_000);
+        assert_eq!(owed, 1_112, "the 10% forward grosses the face: {buy}");
+        Wrapper::push_from(&chain, alice)
+            .tok_relay_out(
+                john,
+                aud,
+                gas,
+                Quantity::new(1_000),
+                Quantity::new(tokens),
+                Quantity::new(owed),
+            )
+            .get()?;
+        assert_eq!(pair_bal(&chain, john, aud, gas), 15_000 - tokens);
+        assert_eq!(exp(&chain, john, alice, aud), owed);
+
+        // Selling: the owner owes less than the curve pays, by the forward.
+        let sell = favor_gql_as(&chain, alice, &quote(1_500, true))?;
+        assert_eq!(gql_error(&sell), "(no error)", "{sell}");
+        assert_eq!(field(&sell, "tokens"), 1_500);
+        assert!(field(&sell, "owed") < field(&sell, "favor"), "{sell}");
+        assert!(field(&sell, "owed") > 0, "{sell}");
+
+        let signed_out = favor_gql(&chain, &quote(1_000, false))?;
+        assert!(gql_error(&signed_out).contains("sign in"), "{signed_out}");
+        let nothing = favor_gql_as(&chain, alice, &quote(0, false))?;
+        assert!(gql_error(&nothing).contains("positive"), "{nothing}");
+        Ok(())
     }
 
     #[psibase::test_case(packages("Favor"))]
@@ -8270,7 +8413,7 @@ mod tests {
                 "take".to_string().try_into().unwrap(),
             )
             .get()?;
-        fund_vault(&chain, alice, gas, 1_000);
+        credit_relay(&chain, alice, gas, 1_000);
 
         Wrapper::push_from(&chain, alice)
             .tok_relay_in(john, aud, gas, Quantity::new(1_000), Quantity::new(625))
@@ -8283,6 +8426,57 @@ mod tests {
             TokenRelay::get(john, aud, gas).unwrap().reserve_favor.value,
             9_375
         );
+        Ok(())
+    }
+
+    /// Selling into a pool takes the tokens from the seller's credit to Favor.
+    /// The cash vault is not involved, and a sale with no credit fails.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_relay_in_takes_tokens_from_the_wallet_credit(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let john = account!("john");
+        chain.new_account(alice).unwrap();
+        chain.new_account(john).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(&chain, john, john, 20_000);
+        post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
+        // Alice holds 1,000 tokens in her wallet.
+        psibase::services::tokens::Wrapper::push_from(&chain, john)
+            .credit(
+                gas,
+                alice,
+                Quantity::new(1_000),
+                "sell".to_string().try_into().unwrap(),
+            )
+            .get()?;
+        psibase::services::tokens::Wrapper::push_from(&chain, alice)
+            .debit(
+                gas,
+                john,
+                Quantity::new(1_000),
+                "take".to_string().try_into().unwrap(),
+            )
+            .get()?;
+        let before = token_balance(&chain, gas, alice);
+        assert_eq!(before, 1_000);
+
+        let no_credit = Wrapper::push_from(&chain, alice)
+            .tok_relay_in(john, aud, gas, Quantity::new(1_000), Quantity::new(1))
+            .get();
+        assert!(no_credit.is_err(), "nothing was credited to Favor");
+        assert_eq!(pair_bal(&chain, john, aud, gas), 15_000);
+
+        credit_relay(&chain, alice, gas, 1_000);
+        Wrapper::push_from(&chain, alice)
+            .tok_relay_in(john, aud, gas, Quantity::new(1_000), Quantity::new(1))
+            .get()?;
+        assert_eq!(token_balance(&chain, gas, alice), 0);
+        assert_eq!(pair_bal(&chain, john, aud, gas), 16_000);
+        assert_eq!(vault_bal(&chain, alice, gas), 0);
+        assert_eq!(shared_from_favor(&chain, gas, alice), 0);
         Ok(())
     }
 
@@ -8371,7 +8565,7 @@ mod tests {
                 "take".to_string().try_into().unwrap(),
             )
             .get()?;
-        fund_vault(&chain, alice, gas, 1_000);
+        credit_relay(&chain, alice, gas, 1_000);
         Wrapper::push_from(&chain, alice)
             .tok_relay_in(john, aud, gas, Quantity::new(1_000), Quantity::new(1))
             .get()?;
@@ -8636,7 +8830,7 @@ mod tests {
                 "take".to_string().try_into().unwrap(),
             )
             .get()?;
-        fund_vault(&chain, alice, gas, 1_000);
+        credit_relay(&chain, alice, gas, 1_000);
         post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
 
         Wrapper::push_from(&chain, alice)
