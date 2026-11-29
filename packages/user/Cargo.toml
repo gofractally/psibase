@@ -78,6 +78,8 @@ members = [
     "Tokens/service",
     "Tokens/plugin",
     "Tokens/query-service",
+    "TokFee",
+    "TokFee/service",
     "Tokens2",
     "Tokens2/core",
     "Tokens2/policy",
