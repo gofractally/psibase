@@ -16,6 +16,7 @@ namespace psibase
    struct Sockets;
    struct AutoCloseSocket;
    struct UsageRecord;
+   struct UiEventSink;
 
    struct CloseLock
    {
@@ -39,6 +40,9 @@ namespace psibase
       virtual bool       canAutoClose() const;
       virtual bool       supportsP2P() const;
       virtual SocketInfo info() const = 0;
+      /// What UI events for this socket are given to, if it can be sent
+      /// any (gofractally/psibase#2311).
+      virtual std::shared_ptr<UiEventSink> uiEventSink();
 
       /// Called on shutdown after the io_context is stopped, but
       /// before it is destroyed. This should destroy all callbacks

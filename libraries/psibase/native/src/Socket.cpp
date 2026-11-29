@@ -131,6 +131,11 @@ std::shared_ptr<Socket> Sockets::get(std::int32_t fd)
    return sockets[static_cast<std::size_t>(fd)];
 }
 
+std::shared_ptr<UiEventSink> Socket::uiEventSink()
+{
+   return nullptr;
+}
+
 void Socket::remove(Writer& writer)
 {
    if (auto sockets = weak_sockets.lock())

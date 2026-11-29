@@ -1,3 +1,4 @@
+#include <exception>
 #include <psibase/TransactionContext.hpp>
 
 #include <condition_variable>
@@ -187,10 +188,14 @@ namespace psibase
          impl{std::make_unique<TransactionContextImpl>(blockContext.systemContext)}
    {
       assert(blockContext.writer || dbMode.isReadOnly());
+      uiEventStart    = blockContext.uiEventCount;
+      uncaughtAtStart = std::uncaught_exceptions();
    }
 
    TransactionContext::~TransactionContext()
    {
+      if (std::uncaught_exceptions() > uncaughtAtStart)
+         blockContext.rollbackUiEvents(uiEventStart);
       if (blockContext.writer)
       {
          ownedSockets.close(*blockContext.writer, *blockContext.systemContext.sockets);

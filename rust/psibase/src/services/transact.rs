@@ -227,6 +227,14 @@ mod service {
         unimplemented!()
     }
 
+    /// Sets the most UI events a block may emit.
+    ///
+    /// This is a consensus rule and applies from the next block.
+    #[action]
+    fn setMaxUiEvents(count: u32) {
+        unimplemented!()
+    }
+
     /// Adds a callback that will be run whenever the trigger happens.
     /// - onTransaction is run at the end of every transaction
     /// - onBlock runs at the end of every block

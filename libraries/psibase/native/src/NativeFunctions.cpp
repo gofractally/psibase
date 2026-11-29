@@ -6,6 +6,8 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/Socket.hpp>
+#include <psibase/UiEvent.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
@@ -22,6 +24,8 @@ namespace psibase
    {
       inline constexpr uint16_t wasi_errno_inval = 28;
       inline constexpr uint16_t wasi_errno_nosys = 52;
+      inline constexpr uint16_t wasi_errno_badf   = 8;
+      inline constexpr uint16_t wasi_errno_notsup = 58;
 
       template <typename F>
       auto timeDb(NativeFunctions& self, F f)
@@ -211,6 +215,8 @@ namespace psibase
          // and header.
          check(row.maxBlockSize >= 1024, "maxBlockSize too small to make progress");
          check(row.maxBlockSize <= (8 << 20), "maxBlockSize too big to send to peers");
+         // A node indexes the UI events of a block with 16 bits.
+         check(row.maxUiEvents <= 65536, "maxUiEvents too big");
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,
@@ -1089,6 +1095,40 @@ namespace psibase
       return database.socketSetFlags(fd, mask, value,
                                      *transactionContext.blockContext.systemContext.sockets,
                                      transactionContext.ownedSockets);
+   }
+
+   void NativeFunctions::emitEvent(std::uint32_t kind, std::span<const char> event)
+   {
+      // Everything a service can observe here is the same on every node:
+      // the event is not looked at, and whether it is kept is not visible.
+      check(kind == static_cast<std::uint32_t>(EventKind::ui), "unknown kind of event");
+      check(!dbMode.isSubjective && dbMode.isSync, "events can only be emitted by a transaction");
+      // By size alone: no well-formed event is larger
+      check(event.size() <= maxUiEventSize, "UI event too large");
+      transactionContext.blockContext.emitUiEvent(code.codeNum, event,
+                                                  transactionContext.uiEventStart);
+   }
+
+   int32_t NativeFunctions::socketSubscribe(int32_t fd, std::span<const char> subscription)
+   {
+      check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
+      check(code.flags & CodeRow::isPrivileged, "Service is not allowed to subscribe a socket");
+      check(code.flags & ExecutionContext::isLocal, "Service is not allowed to subscribe a socket");
+      check(dbMode.sockets, "Sockets disabled during speculative execution");
+      check(psio::validate_strict<UiSubscription>(psio::pssz{}, subscription).ok(),
+            "Malformed arguments to socketSubscribe");
+      auto& system = transactionContext.blockContext.systemContext;
+      if (!system.uiEvents || !system.uiEvents->enabled())
+         return -static_cast<std::int32_t>(wasi_errno_nosys);
+      auto socket = system.sockets->get(fd);
+      if (!socket)
+         return -static_cast<std::int32_t>(wasi_errno_badf);
+      auto sink = socket->uiEventSink();
+      if (!sink)
+         return -static_cast<std::int32_t>(wasi_errno_notsup);
+      system.uiEvents->subscribe(std::move(sink),
+                                 psio::from_pssz<UiSubscription>(psio::trusted{subscription}));
+      return 0;
    }
 
    std::uint32_t NativeFunctions::readFile(std::span<const char> filename)

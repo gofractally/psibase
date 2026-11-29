@@ -1,0 +1,453 @@
+#include <psibase/UiEvents.hpp>
+
+#include <psibase/check.hpp>
+#include <psio/mutable_view.hpp>
+#include <psio/pssz.hpp>
+#include <psio/pssz_view.hpp>
+
+#include <sys/mman.h>
+#include <algorithm>
+#include <bit>
+#include <cassert>
+
+namespace psibase
+{
+   namespace
+   {
+      constexpr std::size_t callerSize = sizeof(std::uint64_t);
+      // What a pooled block keeps of the memory it used
+      constexpr std::size_t keepBytes = std::size_t{4} << 20;
+
+      std::size_t pageRound(std::size_t n)
+      {
+         constexpr std::size_t page = 16384;
+         return (n + page - 1) & ~(page - 1);
+      }
+   }  // namespace
+
+   // ---------------------------------------------------------------------
+   // UiEventBlock
+
+   UiEventBlock::UiEventBlock(std::uint32_t maxEvents) : maxEvents_(maxEvents)
+   {
+      tableBytes_ = (std::size_t{maxEvents} + 1) * 4;
+      // Every event at its largest
+      const auto recordBytes = std::uint64_t{maxEvents} * (callerSize + maxUiEventSize);
+      // Offsets are 32 bits
+      check(recordBytes < (std::uint64_t{1} << 32), "UI event limit too large");
+      mapped_ = pageRound(tableBytes_ + recordBytes);
+      int flags = MAP_PRIVATE | MAP_ANON;
+#ifdef MAP_NORESERVE
+      flags |= MAP_NORESERVE;
+#endif
+      // Address space only: a page is backed when it is first written.
+      void* p = ::mmap(nullptr, mapped_, PROT_READ | PROT_WRITE, flags, -1, 0);
+      check(p != MAP_FAILED, "cannot reserve the UI event buffer");
+      base_ = static_cast<char*>(p);
+      // offset 0 is 0: fresh pages read as zero
+   }
+
+   UiEventBlock::~UiEventBlock()
+   {
+      if (base_)
+         ::munmap(base_, mapped_);
+   }
+
+   void UiEventBlock::append(AccountNumber caller, std::span<const char> event)
+   {
+      assert(count_ < maxEvents_ && event.size() <= maxUiEventSize);
+      char* dest = records() + end_;
+      std::memcpy(dest, &caller.value, callerSize);
+      std::memcpy(dest + callerSize, event.data(), event.size());
+      end_ += static_cast<std::uint32_t>(callerSize + event.size());
+      ++count_;
+      std::memcpy(base_ + std::size_t{count_} * 4, &end_, 4);
+   }
+
+   void UiEventBlock::rollback(Mark m)
+   {
+      assert(m.count <= count_ && m.end <= end_);
+      count_ = m.count;
+      end_   = m.end;
+   }
+
+   void UiEventBlock::rollbackTo(std::uint32_t count)
+   {
+      assert(count <= count_);
+      count_ = count;
+      end_   = offset(count);
+   }
+
+   void UiEventBlock::clear()
+   {
+      const auto used = pageRound(tableBytes_ + end_);
+      count_          = 0;
+      end_            = 0;
+      blockNum        = 0;
+      blockId         = {};
+      previous        = {};
+      bodies.clear();
+      selections.clear();
+      const auto keep = pageRound(tableBytes_ + keepBytes);
+      if (used > keep)
+      {
+#ifdef __APPLE__
+         ::madvise(base_ + keep, used - keep, MADV_FREE);
+#else
+         ::madvise(base_ + keep, used - keep, MADV_DONTNEED);
+#endif
+      }
+   }
+
+   AccountNumber UiEventBlock::caller(std::uint32_t i) const
+   {
+      AccountNumber result;
+      std::memcpy(&result.value, records() + offset(i), callerSize);
+      return result;
+   }
+
+   std::span<const char> UiEventBlock::event(std::uint32_t i) const
+   {
+      auto begin = offset(i) + callerSize;
+      return {records() + begin, offset(i + 1) - begin};
+   }
+
+   std::span<char> UiEventBlock::event(std::uint32_t i)
+   {
+      auto begin = offset(i) + callerSize;
+      return {records() + begin, offset(i + 1) - begin};
+   }
+
+   // ---------------------------------------------------------------------
+   // UiEventDispatcher
+
+   void UiEventDispatcher::link(std::uint32_t index, bool add)
+   {
+      auto& sub = subs[index];
+      auto  one = [&](const Topic& topic, std::uint64_t mask)
+      {
+         if (add)
+         {
+            topics[topic].push_back({index, mask});
+         }
+         else if (auto pos = topics.find(topic); pos != topics.end())
+         {
+            std::erase_if(pos->second, [&](const Entry& e) { return e.subscriber == index; });
+            if (pos->second.empty())
+               topics.erase(pos);
+         }
+      };
+      for (const auto& filter : sub.filters)
+      {
+         if (filter.mask == 0)
+            continue;
+         // Public events, and the ones that name the signed-in account
+         one(Topic{filter.service.value, 0}, filter.mask);
+         if (sub.user.value != 0)
+            one(Topic{filter.service.value, sub.user.value}, filter.mask);
+      }
+   }
+
+   void UiEventDispatcher::remove(std::uint32_t index)
+   {
+      link(index, false);
+      bySink.erase(subs[index].key);
+      subs[index] = Subscriber{};
+      freeSubs.push_back(index);
+   }
+
+   void UiEventDispatcher::subscribe(const std::shared_ptr<UiEventSink>& sink,
+                                     const UiSubscription&               subscription)
+   {
+      unsubscribe(sink.get());
+      if (subscription.filters.empty())
+         return;
+      std::uint32_t index;
+      if (!freeSubs.empty())
+      {
+         index = freeSubs.back();
+         freeSubs.pop_back();
+      }
+      else
+      {
+         index = static_cast<std::uint32_t>(subs.size());
+         subs.emplace_back();
+      }
+      auto& sub   = subs[index];
+      sub.sink    = sink;
+      sub.key     = sink.get();
+      sub.user    = subscription.user;
+      sub.filters = subscription.filters;
+      // One entry per service: masks of a service named twice are joined
+      std::sort(sub.filters.begin(), sub.filters.end(),
+                [](const auto& a, const auto& b) { return a.service.value < b.service.value; });
+      std::size_t out = 0;
+      for (std::size_t i = 0; i < sub.filters.size(); ++i)
+      {
+         if (out && sub.filters[out - 1].service == sub.filters[i].service)
+            sub.filters[out - 1].mask |= sub.filters[i].mask;
+         else
+            sub.filters[out++] = sub.filters[i];
+      }
+      sub.filters.resize(out);
+      bySink[sub.key] = index;
+      link(index, true);
+   }
+
+   void UiEventDispatcher::unsubscribe(const UiEventSink* sink)
+   {
+      if (auto pos = bySink.find(sink); pos != bySink.end())
+         remove(pos->second);
+   }
+
+   void UiEventDispatcher::prepare(UiEventBlock& block)
+   {
+      const auto n = block.count();
+      block.bodies.assign(n, UiEventBlock::Range{});
+      for (std::uint32_t i = 0; i < n; ++i)
+      {
+         auto bytes = block.event(i);
+         // The service wrote these bytes; nothing has looked at them yet.
+         auto event = psio::validated_pssz_view<UiEvent>(std::span<const char>{bytes});
+         if (!event)
+            continue;
+         auto type = event->body()->type();
+         if (!std::has_single_bit(type))
+            continue;
+         // The service an event is from is the one that emitted it,
+         // whatever it claimed.
+         psio::mutable_view<UiEvent, psio::pssz> writable{bytes};
+         if (!writable.template get<2>().get().template get<0>().set(block.caller(i)))
+            continue;
+         auto body = event->body().bytes();
+         block.bodies[i] = {static_cast<std::uint32_t>(body.data() - block.records()),
+                            static_cast<std::uint32_t>(body.size())};
+      }
+   }
+
+   void UiEventDispatcher::match(const Topic& topic, std::uint64_t type, std::uint32_t event)
+   {
+      auto pos = topics.find(topic);
+      if (pos == topics.end())
+         return;
+      for (const auto& entry : pos->second)
+      {
+         if (!(entry.mask & type))
+            continue;
+         auto& sub = subs[entry.subscriber];
+         // Events are visited in order, so one that was just recorded for
+         // this subscriber (it is in the audience twice) is the last one.
+         if (sub.last == event)
+            continue;
+         sub.last = event;
+         if (sub.matches++ == 0)
+            touched.push_back(entry.subscriber);
+         matches.push_back({entry.subscriber, static_cast<std::uint16_t>(event)});
+      }
+   }
+
+   void UiEventDispatcher::dispatch(const std::shared_ptr<UiEventBlock>& block)
+   {
+      prepare(*block);
+      const auto n = block->count();
+      // Selections index events with 16 bits
+      check(n <= 65536, "too many UI events in a block");
+      matches.clear();
+      touched.clear();
+      if (!topics.empty())
+      {
+         for (std::uint32_t i = 0; i < n; ++i)
+         {
+            if (block->bodies[i].size == 0)
+               continue;
+            auto event   = psio::pssz_view<UiEvent>{block->event(i)};
+            auto service = block->caller(i).value;
+            auto type    = event.body()->type();
+            if (event.isPublic())
+            {
+               match(Topic{service, 0}, type, i);
+            }
+            else
+            {
+               for (auto account : event.audience())
+               {
+                  // The empty account stands for public in a Topic: an
+                  // event that names it is not thereby public.
+                  if (auto value = account.unpack().value)
+                     match(Topic{service, value}, type, i);
+               }
+            }
+         }
+      }
+
+      // Every selection at its exact size, one after another
+      std::uint32_t words = 0;
+      for (auto index : touched)
+      {
+         auto& sub  = subs[index];
+         sub.bitmap = UiSelection::useBitmap(sub.matches, n);
+         sub.cursor = words;
+         sub.filled = 0;
+         words += sub.bitmap ? UiSelection::bitmapWords(n) : UiSelection::listWords(sub.matches);
+      }
+      block->selections.assign(words, 0);
+      for (const auto& m : matches)
+      {
+         auto& sub  = subs[m.subscriber];
+         auto* data = block->selections.data() + sub.cursor;
+         if (sub.bitmap)
+            data[m.event / 64] |= std::uint64_t{1} << (m.event % 64);
+         else
+            std::memcpy(reinterpret_cast<char*>(data) + std::size_t{sub.filled++} * 2, &m.event, 2);
+      }
+
+      // Read-only from here
+      std::shared_ptr<const UiEventBlock> shared = block;
+      for (auto index : touched)
+      {
+         auto&       sub = subs[index];
+         UiSelection selection{block->selections.data() + sub.cursor, sub.matches, n, sub.bitmap};
+         sub.matches = 0;
+         sub.last    = ~std::uint32_t{0};
+         auto sink   = sub.sink.lock();
+         if (!sink)
+         {
+            remove(index);
+         }
+         else if (!sink->uiEvents(shared, selection))
+         {
+            remove(index);
+            sink->uiReset(block->blockNum, true);
+         }
+      }
+   }
+
+   void UiEventDispatcher::reset(BlockNum after)
+   {
+      for (std::uint32_t index = 0; index < subs.size(); ++index)
+      {
+         if (!subs[index].key)
+            continue;
+         if (auto sink = subs[index].sink.lock())
+            sink->uiReset(after, false);
+         else
+            remove(index);
+      }
+   }
+
+   // ---------------------------------------------------------------------
+   // UiEventHub
+
+   UiEventHub::~UiEventHub() = default;
+
+   void UiEventHub::start(Post post)
+   {
+      std::lock_guard l{mutex};
+      post_ = std::move(post);
+      enabled_.store(true, std::memory_order_relaxed);
+   }
+
+   void UiEventHub::stop()
+   {
+      {
+         std::lock_guard l{mutex};
+         enabled_.store(false, std::memory_order_relaxed);
+         post_ = nullptr;
+      }
+      std::lock_guard l{poolMutex};
+      pool.clear();
+   }
+
+   bool UiEventHub::post(std::function<void()> f)
+   {
+      // Held while posting: stop() returns only when nothing more will be
+      // posted. The function posted runs later, without it.
+      std::lock_guard l{mutex};
+      if (!post_)
+         return false;
+      post_(std::move(f));
+      return true;
+   }
+
+   std::unique_ptr<UiEventBlock> UiEventHub::open(std::uint32_t maxEvents)
+   {
+      if (!enabled())
+         return nullptr;
+      {
+         std::lock_guard l{poolMutex};
+         while (!pool.empty())
+         {
+            auto block = std::move(pool.back());
+            pool.pop_back();
+            // The chain changed its limit: the buffer is the wrong size
+            if (block->maxEvents() == maxEvents)
+               return block;
+         }
+      }
+      return std::make_unique<UiEventBlock>(maxEvents);
+   }
+
+   void UiEventHub::recycle(UiEventBlock* block)
+   {
+      std::unique_ptr<UiEventBlock> owned{block};
+      owned->clear();
+      std::lock_guard l{poolMutex};
+      // A few are in use at a time: the one being executed, the ones being
+      // written to connections.
+      if (enabled() && pool.size() < 8)
+         pool.push_back(std::move(owned));
+   }
+
+   void UiEventHub::publish(std::unique_ptr<UiEventBlock> block)
+   {
+      // Back to the pool when the last connection has written it
+      std::shared_ptr<UiEventBlock> shared{
+          block.release(), [weak = weak_from_this()](UiEventBlock* b)
+          {
+             if (auto self = weak.lock())
+                self->recycle(b);
+             else
+                delete b;
+          }};
+      post([self = shared_from_this(), shared = std::move(shared)]
+           {
+              if (self->haveLast && shared->previous != self->lastId)
+                 self->dispatcher.reset(shared->blockNum - 1);
+              self->haveLast = true;
+              self->lastNum  = shared->blockNum;
+              self->lastId   = shared->blockId;
+              self->dispatcher.dispatch(shared);
+           });
+   }
+
+   void UiEventHub::headChanged(BlockNum blockNum, const Checksum256& blockId)
+   {
+      if (!enabled())
+         return;
+      post([self = shared_from_this(), blockNum, blockId]
+           {
+              if (self->haveLast && self->lastId == blockId)
+                 return;
+              self->haveLast = true;
+              self->lastNum  = blockNum;
+              self->lastId   = blockId;
+              self->dispatcher.reset(blockNum);
+           });
+   }
+
+   void UiEventHub::subscribe(std::shared_ptr<UiEventSink> sink, UiSubscription subscription)
+   {
+      post([self = shared_from_this(), sink = std::move(sink),
+            subscription = std::move(subscription)]
+           {
+              self->dispatcher.subscribe(sink, subscription);
+              if (!subscription.filters.empty())
+                 sink->uiSubscribed(self->lastNum);
+           });
+   }
+
+   void UiEventHub::unsubscribe(const UiEventSink* sink)
+   {
+      post([self = shared_from_this(), sink] { self->dispatcher.unsubscribe(sink); });
+   }
+}  // namespace psibase

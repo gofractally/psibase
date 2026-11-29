@@ -213,4 +213,14 @@ extern "C" {
     /// - `ENOTSOCK`: fd is not a socket
     /// - `EACCES`: The socket is owned by another context
     pub fn socketSetFlags(fd: i32, mask: u32, value: u32) -> i32;
+
+    /// Emits an event (gofractally/psibase#2311). `kind` 0 is a UI event:
+    /// `event` is then a packed `UiEvent`. Nothing is returned; a node
+    /// that serves no UI drops the event. Only a transaction may emit.
+    pub fn emitEvent(kind: u32, event: *const u8, size: u32);
+
+    /// For node-local services: sets which UI events a WebSocket is sent.
+    /// `subscription` is a packed `UiSubscription`. Returns 0 or a negative
+    /// error number.
+    pub fn socketSubscribe(fd: i32, subscription: *const u8, size: u32) -> i32;
 }

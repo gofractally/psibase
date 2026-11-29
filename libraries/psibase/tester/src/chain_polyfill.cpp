@@ -167,6 +167,16 @@ std::int32_t psibase::raw::socketSend(std::int32_t  fd,
    psibase::abortMessage("Tester does not support socketSend");
 }
 
+// A test is not a transaction: there is nobody to send a UI event to.
+void psibase::raw::emitEvent(std::uint32_t kind, const char* event, std::uint32_t size) {}
+
+std::int32_t psibase::raw::socketSubscribe(std::int32_t  fd,
+                                           const char*   subscription,
+                                           std::uint32_t size)
+{
+   psibase::abortMessage("Tester does not support socketSubscribe");
+}
+
 // PSIBASE_NATIVE(setMaxCpuTime) void setMaxCpuTime(uint64_t ns);
 
 void psibase::raw::checkoutSubjective()

@@ -2,6 +2,7 @@
 
 #include <psibase/Rpc.hpp>
 #include <psibase/SocketInfo.hpp>
+#include <psibase/UiEvent.hpp>
 
 using namespace psibase;
 
@@ -38,4 +39,46 @@ std::int32_t psibase::socketOpen(const HttpRequest&                   request,
                                  const std::optional<SocketEndpoint>& endpoint)
 {
    return socketOpenImpl(request, tls, endpoint);
+}
+
+namespace
+{
+   void emitUi(bool                           isPublic,
+               std::uint64_t                  type,
+               std::span<const AccountNumber> audience,
+               std::span<const char>          data)
+   {
+      // TODO (gofractally/psibase#2311): zero-copy emit. This builds the
+      // body, copies it into the event, and packs the event: two encodes
+      // and several allocations per emit, in the service. The event is
+      // bounded (maxUiEventSize), so it can be written once into a buffer
+      // on the stack: the fixed parts in place, the arguments packed
+      // straight after them (psio::nested_of, "Packing in place" in
+      // pssz.hpp), then one emitEvent. The typed front end
+      // (`emit().ui(audience).someEvent(args...)`, the type bit taken from
+      // the event's position in Events::Ui) belongs with it, and so does
+      // the Rust equivalent, which does not exist yet.
+      //
+      // The node writes the service; what is put here is not used.
+      UiEvent event{
+          .isPublic = isPublic,
+          .audience = {audience.begin(), audience.end()},
+          .body     = psio::nested<UiEventBody>::from(
+              UiEventBody{AccountNumber{}, type, {data.begin(), data.end()}}),
+      };
+      auto packed = psio::to_pssz(event);
+      raw::emitEvent(static_cast<std::uint32_t>(EventKind::ui), packed.data(), packed.size());
+   }
+}  // namespace
+
+void psibase::emitUiEvent(std::uint64_t                  type,
+                          std::span<const AccountNumber> audience,
+                          std::span<const char>          data)
+{
+   emitUi(false, type, audience, data);
+}
+
+void psibase::emitPublicUiEvent(std::uint64_t type, std::span<const char> data)
+{
+   emitUi(true, type, {}, data);
 }

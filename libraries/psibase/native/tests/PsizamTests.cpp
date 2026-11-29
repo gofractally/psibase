@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <psibase/UiEvents.hpp>
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
@@ -1335,7 +1336,8 @@ TEST_CASE("The host functions a service may import are a fixed table")
          "env.exportHandles(ii) env.importHandles()i env.kvPut(iiiii) env.kvRemove(iii) "
          "env.kvGet(iii)i env.kvGreaterEqual(iiii)i env.kvLessThan(iiii)i env.kvMax(iii)i "
          "env.checkoutSubjective() env.commitSubjective()i env.abortSubjective() "
-         "env.socketOpen(ii)i env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(ii)i ");
+         "env.socketOpen(ii)i env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(ii)i "
+         "env.emitEvent(iii) ");
 
    // A module that imports every one of them, as the table has it, is
    // admitted; so is one that imports the same function twice.
@@ -1343,7 +1345,7 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 28);
+   CHECK(all.size() == 29);
    CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0));
    all.push_back(all.front());
    all.push_back(all.back());
@@ -1371,7 +1373,7 @@ TEST_CASE("The host functions of node-local services are not part of the chain's
    std::string names;
    for (const auto& function : psibase::localHostFunctions())
       names += std::string(function.name) + " ";
-   CHECK(names == "fileAppend fileCommit fileRemove fileSize fileRead ");
+   CHECK(names == "fileAppend fileCommit fileRemove fileSize fileRead socketSubscribe ");
 
    for (const auto& function : psibase::localHostFunctions())
    {
@@ -2672,3 +2674,129 @@ TEST_CASE("A speculative run's limit measures its execution, not the compiles it
 }
 
 #include "VmLimitsTests.inc"
+
+// gofractally/psibase#2311. How many UI events a block may emit is a
+// consensus rule, so they are counted whether or not the node keeps them;
+// what is kept follows the count exactly, including when a transaction fails.
+TEST_CASE("UI events: counted on every node, limited, forgotten with a failed transaction")
+{
+   using Catch::Matchers::ContainsSubstring;
+   const std::vector<char> event(30, 'e');
+   const std::vector<char> tiny(1, 't');
+   const auto              service = psibase::AccountNumber{"vm-test"};
+
+   for (bool kept : {false, true})
+   {
+      INFO((kept ? "a node that keeps UI events" : "a node that keeps none"));
+      TempDirectory artifacts;
+      NativeService fixture{artifacts.path / "modules"};
+      auto          hub = std::make_shared<psibase::UiEventHub>();
+      if (kept)
+         hub->start([](std::function<void()> f) { f(); });
+      fixture.system.uiEvents = hub;
+      auto& block             = fixture.block;
+      block.maxUiEvents       = 4;
+      block.uiEvents          = hub->open(block.maxUiEvents);
+      CHECK(!!block.uiEvents == kept);
+      auto keptCount = [&] { return block.uiEvents ? block.uiEvents->count() : 0u; };
+
+      // A transaction that succeeds
+      {
+         psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
+                                        psibase::DbMode::transaction()};
+         block.emitUiEvent(service, event, tc.uiEventStart);
+         block.emitUiEvent(service, event, tc.uiEventStart);
+      }
+      CHECK(block.uiEventCount == 2);
+      CHECK(keptCount() == (kept ? 2u : 0u));
+
+      // One that fails: what it emitted is gone
+      try
+      {
+         psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
+                                        psibase::DbMode::transaction()};
+         block.emitUiEvent(service, event, tc.uiEventStart);
+         CHECK(block.uiEventCount == 3);
+         throw std::runtime_error("failed");
+      }
+      catch (std::runtime_error&)
+      {
+      }
+      CHECK(block.uiEventCount == 2);
+      CHECK(keptCount() == (kept ? 2u : 0u));
+
+      // The limit, the same either way
+      {
+         psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
+                                        psibase::DbMode::transaction()};
+         block.emitUiEvent(service, event, tc.uiEventStart);
+         block.emitUiEvent(service, tiny, tc.uiEventStart);
+         CHECK_THROWS_WITH(block.emitUiEvent(service, tiny, tc.uiEventStart),
+                           ContainsSubstring("exceeds the UI events"));
+         CHECK(block.uiEventCount == 4);
+         CHECK(keptCount() == (kept ? 4u : 0u));
+
+         // A producer running a transaction from its queue offers it again
+         // in a later block instead, if a block could ever hold it.
+         block.deferUncompiledCode = true;
+         CHECK_THROWS_AS(block.emitUiEvent(service, tiny, tc.uiEventStart),
+                         psibase::TransactionDeferred);
+         CHECK(block.deferral.has_value());
+         block.deferral.reset();
+      }
+      {
+         // This one emitted every event of the block itself: no block has
+         // room for it.
+         psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
+                                        psibase::DbMode::transaction()};
+         tc.uiEventStart = 0;
+         CHECK_THROWS_WITH(block.emitUiEvent(service, event, tc.uiEventStart),
+                           ContainsSubstring("exceeds the UI events"));
+         CHECK(!block.deferral.has_value());
+         block.deferUncompiledCode = false;
+      }
+
+      if (kept)
+      {
+         // What was kept is what was counted, in order, with the caller
+         REQUIRE(block.uiEvents->count() == 4);
+         CHECK(block.uiEvents->caller(0) == service);
+         CHECK(std::as_const(*block.uiEvents).event(2).size() == 30);
+         CHECK(std::as_const(*block.uiEvents).event(3).size() == 1);
+      }
+      hub->stop();
+   }
+}
+
+TEST_CASE("UI events: only a transaction may emit, and nothing over the largest event")
+{
+   for (auto [name, mode, allowed] :
+        {std::tuple{"transaction", psibase::DbMode::transaction(), true},
+         std::tuple{"speculative", psibase::DbMode::speculative(), true},
+         std::tuple{"node-local", psibase::DbMode::callback(), false},
+         std::tuple{"query", psibase::DbMode::rpc(), false}})
+   {
+      INFO(name);
+      TempDirectory artifacts;
+      NativeService fixture{artifacts.path / "modules"};
+      fixture.block.maxUiEvents = 10;
+      CodeWriter              writer{fixture, mode};
+      const std::vector<char> event(30, 'e');
+      if (allowed)
+      {
+         CHECK_NOTHROW(writer.host.emitEvent(0, event));
+         CHECK(fixture.block.uiEventCount == 1);
+         CHECK_THROWS(writer.host.emitEvent(1, event));
+         // No well-formed event is larger than this
+         CHECK_NOTHROW(writer.host.emitEvent(0, std::vector<char>(psibase::maxUiEventSize)));
+         CHECK_THROWS_WITH(writer.host.emitEvent(0, std::vector<char>(psibase::maxUiEventSize + 1)),
+                           Catch::Matchers::ContainsSubstring("too large"));
+         CHECK(fixture.block.uiEventCount == 2);
+      }
+      else
+      {
+         CHECK_THROWS(writer.host.emitEvent(0, event));
+         CHECK(fixture.block.uiEventCount == 0);
+      }
+   }
+}

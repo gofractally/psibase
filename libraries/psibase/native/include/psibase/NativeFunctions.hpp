@@ -57,6 +57,10 @@ namespace psibase
       int32_t socketSend(int32_t fd, std::span<const char> msg, std::uint32_t flags);
       int32_t socketSetFlags(int32_t fd, std::uint32_t mask, std::uint32_t value);
 
+      // UI events (gofractally/psibase#2311)
+      void    emitEvent(std::uint32_t kind, std::span<const char> event);
+      int32_t socketSubscribe(int32_t fd, std::span<const char> subscription);
+
       std::uint32_t readFile(std::span<const char> path);
 
       // Plain files of the calling node-local service (FileStore.hpp)
