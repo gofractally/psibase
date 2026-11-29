@@ -118,11 +118,11 @@ namespace psibase
       {
          auto config     = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
          maxBlockSize    = config.maxBlockSize;
-         maxUiEvents     = config.maxUiEvents;
-         uiEventCount    = 0;
+         maxEvents       = {config.maxUiEvents, config.maxHistoryEvents};
+         eventCount      = {};
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
-            uiEvents = systemContext.uiEvents->open(maxUiEvents);
+            uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1]);
       }
       transactionBytes = 0;
       startBytes       = 0;
@@ -1062,36 +1062,41 @@ namespace psibase
 
    BlockContext::~BlockContext() = default;
 
-   void BlockContext::emitUiEvent(AccountNumber         service,
-                                  std::span<const char> event,
-                                  const UiEventMark&    transactionStart)
+   void BlockContext::emitEvent(AccountNumber         service,
+                                EventKind             kind,
+                                std::span<const char> event,
+                                const EventMark&      transactionStart)
    {
+      const auto k = static_cast<std::size_t>(kind);
       // The limit is checked the same way everywhere. Nothing else here
       // may depend on whether this node keeps the events. (The size of one
       // event is bounded by the caller, so the count bounds the bytes.)
-      if (uiEventCount >= maxUiEvents)
+      if (eventCount[k] >= maxEvents[k])
       {
          // A producer that took the transaction from its queue offers it
          // again in a later block, unless the transaction is over the
          // limit by itself: then no block has room for it.
-         if (deferUncompiledCode && uiEventCount - transactionStart < maxUiEvents)
+         if (deferUncompiledCode && eventCount[k] - transactionStart[k] < maxEvents[k])
          {
-            deferral = "the block has no room for the transaction's UI events";
+            deferral = "the block has no room for the transaction's events";
             throw TransactionDeferred{*deferral};
          }
-         throw std::runtime_error("transaction exceeds the UI events a block may emit");
+         throw std::runtime_error("transaction exceeds the events a block may emit");
       }
-      ++uiEventCount;
+      ++eventCount[k];
       if (uiEvents)
-         uiEvents->append(service, event);
+         uiEvents->append(service, kind, event);
    }
 
-   void BlockContext::rollbackUiEvents(const UiEventMark& mark)
+   void BlockContext::rollbackEvents(const EventMark& mark)
    {
-      // What the buffer holds is the events counted
-      if (uiEvents && uiEvents->count() > mark)
-         uiEvents->rollbackTo(mark);
-      uiEventCount = mark;
+      // What the buffer holds is the events counted, of every kind
+      std::uint32_t kept = 0;
+      for (auto n : mark)
+         kept += n;
+      if (uiEvents && uiEvents->count() > kept)
+         uiEvents->rollbackTo(kept);
+      eventCount = mark;
    }
 
    std::unique_ptr<UiEventBlock> BlockContext::takeUiEvents(const Checksum256& blockId)

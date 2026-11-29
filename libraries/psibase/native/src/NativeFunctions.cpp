@@ -215,8 +215,10 @@ namespace psibase
          // and header.
          check(row.maxBlockSize >= 1024, "maxBlockSize too small to make progress");
          check(row.maxBlockSize <= (8 << 20), "maxBlockSize too big to send to peers");
-         // A node indexes the UI events of a block with 16 bits.
-         check(row.maxUiEvents <= 65536, "maxUiEvents too big");
+         // A node indexes the events of a block, of every kind together,
+         // with 16 bits.
+         check(std::uint64_t{row.maxUiEvents} + row.maxHistoryEvents <= 65536,
+               "maxUiEvents and maxHistoryEvents too big");
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,
@@ -1186,12 +1188,12 @@ namespace psibase
       // Everything a service can observe here is the same on every node:
       // the event is not looked at, and whether it is kept is not visible.
       transactionContext.failIfAborting();
-      check(kind == static_cast<std::uint32_t>(EventKind::ui), "unknown kind of event");
+      check(kind < numEventKinds, "unknown kind of event");
       check(!dbMode.isSubjective && dbMode.isSync, "events can only be emitted by a transaction");
       // By size alone: no well-formed event is larger
-      check(event.size() <= maxUiEventSize, "UI event too large");
-      transactionContext.blockContext.emitUiEvent(code.codeNum, event,
-                                                  transactionContext.uiEventStart);
+      check(event.size() <= maxUiEventSize, "event too large");
+      transactionContext.blockContext.emitEvent(code.codeNum, static_cast<EventKind>(kind), event,
+                                                transactionContext.eventStart);
    }
 
    int32_t NativeFunctions::socketSubscribe(int32_t fd, std::span<const char> subscription)

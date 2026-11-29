@@ -300,6 +300,9 @@ namespace SystemService
       /// it keeps UI events. The new limit applies from the next block.
       void setMaxUiEvents(uint32_t count);
 
+      /// Sets the most history events a block may emit. As setMaxUiEvents.
+      void setMaxHistoryEvents(uint32_t count);
+
       /// Adds a callback that will be run whenever the trigger happens.
       /// - onTransaction is run at the end of every transaction
       /// - onBlock runs at the end of every block
@@ -419,6 +422,7 @@ namespace SystemService
                 method(setSnapTime, seconds),
                 method(setMaxBlockSize, bytes),
                 method(setMaxUiEvents, count),
+                method(setMaxHistoryEvents, count),
                 method(addCallback, type, objective, action),
                 method(removeCallback, type, objective, action),
                 method(regEvIdx, service),
