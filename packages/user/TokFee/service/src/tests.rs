@@ -23,7 +23,9 @@ fn a_policy_overrides_a_transfer_on_chain(chain: psibase::Chain) -> Result<(), p
 
     let token = a.create(2, 1_000_000).get()?;
     let nft_id = read.getToken(token).get()?.unwrap().nft;
-    nft::Wrapper::push_from(&chain, alice).debit(nft_id, "".into()).get()?;
+    if nft::Wrapper::push(&chain).getNft(nft_id).get()?.unwrap().owner != alice {
+        nft::Wrapper::push_from(&chain, alice).debit(nft_id, "".into()).get()?;
+    }
     a.mint(token, 1000, "".into()).get()?;
 
     // Without a policy a credit waits to be accepted.

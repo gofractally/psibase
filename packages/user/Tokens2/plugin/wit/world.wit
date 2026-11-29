@@ -25,6 +25,16 @@ interface types {
         icon-hash: string,
     }
 
+    /// A token on the issuer's page.
+    record owned-token {
+        token: token-info,
+        /// Ownership was sent to the user (the token was just created, or
+        /// its owner is handing it over) and waits to be accepted with
+        /// `accept-ownership`. Until then the user cannot mint or
+        /// configure it.
+        ownership-pending: bool,
+    }
+
     record balance {
         token-id: u32,
         amount: string,
@@ -192,12 +202,13 @@ interface issuer {
 /// Reads that are not part of the live view.
 interface queries {
     use host:types/types.{error};
-    use types.{token-info, activity-page};
+    use types.{token-info, owned-token, activity-page};
 
     /// A token's public details.
     token: func(token-id: u32) -> result<option<token-info>, error>;
-    /// The tokens the signed-in user owns.
-    owned-tokens: func() -> result<list<token-info>, error>;
+    /// The tokens the signed-in user owns, and those whose ownership
+    /// waits for the user to accept it, by number.
+    owned-tokens: func() -> result<list<owned-token>, error>;
     /// The signed-in user's history, newest first, `first` entries
     /// starting after `after` (empty for the newest). `token-id` 0 is
     /// every token.

@@ -183,7 +183,9 @@ impl Ledger for Chain {
         Nfts::call().mint(None)
     }
     fn nft_credit(&mut self, nft: Nid, to: Account, _token: Tid) {
-        Nfts::call().credit(nft, acct(to), "token ownership".into());
+        // Straight to `to` if it accepts NFTs automatically, as an
+        // account does unless it has said otherwise; else it waits.
+        Nfts::call().transfer(nft, acct(to), "token ownership".into());
     }
     fn file_size(&self, hash: &Hash) -> Option<u32> {
         Sites::call().getSize(*hash)

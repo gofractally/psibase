@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 
 import QueryKey from "@/lib/query-keys";
-import { zTokenInfo } from "@/lib/schemas";
+import { zOwnedToken, zTokenInfo } from "@/lib/schemas";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
 
@@ -19,13 +19,16 @@ export const useToken = (tokenId: number | undefined, enabled = true) =>
                 ) ?? null,
     });
 
-/** The tokens the signed-in user owns (may mint, recall, configure). */
+/**
+ * The tokens the signed-in user owns (may mint, recall, configure), and
+ * those whose ownership waits for the user to accept it.
+ */
 export const useOwnedTokens = (user: string) =>
     useQuery({
         queryKey: QueryKey.ownedTokens(user),
         queryFn: async () =>
             z
-                .array(zTokenInfo)
+                .array(zOwnedToken)
                 .parse(
                     await callPluginFunction(tokens2.queries.ownedTokens, []),
                 ),

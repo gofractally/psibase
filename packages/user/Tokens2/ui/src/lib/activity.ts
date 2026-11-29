@@ -38,10 +38,13 @@ export function describeActivity(a: ActivityLike, me: string): ActivityText {
                 ? { title: `Sent to ${them}`, effect: "out" }
                 : { title: `Received from ${them}`, effect: "in" };
         case "credited":
+            // An entry says what happened, not how things stand now: the
+            // transfer may since have been accepted, declined or cancelled,
+            // and each of those has its own entry.
             return iAmFirst
-                ? { title: `Waiting for ${them} to accept`, effect: "out" }
+                ? { title: `Sent to ${them}, for them to accept`, effect: "out" }
                 : {
-                      title: `${them} sent this; waiting for you to accept`,
+                      title: `${them} sent this, for you to accept`,
                       effect: "none",
                   };
         case "debited":

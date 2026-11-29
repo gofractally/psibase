@@ -1,0 +1,698 @@
+// The Tokens2 wallet end to end, in Chromium with virtual passkeys, against
+// a running node: two people sign up through the sign-in framework and go
+// through the wallet. Every step asserts what it says and prints PASS or
+// FAIL; console errors, page errors and HTTP >= 400 are listed at the end.
+//
+//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   node wallet.mjs [port] [nameA] [nameB]
+//
+// Environment:
+//   SHOTS     where screenshots go (default /tmp/tokens2-shots)
+//   HISTORY_N how many extra transfers are made so that History has a
+//             second page (default 24; 0 skips the pagination check)
+//   CHROME    the browser to run (default: Chrome for Testing 1255)
+//   SIGNED_SOCKET=1  an experiment, not what a browser does by itself: each
+//             person's session cookie is copied to the x-events host, so
+//             the socket is signed in, and the wallet's fallback for an
+//             anonymous socket is turned off. It shows whether the live
+//             view works from a page once the socket knows the account.
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+
+const pwHome =
+    process.env.PLAYWRIGHT_CORE ??
+    path.join(os.homedir(), "psibase-page-load/tools/page-load");
+const { chromium, request } = createRequire(path.join(pwHome, "package.json"))(
+    "playwright-core",
+);
+
+const rand = () =>
+    Array.from({ length: 6 }, () =>
+        String.fromCharCode(97 + Math.floor(Math.random() * 26)),
+    ).join("");
+const port = process.argv[2] ?? "8563";
+const A = process.argv[3] ?? `tka${rand()}`;
+const B = process.argv[4] ?? `tkb${rand()}`;
+const SIGNED_SOCKET = process.env.SIGNED_SOCKET === "1";
+const HISTORY_N = Number(process.env.HISTORY_N ?? "24");
+const root = `psibase.localhost:${port}`;
+const APP = `https://tokens2.${root}`;
+const shots = process.env.SHOTS ?? "/tmp/tokens2-shots";
+fs.mkdirSync(shots, { recursive: true });
+const exe =
+    process.env.CHROME ??
+    path.join(
+        os.homedir(),
+        "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
+        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    );
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+// Requests made from here and not from a page. Node does not know the
+// developer CA the browser trusts, so the certificate is not checked.
+const api = await request.newContext({ ignoreHTTPSErrors: true });
+/** A GraphQL query to the wallet's service, with the given cookies only. */
+const askService = async (query, cookies = []) => {
+    const r = await api.post(`${APP}/graphql`, {
+        headers: {
+            "Content-Type": "application/graphql",
+            ...(cookies.length ? { Cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; ") } : {}),
+        },
+        data: query,
+        maxRedirects: 0,
+    });
+    return { status: r.status(), body: (await r.text()).replace(/\s+/g, " ").slice(0, 200) };
+};
+
+// ---------------------------------------------------------------------
+// People
+
+/** Problems seen on any page: [who, text]. */
+const problems = [];
+const noteProblem = (who, text) => problems.push(`[${who}] ${text}`);
+
+const watchPage = (p, page) => {
+    page.on("console", (m) => {
+        const text = m.text();
+        p.log.push(`console.${m.type()} ${text.slice(0, 300)}`);
+        if (m.type() === "error") noteProblem(p.label, `console.error ${text.slice(0, 300)}`);
+    });
+    page.on("pageerror", (e) => noteProblem(p.label, `pageerror ${e.message.slice(0, 300)}`));
+    page.on("response", (r) => {
+        if (r.status() >= 400)
+            noteProblem(p.label, `http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
+    });
+    page.on("websocket", (ws) => {
+        const sock = { url: ws.url(), frames: [], closed: false };
+        p.sockets.push(sock);
+        ws.on("framesent", (f) => sock.frames.push({ dir: "out", data: f.payload }));
+        ws.on("framereceived", (f) => sock.frames.push({ dir: "in", data: f.payload }));
+        ws.on("close", () => (sock.closed = true));
+    });
+};
+
+const person = async (label) => {
+    const context = await browser.newContext({
+        viewport: { width: 1280, height: 1000 },
+        colorScheme: "dark",
+    });
+    const page = await context.newPage();
+    const p = { context, page, label, log: [], sockets: [], handshakes: [] };
+    watchPage(p, page);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: {
+            protocol: "ctap2",
+            ctap2Version: "ctap2_1",
+            transport: "internal",
+            hasResidentKey: true,
+            hasUserVerification: true,
+            isUserVerified: true,
+            hasPrf: true,
+            hasLargeBlob: true,
+            automaticPresenceSimulation: true,
+        },
+    });
+    // What the socket's upgrade request carried, as the browser sent it.
+    await cdp.send("Network.enable");
+    const pending = new Map();
+    cdp.on("Network.webSocketCreated", (e) => pending.set(e.requestId, { url: e.url }));
+    cdp.on("Network.webSocketWillSendHandshakeRequest", (e) => {
+        const h = pending.get(e.requestId) ?? {};
+        h.requestHeaders = e.request.headers;
+        pending.set(e.requestId, h);
+    });
+    cdp.on("Network.webSocketHandshakeResponseReceived", (e) => {
+        const h = pending.get(e.requestId) ?? {};
+        h.status = e.response.status;
+        // The headers as sent on the wire, which include the cookies.
+        h.sent = e.response.requestHeaders ?? h.requestHeaders;
+        p.handshakes.push(h);
+    });
+    p.cdp = cdp;
+    return p;
+};
+
+// ---------------------------------------------------------------------
+// Steps
+
+let shotNo = 0;
+const snap = async (p, name) => {
+    await p.page.waitForTimeout(500);
+    const file = `${shots}/${String(++shotNo).padStart(2, "0")}-${p.label}-${name}.png`;
+    await p.page.screenshot({ path: file, fullPage: true });
+    return file;
+};
+
+const results = [];
+const step = async (id, label, p, fn) => {
+    try {
+        const out = await fn(p?.page);
+        results.push({ id, label, ok: true, out });
+        console.log(`PASS ${id} ${label}${out ? " — " + out : ""}`);
+        return true;
+    } catch (e) {
+        const msg = e.message.split("\n")[0];
+        results.push({ id, label, ok: false, out: msg });
+        console.log(`FAIL ${id} ${label} — ${msg}`);
+        if (p) {
+            const file = `${shots}/fail-${id}-${p.label}.png`;
+            await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
+            console.log(`     at ${p.page.url()}  (${file})`);
+            const text = await p.page.locator("body").innerText().catch(() => "");
+            console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 600));
+            for (const l of [...new Set(p.log)].slice(-8)) console.log("     " + l);
+        }
+        return false;
+    }
+};
+
+const T = 30000;
+const main = (page) => page.locator("main");
+const see = (page, text, timeout = T) =>
+    main(page).getByText(text, { exact: false }).first().waitFor({ timeout });
+const gone = (page, text, timeout = T) =>
+    main(page).getByText(text, { exact: false }).first().waitFor({ state: "detached", timeout });
+/** Goes to a page of the wallet without loading the document again. */
+const nav = async (page, label) => {
+    await page.locator('[data-sidebar="sidebar"]').getByRole("link", { name: label, exact: true }).click();
+};
+const toast = (page, text, timeout = T) =>
+    page.locator("[data-sonner-toast]").filter({ hasText: text }).first().waitFor({ timeout });
+/** A card of the page, by its title. */
+const card = (page, title) =>
+    main(page).locator('[data-slot="card"]').filter({ has: page.locator('[data-slot="card-title"]', { hasText: title }) }).first();
+/** Chooses a token in one of the wallet's selects. */
+const chooseToken = async (page, trigger, tokenId) => {
+    await trigger.click();
+    await page.getByRole("option", { name: new RegExp(`Token #${tokenId}\\b`) }).click();
+};
+/** How many times a page was loaded as a document (reloads included). */
+const countLoads = (p) => {
+    p.loads = 0;
+    // Not "framenavigated": that also fires for the router's own moves.
+    p.page.on("load", () => p.loads++);
+};
+
+/**
+ * Answers what the sign-in framework puts in the way of a call that needs
+ * the user's permission (choosing the account for the permissions app,
+ * then trusting this app), until the wallet is back. Returns what it saw.
+ */
+const throughPrompts = async (p) => {
+    const page = p.page;
+    const seen = [];
+    const end = Date.now() + 60000;
+    const onApp = () => new URL(page.url()).host === `tokens2.${root}`;
+    while (!onApp() || !seen.length) {
+        if (Date.now() > end) throw new Error("the permission prompt did not lead back to the wallet; saw: " + seen.join(", "));
+        if (onApp()) {
+            await page.waitForTimeout(250);
+            continue;
+        }
+        // The prompt is a frame inside the supervisor's page.
+        answer: for (const frame of page.frames()) {
+            for (const name of [/^Continue as /, /^Trust .* app$/]) {
+                const button = frame.getByRole("button", { name }).first();
+                if (await button.isVisible().catch(() => false)) {
+                    const text = `"${(await button.innerText()).trim()}" on ${new URL(frame.url()).host.split(".")[0]}`;
+                    if (!seen.includes(text)) await snap(p, "prompt-" + new Set(seen).size);
+                    seen.push(text);
+                    await button.click().catch(() => {});
+                    break answer;
+                }
+            }
+        }
+        await page.waitForTimeout(400);
+    }
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return [...new Set(seen)];
+};
+
+/**
+ * A step that must be seen live (no reload, no click). If it fails, the
+ * page is loaded again and the same check is made, so that what follows
+ * can go on; that second check is reported as its own step.
+ */
+const liveStep = async (id, label, p, fn) => {
+    if (await step(id, label, p, fn)) return true;
+    return step(`${id}-reloaded`, `the same after loading the page again (NOT live)`, p, async (page) => {
+        try {
+            await page.reload();
+            await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+            return await fn(page, { reloaded: true });
+        } finally {
+            p.loads = 0;
+        }
+    });
+};
+
+const signUp = async (p, name) => {
+    const page = p.page;
+    await page.goto(`${APP}/`);
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    await page.fill("#start-name", name);
+    await page.click("#btn-create");
+    await page.waitForSelector("#acct-providers button", { timeout: 60000 });
+    await page.click("#acct-providers button >> nth=0");
+    // What follows depends on the provider: one that checks identity asks
+    // for a login and then for the name; the development provider does
+    // neither. Whatever is shown is answered until the wallet is reached.
+    const onApp = () => new URL(page.url()).host === `tokens2.${root}`;
+    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
+    const end = Date.now() + 90000;
+    let approved = false;
+    let created = false;
+    while (!onApp()) {
+        if (Date.now() > end) throw new Error("sign-up did not reach the wallet");
+        if (!approved && (await visible("#login"))) {
+            await page.fill("#login", name);
+            await page.click("#approve");
+            approved = true;
+        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
+            await page.click("#acct-create");
+            created = true;
+        }
+        await page.waitForTimeout(250);
+    }
+    await see(page, "Your tokens", 60000);
+};
+
+const sessionCookies = async (p) =>
+    (await p.context.cookies())
+        .filter((c) => /session/i.test(c.name))
+        .map((c) => `${c.name} domain=${c.domain} path=${c.path} sameSite=${c.sameSite} httpOnly=${c.httpOnly}`);
+
+const eventsSocket = (p) => [...p.sockets].reverse().find((s) => s.url.includes("x-events."));
+const describeFrames = (sock) =>
+    sock.frames
+        .map((f) => {
+            if (f.dir === "out") return `out ${String(f.data).slice(0, 80)}`;
+            const b = Buffer.from(f.data);
+            const kind = ["subscribed", "events", "reset"][b[0]] ?? `kind ${b[0]}`;
+            const block = b.length >= 5 ? b.readUInt32LE(1) : -1;
+            const n = b[0] === 1 && b.length >= 9 ? ` n=${b.readUInt32LE(5)}` : "";
+            return `in ${kind} block=${block}${n}`;
+        })
+        .join("; ");
+
+// ---------------------------------------------------------------------
+
+const a = await person("A");
+const b = await person("B");
+let token = 0;
+
+await step("0a", `A signs up as ${A} and lands on the wallet`, a, async () => {
+    await signUp(a, A);
+    return await snap(a, "empty-wallet");
+});
+await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
+    await signUp(b, B);
+});
+if (results.some((r) => !r.ok)) {
+    console.log("Nobody can go on without a wallet: stopping.");
+    for (const l of [...new Set(problems)].slice(0, 20)) console.log("     " + l);
+    await browser.close();
+    process.exit(1);
+}
+if (SIGNED_SOCKET) {
+    await step("0c", "EXPERIMENT: the session cookie is copied to the x-events host and the fallback is turned off", null, async () => {
+        for (const p of [a, b]) {
+            const session = (await p.context.cookies(`${APP}/`)).find((c) => c.name === "__Host-SESSION");
+            if (!session) throw new Error("no session cookie");
+            await p.context.addCookies([{ name: session.name, value: session.value, url: `https://x-events.${root}/`, httpOnly: true, secure: true, sameSite: "Strict" }]);
+            await p.context.addInitScript(() => {
+                if (location.host.startsWith("tokens2.")) localStorage.setItem("tokens2.liveFallback", "off");
+            });
+            p.handshakes.length = 0;
+            p.sockets.length = 0;
+            await p.page.reload();
+            await p.page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        }
+    });
+}
+countLoads(a);
+countLoads(b);
+
+await step("4a", "the page's socket to x-events opens (CSP lets it) and answers", a, async (page) => {
+    await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+    const sock = eventsSocket(a);
+    if (!sock) throw new Error("no socket to x-events was opened");
+    const csp = problems.filter((l) => /Content Security Policy|CSP/i.test(l));
+    if (csp.length) throw new Error("CSP violation: " + csp[0]);
+    const hs = a.handshakes.find((h) => h.url?.includes("x-events."));
+    const sent = hs?.sent ?? {};
+    const cookie = Object.entries(sent).find(([k]) => k.toLowerCase() === "cookie")?.[1];
+    const auth = Object.entries(sent).find(([k]) => k.toLowerCase() === "authorization")?.[1];
+    console.log(`     socket ${sock.url} status ${hs?.status}`);
+    console.log(`     upgrade request: Origin=${sent.Origin ?? sent.origin}; Cookie=${cookie ? cookie.replace(/=[^;]+/g, "=…") : "(none)"}; Authorization=${auth ? "present" : "(none)"}`);
+    console.log(`     session cookies in the browser: ${(await sessionCookies(a)).join(" | ") || "(none)"}`);
+    console.log(`     frames: ${describeFrames(sock)}`);
+    a.socketHadCookie = !!cookie;
+    return `cookie on the upgrade request: ${cookie ? "yes" : "no"}`;
+});
+
+await step("3a.1", "A creates a token with 4 decimal places; it is listed with Accept ownership", a, async (page) => {
+    await nav(page, "Create & manage");
+    await see(page, "Create a token");
+    await snap(a, "issuer-empty");
+    await page.fill("#create-precision", "4");
+    await page.fill("#create-max", "1000000");
+    await page.getByRole("button", { name: "Create token" }).click();
+    await toast(page, "Token created");
+    const pending = main(page).locator('[data-testid="pending-ownership"]').first();
+    await pending.waitFor({ timeout: T });
+    token = Number(await pending.getAttribute("data-token"));
+    if (!token) throw new Error("the new token's number is not on the page");
+    return `Token #${token}; ${await snap(a, "issuer-created")}`;
+});
+
+await step("3a.2", "A accepts ownership with the button on that token and owns it", a, async (page) => {
+    const accept = () => main(page).locator(`[data-testid="pending-ownership"][data-token="${token}"]`).getByRole("button", { name: "Accept ownership" }).click();
+    await accept();
+    // Accepting is a call into the nft app's plugin, which the user must
+    // first allow this app to make: the first time, the page leaves for
+    // the permission prompt and the user has to press the button again.
+    const left = await Promise.race([
+        toast(page, "You own the token").then(() => false),
+        page.waitForURL((u) => u.host !== `tokens2.${root}`, { timeout: T }).then(() => true),
+    ]);
+    let note = "no permission prompt";
+    if (left) {
+        const seen = await throughPrompts(a);
+        note = `the page left for a permission prompt (${seen.join(" -> ")}) and came back to ${new URL(page.url()).pathname}; pressed again`;
+        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        await nav(page, "Create & manage");
+        await accept();
+        await toast(page, "You own the token");
+    }
+    a.loads = 0;
+    await main(page).locator(`[data-testid="owned-token"][data-token="${token}"]`).getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
+    return `${note}; ${await snap(a, "issuer-owned")}`;
+});
+
+await step("3a.3", "A mints 1000 and the balance shows 1,000.0000 without a reload", a, async (page) => {
+    await main(page).locator(`[data-testid="owned-token"][data-token="${token}"]`).getByRole("button", { name: "Mint" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("#amount-dialog-amount").fill("1000");
+    await snap(a, "mint-dialog");
+    await dialog.getByRole("button", { name: "Mint", exact: true }).click();
+    await toast(page, "Minted into your balance");
+    await nav(page, "Balances");
+    await see(page, "1,000.0000");
+    if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
+    return await snap(a, "balances-minted");
+});
+
+await step("4d", "a token without an icon: /icon/<id> is not an image and the fallback is drawn", a, async (page) => {
+    const r = await page.evaluate(async (id) => {
+        const res = await fetch(`/icon/${id}`);
+        return { status: res.status, type: res.headers.get("content-type") ?? "" };
+    }, token);
+    const fallback = main(page).locator("span[aria-hidden]", { hasText: new RegExp(`^${token}$`) }).first();
+    await fallback.waitFor({ timeout: T });
+    const imgs = await main(page).locator('img[src^="/icon/"]').count();
+    if (imgs) throw new Error("an <img> for a token that has no icon");
+    if (r.type.startsWith("image/")) throw new Error(`/icon/${token} is served as ${r.type}`);
+    return `GET /icon/${token} -> ${r.status} ${r.type}; the page asks for no icon and draws the numbered circle`;
+});
+
+const send = async (p, to, amount, memo, { link } = {}) => {
+    const page = p.page;
+    if (!link) {
+        await nav(page, "Send");
+        await see(page, "They may need to accept it");
+        // With one token held it is already chosen.
+        if (!(await page.locator("#send-token").innerText()).includes(`Token #${token}`))
+            await chooseToken(page, page.locator("#send-token"), token);
+        await page.fill("#send-to", to);
+        await page.fill("#send-amount", amount);
+        await page.fill("#send-memo", memo);
+    }
+    await main(page).getByRole("button", { name: "Send", exact: true }).click();
+    await toast(page, "Sent");
+};
+
+await step("3b.1", "A sends 25.5 to B with a memo; A sees it under Awaiting acceptance", a, async (page) => {
+    await nav(page, "Send");
+    await see(page, "They may need to accept it");
+    await page.fill("#send-to", B);
+    await page.fill("#send-amount", "25.5");
+    await page.fill("#send-memo", "lunch on friday");
+    await snap(a, "send-form");
+    await main(page).getByRole("button", { name: "Send", exact: true }).click();
+    await toast(page, "Sent");
+    await card(page, "Awaiting acceptance").getByText("25.5000").waitFor({ timeout: T });
+    await card(page, "Awaiting acceptance").getByText(`To ${B}`).waitFor({ timeout: T });
+    await see(page, "974.5000");
+    return await snap(a, "balances-awaiting");
+});
+
+await liveStep("3b.2", "B, with the wallet open and no reload, sees it under Waiting for you", b, async (page, { reloaded } = {}) => {
+    const waiting = card(page, "Waiting for you");
+    await waiting.getByText("25.5000").waitFor({ timeout: T });
+    await waiting.getByText(`From ${A}`).waitFor({ timeout: T });
+    if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    console.log(`     B's socket: ${describeFrames(eventsSocket(b)).slice(-300)}`);
+    return await snap(b, "waiting-for-you");
+});
+
+await step("3d.1", "B's History shows what is waiting pinned above the list", b, async (page) => {
+    await nav(page, "History");
+    await card(page, "History").waitFor({ timeout: T });
+    const waiting = card(page, "Waiting for you");
+    await waiting.getByText("25.5000").waitFor({ timeout: T });
+    await card(page, "History").getByText("lunch on friday").waitFor({ timeout: T });
+    const [top, list] = await Promise.all([waiting.boundingBox(), card(page, "History").boundingBox()]);
+    if (!(top.y < list.y)) throw new Error("the waiting transfers are not above the history");
+    const file = await snap(b, "history-pinned");
+    await nav(page, "Balances");
+    return file;
+});
+
+await step("3b.3", "B accepts; B's balance shows 25.5000, no reload", b, async (page) => {
+    await card(page, "Waiting for you").getByRole("button", { name: "Accept" }).click();
+    await toast(page, "Accepted");
+    await card(page, "Your tokens").getByText("25.5000").waitFor({ timeout: T });
+    await gone(page, "Waiting for you");
+    if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    return await snap(b, "balances-accepted");
+});
+
+await liveStep("3b.4", "A's Awaiting acceptance entry disappears on A's open page, no reload", a, async (page, { reloaded } = {}) => {
+    await gone(page, "Awaiting acceptance");
+    await see(page, "974.5000");
+    if (!reloaded && a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
+    return await snap(a, "balances-after-accept");
+});
+
+await step("3c.1", "B turns on accepting automatically; the switch follows the event", b, async (page) => {
+    await nav(page, "Settings");
+    const sw = page.locator("#auto-accept");
+    await sw.waitFor({ timeout: T });
+    if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("already on");
+    await sw.click();
+    await toast(page, "Saved");
+    await page.locator('#auto-accept[aria-checked="true"]').waitFor({ timeout: T });
+    const file = await snap(b, "settings");
+    await nav(page, "Balances");
+    return file;
+});
+
+// B does nothing from here until the transfer shows: what B's own write
+// (the setting) made the page ask for has been asked by then.
+await b.page.waitForTimeout(3000);
+await step("3c.2a", "A sends 10 again", a, async () => {
+    await send(a, B, "10", "second one");
+    await see(a.page, "964.5000");
+});
+await liveStep("3c.2", "it lands directly in B's balance, live", b, async (page, { reloaded } = {}) => {
+    await card(page, "Your tokens").getByText("35.5000").waitFor({ timeout: T });
+    if (await card(page, "Waiting for you").count()) throw new Error("it waited instead of arriving");
+    if (await card(a.page, "Awaiting acceptance").count()) throw new Error("A shows it as awaiting acceptance");
+    if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    return await snap(b, "balances-direct");
+});
+
+await step("3d.2", "B's History lists the transfers with their memos, newest first", b, async (page) => {
+    await nav(page, "History");
+    const list = card(page, "History");
+    await list.getByText("second one").waitFor({ timeout: T });
+    await list.getByText("lunch on friday").first().waitFor({ timeout: T });
+    const rows = await list.locator("li").allInnerTexts();
+    if (rows.length < 3) throw new Error(`only ${rows.length} entries`);
+    if (!rows[0].includes("second one")) throw new Error("the newest entry is not first: " + rows[0].replace(/\s+/g, " "));
+    if (rows.some((r) => r.includes("Time not known"))) throw new Error("an entry has no time");
+    return `${rows.length} entries; first: ${rows[0].replace(/\s+/g, " ")}; ${await snap(b, "history")}`;
+});
+
+if (HISTORY_N > 0) {
+    await step("3d.3", `A makes ${HISTORY_N} more transfers to B`, a, async () => {
+        for (let i = 1; i <= HISTORY_N; i++) await send(a, B, "0.01", `n${i}`);
+    });
+    await liveStep("3d.4", "B's History, open all the while, has the newest of them without a reload", b, async (page, { reloaded } = {}) => {
+        if (reloaded) await nav(page, "History");
+        await card(page, "History").getByText(`n${HISTORY_N}`, { exact: true }).waitFor({ timeout: T });
+        if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    });
+    await step("3d.5", "History read afresh shows one page of 25 and Load more brings the older entries", b, async (page) => {
+        // A list that was open while the entries came in already holds
+        // them all; one read afresh shows a page at a time.
+        await page.reload();
+        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        b.loads = 0;
+        await nav(page, "History");
+        const list = card(page, "History");
+        const more = main(page).getByRole("button", { name: "Load more" });
+        await more.waitFor({ timeout: T });
+        const before = await list.locator("li").count();
+        if (before !== 25) throw new Error(`the first page has ${before} entries, not 25`);
+        if (await list.getByText("lunch on friday").count()) throw new Error("the oldest entry is on the first page");
+        await more.click();
+        await list.getByText("lunch on friday").first().waitFor({ timeout: T });
+        const after = await list.locator("li").count();
+        // 2 for the first transfer (sent, accepted), 1 for the second, and the rest.
+        if (after !== HISTORY_N + 3) throw new Error(`${after} entries after Load more, expected ${HISTORY_N + 3}`);
+        if (await more.count()) throw new Error("Load more is still offered at the end");
+        const texts = await list.locator("li .truncate.text-sm").allInnerTexts();
+        if (new Set(texts.filter((t) => /^n\d+$/.test(t))).size !== HISTORY_N) throw new Error("an entry is missing or shown twice");
+        return `${before} entries, then ${after}; ${await snap(b, "history-paged")}`;
+    });
+}
+
+// What the two hold after the transfers so far, as the wallet writes it.
+const amount = (units) => {
+    const text = String(units).padStart(5, "0");
+    return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
+};
+const extra = HISTORY_N > 0 ? HISTORY_N * 100 : 0;
+const afterLink = { a: amount(9645000 - extra - 32500), b: amount(355000 + extra + 32500) };
+
+let link = "";
+await step("3e.1", "B builds a request link on Receive", b, async (page) => {
+    await nav(page, "Receive");
+    await see(page, "Request a payment");
+    await chooseToken(page, page.locator("#request-token"), token);
+    await page.fill("#request-amount", "3.25");
+    await page.fill("#request-memo", "for the tickets");
+    link = await page.locator("#request-link").inputValue();
+    const u = new URL(link);
+    if (u.origin !== APP || u.pathname !== "/send") throw new Error("not a link to this wallet's send page: " + link);
+    return `${link}; ${await snap(b, "receive")}`;
+});
+
+await step("3e.2", "A opens the link, the Send form is filled in, and A sends it", a, async (page) => {
+    await page.goto(link);
+    await see(page, "This is a payment request", 60000);
+    const got = {
+        to: await page.locator("#send-to").inputValue(),
+        amount: await page.locator("#send-amount").inputValue(),
+        memo: await page.locator("#send-memo").inputValue(),
+        token: (await page.locator("#send-token").innerText()).replace(/\s+/g, " "),
+    };
+    if (got.to !== B || got.amount !== "3.2500" || got.memo !== "for the tickets" || !got.token.includes(`Token #${token}`))
+        throw new Error("the form holds " + JSON.stringify(got));
+    const file = await snap(a, "send-from-link");
+    await send(a, B, "", "", { link: true });
+    await see(page, afterLink.a);
+    a.loads = 0;
+    return file;
+});
+
+await b.page.waitForTimeout(3000);
+await nav(b.page, "Balances");
+await liveStep("3e.3", "what A paid from the link arrives in B's balance, live", b, async (page, { reloaded } = {}) => {
+    await card(page, "Your tokens").getByText(afterLink.b, { exact: true }).waitFor({ timeout: T });
+    if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+});
+
+await step("3f", "B moves 5 into a sub-account and back", b, async (page) => {
+    const held = async () => (await card(page, "Your tokens").locator(".tabular-nums").first().innerText()).trim();
+    await nav(page, "Balances");
+    const start = await held();
+    await nav(page, "Sub-accounts");
+    await page.fill("#sub-name", "savings");
+    await main(page).getByRole("button", { name: "Create", exact: true }).click();
+    await toast(page, "Created");
+    const sub = card(page, "savings");
+    await sub.getByText("Empty.").waitFor({ timeout: T });
+    await chooseToken(page, sub.getByRole("combobox"), token);
+    await sub.getByRole("button", { name: "Move in" }).click();
+    await page.getByRole("dialog").locator("#amount-dialog-amount").fill("5");
+    await page.getByRole("dialog").getByRole("button", { name: "Move", exact: true }).click();
+    await toast(page, "Moved");
+    await sub.getByText("5.0000").waitFor({ timeout: T });
+    const file = await snap(b, "sub-account");
+    await nav(page, "Balances");
+    const less = await held();
+    const diff = Number(start.replace(/,/g, "")) - Number(less.replace(/,/g, ""));
+    if (Math.abs(diff - 5) > 1e-9) throw new Error(`balance went from ${start} to ${less}`);
+    await nav(page, "Sub-accounts");
+    await card(page, "savings").getByRole("button", { name: "Move back" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Max" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Move", exact: true }).click();
+    await card(page, "savings").getByText("Empty.").waitFor({ timeout: T });
+    await nav(page, "Balances");
+    await card(page, "Your tokens").getByText(start).waitFor({ timeout: T });
+    if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    return `balance ${start} -> ${less} -> ${start}; ${file}`;
+});
+
+await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
+    const page = await context.newPage();
+    await page.goto(`${APP}/history`);
+    await page.waitForLoadState("networkidle");
+    await page.waitForTimeout(1500);
+    const text = await page.locator("body").innerText();
+    for (const secret of [B, A, "lunch on friday", "38."])
+        if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
+    await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
+    const w = await askService(`{ wallet(user: "${B}") { block balances { tokenId amount } } }`);
+    const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
+    for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
+    const where = new URL(page.url());
+    await context.close();
+    return `page is ${where.host}${where.pathname}; wallet query -> ${w.status} ${w.body.slice(0, 90)}; history query -> ${h.status}`;
+});
+
+await step("3g.2", "B signs out from the account menu; nothing of B's is left on the page", b, async (page) => {
+    await page.getByRole("button", { name: "Account menu" }).click();
+    await snap(b, "account-menu");
+    await page.getByRole("menuitem", { name: /log ?out|sign ?out/i }).first().click();
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await page.waitForTimeout(2500);
+    const text = await page.locator("body").innerText();
+    for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
+        if (text.includes(secret)) throw new Error(`after signing out the page shows "${secret}"`);
+    const r = await askService(`{ wallet(user: "${B}") { block balances { tokenId amount } } }`, await b.context.cookies(`${APP}/`));
+    if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
+    const where = new URL(page.url());
+    return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;
+});
+
+// ---------------------------------------------------------------------
+
+console.log("\n== Sockets ==");
+for (const p of [a, b]) {
+    for (const h of p.handshakes.filter((h) => h.url?.includes("x-events."))) {
+        const sent = h.sent ?? {};
+        const names = Object.keys(sent).join(", ");
+        console.log(`[${p.label}] ${h.url} -> ${h.status}; request headers: ${names}`);
+    }
+    for (const s of p.sockets.filter((s) => s.url.includes("x-events.")))
+        console.log(`[${p.label}] frames: ${describeFrames(s).slice(0, 700)}`);
+}
+console.log("\n== Problems seen on the pages (console errors, page errors, HTTP >= 400) ==");
+const counted = new Map();
+for (const l of problems) counted.set(l, (counted.get(l) ?? 0) + 1);
+if (!counted.size) console.log("none");
+for (const [l, n] of counted) console.log(`${n > 1 ? n + "x " : ""}${l}`);
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed${failed.length ? ": " + failed.map((r) => r.id).join(", ") : ""}`);
+console.log(`accounts: ${A}, ${B}; token #${token}; screenshots in ${shots}`);
+await browser.close();
+process.exit(failed.length ? 1 : 0);

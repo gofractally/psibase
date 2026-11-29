@@ -19,6 +19,16 @@ fn n(a: Account) -> AccountNumber {
     AccountNumber::new(a)
 }
 
+/// Makes sure `account` holds the NFT that carries a token's ownership:
+/// it arrives directly unless the account has asked to accept NFTs by hand.
+fn own(chain: &Chain, account: AccountNumber, nft_id: u32) -> Result<(), psibase::Error> {
+    let holder = nft::Wrapper::push(chain).getNft(nft_id).get()?.unwrap().owner;
+    if holder != account {
+        nft::Wrapper::push_from(chain, account).debit(nft_id, "".into()).get()?;
+    }
+    Ok(())
+}
+
 /// Plays one action on the chain. `Ok(Some(id))` for a created token.
 fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, String> {
     let w = Wrapper::push_from(chain, n(sender));
@@ -185,7 +195,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             // model hands it over at once.
             let nft_id = Wrapper::push(&chain).getToken(id).get()?.unwrap().nft;
             if sender != cast.service {
-                nft::Wrapper::push_from(&chain, n(sender)).debit(nft_id, "".into()).get()?;
+                own(&chain, n(sender), nft_id)?;
             }
             assert_eq!(model.nft_owner(model.token(id).unwrap().nft), Some(sender));
             if tokens.len() < 6 {
@@ -210,7 +220,7 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(2, 1000).get()?;
     let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    nft::Wrapper::push_from(&chain, alice).debit(nft_id, "".into()).get()?;
+    own(&chain, alice, nft_id)?;
     a.mint(token, 100, "".into()).get()?;
     a.credit(token, bob, 30, "rent".into()).get()?;
     a.toSub(token, "save".into(), 20).get()?;

@@ -41,12 +41,13 @@ export const useHistory = (user: string, tokenId: number) =>
 /**
  * Reads the first page again for each history list on screen and puts the
  * new entries in front. Lists that are not on screen are dropped, and are
- * read when they are next shown.
+ * read when they are next shown. Says whether any list gained an entry.
  */
-export async function refreshHistoryHead(
+async function refreshOnce(
     queryClient: QueryClient,
     user: string,
-): Promise<void> {
+): Promise<boolean> {
+    let gained = false;
     const queries = queryClient
         .getQueryCache()
         .findAll({ queryKey: QueryKey.historyOf(user) });
@@ -62,10 +63,41 @@ export async function refreshHistoryHead(
             const fresh = await fetchPage(key[2] as number, "");
             queryClient.setQueryData<InfiniteData<ActivityPage, string>>(
                 key,
-                (old) => mergeHead(old, fresh),
+                (old) => {
+                    const merged = mergeHead(old, fresh);
+                    if (merged !== old) gained = true;
+                    return merged;
+                },
             );
         } catch {
             // The list stays as it was; the next change tries again.
         }
+    }
+    return gained;
+}
+
+// The node stores a block's history a moment after it streams the block's
+// events, so a read made the instant an event arrives can come back
+// without the entry the event is about. Seen in a browser: of 24
+// transfers in a row, the last was missing from the open list.
+const RETRY_AFTER_MS = [0, 600, 2000];
+const latest = new Map<string, number>();
+
+/**
+ * Brings the history lists on screen up to date after the live wallet
+ * showed that something moved. It reads until a list gains an entry, at
+ * most three times over a few seconds; a later call takes over from an
+ * earlier one.
+ */
+export async function refreshHistoryHead(
+    queryClient: QueryClient,
+    user: string,
+): Promise<void> {
+    const turn = (latest.get(user) ?? 0) + 1;
+    latest.set(user, turn);
+    for (const wait of RETRY_AFTER_MS) {
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+        if (latest.get(user) !== turn) return;
+        if (await refreshOnce(queryClient, user)) return;
     }
 }

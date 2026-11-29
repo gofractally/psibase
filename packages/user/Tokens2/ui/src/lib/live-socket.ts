@@ -118,6 +118,7 @@ export class LiveSession<W extends { block: number }> {
     private started = false;
     private busy = false;
     private stopped = false;
+    private wantRefresh = false;
     private readonly queue: { block: number; bodies: Uint8Array[] }[] = [];
 
     constructor(private readonly deps: LiveSessionDeps<W>) {}
@@ -148,6 +149,18 @@ export class LiveSession<W extends { block: number }> {
     stop(): void {
         this.stopped = true;
         this.queue.length = 0;
+    }
+
+    /**
+     * FALLBACK, not part of the design: asks for the wallet again
+     * (`start`) on the same socket, once everything already received has
+     * been applied. See `ANONYMOUS_SOCKET_FALLBACK` in `use-live-wallet`.
+     * Before the first wallet it does nothing: that one is on its way.
+     */
+    refresh(): void {
+        if (this.stopped || this.state === null) return;
+        this.wantRefresh = true;
+        void this.drain();
     }
 
     private fail(): void {
@@ -185,7 +198,13 @@ export class LiveSession<W extends { block: number }> {
         if (this.busy || this.stopped || this.state === null) return;
         for (;;) {
             const next = this.queue.shift();
-            if (!next) return;
+            if (!next) {
+                if (this.wantRefresh) {
+                    this.wantRefresh = false;
+                    await this.run(() => this.deps.start());
+                }
+                return;
+            }
             // Already in what the wallet shows.
             if (next.block <= this.block) continue;
             const state = this.state;

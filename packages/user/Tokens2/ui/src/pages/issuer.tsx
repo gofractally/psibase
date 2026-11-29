@@ -79,7 +79,6 @@ const CreateToken = ({ user }: { user: string }) => {
     const refresh = useRefreshOwned(user);
     const [precisionText, setPrecisionText] = useState("4");
     const [maxIssued, setMaxIssued] = useState("");
-    const [created, setCreated] = useState(false);
 
     const create = usePluginFunctionMutation(tokens2.issuer.create, {
         toast: {
@@ -89,7 +88,7 @@ const CreateToken = ({ user }: { user: string }) => {
         },
         onSuccess: () => {
             setMaxIssued("");
-            setCreated(true);
+            // The new token is listed below, waiting to be accepted.
             refresh();
         },
     });
@@ -118,8 +117,9 @@ const CreateToken = ({ user }: { user: string }) => {
             <CardHeader>
                 <CardTitle>Create a token</CardTitle>
                 <CardDescription>
-                    You will own it: only you can mint it and set its rules. It
-                    gets the next free number; there are no names or symbols.
+                    You will own it: only you can mint it and set its rules,
+                    once you accept its ownership below. It gets the next free
+                    number; there are no names or symbols.
                 </CardDescription>
             </CardHeader>
             <CardContent>
@@ -190,72 +190,57 @@ const CreateToken = ({ user }: { user: string }) => {
                     <Button type="submit" disabled={!ready || create.isPending}>
                         Create token
                     </Button>
-                    {created && (
-                        <p className="text-sm">
-                            Your token was created. If it is not listed under
-                            "Tokens you own", it is waiting for you: accept its
-                            ownership at the bottom of this page.
-                        </p>
-                    )}
                 </form>
             </CardContent>
         </Card>
     );
 };
 
-const AcceptOwnership = ({ user }: { user: string }) => {
+/**
+ * A token whose ownership was sent to the user and waits to be accepted:
+ * one the user just created, or one its owner is handing over.
+ */
+const PendingToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     const refresh = useRefreshOwned(user);
-    const [text, setText] = useState("");
-    const tokenId = /^[1-9]\d{0,9}$/.test(text) ? Number(text) : undefined;
-
     const accept = usePluginFunctionMutation(tokens2.issuer.acceptOwnership, {
         toast: {
             loading: "Accepting ownership",
             success: "You own the token",
             error: "Could not accept ownership",
         },
-        onSuccess: (_data, [id]) => {
-            setText("");
-            refresh(id);
-        },
+        onSuccess: () => refresh(token.id),
     });
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle>Accept ownership</CardTitle>
-                <CardDescription>
-                    A token that was created for you, or that its owner handed
-                    to you, is yours once you accept it. Enter its number.
-                </CardDescription>
-            </CardHeader>
-            <CardContent>
-                <form
-                    className="flex gap-2"
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        if (tokenId === undefined || accept.isPending) return;
-                        accept.mutate([tokenId]);
-                    }}
+        <Card
+            className="border-primary/40"
+            data-testid="pending-ownership"
+            data-token={token.id}
+        >
+            <CardHeader className="flex flex-row items-center gap-3">
+                <TokenIcon tokenId={token.id} iconHash={token.iconHash} />
+                <div className="flex-1 space-y-1">
+                    <CardTitle>
+                        <Link
+                            to={`/token/${token.id}`}
+                            className="hover:underline"
+                        >
+                            {tokenName(token.id)}
+                        </Link>
+                    </CardTitle>
+                    <CardDescription>
+                        This token is yours to take. Accept its ownership to
+                        mint it and set its rules.
+                    </CardDescription>
+                </div>
+                <Button
+                    size="sm"
+                    disabled={accept.isPending}
+                    onClick={() => accept.mutate([token.id])}
                 >
-                    <Input
-                        aria-label="Token number"
-                        value={text}
-                        onChange={(e) => setText(e.target.value)}
-                        inputMode="numeric"
-                        placeholder="Token number"
-                        autoComplete="off"
-                        className="w-48"
-                    />
-                    <Button
-                        type="submit"
-                        variant="outline"
-                        disabled={tokenId === undefined || accept.isPending}
-                    >
-                        Accept ownership
-                    </Button>
-                </form>
-            </CardContent>
+                    Accept ownership
+                </Button>
+            </CardHeader>
         </Card>
     );
 };
@@ -430,7 +415,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     const policyOk = policyName === "" || ACCOUNT_PATTERN.test(policyName);
 
     return (
-        <Card>
+        <Card data-testid="owned-token" data-token={token.id}>
             <CardHeader className="flex flex-row items-center gap-3">
                 <TokenIcon tokenId={token.id} iconHash={token.iconHash} />
                 <CardTitle className="flex-1">
@@ -657,18 +642,29 @@ export const Issuer = () => {
                     </div>
                 ) : owned.data.length === 0 ? (
                     <p className="text-muted-foreground text-sm">
-                        You do not own any tokens. Create one above. If you just
-                        created one and it is not listed, accept its ownership
-                        below.
+                        You do not own any tokens. Create one above.
                     </p>
                 ) : (
-                    owned.data.map((token) => (
-                        <OwnedToken key={token.id} token={token} user={user} />
-                    ))
+                    // Newest first: a token just created is at the top.
+                    [...owned.data]
+                        .reverse()
+                        .map(({ token, ownershipPending }) =>
+                            ownershipPending ? (
+                                <PendingToken
+                                    key={token.id}
+                                    token={token}
+                                    user={user}
+                                />
+                            ) : (
+                                <OwnedToken
+                                    key={token.id}
+                                    token={token}
+                                    user={user}
+                                />
+                            ),
+                        )
                 )}
             </div>
-
-            <AcceptOwnership user={user} />
         </PageContainer>
     );
 };

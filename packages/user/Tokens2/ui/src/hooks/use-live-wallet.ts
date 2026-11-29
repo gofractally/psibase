@@ -17,6 +17,35 @@ import { refreshHistoryHead } from "./use-history";
 
 export type LiveStatus = "connecting" | "live" | "reconnecting";
 
+/**
+ * FALLBACK, to be removed. The node takes the account of a socket from
+ * the session of its upgrade request, and a page's session cookie
+ * (`__Host-SESSION`) belongs to the app's own host, so the browser does
+ * not send it to `x-events`: the socket is anonymous and is sent public
+ * events only. The wallet's own changes (balances, pending transfers,
+ * settings, sub-accounts) are private events and never arrive.
+ *
+ * Until the subscription carries the user's credential, the wallet is
+ * asked for again (`live.start`) (a) when a block's events arrive, since
+ * the private ones of that block were left out, and (b) after each write
+ * the user makes from this page, at once and again a little later, since
+ * nothing may arrive for it at all. What others do to the user's wallet
+ * (a transfer sent to them, an acceptance) still does not show until one
+ * of those happens: that needs the signed-in socket.
+ *
+ * It can be turned off in a browser, to see the wallet as it is meant to
+ * work, with `localStorage["tokens2.liveFallback"] = "off"` (the e2e test
+ * does, when it gives the socket a session itself).
+ */
+const ANONYMOUS_SOCKET_FALLBACK = (() => {
+    try {
+        return window.localStorage.getItem("tokens2.liveFallback") !== "off";
+    } catch {
+        return true;
+    }
+})();
+const FALLBACK_AGAIN_MS = 1500;
+
 export type LiveWallet = {
     /** The last wallet the view held; `null` until the first one. */
     wallet: Wallet | null;
@@ -29,7 +58,8 @@ export type LiveWallet = {
  * It opens a socket to the node's `x-events` site, sends the plugin's
  * subscription, asks the plugin once for the wallet (`live.start`) and
  * from then on hands the plugin each later block's events (`live.apply`).
- * Nothing is polled and nothing is refetched after a write. On a reset, on
+ * Nothing is polled and, but for the fallback above, nothing is refetched
+ * after a write. On a reset, on
  * `restart`, and whenever the socket closes, it starts again from the
  * beginning, after 1s, 2s, 5s and then every 10s.
  *
@@ -52,6 +82,25 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
         let attempt = 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let endCurrent: (() => void) | undefined;
+        // FALLBACK: asks the current session for the wallet again.
+        let refreshCurrent: (() => void) | undefined;
+        const fallbackTimers = new Set<ReturnType<typeof setTimeout>>();
+        const unsubscribeWrites = ANONYMOUS_SOCKET_FALLBACK
+            ? queryClient.getMutationCache().subscribe((event) => {
+                  // Every mutation of this app is a write by the user.
+                  if (
+                      event.type !== "updated" ||
+                      event.action.type !== "success"
+                  )
+                      return;
+                  refreshCurrent?.();
+                  const again = setTimeout(() => {
+                      fallbackTimers.delete(again);
+                      refreshCurrent?.();
+                  }, FALLBACK_AGAIN_MS);
+                  fallbackTimers.add(again);
+              })
+            : undefined;
 
         const setStatus = (status: LiveStatus) =>
             setLive((old) => ({
@@ -123,6 +172,7 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                 onFail: fail,
             });
             endCurrent = end;
+            refreshCurrent = () => session.refresh();
 
             let subscription: string;
             try {
@@ -148,7 +198,11 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                 if (ended) return;
                 if (!(event.data instanceof ArrayBuffer)) return;
                 try {
-                    session.receive(parseLiveMessage(event.data));
+                    const message = parseLiveMessage(event.data);
+                    session.receive(message);
+                    // FALLBACK: the block's private events were left out.
+                    if (ANONYMOUS_SOCKET_FALLBACK && message.type === "events")
+                        session.refresh();
                 } catch {
                     fail();
                 }
@@ -164,6 +218,8 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
             disposed = true;
             clearTimeout(timer);
             endCurrent?.();
+            unsubscribeWrites?.();
+            fallbackTimers.forEach(clearTimeout);
         };
     }, [user, queryClient]);
 
