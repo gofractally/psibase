@@ -17,13 +17,11 @@ use supervisor::bridge::types::{self as BridgeTypes, HttpRequest};
 
 struct HostHttp;
 
-fn get_auth_token() -> Option<String> {
-    let current_user = host::accounts::api::get_current_user();
-    if current_user.is_some() {
-        HostAuth::get_active_query_token(&CallContext::get_active_app(), &current_user.unwrap())
-    } else {
-        None
-    }
+// A plugin's query goes to its own service and carries the token made for
+// that service: the node accepts a token only at the service it names.
+fn get_auth_token(service: &str) -> Option<String> {
+    let current_user = host::accounts::api::get_current_user()?;
+    HostAuth::get_service_query_token(service, &current_user)
 }
 
 fn do_post(
@@ -33,7 +31,7 @@ fn do_post(
 ) -> Result<BridgeTypes::HttpResponse, Error> {
     let (ty, content) = content.get_content();
 
-    let auth_token = get_auth_token();
+    let auth_token = get_auth_token(&app);
     let headers = if auth_token.is_none() {
         make_headers(&[("Content-Type", &ty)])
     } else {
@@ -52,7 +50,7 @@ fn do_post(
 }
 
 fn do_get(app: String, endpoint: String) -> Result<BridgeTypes::HttpResponse, Error> {
-    let auth_token = get_auth_token();
+    let auth_token = get_auth_token(&app);
     let headers = if auth_token.is_none() {
         make_headers(&[("Accept", "application/json")])
     } else {
@@ -137,7 +135,7 @@ impl Api for HostHttp {
             return Err(make_error("path must be a non-empty absolute path"));
         }
 
-        let Some(token) = get_auth_token() else {
+        let Some(token) = get_auth_token("wsauth") else {
             return Err(make_error("No authenticated user"));
         };
 
