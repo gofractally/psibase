@@ -21,6 +21,15 @@ import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 import { AppInterface } from "./app-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
+import {
+    NeedsUser,
+    NotAllowed,
+    PERMISSIONS_SERVICE,
+    type PageTurn,
+    UNAUTHORIZED_CODE,
+    VIEW_INTERFACE,
+    VIEW_PLUGIN,
+} from "./live/home-page";
 import { type OwnEventsIdentity, ownEventsTokenIs } from "./own-events";
 import { getRecoverableError } from "./plugin/errors";
 import { PluginLoader } from "./plugin/plugin-loader";
@@ -498,6 +507,123 @@ export class Supervisor implements AppInterface {
             }
         };
         const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
+    // For live/ only (the feed of the user's installed apps; the rules are
+    // in live/home-page.ts): one turn with the plugins, made AS THE PAGE at
+    // `pageOrigin`. It takes its turn like any plugin call, and like one it
+    // ends with every plugin instance discarded.
+    //
+    // The calls are made as the app of that origin, exactly as that page's
+    // own plugin calls are, so each plugin's authorization decides what the
+    // page may read. Whether the page may have a turn at all is decided by
+    // live/grants.ts from `caller` and `user`, which this reports. `app`,
+    // if given, is the installed app whose plugin is loaded: `view` calls
+    // its `host:home/view` and no other function, and `token` is the
+    // signed-in user's query token for that same app.
+    asPage<T>(
+        pageOrigin: string,
+        app: string | undefined,
+        run: (turn: PageTurn) => T,
+    ): Promise<T> {
+        const turn = async () => {
+            try {
+                const began = performance.now();
+                await networkNamePromise;
+                this.setParentOrigination(pageOrigin);
+                const caller = this.parentOrigination?.app;
+                assertTruthy(caller, "Not an app of this network");
+                await this.preload([
+                    pluginId("host", "auth"),
+                    pluginId(PERMISSIONS_SERVICE, "plugin"),
+                    ...(app ? [pluginId(app, VIEW_PLUGIN)] : []),
+                ]);
+                await this.plugins.instantiateAll();
+                const loadMs = performance.now() - began;
+
+                return await withTransactionLock(async () => {
+                    this.context = this.getCallContext();
+                    // An empty transaction context, as every plugin call has.
+                    const emptyTx = () =>
+                        this.supervisorCall(
+                            getCallArgs("transact", "admin", "admin", "start-tx", []),
+                        );
+                    emptyTx();
+                    // Set when the user is to be asked: the stored
+                    // question must be left as it is.
+                    let asking = false;
+                    try {
+                        const user: string | undefined =
+                            this.supervisorCall(
+                                getCallArgs("host", "accounts", "api", "get-current-user", []),
+                            ) ?? undefined;
+                        // The token for `app`, the app named to this turn.
+                        const token: string | undefined =
+                            (user &&
+                                app &&
+                                this.supervisorCall(
+                                    getCallArgs("host", "auth", "api", "get-active-query-token", [app, user]),
+                                )) ||
+                            undefined;
+                        const view = (method: string, params: unknown[]) => {
+                            assertTruthy(app, "This turn names no app");
+                            try {
+                                return this.call(
+                                    getCallArgs(app, VIEW_PLUGIN, VIEW_INTERFACE, method, params),
+                                );
+                            } catch (e) {
+                                // The plugin would ask the user (there is
+                                // nobody to ask: this is not the user's
+                                // call), or said no. Never bypassed.
+                                const refused =
+                                    typeof e === "object" &&
+                                    e !== null &&
+                                    getRecoverableError(e)?.code === UNAUTHORIZED_CODE;
+                                if (e instanceof PromptSignal || refused)
+                                    throw new NotAllowed();
+                                throw e;
+                            }
+                        };
+                        // The permission prompt plugins use, asked by the
+                        // supervisor (so it is the one asked about) on
+                        // behalf of nobody: whether `user` trusts `caller`
+                        // with what `words` say. `caller` is the page's
+                        // app as worked out above, never an argument.
+                        const askUser = (words: string): boolean => {
+                            try {
+                                return (
+                                    this.supervisorCall(
+                                        getCallArgs(PERMISSIONS_SERVICE, "plugin", "api", "is-authorized", [
+                                            caller,
+                                            "high",
+                                            ["", "", words],
+                                            "live-apps",
+                                            [],
+                                        ]),
+                                    ) === true
+                                );
+                            } catch (e) {
+                                if (!(e instanceof PromptSignal && e.kind === "prompt")) throw e;
+                                asking = true;
+                                throw new NeedsUser();
+                            }
+                        };
+                        return run({ caller, user, token, loadMs, view, askUser });
+                    } finally {
+                        // A view only reads. There is no finish-tx here:
+                        // whatever a plugin added to the transaction is
+                        // thrown away, never signed and never sent.
+                        if (!asking) emptyTx();
+                    }
+                });
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(turn, turn);
         this.entryQueue = next.catch(() => undefined);
         return next;
     }

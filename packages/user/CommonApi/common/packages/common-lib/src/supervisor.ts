@@ -24,6 +24,12 @@ import {
     type OwnEvents,
     buildOwnEventsRequest,
     isOwnEventsMessage,
+    type LiveFeed,
+    type LiveAppsPayload,
+    type LiveAppsRequest,
+    LIVE_APPS_NOT_GRANTED,
+    buildLiveAppsRequest,
+    isLiveAppsMessage,
 } from "./messaging";
 import { assertTruthy } from "./utils";
 import { handlePluginUserPrompt } from "./prompts";
@@ -398,6 +404,157 @@ export class Supervisor {
             finish();
             post().catch(() => {});
         };
+    }
+
+    // -----------------------------------------------------------------
+    // The apps the user installed, kept live by the supervisor
+    // (messaging/live-apps.ts). For the network's home page, and for apps
+    // the user granted it to: any other is refused with
+    // LIVE_APPS_NOT_GRANTED and may ask with `requestLiveAppsAccess`. The
+    // supervisor knows the app from this page's origin; nothing here names
+    // the page or carries a credential.
+
+    /** Sends one live-apps request; `onPayload` gets each answer to it. */
+    private liveApps(
+        action: LiveAppsRequest["action"],
+        app: string | undefined,
+        onPayload: (payload: LiveAppsPayload) => void,
+    ) {
+        const id = window.crypto.randomUUID?.() ?? Math.random().toString();
+        const listener = (event: MessageEvent) => {
+            if (
+                event.origin === this.supervisorSrc &&
+                isLiveAppsMessage(event.data) &&
+                event.data.id === id
+            )
+                onPayload(event.data.payload);
+        };
+        const post = async (what: LiveAppsRequest["action"]) => {
+            await this.onLoaded();
+            this.getSupervisorIframe().contentWindow!.postMessage(
+                buildLiveAppsRequest(id, what, app),
+                this.supervisorSrc,
+            );
+        };
+        window.addEventListener("message", listener);
+        post(action).catch((e) =>
+            onPayload({ kind: "error", message: String(e?.message ?? e) }),
+        );
+        return {
+            post,
+            forget: () => window.removeEventListener("message", listener),
+        };
+    }
+
+    /** The message of a refusal; none if the payload is not one. */
+    private static liveAppsRefusal(payload: LiveAppsPayload) {
+        if (payload.kind === "not-granted") return LIVE_APPS_NOT_GRANTED;
+        return payload.kind === "error" ? payload.message : undefined;
+    }
+
+    /** A request that is answered once, with a list of apps. */
+    private liveAppsOnce(
+        action: "list" | "install" | "remove" | "granted" | "revoke",
+        app?: string,
+    ): Promise<string[]> {
+        return new Promise((resolve, reject) => {
+            const request = this.liveApps(action, app, (payload) => {
+                request.forget();
+                const refusal = Supervisor.liveAppsRefusal(payload);
+                if (refusal !== undefined) reject(new GenericError(refusal));
+                else if (payload.kind === "apps" || payload.kind === "granted")
+                    resolve(payload.apps);
+            });
+        });
+    }
+
+    /**
+     * Keeps the user's installed apps live and calls `onFeed` with what to
+     * show: at once, then at most once per block, and when something
+     * changes that has no block. Each call carries every app's state and
+     * card and the notices that are new since the call before. `onError`
+     * is called if the supervisor refuses (LIVE_APPS_NOT_GRANTED if this
+     * app has not been granted) or the feed ends; nothing comes after it.
+     * Returns the function that stops the feed.
+     */
+    public subscribeLiveApps(
+        onFeed: (feed: LiveFeed) => void,
+        onError: (message: string) => void = () => {},
+    ) {
+        let done = false;
+        const request = this.liveApps("subscribe", undefined, (payload) => {
+            if (done) return;
+            if (payload.kind === "feed") return onFeed(payload.feed);
+            const refusal = Supervisor.liveAppsRefusal(payload);
+            if (refusal === undefined) return;
+            done = true;
+            request.forget();
+            onError(refusal);
+        });
+        return () => {
+            if (done) return;
+            done = true;
+            request.forget();
+            request.post("stop").catch(() => {});
+        };
+    }
+
+    /** The apps the signed-in user has installed. */
+    public listApps() {
+        return this.liveAppsOnce("list");
+    }
+
+    /** Adds an app to them; resolves with the list after it. */
+    public installApp(app: string) {
+        return this.liveAppsOnce("install", app);
+    }
+
+    /** Removes an app from them; resolves with the list after it. */
+    public removeApp(app: string) {
+        return this.liveAppsOnce("remove", app);
+    }
+
+    /**
+     * Asks that this page's app be granted the user's installed apps.
+     * Resolves once it has been. If the user has to decide, the browser is
+     * sent to the supervisor's prompt page and comes back to `returnPath`:
+     * call this again then. Rejects if the user refused, the access was
+     * revoked, or nobody is signed in.
+     */
+    public requestLiveAppsAccess(
+        returnPath: string = window.location.pathname + window.location.search,
+    ): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const request = this.liveApps("access", undefined, (payload) => {
+                request.forget();
+                if (payload.kind === "access") return resolve();
+                if (payload.kind === "prompt") {
+                    // The same way a plugin's prompt is reached.
+                    const url = new URL(`${this.supervisorSrc}/prompt.html`);
+                    url.searchParams.set("returnPath", returnPath);
+                    window.location.href = url.toString();
+                    return;
+                }
+                reject(
+                    new GenericError(
+                        Supervisor.liveAppsRefusal(payload) ?? "No answer",
+                    ),
+                );
+            });
+        });
+    }
+
+    /** For the home page only: the apps that have been granted. */
+    public listLiveAppsAccess() {
+        return this.liveAppsOnce("granted");
+    }
+
+    /**
+     * For the home page only: takes an app's access away. Resolves with
+     * the apps that still have it.
+     */
+    public revokeLiveAppsAccess(app: string) {
+        return this.liveAppsOnce("revoke", app);
     }
 }
 

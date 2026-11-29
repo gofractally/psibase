@@ -1,5 +1,6 @@
 import type { UUID } from "crypto";
 
+import type { AsPage } from "./live/home-page";
 import type { OwnEventsIdentity } from "./own-events";
 
 import {
@@ -26,6 +27,9 @@ export interface AppInterface {
         id: string,
         plugin: QualifiedPluginId,
     ) => Promise<void>;
+
+    // The feed of installed apps: see live/home-page.ts.
+    asPage: AsPage;
 
     // STOPGAP (#2311 phase 4): see own-events.ts.
     ownEventsIdentity: (callerOrigin: string) => Promise<OwnEventsIdentity>;

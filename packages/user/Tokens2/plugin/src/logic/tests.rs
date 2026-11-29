@@ -100,11 +100,12 @@ fn snapshot_json(view: &View, field: &str) -> String {
 }
 
 /// An event's body as a subscriber is sent it: the node writes the
-/// emitting service into it.
+/// emitting service into it. The record is extensible, so the service
+/// comes after the two bytes that give the size of its fixed part.
 fn body(service: &str, event: &Event) -> Vec<u8> {
     let packed = pack(&Audience::Public, event);
     let mut body = unpack(&packed).unwrap().1.to_vec();
-    body[..8].copy_from_slice(&n(service).to_le_bytes());
+    body[2..10].copy_from_slice(&n(service).to_le_bytes());
     body
 }
 
@@ -525,4 +526,232 @@ fn every_stored_event_has_a_name() {
     for (event, name) in events {
         assert_eq!(kind_name(event.index()), Some(name));
     }
+}
+
+// ---------------------------------------------------------------------
+// For a home page
+
+fn places() -> BTreeMap<u32, u8> {
+    BTreeMap::from([(3, 4), (2, 0)])
+}
+
+/// The one notice `alice` is given for an event, as (title, text).
+fn told(event: Event) -> Option<(String, String)> {
+    let mut all = notices(n("alice"), &places(), &[event]);
+    assert!(all.len() <= 1);
+    all.pop().map(|notice| {
+        assert_eq!(notice.link, "/");
+        (notice.title, notice.text)
+    })
+}
+
+fn says(event: Event, title: &str, text: &str) {
+    assert_eq!(told(event), Some((title.to_string(), text.to_string())));
+}
+
+#[test]
+fn a_transfer_that_waits_for_the_user_is_a_notice() {
+    let (alice, bob) = (n("alice"), n("bob"));
+    says(
+        Event::Credited { token: 3, creditor: bob, debitor: alice, amount: 255_000, memo: "lunch".into() },
+        "bob sent you 25.5000 of token #3",
+        "lunch",
+    );
+    // No memo: no text.
+    says(
+        Event::Credited { token: 2, creditor: bob, debitor: alice, amount: 7, memo: String::new() },
+        "bob sent you 7 of token #2",
+        "",
+    );
+}
+
+#[test]
+fn a_transfer_that_arrived_directly_is_a_notice() {
+    let (alice, bob) = (n("alice"), n("bob"));
+    says(
+        Event::Transferred { token: 3, from: bob, to: alice, amount: 10_000, memo: "rent".into() },
+        "You received 1.0000 of token #3 from bob",
+        "rent",
+    );
+}
+
+#[test]
+fn what_the_user_sent_being_accepted_or_declined_is_a_notice() {
+    let (alice, bob) = (n("alice"), n("bob"));
+    says(
+        Event::Debited { token: 3, creditor: alice, debitor: bob, amount: 5_000, memo: "thanks".into() },
+        "bob accepted 0.5000 of token #3",
+        "thanks",
+    );
+    says(
+        Event::Rejected { token: 3, creditor: alice, debitor: bob, amount: 5_000, memo: "no".into() },
+        "bob declined 0.5000 of token #3",
+        "no",
+    );
+}
+
+#[test]
+fn what_waited_for_the_user_being_taken_back_is_a_notice() {
+    let (alice, bob) = (n("alice"), n("bob"));
+    says(
+        Event::Uncredited { token: 3, creditor: bob, debitor: alice, amount: 5_000, memo: "oops".into() },
+        "bob took back 0.5000 of token #3",
+        "oops",
+    );
+}
+
+#[test]
+fn a_recall_by_the_issuer_is_a_notice() {
+    let (alice, bob, exchange) = (n("alice"), n("bob"), n("exchange"));
+    let recalled = |from, source| Event::Recalled { token: 3, from, source, amount: 20_000, memo: "court order".into() };
+    says(recalled(alice, Source::Balance), "The issuer recalled 2.0000 of token #3 from you", "court order");
+    says(
+        recalled(alice, Source::Pending(bob)),
+        "The issuer recalled 2.0000 of token #3 that you sent to bob",
+        "court order",
+    );
+    says(
+        recalled(bob, Source::Pending(alice)),
+        "The issuer recalled 2.0000 of token #3 that bob sent you",
+        "court order",
+    );
+    says(
+        recalled(exchange, Source::Held(alice)),
+        "The issuer recalled 2.0000 of token #3 that exchange held for you",
+        "court order",
+    );
+    says(
+        recalled(alice, Source::Held(bob)),
+        "The issuer recalled 2.0000 of token #3 that you held for bob",
+        "court order",
+    );
+    // Somebody else's balance.
+    assert_eq!(told(recalled(bob, Source::Balance)), None);
+}
+
+#[test]
+fn a_custodian_holding_or_releasing_for_the_user_is_a_notice() {
+    let (alice, exchange) = (n("alice"), n("exchange"));
+    says(
+        Event::Held { token: 3, custodian: exchange, account: alice, amount: 30_000 },
+        "exchange now holds 3.0000 of token #3 for you",
+        "",
+    );
+    says(
+        Event::Released { token: 3, custodian: exchange, account: alice, amount: 30_000 },
+        "exchange released 3.0000 of token #3 it held for you",
+        "",
+    );
+}
+
+#[test]
+fn the_users_own_actions_and_other_peoples_events_are_not_notices() {
+    let (alice, bob, carol) = (n("alice"), n("bob"), n("carol"));
+    let m = String::new;
+    let quiet = vec![
+        // Alice sent, accepted, declined, took back, sent directly.
+        Event::Credited { token: 3, creditor: alice, debitor: bob, amount: 1, memo: m() },
+        Event::Debited { token: 3, creditor: bob, debitor: alice, amount: 1, memo: m() },
+        Event::Rejected { token: 3, creditor: bob, debitor: alice, amount: 1, memo: m() },
+        Event::Uncredited { token: 3, creditor: alice, debitor: bob, amount: 1, memo: m() },
+        Event::Transferred { token: 3, from: alice, to: bob, amount: 1, memo: m() },
+        // To herself.
+        Event::Credited { token: 3, creditor: alice, debitor: alice, amount: 1, memo: m() },
+        Event::Transferred { token: 3, from: alice, to: alice, amount: 1, memo: m() },
+        // Alice minted, burned, and as a custodian held and released.
+        Event::Minted { token: 3, to: alice, amount: 1, memo: m() },
+        Event::Burned { token: 3, account: alice, amount: 1, memo: m() },
+        Event::Held { token: 3, custodian: alice, account: bob, amount: 1 },
+        Event::Released { token: 3, custodian: alice, account: bob, amount: 1 },
+        // Between others, and what is public or a setting.
+        Event::Credited { token: 3, creditor: bob, debitor: carol, amount: 1, memo: m() },
+        Event::Transferred { token: 3, from: bob, to: carol, amount: 1, memo: m() },
+        Event::Supply { token: 3, issued: 5, burned: 1 },
+        Event::UserConfSet { account: alice, flags: 1 },
+        Event::BalConfSet { account: alice, token: 3, flags: 1 },
+    ];
+    for event in quiet {
+        assert_eq!(told(event.clone()), None, "{event:?}");
+    }
+}
+
+#[test]
+fn notices_keep_the_order_of_the_events_and_nobody_signed_in_gets_none() {
+    let (alice, bob) = (n("alice"), n("bob"));
+    let events = vec![
+        Event::Credited { token: 3, creditor: bob, debitor: alice, amount: 10_000, memo: "a".into() },
+        Event::Supply { token: 3, issued: 5, burned: 1 },
+        Event::Uncredited { token: 3, creditor: bob, debitor: alice, amount: 10_000, memo: "b".into() },
+    ];
+    let titles: Vec<String> = notices(alice, &places(), &events).into_iter().map(|n| n.title).collect();
+    assert_eq!(titles, ["bob sent you 1.0000 of token #3", "bob took back 1.0000 of token #3"]);
+    assert!(notices(0, &places(), &events).is_empty());
+    // A token whose decimal places are not known is written whole.
+    let unknown = Event::Credited { token: 77, creditor: bob, debitor: alice, amount: 12, memo: String::new() };
+    assert_eq!(notices(alice, &places(), &[unknown])[0].title, "bob sent you 12 of token #77");
+}
+
+#[test]
+fn a_notice_about_a_token_the_view_forgets_has_its_decimal_places() {
+    // Bob sends alice a token she has nothing of, then takes it back: the
+    // view no longer mentions the token after the second block.
+    let (alice, bob) = (n("alice"), n("bob"));
+    let mut view = View { me: alice, block: 1, ..View::default() };
+    let credit = Event::Credited { token: 3, creditor: bob, debitor: alice, amount: 255_000, memo: String::new() };
+    assert!(apply_bodies(&mut view, 2, &[body(SERVICE, &credit)]));
+    view.supply_token(3, info(4));
+
+    let before = precisions(&view);
+    let back = Event::Uncredited { token: 3, creditor: bob, debitor: alice, amount: 255_000, memo: String::new() };
+    let events = block_events(&view, 3, &[body(SERVICE, &back)]).unwrap();
+    assert!(view.apply_block(3, &events));
+    assert!(!view.tokens.contains_key(&3));
+    let mut places = before;
+    places.extend(precisions(&view));
+    assert_eq!(notices(alice, &places, &events)[0].title, "bob took back 25.5000 of token #3");
+    // The block is covered now: nothing to apply, nothing to tell.
+    assert_eq!(block_events(&view, 3, &[body(SERVICE, &back)]), None);
+}
+
+#[test]
+fn amounts_are_grouped_on_the_card() {
+    assert_eq!(grouped("1204.5000"), "1,204.5000");
+    assert_eq!(grouped("999"), "999");
+    assert_eq!(grouped("1000"), "1,000");
+    assert_eq!(grouped("0.01"), "0.01");
+    assert_eq!(grouped("18446744073709551615"), "18,446,744,073,709,551,615");
+    assert_eq!(grouped("1234567.000000000000000001"), "1,234,567.000000000000000001");
+}
+
+#[test]
+fn the_card_lists_balances_and_what_waits() {
+    let view = sample();
+    let line = |label: &str, value: &str| (label.to_string(), value.to_string());
+    assert_eq!(
+        card(&view),
+        Card {
+            title: "Tokens".into(),
+            lines: vec![
+                line("Token #1", "1.2345"),
+                line("Token #2", "18,446,744,073,709,551,615"),
+                // carol's 3 of token 2; what alice sent bob is not waiting for her
+                line("Waiting for you", "1"),
+            ],
+            link: "/".into(),
+        }
+    );
+
+    // At most five balances, none of them empty; no line when nothing waits.
+    let mut many = View { me: n("alice"), ..View::default() };
+    many.balances.insert(1, 0);
+    for token in 2..10 {
+        many.tokens.insert(token, info(2));
+        many.balances.insert(token, 120_450);
+    }
+    let shown = card(&many);
+    assert_eq!(shown.lines.len(), CARD_BALANCES);
+    assert_eq!(shown.lines[0], line("Token #2", "1,204.50"));
+    assert_eq!(shown.lines[4], line("Token #6", "1,204.50"));
+
+    assert_eq!(card(&View::default()).lines, vec![]);
 }
