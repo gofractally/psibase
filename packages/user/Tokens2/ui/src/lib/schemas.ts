@@ -44,7 +44,6 @@ export const zWallet = z.object({
     tokens: zTokenInfo.array(),
     balances: zBalance.array(),
     pending: zPendingTransfer.array(),
-    autoAccept: z.boolean(),
     keepZero: z.boolean(),
     tokenSettings: z
         .object({

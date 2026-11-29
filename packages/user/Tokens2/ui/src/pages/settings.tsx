@@ -24,18 +24,12 @@ import { Switch } from "@shared/shadcn/ui/switch";
 export const SettingsPage = () => {
     const { wallet } = useWallet();
 
-    // Neither is followed by a refetch: the setting's event updates the
-    // wallet, and the switch shows the wallet.
-    const setAutoAccept = usePluginFunctionMutation(
-        tokens2.settings.setAutoAccept,
-        {
-            toast: {
-                loading: "Saving",
-                success: "Saved",
-                error: "Could not save",
-            },
-        },
-    );
+    // Accepting a token automatically is chosen token by token, on the
+    // token's page: there is no switch for all of them. Here they are listed.
+    const automatic = wallet.tokenSettings.filter((s) => s.autoAccept);
+
+    // Not followed by a refetch: the setting's event updates the wallet,
+    // and the switch shows the wallet.
     const setKeepZero = usePluginFunctionMutation(
         tokens2.settings.setKeepZero,
         {
@@ -52,33 +46,26 @@ export const SettingsPage = () => {
             <Card>
                 <CardHeader>
                     <CardTitle>Receiving</CardTitle>
+                    <CardDescription>
+                        What people send you waits until you accept or decline
+                        it. Accepting a token is agreeing to its terms, so you
+                        choose token by token which ones go straight into your
+                        balance: on the token's page, or when you accept it
+                        for the first time.
+                    </CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                    <div className="flex items-start justify-between gap-4">
-                        <div className="space-y-1">
-                            <Label htmlFor="auto-accept">
-                                Accept incoming transfers automatically
-                            </Label>
-                            <p className="text-muted-foreground text-sm">
-                                When this is on, what people send you goes
-                                straight into your balance; when it is off, it
-                                waits until you accept or decline it.
-                            </p>
-                        </div>
-                        <Switch
-                            id="auto-accept"
-                            checked={wallet.autoAccept}
-                            disabled={setAutoAccept.isPending}
-                            onCheckedChange={(on) => setAutoAccept.mutate([on])}
-                        />
-                    </div>
-                    {wallet.tokenSettings.length > 0 && (
-                        <div className="text-sm">
+                <CardContent className="text-sm" data-testid="automatic-tokens">
+                    {automatic.length === 0 ? (
+                        <p className="text-muted-foreground">
+                            You accept no token automatically.
+                        </p>
+                    ) : (
+                        <>
                             <p className="text-muted-foreground">
-                                These tokens have their own setting:
+                                You accept these automatically:
                             </p>
                             <ul className="mt-1 space-y-1">
-                                {wallet.tokenSettings.map((s) => (
+                                {automatic.map((s) => (
                                     <li key={s.tokenId}>
                                         <Link
                                             to={`/token/${s.tokenId}`}
@@ -86,14 +73,10 @@ export const SettingsPage = () => {
                                         >
                                             {tokenName(s.tokenId)}
                                         </Link>
-                                        :{" "}
-                                        {s.autoAccept
-                                            ? "accepted automatically"
-                                            : "waits for you"}
                                     </li>
                                 ))}
                             </ul>
-                        </div>
+                        </>
                     )}
                 </CardContent>
             </Card>

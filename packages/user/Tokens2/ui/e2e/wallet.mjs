@@ -106,6 +106,12 @@ const watchPage = (p, page) => {
         if (m.type() === "error") noteProblem(p.label, `console.error ${text.slice(0, 300)}`);
     });
     page.on("pageerror", (e) => noteProblem(p.label, `pageerror ${e.message.slice(0, 300)}`));
+    // The wallet query goes over the supervisor's socket, never by HTTP.
+    page.on("request", (r) => {
+        if (r.method() !== "POST" || !r.url().includes("/graphql")) return;
+        const body = r.postData() ?? "";
+        if (/\b(wallet|publicView)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
+    });
     page.on("response", (r) => {
         if (r.status() >= 400)
             noteProblem(p.label, `http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
@@ -128,7 +134,7 @@ const person = async (label) => {
     // WebSocket it constructs, and each message of the supervisor's event
     // relay it is sent. `main` says whether it was the page itself or a
     // frame inside it (the supervisor).
-    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [] };
+    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [], walletOverHttp: [] };
     await context.exposeBinding("__e2eNote", ({ page, frame }, note) => {
         const from = { main: frame === page.mainFrame(), host: new URL(frame.url()).host, t: Date.now() };
         if (note.ws) p.opened.push({ ...from, url: note.ws });
@@ -143,8 +149,8 @@ const person = async (label) => {
         });
         window.addEventListener("message", (e) => {
             if (e.data?.type !== "OWN_EVENTS_MESSAGE") return;
-            const { kind, block, bodies } = e.data.payload;
-            window.__e2eNote?.({ kind, block, bodies: bodies?.length, origin: e.origin });
+            const { kind, block, status, bodies } = e.data.payload;
+            window.__e2eNote?.({ kind, block, status, bodies: bodies?.length, origin: e.origin });
         });
     });
     const page = await context.newPage();
@@ -335,11 +341,15 @@ const describeFrames = (sock) =>
     sock.frames
         .map((f) => {
             if (f.dir === "out") return `out ${String(f.data).replace(/("token":")[^"]*/, "$1…").slice(0, 80)}`;
+            // subscribed/reset [u32 block]; events [u32 block][u32 sub][u32 n];
+            // result [u32 sub][u32 block][u16 status]; gap [u32 sub][u32 block]
             const b = Buffer.from(f.data);
-            const kind = ["subscribed", "events", "reset"][b[0]] ?? `kind ${b[0]}`;
-            const block = b.length >= 5 ? b.readUInt32LE(1) : -1;
-            const n = b[0] === 1 && b.length >= 9 ? ` n=${b.readUInt32LE(5)}` : "";
-            return `in ${kind} block=${block}${n}`;
+            const kind = ["subscribed", "events", "reset", "result", "gap"][b[0]] ?? `kind ${b[0]}`;
+            const u32 = (at) => (b.length >= at + 4 ? b.readUInt32LE(at) : -1);
+            if (b[0] === 1) return `in events block=${u32(1)} sub=${u32(5)} n=${u32(9)}`;
+            if (b[0] === 3) return `in result sub=${u32(1)} block=${u32(5)} status=${b.length >= 11 ? b.readUInt16LE(9) : -1} (${b.length - 11} bytes)`;
+            if (b[0] === 4) return `in gap sub=${u32(1)} oldest=${u32(5)}`;
+            return `in ${kind} block=${u32(1)}`;
         })
         .join("; ");
 
@@ -366,7 +376,7 @@ countLoads(a);
 countLoads(b);
 
 const pageOpened = (p) => p.opened.filter((o) => o.main && o.url.includes("x-events."));
-await step("4a", "the supervisor's frame, not the page, opens the socket to x-events, signs it in and subscribes to tokens2 only", a, async (page) => {
+await step("4a", "the supervisor's frame, not the page, opens the socket to x-events, signs it in and sends one query, to tokens2 only; the wallet is not read over HTTP", a, async (page) => {
     await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
     if (pageOpened(a).length) throw new Error("the page itself opened " + pageOpened(a)[0].url);
     const by = a.opened.filter((o) => o.url.includes("x-events."));
@@ -380,10 +390,20 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
     const out = sock.frames.filter((f) => f.dir === "out").map((f) => JSON.parse(String(f.data)));
     if (out.length !== 2 || typeof out[0].token !== "string" || !out[0].token || Object.keys(out[0]).length !== 1)
         throw new Error("the first message is not the token alone: " + describeFrames(sock));
-    if (JSON.stringify(out[1]) !== JSON.stringify({ subscribe: [{ service: "tokens2" }] }))
-        throw new Error("the second message is not the subscription to tokens2: " + JSON.stringify(out[1]));
+    const q = out[1].query ?? {};
+    if (Object.keys(out[1]).join() !== "query" || Object.keys(q).sort().join() !== "body,service,sub,target" || q.service !== "tokens2" || q.target !== "/graphql")
+        throw new Error("the second message is not one query to tokens2: " + JSON.stringify(out[1]).slice(0, 200));
+    if (!q.body.includes(`wallet(user: "${A}"`)) throw new Error("the query is not A's wallet: " + q.body.slice(0, 120));
+    // The node's answer, then the page is told it, with the same block.
+    const answer = sock.frames.filter((f) => f.dir === "in").map((f) => Buffer.from(f.data)).find((d) => d[0] === 3);
+    if (!answer) throw new Error("the socket was sent no result: " + describeFrames(sock));
+    if (answer.readUInt32LE(1) !== q.sub || answer.readUInt16LE(9) !== 200)
+        throw new Error("the result is not a 200 for the query's number: " + describeFrames(sock));
     const told = a.relayed.filter((r) => r.main);
-    if (!told.some((r) => r.kind === "subscribed")) throw new Error("the page was not told it is subscribed");
+    const first = told[0];
+    if (first?.kind !== "result" || first.status !== 200 || first.block !== answer.readUInt32LE(5))
+        throw new Error("the page was not told the result first: " + JSON.stringify(told.slice(0, 3)));
+    if (a.walletOverHttp.length) throw new Error("the wallet was also read over HTTP: " + a.walletOverHttp[0]);
     const stranger = a.relayed.find((r) => !r.main || r.origin !== `https://supervisor.${root}`);
     if (stranger) throw new Error("a relayed message reached " + JSON.stringify(stranger));
     const hs = a.handshakes.find((h) => h.url?.includes("x-events."));
@@ -395,26 +415,52 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
     return `${by.length} socket(s), all from supervisor.${root}; the page opened none`;
 });
 
-await step("3a.1", "A creates a token with 4 decimal places and owns it at once", a, async (page) => {
+/**
+ * A creates a token on the issuer's page and gives its number. If its
+ * ownership waits to be accepted, the wallet's "Accept ownership" is used,
+ * and `notes` says so.
+ */
+const ownershipNotes = [];
+const createToken = async (page, precision, max) => {
+    await nav(page, "Create & manage");
+    await see(page, "Create a token");
+    const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
+    await page.fill("#create-precision", precision);
+    await page.fill("#create-max", max);
+    await page.getByRole("button", { name: "Create token" }).click();
+    await toast(page, "Token created");
+    let id = 0;
+    const end = Date.now() + T;
+    while (!id) {
+        if (Date.now() > end) throw new Error("the new token is not listed");
+        const all = await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token")));
+        id = Number(all.find((t) => !known.has(t)) ?? 0);
+        if (!id) await page.waitForTimeout(250);
+    }
+    const waiting = main(page).locator(`[data-testid="pending-ownership"][data-token="${id}"]`);
+    if (await waiting.count()) {
+        ownershipNotes.push(`Token #${id}: ownership waited and was accepted with the wallet's "Accept ownership" button`);
+        await waiting.getByRole("button", { name: "Accept ownership" }).click();
+        await toast(page, "You own the token");
+    }
+    await main(page).locator(`[data-testid="owned-token"][data-token="${id}"]`).getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
+    return id;
+};
+const mint = async (page, id, amount) => {
+    await main(page).locator(`[data-testid="owned-token"][data-token="${id}"]`).getByRole("button", { name: "Mint" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("#amount-dialog-amount").fill(amount);
+    await dialog.getByRole("button", { name: "Mint", exact: true }).click();
+    await toast(page, "Minted into your balance");
+};
+
+await step("3a.1", "A creates a token with 4 decimal places and owns it", a, async (page) => {
     await nav(page, "Create & manage");
     await see(page, "Create a token");
     await snap(a, "issuer-empty");
-    await page.fill("#create-precision", "4");
-    await page.fill("#create-max", "1000000");
-    await page.getByRole("button", { name: "Create token" }).click();
-    await toast(page, "Token created");
-    // The NFT that carries ownership goes straight to an account that
-    // accepts NFTs automatically, which an account does by default: the
-    // token is listed as owned, with nothing to accept.
-    const owned = main(page).locator('[data-testid="owned-token"]').first();
-    await owned.waitFor({ timeout: T });
-    token = Number(await owned.getAttribute("data-token"));
-    if (!token) throw new Error("the new token's number is not on the page");
-    if (await main(page).locator('[data-testid="pending-ownership"]').count())
-        throw new Error("the new token is waiting for its ownership to be accepted");
-    await owned.getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
+    token = await createToken(page, "4", "1000000");
     a.loads = 0;
-    return `Token #${token}; ${await snap(a, "issuer-owned")}`;
+    return `Token #${token}${ownershipNotes.length ? " (ownership had to be accepted: see the end)" : ", owned at once"}; ${await snap(a, "issuer-owned")}`;
 });
 
 await step("3a.3", "A mints 1000 and the balance shows 1,000.0000 without a reload", a, async (page) => {
@@ -496,11 +542,14 @@ await step("3d.1", "B's History shows what is waiting pinned above the list", b,
     return file;
 });
 
-await step("3b.3", "B accepts; B's balance shows 25.5000, no reload", b, async (page) => {
+/** The offer made right after a token is accepted for the first time. */
+const offer = (page) => page.locator("[data-sonner-toast]").filter({ hasText: `Always accept Token #${token} from now on?` }).first();
+await step("3b.3", "B accepts; B's balance shows 25.5000, no reload; B is offered to always accept this token", b, async (page) => {
     await card(page, "Waiting for you").getByRole("button", { name: "Accept" }).click();
     await toast(page, "Accepted");
     await card(page, "Your tokens").getByText("25.5000").waitFor({ timeout: T });
     await gone(page, "Waiting for you");
+    await offer(page).waitFor({ timeout: T });
     if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     return await snap(b, "balances-accepted");
 });
@@ -512,17 +561,38 @@ await liveStep("3b.4", "A's Awaiting acceptance entry disappears on A's open pag
     return await snap(a, "balances-after-accept");
 });
 
-await step("3c.1", "B turns on accepting automatically; the switch follows the event", b, async (page) => {
+let tookOffer = false;
+await step("3c.1", "there is no switch for all tokens; B turns on accepting THIS token automatically, and the token page's switch follows the event", b, async (page) => {
     await nav(page, "Settings");
-    const sw = page.locator("#auto-accept");
-    await sw.waitFor({ timeout: T });
-    if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("already on");
-    await sw.click();
-    await toast(page, "Saved");
-    await page.locator('#auto-accept[aria-checked="true"]').waitFor({ timeout: T });
-    const file = await snap(b, "settings");
+    await see(page, "You accept no token automatically.");
+    if (await page.locator("#auto-accept").count()) throw new Error("Settings has a switch for accepting everything");
+    const switches = await main(page).getByRole("switch").count();
+    if (switches) throw new Error(`Settings shows ${switches} switch(es) before Advanced is opened`);
     await nav(page, "Balances");
-    return file;
+    // From the offer made after accepting, while it is still shown;
+    // otherwise from the token's page.
+    const action = offer(page).getByRole("button", { name: `Always accept Token #${token}` });
+    tookOffer = await action.isVisible().catch(() => false);
+    if (tookOffer) {
+        await action.click();
+        await toast(page, `Token #${token} is accepted automatically from now on`);
+    }
+    await card(page, "Your tokens").getByRole("link", { name: new RegExp(`Token #${token}\\b`) }).click();
+    await see(page, "Accept this token automatically");
+    const sw = page.locator("#token-auto-accept");
+    await sw.waitFor({ timeout: T });
+    if (!tookOffer) {
+        if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("already on");
+        await sw.click();
+        await toast(page, "Saved");
+    }
+    await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: T });
+    const file = await snap(b, "token-auto-accept");
+    await nav(page, "Settings");
+    await main(page).locator('[data-testid="automatic-tokens"]').getByRole("link", { name: `Token #${token}`, exact: true }).waitFor({ timeout: T });
+    await nav(page, "Balances");
+    if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    return `${tookOffer ? "from the offer after accepting" : "from the token's page (the offer had gone)"}; ${file}`;
 });
 
 await step("3c.2a", "A sends 10 again", a, async () => {
@@ -582,6 +652,46 @@ if (HISTORY_N > 0) {
         return `${before} entries, then ${after}; ${await snap(b, "history-paged")}`;
     });
 }
+
+// Accepting one token automatically says nothing about another.
+let other = 0;
+await step("3c.3a", "A creates and mints a second token and sends B 3 of it", a, async (page) => {
+    other = await createToken(page, "0", "1000");
+    await mint(page, other, "100");
+    await nav(page, "Send");
+    await see(page, "They may need to accept it");
+    await chooseToken(page, page.locator("#send-token"), other);
+    await page.fill("#send-to", B);
+    await page.fill("#send-amount", "3");
+    await page.fill("#send-memo", "another token");
+    await main(page).getByRole("button", { name: "Send", exact: true }).click();
+    await toast(page, "Sent");
+    await card(page, "Awaiting acceptance").getByText(`To ${B}`).waitFor({ timeout: T });
+    a.loads = 0;
+    return `Token #${other}`;
+});
+await nav(b.page, "Balances");
+await liveStep("3c.3", "the transfer of the DIFFERENT token still waits for B, live; B's switch for it is off; B declines it", b, async (page, { reloaded } = {}) => {
+    const waiting = card(page, "Waiting for you");
+    await waiting.getByRole("link", { name: `Token #${other}`, exact: true }).waitFor({ timeout: T });
+    await waiting.getByText(`From ${A}`).waitFor({ timeout: T });
+    if (await card(page, "Your tokens").getByRole("link", { name: new RegExp(`Token #${other}\\b`) }).count())
+        throw new Error("the other token went straight into B's balance");
+    if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    const file = await snap(b, "other-token-waits");
+    await waiting.getByRole("link", { name: `Token #${other}`, exact: true }).click();
+    await page.locator('#token-auto-accept[aria-checked="false"]').waitFor({ timeout: T });
+    await nav(page, "Balances");
+    await card(page, "Waiting for you").getByRole("button", { name: "Decline" }).click();
+    await toast(page, "Declined");
+    await gone(page, "Waiting for you");
+    return file;
+});
+await liveStep("3c.3b", "what B declined is back in A's balance, live", a, async (page, { reloaded } = {}) => {
+    await nav(page, "Balances");
+    await gone(page, "Awaiting acceptance");
+    if (!reloaded && a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
+});
 
 // What the two hold after the transfers so far, as the wallet writes it.
 const amount = (units) => {
@@ -655,7 +765,8 @@ if (!cli) {
     const before = {};
     await step("3f.2", `a custodian, ${custodian}, is sent 7 by A`, a, async (page) => {
         cli.run(["create", "-i", custodian]);
-        asCustodian("setUserConf", { index: 0, enabled: true });
+        // The custodian takes this token, and no other, without accepting.
+        asCustodian("setAutoAcc", { token_id: token, enabled: true });
         await nav(b.page, "Balances");
         before.b = (await card(b.page, "Your tokens").locator(".tabular-nums").first().innerText()).trim();
         await send(a, custodian, "7", "deposit");
@@ -701,7 +812,7 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     for (const secret of [B, A, "lunch on friday", "38."])
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
-    const w = await askService(`{ wallet(user: "${B}") { block balances { tokenId amount } } }`);
+    const w = await askService(`{ wallet(user: "${B}") { sysToken balances { tokenId amount } } }`);
     const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
     for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
     const where = new URL(page.url());
@@ -718,7 +829,7 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
     const text = await page.locator("body").innerText();
     for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
         if (text.includes(secret)) throw new Error(`after signing out the page shows "${secret}"`);
-    const r = await askService(`{ wallet(user: "${B}") { block balances { tokenId amount } } }`, await b.context.cookies(`${APP}/`));
+    const r = await askService(`{ wallet(user: "${B}") { sysToken balances { tokenId amount } } }`, await b.context.cookies(`${APP}/`));
     if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
     const where = new URL(page.url());
     return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;
@@ -727,7 +838,7 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
 const signedOutAt = Date.now();
 await step("3g.3", "after B signed out, B's page is sent no more events while A's still is", a, async (page) => {
     const before = a.relayed.filter((r) => r.kind === "events" && r.bodies).length;
-    // B accepts automatically, so this changes B's balance: an event of B's.
+    // B accepts this token automatically, so this changes B's balance: an event of B's.
     await send(a, B, "1", "after sign-out");
     await see(page, amount(9645000 - extra - 32500 - deposited - 10000));
     if (a.loads) throw new Error(`A's page was loaded again ${a.loads} time(s)`);
@@ -770,6 +881,10 @@ for (const p of [a, b]) {
     }
     for (const s of p.sockets.filter((s) => s.url.includes("x-events.")))
         console.log(`[${p.label}] frames: ${describeFrames(s).slice(0, 700)}`);
+}
+if (ownershipNotes.length) {
+    console.log("\n== Ownership ==");
+    for (const l of ownershipNotes) console.log(l);
 }
 console.log("\n== Problems seen on the pages (console errors, page errors, HTTP >= 400) ==");
 const counted = new Map();

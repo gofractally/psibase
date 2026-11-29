@@ -27,7 +27,7 @@ mod service {
     use crate::types::{Activity, OwnedToken, Token, WalletSnapshot};
     use crate::{page_size, DEFAULT_PAGE, MAX_IDS, OWNER_SCAN};
     use async_graphql::*;
-    use psibase::services::{http_server, transact};
+    use psibase::services::http_server;
     use psibase::*;
     use std::collections::BTreeSet;
     use tokens2::chain::Chain;
@@ -36,12 +36,6 @@ mod service {
 
     fn ledger() -> Chain {
         Chain::reader(tokens2::SERVICE)
-    }
-
-    /// The block the state being read is as of: a query runs on the
-    /// state at the end of the head block.
-    fn head_block() -> u32 {
-        transact::Wrapper::call().headBlock().blockNum
     }
 
     fn watch_set(watch: Option<Vec<u32>>) -> async_graphql::Result<BTreeSet<u32>> {
@@ -74,8 +68,10 @@ mod service {
 
     #[Object]
     impl Query {
-        /// Everything `user` may see of the ledger, as of `block`: the
-        /// start of a live view. `watch` lists tokens whose details are
+        /// Everything `user` may see of the ledger: the start of a live
+        /// view. It does not say which block it was read at; whoever
+        /// runs the query knows (the node's event socket says, with the
+        /// answer, and sends the events of the blocks after it). `watch` lists tokens whose details are
         /// wanted whether or not the user holds them. The user only.
         async fn wallet(
             &self,
@@ -84,16 +80,14 @@ mod service {
         ) -> async_graphql::Result<WalletSnapshot> {
             self.check_user_auth(user)?;
             let watch = watch_set(watch)?;
-            let block = head_block();
-            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), user.value, block, &watch)))
+            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), user.value, 0, &watch)))
         }
 
         /// The same for a reader who is not signed in: the system token
         /// and the watched tokens. Public.
         async fn publicView(&self, watch: Option<Vec<u32>>) -> async_graphql::Result<WalletSnapshot> {
             let watch = watch_set(watch)?;
-            let block = head_block();
-            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), 0, block, &watch)))
+            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), 0, 0, &watch)))
         }
 
         /// A token's public details.

@@ -37,7 +37,7 @@ impl TrustConfig for Tokens2Plugin {
             high: &[
                 "Seeing your token balances, pending transfers, tokens held for you, settings and history",
                 "Sending, accepting, declining, cancelling and burning your tokens",
-                "Choosing whether tokens sent to you arrive without your acceptance",
+                "Choosing which tokens arrive without your acceptance",
                 "Minting and recalling tokens you own, and changing their settings and policy",
             ],
         }
@@ -49,6 +49,14 @@ impl TrustConfig for Tokens2Plugin {
 
 fn current_user() -> Result<String, Error> {
     accounts::get_current_user().ok_or_else(|| ErrorType::NotSignedIn.into())
+}
+
+/// The number of the signed-in account; 0 when nobody is signed in.
+fn current_account() -> Result<u64, Error> {
+    Ok(match accounts::get_current_user() {
+        Some(name) => logic::account(&name)?.value,
+        None => 0,
+    })
 }
 
 fn fetch_tokens(ids: &[u32]) -> Result<Vec<(u32, TokenInfo)>, Error> {
@@ -83,6 +91,11 @@ fn memo(text: String) -> Result<String, Error> {
 }
 
 /// Reads the tokens the view has come to mention and does not hold.
+///
+/// For now these are the plugin's own HTTP queries, made after the events
+/// that mention the tokens were applied: a token's details read here may be
+/// of a later block than the view's. They belong on the socket, as queries
+/// of their own, once the view is kept under the supervisor.
 fn supply_missing(view: &mut View) -> Result<(), Error> {
     let missing = view.missing_tokens();
     if !missing.is_empty() {
@@ -143,7 +156,6 @@ fn wallet(view: &View) -> types::Wallet {
                 amount: line.amount,
             })
             .collect(),
-        auto_accept: data.auto_accept,
         keep_zero: data.keep_zero,
         token_settings: data
             .token_settings
@@ -166,22 +178,19 @@ fn live_view(view: &View, restart: bool) -> types::LiveView {
 // ---------------------------------------------------------------------
 
 impl Live for Tokens2Plugin {
-    #[psibase_plugin::authorized(None)]
-    fn subscription() -> String {
-        format!(r#"{{"subscribe":[{{"service":"{}"}}]}}"#, logic::SERVICE)
+    // Neither of these asks the node anything: the query is run over the
+    // node's event socket, by the supervisor, so that its answer and the
+    // events after it are one stream.
+    #[psibase_plugin::authorized(High)]
+    fn query(watch: Vec<u32>) -> Result<String, Error> {
+        let watch = logic::watch_list(&watch)?;
+        Ok(logic::snapshot_query(accounts::get_current_user().as_deref(), &watch)?)
     }
 
     #[psibase_plugin::authorized(High)]
-    fn start(watch: Vec<u32>) -> Result<types::LiveView, Error> {
+    fn open(answer: String, block: u32, watch: Vec<u32>) -> Result<types::LiveView, Error> {
         let watch = logic::watch_list(&watch)?;
-        let user = accounts::get_current_user();
-        let me = match &user {
-            Some(name) => logic::account(name)?.value,
-            None => 0,
-        };
-        let query = logic::snapshot_query(user.as_deref(), &watch)?;
-        let json = server::post_graphql_get_json(&query)?;
-        let view = logic::view_from_snapshot(&json, me, &watch)?;
+        let view = logic::view_from_snapshot(&answer, current_account()?, block, &watch)?;
         Ok(live_view(&view, false))
     }
 
@@ -190,11 +199,7 @@ impl Live for Tokens2Plugin {
         let mut view = View::from_bytes(&state).ok_or(ErrorType::BadState)?;
         // A view is one account's. If somebody else is signed in now,
         // it is not theirs to continue.
-        let me = match accounts::get_current_user() {
-            Some(name) => logic::account(&name)?.value,
-            None => 0,
-        };
-        if me != view.me {
+        if current_account()? != view.me {
             return Ok(live_view(&view, true));
         }
         let consistent = logic::apply_bodies(&mut view, block, &events);

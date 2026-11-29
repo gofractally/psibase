@@ -2,7 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import { activityChanged } from "@/lib/history-merge";
-import { LiveSession, retryDelayMs } from "@/lib/live-socket";
+import {
+    type LiveMessage,
+    LiveSession,
+    retryDelayMs,
+} from "@/lib/live-socket";
 import { type Wallet, zLiveView } from "@/lib/schemas";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
@@ -10,6 +14,9 @@ import SharedQueryKey from "@shared/lib/query-keys";
 import { supervisor } from "@shared/lib/supervisor";
 
 import { refreshHistoryHead } from "./use-history";
+
+/** The tokens watched whether or not the user holds them: none. */
+const WATCH: number[] = [];
 
 export type LiveStatus = "connecting" | "live" | "reconnecting";
 
@@ -22,18 +29,20 @@ export type LiveWallet = {
 /**
  * The signed-in user's wallet, kept current without asking again.
  *
- * It asks the supervisor for this service's events
- * (`subscribeOwnEvents`: the supervisor holds the socket to the node and
- * signs it in as the user; this page opens none), asks the plugin once for
- * the wallet (`live.start`) and from then on hands the plugin each later
- * block's events (`live.apply`). Nothing is polled and nothing is refetched
- * after a write. On a reset, on `restart`, and whenever the subscription
- * closes, it starts again from the beginning, after 1s, 2s, 5s and then
- * every 10s.
+ * It asks the plugin for the text of the wallet query (`live.query`) and
+ * hands that to the supervisor (`queryOwnService`: the supervisor holds the
+ * socket to the node and signs it in as the user; this page opens none).
+ * The node answers the query on the socket and then sends this service's
+ * events from the block after the answer, so the two are one stream with
+ * nothing between them. The answer and its block go to the plugin
+ * (`live.open`), and each block of events after it to `live.apply`.
+ * Nothing is polled and nothing is refetched after a write. On a reset, on
+ * a gap, on `restart`, and whenever the socket closes, it starts again
+ * from the beginning, after 1s, 2s, 5s and then every 10s.
  *
- * The subscription is the user's as of when it was made. The supervisor
- * closes it when it sees another user or none, and this hook makes a new
- * one whenever `user` changes: both are needed (see `subscribeOwnEvents`).
+ * The socket is the user's as of when it was opened. The supervisor closes
+ * it when it sees another user or none, and this hook asks again whenever
+ * `user` changes: both are needed (see `queryOwnService`).
  *
  * Use it once (the layout does) and read the result from `useWallet`.
  */
@@ -92,10 +101,17 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
 
         const connect = () => {
             let ended = false;
+            let stop: (() => void) | undefined;
 
             const session = new LiveSession<Wallet>({
-                start: async () =>
-                    check(await callPluginFunction(tokens2.live.start, [[]])),
+                open: async (answer, block) =>
+                    check(
+                        await callPluginFunction(tokens2.live.open, [
+                            answer,
+                            block,
+                            WATCH,
+                        ]),
+                    ),
                 apply: async (state, block, bodies) =>
                     check(
                         await callPluginFunction(tokens2.live.apply, [
@@ -112,23 +128,10 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                 onFail: () => fail(),
             });
 
-            // Never called before this function has returned.
-            const unsubscribe = supervisor.subscribeOwnEvents((events) => {
-                if (ended) return;
-                if (events.kind === "closed") fail();
-                else if (events.kind === "events")
-                    session.receive({
-                        type: "events",
-                        block: events.block,
-                        bodies: events.bodies,
-                    });
-                else session.receive({ type: events.kind, block: events.block });
-            });
-
             const end = () => {
                 ended = true;
                 session.stop();
-                unsubscribe();
+                stop?.();
             };
             const fail = () => {
                 if (ended || disposed) return;
@@ -137,6 +140,20 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                 timer = setTimeout(connect, retryDelayMs(attempt++));
             };
             endCurrent = end;
+
+            // The query's text names the user, so it is asked for anew
+            // each time; the supervisor runs it and keeps the page told.
+            callPluginFunction(tokens2.live.query, [WATCH]).then((query) => {
+                if (ended) return;
+                stop = supervisor.queryOwnService(query, (message) => {
+                    if (ended) return;
+                    if (message.kind === "closed") fail();
+                    else {
+                        const { kind, ...rest } = message;
+                        session.receive({ type: kind, ...rest } as LiveMessage);
+                    }
+                });
+            }, fail);
         };
 
         setStatus("connecting");

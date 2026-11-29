@@ -86,10 +86,9 @@ pub struct Held {
     pub amount: String,
 }
 
-/// One reader's view of the ledger as of the end of `block`.
+/// One reader's view of the ledger, as of the block the query was run at.
 #[derive(SimpleObject)]
 pub struct WalletSnapshot {
-    pub block: u32,
     pub sys_token: u32,
     /// `tokens2_core::user_flag` bits.
     pub user_flags: u8,
@@ -105,7 +104,6 @@ pub struct WalletSnapshot {
 impl WalletSnapshot {
     pub fn new(view: &View) -> WalletSnapshot {
         WalletSnapshot {
-            block: view.block,
             sys_token: view.sys_token,
             user_flags: view.user_flags,
             tokens: view.tokens.iter().map(|(id, info)| Token::new(*id, info)).collect(),

@@ -47,10 +47,6 @@ export const TokenPage = () => {
         tokens2.settings.setTokenAutoAccept,
         { toast: saving },
     );
-    const clearTokenSettings = usePluginFunctionMutation(
-        tokens2.settings.clearTokenSettings,
-        { toast: saving },
-    );
     const burn = usePluginFunctionMutation(tokens2.transfer.burn, {
         toast: {
             loading: "Burning",
@@ -91,10 +87,10 @@ export const TokenPage = () => {
     const balance = balanceOf(wallet, tokenId);
     const hasBalance = balance !== undefined && !isZero(balance);
     const heldForMe = wallet.heldForMe.filter((h) => h.tokenId === tokenId);
-    const own = wallet.tokenSettings.find((s) => s.tokenId === tokenId);
-    const autoAccept = own ? own.autoAccept : wallet.autoAccept;
-    const settingBusy =
-        setTokenAutoAccept.isPending || clearTokenSettings.isPending;
+    // Said for this token alone: there is no setting for all tokens.
+    const autoAccept =
+        wallet.tokenSettings.find((s) => s.tokenId === tokenId)?.autoAccept ??
+        false;
 
     return (
         <PageContainer className="max-w-xl space-y-6">
@@ -180,35 +176,25 @@ export const TokenPage = () => {
                     <div className="flex items-start justify-between gap-4">
                         <div className="space-y-1">
                             <Label htmlFor="token-auto-accept">
-                                Accept {tokenName(tokenId)} automatically
+                                Accept this token automatically
                             </Label>
                             <p className="text-muted-foreground text-sm">
-                                {own
-                                    ? "This token has its own setting, whatever your general setting says."
-                                    : `This follows your general setting, which is ${
-                                          wallet.autoAccept ? "on" : "off"
-                                      }. Changing it here gives this token its own setting.`}
+                                {autoAccept
+                                    ? `What people send you of ${tokenName(tokenId)} goes straight into your balance.`
+                                    : `What people send you of ${tokenName(tokenId)} waits until you accept or decline it.`}{" "}
+                                Accepting a token is agreeing to its terms, so
+                                this is chosen for each token by itself.
                             </p>
                         </div>
                         <Switch
                             id="token-auto-accept"
                             checked={autoAccept}
-                            disabled={settingBusy}
+                            disabled={setTokenAutoAccept.isPending}
                             onCheckedChange={(on) =>
                                 setTokenAutoAccept.mutate([tokenId, on])
                             }
                         />
                     </div>
-                    {own && (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={settingBusy}
-                            onClick={() => clearTokenSettings.mutate([tokenId])}
-                        >
-                            Use my general setting
-                        </Button>
-                    )}
                 </CardContent>
             </Card>
 
