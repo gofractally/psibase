@@ -24,6 +24,11 @@ namespace LocalService
    /// psibase/UiEvent.hpp) and starts a subscription to the service's
    /// events, read as the account the socket is signed in as, from the
    /// block after the one the answer was read at.
+   /// The most bytes the target and the body of a query on the socket may
+   /// have. A query over either closes the socket.
+   inline constexpr std::size_t maxQueryTarget = 2048;
+   inline constexpr std::size_t maxQueryBody   = 64 * 1024;
+
    struct EventQueryRequest
    {
       /// The client's number for the subscription. The answer and every
