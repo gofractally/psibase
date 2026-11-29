@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>A. Token list, then token</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+ .screen { background: #0f1116; color: #f3f4f7; }
+ .top { padding: 6px 20px 14px; }
+ .acct { font-size: 13px; opacity: .7; }
+ .big { font-size: 30px; font-weight: 700; letter-spacing: -.02em; margin: 6px 0 2px; }
+ .actions { display: flex; gap: 10px; padding: 0 20px 14px; }
+ .actions a { flex: 1; background: #1c2029; color: #f3f4f7; border-radius: 14px; padding: 11px 0; text-align: center;
+              font-size: 13px; font-weight: 600; text-decoration: none; }
+ .actions a b { display: block; font-size: 18px; font-weight: 400; margin-bottom: 2px; }
+ .actions a.primary { background: #6b7cff; }
+ .banner { margin: 0 16px 12px; background: #2a2412; border: 1px solid #5a4a16; color: #ffd66b; border-radius: 14px;
+           padding: 11px 14px; font-size: 13px; }
+ .banner b { color: #fff; }
+ .list { background: #161920; border-radius: 22px 22px 0 0; padding: 8px 6px 0; height: 100%; }
+ .list h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; opacity: .55; margin: 12px 14px 4px; font-weight: 600; }
+ .tok { padding: 11px 14px; border-radius: 14px; }
+ .tok .name { font-weight: 600; } .tok .amt { font-weight: 600; font-variant-numeric: tabular-nums; }
+ .dot { width: 8px; height: 8px; border-radius: 50%; background: #ffd66b; display: inline-block; margin-left: 6px; }
+ .tabbar { background: #161920; border-top: 1px solid #232733; }
+ .hero { text-align: center; padding: 8px 20px 16px; }
+ .hero .mark { margin: 0 auto 10px; }
+ .back { padding: 4px 18px 0; font-size: 14px; opacity: .8; }
+ .wait { margin: 0 14px 10px; background: #1c2029; border-radius: 16px; padding: 12px 14px; }
+ .wait .btn { padding: 7px 14px; border-radius: 10px; font-size: 13px; }
+ .ok { background: #6b7cff; color: #fff; } .no { background: #2a2f3b; color: #f3f4f7; }
+ .act { padding: 10px 14px; } .act .who { font-weight: 600; font-size: 14px; }
+ .day { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .5; margin: 10px 14px 2px; }
+ .ico { width: 34px; height: 34px; border-radius: 50%; background: #232733; display: grid; place-items: center; font-size: 15px; flex: none; }
+ .held { margin: 4px 14px 10px; border: 1px dashed #3a4050; border-radius: 14px; padding: 10px 14px; font-size: 13px; }
+</style>
+<div class="page">
+<h1>A. Token list, then token</h1>
+<p class="lede">After MetaMask, Trust Wallet and Phantom. The first screen answers "what do I have?"; tapping a token answers "what happened to it?". <a href="index.html">All layouts</a></p>
+<div class="screens">
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span>● Live</span></div>
+   <div class="scroll">
+    <div class="top"><div class="acct">alice</div><div class="big">5 tokens</div><div class="acct">2 transfers waiting for you</div></div>
+    <div class="actions"><a class="primary"><b>↑</b>Send</a><a><b>↓</b>Receive</a><a><b>⇄</b>Request</a></div>
+    <div class="banner"><b>bob sent you 25.5000 CFE</b> · "lunch on friday"<br>Tap to accept or decline</div>
+    <div class="list">
+     <h3>Your tokens</h3>
+     <div class="tok row"><div class="mark c1">C</div><div class="grow"><div class="name">Coffee Points<span class="dot"></span></div><div class="small muted">CFE</div></div><div class="right"><div class="amt">1,204.5000</div><div class="small muted">+25.5000 waiting</div></div></div>
+     <div class="tok row"><div class="mark c2">G</div><div class="grow"><div class="name">Garden Share</div><div class="small muted">GRDN</div></div><div class="right"><div class="amt">88</div></div></div>
+     <div class="tok row"><div class="mark c3">R</div><div class="grow"><div class="name">Ride Credit</div><div class="small muted">RIDE</div></div><div class="right"><div class="amt">312.40</div><div class="small muted">40.00 held by exchange</div></div></div>
+     <div class="tok row"><div class="mark c4">V</div><div class="grow"><div class="name">Voter Badge<span class="dot"></span></div><div class="small muted">VOTE · cannot be sent</div></div><div class="right"><div class="amt">1</div></div></div>
+     <div class="tok row"><div class="mark c5">N</div><div class="grow"><div class="name">Network Token</div><div class="small muted">NET</div></div><div class="right"><div class="amt">0.0420</div></div></div>
+    </div>
+   </div>
+   <div class="tabbar"><div class="on"><i>◉</i>Wallet</div><div><i>≡</i>Activity</div><div><i>✦</i>Issue</div><div><i>⚙</i>Settings</div></div>
+  </div></div>
+  <p class="caption"><b>Home.</b> One row per token: name, symbol, balance. Anything waiting on that token shows on its row; the newest thing that needs a decision is a banner. "Activity" is the everything-feed for people who want it.</p>
+ </div>
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span>● Live</span></div>
+   <div class="scroll">
+    <div class="back">‹ Wallet</div>
+    <div class="hero"><div class="mark lg c1">C</div><div class="acct">Coffee Points · CFE</div><div class="big">1,204.5000</div></div>
+    <div class="actions"><a class="primary"><b>↑</b>Send</a><a><b>↓</b>Receive</a><a><b>⇄</b>Request</a></div>
+    <div class="wait"><div class="row"><div class="grow"><b>bob</b> sent you <b>25.5000</b><div class="small muted">"lunch on friday" · waiting for you</div></div></div>
+     <div class="row" style="margin-top:10px"><a class="btn ok">Accept</a><a class="btn no">Decline</a></div></div>
+    <div class="list">
+     <div class="day">Today</div>
+     <div class="act row"><div class="ico">↓</div><div class="grow"><div class="who">From carol</div><div class="small muted nowrap">thanks for the beans</div></div><div class="right pos">+10.0000</div></div>
+     <div class="act row"><div class="ico">↑</div><div class="grow"><div class="who">To dave</div><div class="small muted">waiting for dave to accept · <u>Cancel</u></div></div><div class="right muted">−4.0000</div></div>
+     <div class="day">Yesterday</div>
+     <div class="act row"><div class="ico">↑</div><div class="grow"><div class="who">To bob</div><div class="small muted nowrap">two flat whites</div></div><div class="right">−7.5000</div></div>
+     <div class="act row"><div class="ico">↓</div><div class="grow"><div class="who">From the issuer</div><div class="small muted">monthly points</div></div><div class="right pos">+100.0000</div></div>
+     <div class="day">12 November</div>
+     <div class="act row"><div class="ico">↑</div><div class="grow"><div class="who">To erin</div><div class="small muted nowrap">birthday</div></div><div class="right">−20.0000</div></div>
+    </div>
+   </div>
+  </div></div>
+  <p class="caption"><b>A token.</b> Its balance, the same three actions (now for this token), what is waiting, then this token's history grouped by day, newest first, loading more as you scroll. Token details and "accept this token automatically" sit behind an ⓘ.</p>
+ </div>
+ <div>
+  <div class="phone"><div class="screen">
+   <div class="statusbar"><span>9:41</span><span>● Live</span></div>
+   <div class="scroll">
+    <div class="back">‹ Wallet</div>
+    <div class="hero"><div class="mark lg c3">R</div><div class="acct">Ride Credit · RIDE</div><div class="big">312.40</div></div>
+    <div class="actions"><a class="primary"><b>↑</b>Send</a><a><b>↓</b>Receive</a><a><b>⇄</b>Request</a></div>
+    <div class="held"><b>40.00 more is held for you by exchange.</b><br><span class="muted">It is yours, but exchange keeps it until you withdraw there.</span></div>
+    <div class="list">
+     <div class="day">Today</div>
+     <div class="act row"><div class="ico">⌂</div><div class="grow"><div class="who">exchange now holds 40.00 for you</div><div class="small muted">after your deposit</div></div><div class="right muted">40.00</div></div>
+     <div class="act row"><div class="ico">↑</div><div class="grow"><div class="who">To exchange</div><div class="small muted">deposit</div></div><div class="right">−40.00</div></div>
+     <div class="day">3 November</div>
+     <div class="act row"><div class="ico">↓</div><div class="grow"><div class="who">From frank</div><div class="small muted nowrap">airport run</div></div><div class="right pos">+18.60</div></div>
+     <div class="act row"><div class="ico">✕</div><div class="grow"><div class="who">Recalled by the issuer</div><div class="small muted">expired credit</div></div><div class="right">−5.00</div></div>
+    </div>
+   </div>
+  </div></div>
+  <p class="caption"><b>Held for you.</b> What a custodian such as an exchange holds for the person is shown on the token, apart from the balance they can spend, with one sentence on how to get it back. No buttons: withdrawing happens at the custodian.</p>
+ </div>
+</div>
+</div></html>
