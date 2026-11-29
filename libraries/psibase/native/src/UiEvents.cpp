@@ -15,6 +15,8 @@ namespace psibase
    namespace
    {
       constexpr std::size_t callerSize = sizeof(std::uint64_t);
+      // What stands in front of each packed event: the caller and the kind
+      constexpr std::size_t prefixSize = callerSize + 1;
       // What a pooled block keeps of the memory it used
       constexpr std::size_t keepBytes = std::size_t{4} << 20;
 
@@ -32,7 +34,7 @@ namespace psibase
    {
       tableBytes_ = (std::size_t{maxEvents} + 1) * 4;
       // Every event at its largest
-      const auto recordBytes = std::uint64_t{maxEvents} * (callerSize + maxUiEventSize);
+      const auto recordBytes = std::uint64_t{maxEvents} * (prefixSize + maxUiEventSize);
       // Offsets are 32 bits
       check(recordBytes < (std::uint64_t{1} << 32), "UI event limit too large");
       mapped_ = pageRound(tableBytes_ + recordBytes);
@@ -53,13 +55,16 @@ namespace psibase
          ::munmap(base_, mapped_);
    }
 
-   void UiEventBlock::append(AccountNumber caller, std::span<const char> event)
+   void UiEventBlock::append(AccountNumber caller, EventKind kind, std::span<const char> event)
    {
       assert(count_ < maxEvents_ && event.size() <= maxUiEventSize);
       char* dest = records() + end_;
       std::memcpy(dest, &caller.value, callerSize);
-      std::memcpy(dest + callerSize, event.data(), event.size());
-      end_ += static_cast<std::uint32_t>(callerSize + event.size());
+      dest[callerSize] = static_cast<char>(kind);
+      std::memcpy(dest + prefixSize, event.data(), event.size());
+      end_ += static_cast<std::uint32_t>(prefixSize + event.size());
+      if (kind == EventKind::history)
+         history_.push_back(static_cast<std::uint16_t>(count_));
       ++count_;
       std::memcpy(base_ + std::size_t{count_} * 4, &end_, 4);
    }
@@ -67,8 +72,7 @@ namespace psibase
    void UiEventBlock::rollback(Mark m)
    {
       assert(m.count <= count_ && m.end <= end_);
-      count_ = m.count;
-      end_   = m.end;
+      rollbackTo(m.count);
    }
 
    void UiEventBlock::rollbackTo(std::uint32_t count)
@@ -76,6 +80,8 @@ namespace psibase
       assert(count <= count_);
       count_ = count;
       end_   = offset(count);
+      while (!history_.empty() && history_.back() >= count)
+         history_.pop_back();
    }
 
    void UiEventBlock::clear()
@@ -88,6 +94,7 @@ namespace psibase
       previous        = {};
       bodies.clear();
       selections.clear();
+      history_.clear();
       const auto keep = pageRound(tableBytes_ + keepBytes);
       if (used > keep)
       {
@@ -106,15 +113,20 @@ namespace psibase
       return result;
    }
 
+   EventKind UiEventBlock::kind(std::uint32_t i) const
+   {
+      return static_cast<EventKind>(static_cast<unsigned char>(records()[offset(i) + callerSize]));
+   }
+
    std::span<const char> UiEventBlock::event(std::uint32_t i) const
    {
-      auto begin = offset(i) + callerSize;
+      auto begin = offset(i) + prefixSize;
       return {records() + begin, offset(i + 1) - begin};
    }
 
    std::span<char> UiEventBlock::event(std::uint32_t i)
    {
-      auto begin = offset(i) + callerSize;
+      auto begin = offset(i) + prefixSize;
       return {records() + begin, offset(i + 1) - begin};
    }
 
@@ -211,17 +223,24 @@ namespace psibase
          auto event = psio::validated_pssz_view<UiEvent>(std::span<const char>{bytes});
          if (!event)
             continue;
-         auto type = event->body()->type();
+         // One of the service's (at most 56) events. Whatever stands in
+         // the kind bits is replaced below.
+         auto type = event->body()->type() & eventTypeBits;
          if (!std::has_single_bit(type))
             continue;
-         // The service an event is from is the one that emitted it,
-         // whatever it claimed.
-         psio::mutable_view<UiEvent, psio::pssz> writable{bytes};
-         if (!writable.template get<2>().get().template get<0>().set(block.caller(i)))
+         auto kind = block.kind(i);
+         if (static_cast<std::uint32_t>(kind) >= numEventKinds)
             continue;
-         auto body = event->body().bytes();
-         block.bodies[i] = {static_cast<std::uint32_t>(body.data() - block.records()),
-                            static_cast<std::uint32_t>(body.size())};
+         // The service an event is from is the one that emitted it, and
+         // its kind is the one it was emitted as, whatever it claimed.
+         psio::mutable_view<UiEvent, psio::pssz> writable{bytes};
+         auto                                    body = writable.template get<1>().get();
+         if (!body.template get<0>().set(block.caller(i)) ||
+             !body.template get<1>().set(type | eventKindBit(kind)))
+            continue;
+         auto packed     = event->body().bytes();
+         block.bodies[i] = {static_cast<std::uint32_t>(packed.data() - block.records()),
+                            static_cast<std::uint32_t>(packed.size())};
       }
    }
 
@@ -232,7 +251,7 @@ namespace psibase
          return;
       for (const auto& entry : pos->second)
       {
-         if (!(entry.mask & type))
+         if (!eventMatches(type, entry.mask))
             continue;
          auto& sub = subs[entry.subscriber];
          // Events are visited in order, so one that was just recorded for
@@ -263,19 +282,24 @@ namespace psibase
             auto event   = psio::pssz_view<UiEvent>{block->event(i)};
             auto service = block->caller(i).value;
             auto type    = event.body()->type();
-            if (event.isPublic())
+            auto audience = event.audience();
+            if (auto readers = audience.template get_if<EventReaders>())
             {
-               match(Topic{service, 0}, type, i);
-            }
-            else
-            {
-               for (auto account : event.audience())
+               for (auto account : readers->accounts())
                {
                   // The empty account stands for public in a Topic: an
                   // event that names it is not thereby public.
                   if (auto value = account.unpack().value)
                      match(Topic{service, value}, type, i);
                }
+            }
+            else if (auto key = audience.template get_if<EventKey>())
+            {
+               // The key of all zeros is public. Any other names a group,
+               // which is delivered to nobody until the node can encrypt
+               // to it (gofractally/psibase#2311, section 14).
+               if (key->unpack().isPublic())
+                  match(Topic{service, 0}, type, i);
             }
          }
       }

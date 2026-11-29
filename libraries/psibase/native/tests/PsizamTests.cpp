@@ -2712,8 +2712,8 @@ TEST_CASE("UI events: counted on every node, limited, forgotten with a failed tr
          hub->start([](std::function<void()> f) { f(); });
       fixture.system.uiEvents = hub;
       auto& block             = fixture.block;
-      block.maxUiEvents       = 4;
-      block.uiEvents          = hub->open(block.maxUiEvents);
+      block.maxEvents         = {4, 2};
+      block.uiEvents          = hub->open(6);
       CHECK(!!block.uiEvents == kept);
       auto keptCount = [&] { return block.uiEvents ? block.uiEvents->count() : 0u; };
 
@@ -2721,10 +2721,10 @@ TEST_CASE("UI events: counted on every node, limited, forgotten with a failed tr
       {
          psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
                                         psibase::DbMode::transaction()};
-         block.emitUiEvent(service, event, tc.uiEventStart);
-         block.emitUiEvent(service, event, tc.uiEventStart);
+         block.emitEvent(service, psibase::EventKind::ui, event, tc.eventStart);
+         block.emitEvent(service, psibase::EventKind::ui, event, tc.eventStart);
       }
-      CHECK(block.uiEventCount == 2);
+      CHECK(block.eventCount[0] == 2);
       CHECK(keptCount() == (kept ? 2u : 0u));
 
       // One that fails: what it emitted is gone
@@ -2732,31 +2732,31 @@ TEST_CASE("UI events: counted on every node, limited, forgotten with a failed tr
       {
          psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
                                         psibase::DbMode::transaction()};
-         block.emitUiEvent(service, event, tc.uiEventStart);
-         CHECK(block.uiEventCount == 3);
+         block.emitEvent(service, psibase::EventKind::ui, event, tc.eventStart);
+         CHECK(block.eventCount[0] == 3);
          throw std::runtime_error("failed");
       }
       catch (std::runtime_error&)
       {
       }
-      CHECK(block.uiEventCount == 2);
+      CHECK(block.eventCount[0] == 2);
       CHECK(keptCount() == (kept ? 2u : 0u));
 
       // The limit, the same either way
       {
          psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
                                         psibase::DbMode::transaction()};
-         block.emitUiEvent(service, event, tc.uiEventStart);
-         block.emitUiEvent(service, tiny, tc.uiEventStart);
-         CHECK_THROWS_WITH(block.emitUiEvent(service, tiny, tc.uiEventStart),
-                           ContainsSubstring("exceeds the UI events"));
-         CHECK(block.uiEventCount == 4);
+         block.emitEvent(service, psibase::EventKind::ui, event, tc.eventStart);
+         block.emitEvent(service, psibase::EventKind::ui, tiny, tc.eventStart);
+         CHECK_THROWS_WITH(block.emitEvent(service, psibase::EventKind::ui, tiny, tc.eventStart),
+                           ContainsSubstring("exceeds the events"));
+         CHECK(block.eventCount[0] == 4);
          CHECK(keptCount() == (kept ? 4u : 0u));
 
          // A producer running a transaction from its queue offers it again
          // in a later block instead, if a block could ever hold it.
          block.deferUncompiledCode = true;
-         CHECK_THROWS_AS(block.emitUiEvent(service, tiny, tc.uiEventStart),
+         CHECK_THROWS_AS(block.emitEvent(service, psibase::EventKind::ui, tiny, tc.eventStart),
                          psibase::TransactionDeferred);
          CHECK(block.deferral.has_value());
          block.deferral.reset();
@@ -2766,12 +2766,34 @@ TEST_CASE("UI events: counted on every node, limited, forgotten with a failed tr
          // room for it.
          psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
                                         psibase::DbMode::transaction()};
-         tc.uiEventStart = 0;
-         CHECK_THROWS_WITH(block.emitUiEvent(service, event, tc.uiEventStart),
-                           ContainsSubstring("exceeds the UI events"));
+         tc.eventStart = {};
+         CHECK_THROWS_WITH(block.emitEvent(service, psibase::EventKind::ui, event, tc.eventStart),
+                           ContainsSubstring("exceeds the events"));
          CHECK(!block.deferral.has_value());
          block.deferUncompiledCode = false;
       }
+
+      // History events have a limit of their own (2 here), and a failed
+      // transaction gives back what it took of each
+      try
+      {
+         psibase::TransactionContext tc{block, fixture.signedTransaction, fixture.trace,
+                                        psibase::DbMode::transaction()};
+         block.emitEvent(service, psibase::EventKind::history, tiny, tc.eventStart);
+         block.emitEvent(service, psibase::EventKind::history, tiny, tc.eventStart);
+         CHECK_THROWS_WITH(
+             block.emitEvent(service, psibase::EventKind::history, tiny, tc.eventStart),
+             ContainsSubstring("exceeds the events"));
+         CHECK(block.eventCount[1] == 2);
+         CHECK(keptCount() == (kept ? 6u : 0u));
+         throw std::runtime_error("failed");
+      }
+      catch (std::runtime_error&)
+      {
+      }
+      CHECK(block.eventCount[0] == 4);
+      CHECK(block.eventCount[1] == 0);
+      CHECK(keptCount() == (kept ? 4u : 0u));
 
       if (kept)
       {
@@ -2796,24 +2818,26 @@ TEST_CASE("UI events: only a transaction may emit, and nothing over the largest 
       INFO(name);
       TempDirectory artifacts;
       NativeService fixture{artifacts.path / "modules"};
-      fixture.block.maxUiEvents = 10;
+      fixture.block.maxEvents = {10, 10};
       CodeWriter              writer{fixture, mode};
       const std::vector<char> event(30, 'e');
       if (allowed)
       {
          CHECK_NOTHROW(writer.host.emitEvent(0, event));
-         CHECK(fixture.block.uiEventCount == 1);
-         CHECK_THROWS(writer.host.emitEvent(1, event));
+         CHECK(fixture.block.eventCount[0] == 1);
+         CHECK_THROWS(writer.host.emitEvent(psibase::numEventKinds, event));
+         CHECK_NOTHROW(writer.host.emitEvent(1, event));
+         CHECK(fixture.block.eventCount[1] == 1);
          // No well-formed event is larger than this
          CHECK_NOTHROW(writer.host.emitEvent(0, std::vector<char>(psibase::maxUiEventSize)));
          CHECK_THROWS_WITH(writer.host.emitEvent(0, std::vector<char>(psibase::maxUiEventSize + 1)),
                            Catch::Matchers::ContainsSubstring("too large"));
-         CHECK(fixture.block.uiEventCount == 2);
+         CHECK(fixture.block.eventCount[0] == 2);
       }
       else
       {
          CHECK_THROWS(writer.host.emitEvent(0, event));
-         CHECK(fixture.block.uiEventCount == 0);
+         CHECK(fixture.block.eventCount[0] == 0);
       }
    }
 }

@@ -12,36 +12,65 @@
 // node sends the `body` of it, and nothing else, to each connection that
 // subscribed to the service and whose signed-in account is in the audience.
 
+#include <array>
 #include <cstdint>
 #include <psibase/AccountNumber.hpp>
 #include <psio/nested.hpp>
 #include <psio/reflect.hpp>
+#include <variant>
 #include <vector>
 
 namespace psibase
 {
-   /// The kinds of event emitEvent takes. Only UI events for now; history
-   /// events are to move here (gofractally/psibase#2311).
+   /// The kinds of event emitEvent takes (gofractally/psibase#2311).
+   ///
+   /// A UI event is never stored: it reaches the connections that are
+   /// listening and is gone. A history event is the deliberate record of
+   /// something an account will want to look up later; a node that indexes
+   /// stores it, and it is streamed like a UI event, in the same order, so
+   /// that a page that has a query's result can apply every event after it.
+   /// (Merkle events, which are consensus, are not emitted this way yet.)
    enum class EventKind : std::uint32_t
    {
-      ui = 0,
+      ui      = 0,
+      history = 1,
    };
+   inline constexpr std::uint32_t numEventKinds = 2;
 
-   /// The most bytes of packed arguments a UI event may carry, and the most
-   /// accounts it may name. A UI event is a small notice about a change,
-   /// not the data itself; with these bounds every offset in one is two
-   /// bytes wide, and the whole event is a little over 2.5 KB at most.
+   // The type of an event is one 64-bit value: the top 8 bits say its kind,
+   // one bit per kind, and the low 56 bits say which of the service's events
+   // it is, one bit per event. A service has at most 56 events across all
+   // kinds. A subscription names the events it wants with one mask over
+   // both: an event matches when its kind bit and its event bit are in it.
+   inline constexpr unsigned      eventKindShift = 56;
+   inline constexpr std::uint64_t eventTypeBits  = (std::uint64_t{1} << eventKindShift) - 1;
+   inline constexpr std::uint64_t eventKindBits  = ~eventTypeBits;
+   constexpr std::uint64_t        eventKindBit(EventKind kind)
+   {
+      return std::uint64_t{1} << (eventKindShift + static_cast<unsigned>(kind));
+   }
+   /// Whether a subscription with this mask is sent an event of this type
+   constexpr bool eventMatches(std::uint64_t type, std::uint64_t mask)
+   {
+      return (type & mask & eventKindBits) != 0 && (type & mask & eventTypeBits) != 0;
+   }
+
+   /// The most bytes of packed arguments an event may carry, and the most
+   /// accounts it may name. An event is a small notice about a change, not
+   /// the data itself; with these bounds every offset in one is two bytes
+   /// wide, and the whole event is a little over 2.5 KB at most.
    inline constexpr std::size_t maxUiEventData     = 2048;
    inline constexpr std::size_t maxUiEventAudience = 64;
    /// The most services one subscription may name
    inline constexpr std::size_t maxUiEventFilters = 64;
 
-   /// The largest packed UiEvent those bounds allow: a flag, two offsets,
-   /// the accounts, and the body (service, type, one offset, the data). An
-   /// emit of more than this fails, on every node.
+   /// The largest packed body (service, type, one offset, the data) and the
+   /// largest packed UiEvent those bounds allow. An emit of more than the
+   /// latter fails, on every node. (UiEventsTests checks both against what
+   /// the encoder writes.)
    inline constexpr std::size_t maxUiEventBodySize = 8 + 8 + 2 + maxUiEventData;
    inline constexpr std::size_t maxUiEventSize =
-       1 + 2 + 2 + maxUiEventAudience * 8 + maxUiEventBodySize;
+       2 + 2 + 1 + 2 + maxUiEventAudience * 8 + maxUiEventBodySize;
 
    /// What a subscriber receives.
    struct UiEventBody
@@ -50,8 +79,9 @@ namespace psibase
       /// here, the node overwrites it with the account of the caller of
       /// emitEvent before anybody reads it.
       AccountNumber service;
-      /// Which of the service's (at most 64) UI events this is: exactly one
-      /// bit set. A subscription names the events it wants with a mask.
+      /// The kind and which of the service's events this is (see above).
+      /// The service sets the event bit, exactly one of the low 56; the
+      /// node writes the kind bits from the kind given to emitEvent.
       std::uint64_t type = 0;
       /// The packed arguments of the event. The node does not look at them.
       std::vector<char> data;
@@ -62,21 +92,47 @@ namespace psibase
                    attr(data, max<maxUiEventData>))
    };
 
+   /// Who may read an event: these accounts. None: nobody, which is the
+   /// default, and is what a history event that is only to be stored says.
+   /// The service is responsible for naming the right accounts; the list
+   /// is not sent to anybody.
+   struct EventReaders
+   {
+      std::vector<AccountNumber> accounts;
+      PSIO_REFLECT(EventReaders, definitionWillNotChange(), attr(accounts, max<maxUiEventAudience>))
+   };
+
+   /// Who may read an event: whoever holds this key. The key of all zeros
+   /// is public: anybody who can reach the node's API. It has to be written
+   /// on purpose; an event with no readers is never public.
+   ///
+   /// Any other key names a group (a proposal, not built: section 14 of
+   /// gofractally/psibase#2311). The node is to encrypt the data to the key
+   /// and send it to every subscriber, of whom the group's members can read
+   /// it. Until that exists such an event is delivered to nobody.
+   struct EventKey
+   {
+      std::array<std::uint8_t, 32> key = {};
+      bool isPublic() const
+      {
+         for (auto b : key)
+            if (b)
+               return false;
+         return true;
+      }
+      PSIO_REFLECT(EventKey, definitionWillNotChange(), key)
+   };
+
+   using EventAudience = std::variant<EventReaders, EventKey>;
+
    /// What a service gives to emitEvent.
    struct UiEvent
    {
-      /// Anybody who can reach the node's API may see the event.
-      bool isPublic = false;
-      /// The accounts that may see the event, when it is not public. The
-      /// default is nobody: an event that is not public and names no
-      /// account is delivered to no one. The service is responsible for
-      /// naming the right accounts; the list is not sent to anybody.
-      std::vector<AccountNumber> audience;
-      psio::nested<UiEventBody>  body;
+      EventAudience             audience;
+      psio::nested<UiEventBody> body;
       PSIO_REFLECT(UiEvent,
                    definitionWillNotChange(),
-                   isPublic,
-                   attr(audience, max<maxUiEventAudience>),
+                   audience,
                    attr(body, max<maxUiEventBodySize>))
    };
 

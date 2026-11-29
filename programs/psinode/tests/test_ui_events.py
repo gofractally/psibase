@@ -15,6 +15,11 @@ from predicates import *
 from services import Transact
 
 SUBSCRIBED, EVENTS, RESET = 0, 1, 2
+# The type of an event: its kind in the top 8 bits, one bit each, and which
+# of the service's events it is in the low 56
+UI, HISTORY = 1, 2
+def split(type_):
+    return type_ >> 56, type_ & ((1 << 56) - 1)
 EMITTER = 'ui-emitter'
 
 def websocket_url(node, path='/', service=None):
@@ -47,6 +52,7 @@ class Listener:
     def __init__(self, websocket):
         self.websocket = websocket
         self.after = None
+        self.kinds = []
     async def subscribe(self, filters):
         await self.websocket.send(json.dumps({'filters': filters}))
         kind, block, _ = parse(await asyncio.wait_for(self.websocket.recv(), 10))
@@ -61,7 +67,10 @@ class Listener:
             assert block > self.after
             for service, type_, data in events:
                 assert service == account_to_number(EMITTER)
-                result.append((data.decode(), type_, block))
+                kind, bit = split(type_)
+                assert kind in (UI, HISTORY), kind
+                self.kinds.append(kind)
+                result.append((data.decode(), bit, block))
         return result
     async def quiet(self, seconds=3):
         try:
@@ -137,6 +146,34 @@ class TestUiEvents(unittest.TestCase):
             await bob.quiet()
             await other.quiet(1)
 
+            # History events come in the same stream, in the order emitted,
+            # each marked with its kind
+            del anon.kinds[:]
+            await push('mixed', {})
+            got = await anon.texts(4)
+            self.assertEqual([t[:2] for t in got], [('a', 1), ('b', 1), ('c', 2), ('d', 2)])
+            self.assertEqual(anon.kinds, [UI, HISTORY, UI, HISTORY])
+            self.assertEqual(len({t[2] for t in got}), 1)
+            # bob asked for type bit 1 of every kind
+            self.assertEqual([t[:2] for t in await bob.texts(2)], [('c', 2), ('d', 2)])
+            self.assertEqual([t[0] for t in await alice.texts(4)], ['a', 'b', 'c', 'd'])
+            # A history event to nobody is not streamed; one to alice is
+            await push('hist', {'bit': 0, 'audience': [], 'text': 'stored only'})
+            await push('hist', {'bit': 0, 'audience': ['alice'], 'text': 'for alice'})
+            self.assertEqual([t[:2] for t in await alice.texts(1)], [('for alice', 1)])
+
+            # By kind: history only
+            async with connect() as ws_hist:
+                hist = Listener(ws_hist)
+                await hist.subscribe([{'service': EMITTER, 'kinds': HISTORY}])
+                await push('mixed', {})
+                self.assertEqual([t[0] for t in await hist.texts(2)], ['b', 'd'])
+                self.assertEqual(hist.kinds, [HISTORY, HISTORY])
+                await hist.quiet(1)
+            self.assertEqual([t[0] for t in await anon.texts(4)], ['a', 'b', 'c', 'd'])
+            self.assertEqual([t[0] for t in await alice.texts(4)], ['a', 'b', 'c', 'd'])
+            await bob.texts(2)
+
             # An empty subscription ends it
             await ws_anon.send(json.dumps({'filters': []}))
             await asyncio.sleep(1)
@@ -171,7 +208,15 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual(len((await listener.texts(1))[0][0]), 2048)
             with self.assertRaises(Exception):
                 await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'many', {'count': 1, 'size': 2049})
-            # The node refuses a limit it cannot index
+            # History events have their own limit
+            a.push_action('transact', 'transact', 'setMaxHistoryEvents', {'count': 1})
+            a.wait(new_block())
+            a.wait(new_block())
+            with self.assertRaises(Exception):
+                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'mixed', {})
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'hist',
+                                    {'bit': 0, 'audience': [], 'text': 'one'})
+            # The node refuses limits it cannot index
             with self.assertRaises(Exception):
                 a.push_action('transact', 'transact', 'setMaxUiEvents', {'count': 100000})
 

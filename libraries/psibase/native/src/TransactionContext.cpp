@@ -190,14 +190,14 @@ namespace psibase
          impl{std::make_unique<TransactionContextImpl>(blockContext.systemContext)}
    {
       assert(blockContext.writer || dbMode.isReadOnly());
-      uiEventStart    = blockContext.uiEventCount;
+      eventStart      = blockContext.eventCount;
       uncaughtAtStart = std::uncaught_exceptions();
    }
 
    TransactionContext::~TransactionContext()
    {
       if (std::uncaught_exceptions() > uncaughtAtStart)
-         blockContext.rollbackUiEvents(uiEventStart);
+         blockContext.rollbackEvents(eventStart);
       if (blockContext.writer)
       {
          ownedSockets.close(*blockContext.writer, *blockContext.systemContext.sockets);

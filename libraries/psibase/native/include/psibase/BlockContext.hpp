@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <functional>
 #include <optional>
@@ -7,6 +8,7 @@
 #include <string>
 #include <psibase/Prover.hpp>
 #include <psibase/SystemContext.hpp>
+#include <psibase/UiEvent.hpp>
 #include <psibase/log.hpp>
 #include <psibase/trace.hpp>
 
@@ -70,14 +72,14 @@ namespace psibase
       // most maxBlockSize, unless it holds a single transaction or is the
       // genesis block. Throws otherwise.
       void checkBlockSize() const;
-      // UI events (gofractally/psibase#2311). The chain's limit as of the
-      // start of this block and how many the block has emitted so far.
-      // Counted on every node and in every kind of run, so that all nodes
-      // agree on what fits; the events themselves are kept only in
-      // `uiEvents`.
-      std::uint32_t maxUiEvents = 0;
-      using UiEventMark         = std::uint32_t;
-      UiEventMark uiEventCount  = 0;
+      // Events (gofractally/psibase#2311). The chain's limit for each kind
+      // as of the start of this block and how many of each the block has
+      // emitted so far. Counted on every node and in every kind of run, so
+      // that all nodes agree on what fits; the events themselves are kept
+      // only in `uiEvents`, every kind together in the order emitted.
+      std::array<std::uint32_t, numEventKinds> maxEvents = {};
+      using EventMark                                     = std::array<std::uint32_t, numEventKinds>;
+      EventMark eventCount                                = {};
       // Set before start() by whoever executes a block that may become the
       // head (ForkDb): start() then asks the node's hub for a buffer.
       // Otherwise, and on a node that does not serve UI events, there is no
@@ -86,11 +88,12 @@ namespace psibase
       std::unique_ptr<UiEventBlock> uiEvents;
       // One event of the transaction that began at `transactionStart`.
       // Throws if the block cannot take it.
-      void emitUiEvent(AccountNumber         service,
-                       std::span<const char> event,
-                       const UiEventMark&    transactionStart);
+      void emitEvent(AccountNumber         service,
+                     EventKind             kind,
+                     std::span<const char> event,
+                     const EventMark&      transactionStart);
       // Forgets what was emitted since the mark: the transaction failed.
-      void rollbackUiEvents(const UiEventMark& mark);
+      void rollbackEvents(const EventMark& mark);
       // The block is the head: its events, for UiEventHub::publish. Null if
       // none were kept.
       std::unique_ptr<UiEventBlock> takeUiEvents(const Checksum256& blockId);
