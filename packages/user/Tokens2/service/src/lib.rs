@@ -5,7 +5,10 @@
 pub mod chain;
 pub mod tables;
 
-#[psibase::service(name = "tokens2", tables = "tables::tables")]
+// Recursive: a token's policy, asked about an action, may act on the
+// ledger before it answers. The rules ask the policy before they read or
+// change anything, and nothing is kept in memory across the call.
+#[psibase::service(name = "tokens2", tables = "tables::tables", recursive = true)]
 pub mod service {
     use crate::chain::Chain;
     use crate::tables::tables::*;
