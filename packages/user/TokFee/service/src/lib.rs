@@ -1,8 +1,8 @@
 //! An example token policy, and the test that a policy works on chain.
 //!
 //! A token whose owner names this service as its policy pays a tenth of
-//! every transfer to this service's account, and its transfers arrive
-//! directly instead of waiting to be accepted. It shows the three things
+//! every transfer to this service's account. The rest is offered to the
+//! receiver, who accepts it as they would any credit. It shows the three things
 //! a policy can do: say which actions it wants to be asked about, act in
 //! place of an action through the token service's policy-only actions,
 //! and answer "skip".
@@ -43,7 +43,11 @@ pub mod service {
         let fee = if sender == me || other == me { 0 } else { amount / ONE_IN };
         let tokens = tokens2::Wrapper::call();
         if fee > 0 {
+            // The fee is offered to this service like any credit, and this
+            // service accepts it: nothing lands in an account without that
+            // account's own act.
             tokens.polMove(token_id, sender, me, fee, "fee".to_string());
+            tokens.debit(token_id, sender, fee, "fee".to_string());
         }
         if amount > fee {
             tokens.polMove(token_id, sender, other, amount - fee, text);
