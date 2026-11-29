@@ -114,6 +114,12 @@ export type PageTurn = {
      * the user has not signed in to that app on this device.
      */
     token: string | undefined;
+    /**
+     * A token the node admits the events socket with, under which the
+     * block event is read: the guest's, or the user's for `transact`. It
+     * reads nothing of any app. May make that token (a signed login).
+     */
+    admission: () => string | undefined;
     /** How long the plugins took to be ready for this turn, in ms. */
     loadMs: number;
     /**

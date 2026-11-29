@@ -12,6 +12,10 @@
 //     file's hash), so bytes and version cannot be from different moments;
 //   - it is used only when `sites` says, in this page load, that the file's
 //     hash still starts with that version.
+// This is not content-addressed: the hash `sites` names is of the bytes as
+// stored (compressed), and the browser hands over decoded bytes, so a kept
+// file cannot be checked against it. Its integrity rests on the version
+// header and the body having arrived in one answer.
 // A file that changes while a page is open is not swapped under it: the
 // page keeps running what it loaded, as before.
 //
