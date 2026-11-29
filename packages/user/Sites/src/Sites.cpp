@@ -1025,9 +1025,15 @@ namespace SystemService
          for (const auto& file : asked.files)
          {
             std::optional<Checksum256> hash;
-            if (file.path.ends_with(".wasm"))
-               if (auto row = getContentRow(file.site, normalizeTarget(file.path)))
-                  hash = row->contentHash;
+            // The path is a file's name as stored: with a '?' or '#' the
+            // look-up below would cut it short and answer for another file.
+            if (file.path.find_first_of("?#") == std::string::npos)
+            {
+               auto target = normalizeTarget(file.path);
+               if (target.ends_with(".wasm"))
+                  if (auto row = getContentRow(file.site, target))
+                     hash = row->contentHash;
+            }
             reply.hashes.push_back(hash);
          }
          auto json = psio::to_ijson(reply);
