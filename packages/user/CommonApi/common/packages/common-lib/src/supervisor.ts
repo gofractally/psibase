@@ -21,6 +21,9 @@ import {
     PluginError,
     GenericError,
     isRedirectErrorObject,
+    type OwnEvents,
+    buildOwnEventsRequest,
+    isOwnEventsMessage,
 } from "./messaging";
 import { assertTruthy } from "./utils";
 import { handlePluginUserPrompt } from "./prompts";
@@ -340,6 +343,55 @@ export class Supervisor {
             autoRedirectConfig,
             request,
         );
+    }
+
+    /**
+     * STOPGAP for gofractally/psibase#2311 phase 4 (see
+     * messaging/own-events.ts): the live events of this page's own service,
+     * as the signed-in user may see them. The supervisor holds the socket
+     * and the credential; this page names neither a service nor a token.
+     *
+     * `onEvents` is called in order until `{ kind: "closed" }`, after which
+     * nothing more comes: call this again to go on. The supervisor learns
+     * of a sign-out or a change of account only at this page's next plugin
+     * call, so also stop (the function returned) and subscribe again
+     * whenever the page's own current user changes.
+     */
+    public subscribeOwnEvents(onEvents: (events: OwnEvents) => void) {
+        const id = window.crypto.randomUUID?.() ?? Math.random().toString();
+        let done = false;
+        const finish = () => {
+            done = true;
+            window.removeEventListener("message", listener);
+        };
+        const listener = (event: MessageEvent) => {
+            if (
+                event.origin !== this.supervisorSrc ||
+                !isOwnEventsMessage(event.data) ||
+                event.data.id !== id
+            )
+                return;
+            if (event.data.payload.kind === "closed") finish();
+            onEvents(event.data.payload);
+        };
+        const post = async (action: "subscribe" | "unsubscribe") => {
+            await this.onLoaded();
+            this.getSupervisorIframe().contentWindow!.postMessage(
+                buildOwnEventsRequest(id, action),
+                this.supervisorSrc,
+            );
+        };
+        window.addEventListener("message", listener);
+        post("subscribe").catch(() => {
+            if (done) return;
+            finish();
+            onEvents({ kind: "closed" });
+        });
+        return () => {
+            if (done) return;
+            finish();
+            post("unsubscribe").catch(() => {});
+        };
     }
 }
 

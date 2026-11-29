@@ -13,10 +13,6 @@ data = [{ src = "../ui/dist", dst = "/" }]
 postinstall = [
     { sender = "tokens2", service = "tokens2", method = "init", data = {} },
     { sender = "tokens2", service = "sites", method = "enablespa", data = { enable = true } },
-    # The wallet keeps itself current over a WebSocket to the node's x-events
-    # site. This is the default policy of Sites with that one host added to
-    # connect-src, for both schemes.
-    { sender = "tokens2", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}} ws://x-events.{{root}} wss://x-events.{{root}};frame-src supervisor.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 [dependencies]

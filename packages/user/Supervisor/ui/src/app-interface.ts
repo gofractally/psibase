@@ -1,5 +1,7 @@
 import type { UUID } from "crypto";
 
+import type { OwnEventsIdentity } from "./own-events";
+
 import {
     QualifiedFunctionCallArgs,
     QualifiedPluginId,
@@ -24,4 +26,7 @@ export interface AppInterface {
         id: string,
         plugin: QualifiedPluginId,
     ) => Promise<void>;
+
+    // STOPGAP (#2311 phase 4): see own-events.ts.
+    ownEventsIdentity: (callerOrigin: string) => Promise<OwnEventsIdentity>;
 }

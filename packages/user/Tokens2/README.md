@@ -144,9 +144,9 @@ The invariant, which the tests hold for every account and for a reader who is no
 
 > `query(block n+1) == apply(query(block n), events(n+1))`
 
-A page opens a WebSocket to `/subscribe` on `x-events`, subscribes to `tokens2`, runs the query, and from then on hands each block's events to the plugin's `live.apply`.
+The page does not open the socket to the node; the supervisor does. A page has no credential of its own, so a socket it opened would be sent public events only. The supervisor holds the user's query token for the app, so it opens the WebSocket to `/subscribe` on `x-events`, signs it in with that token, and subscribes to one service: the app of the page that asked, taken from the page's origin and never from the request. It passes each message on to that page alone. The wallet asks for this with `subscribeOwnEvents` (common-lib), runs the query through the plugin (`live.start`), and from then on hands each block's events to the plugin's `live.apply` (`ui/src/hooks/use-live-wallet.ts`). Nothing is polled and nothing is read again after a write.
 
-**Today a page's socket is not signed in.** The session cookie belongs to the app's own address and a browser will not send it to `x-events`, so the node sends such a socket public events only. Until the node takes a credential when a socket subscribes (it has to be bound to the account and to this service, so that one app's page cannot read another service's private events), the wallet also re-reads its query whenever any event arrives and after each of its own writes. That is marked `ANONYMOUS_SOCKET_FALLBACK` in `ui/src/hooks/use-live-wallet.ts` and goes when the socket is signed in. With the socket signed in (`SIGNED_SOCKET=1` in `ui/e2e/wallet.mjs`) every step of the browser test passes through events alone. Plugin instances do not yet stay alive between calls, so the view is handed back and forth as bytes; when they do, the same code keeps it in memory.
+**This relay is a stopgap** for gofractally/psibase#2311 phase 4 (`Supervisor/ui/src/own-events.ts`). In the end state the events do not reach the page: the view is held by the plugin, under the supervisor, and the page is told only that it changed. Plugin instances do not yet stay alive between calls, so for now the view is handed back and forth as bytes. One gap is known: the supervisor learns that the user signed out or changed only at the page's next plugin call, so the wallet also ends its subscription and makes a new one whenever its own current user changes.
 
 ## Policies: extending a token
 
@@ -239,7 +239,6 @@ Measured once, outside the normal build: with an 8 KiB stack and memory fixed at
 
 - Own-storage policies and the hooks on read actions.
 - History events through the node's own index (they are stored through the `events` service for now), and their packed format.
-- A signed-in socket from a page (see [The live view](#the-live-view)).
-- A view kept in a plugin instance that stays alive.
+- A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page (see [The live view](#the-live-view)).
 - Restricted tokens (details visible only to holders), group readers.
 - Symbols.

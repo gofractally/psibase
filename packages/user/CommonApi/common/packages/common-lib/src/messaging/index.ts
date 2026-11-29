@@ -70,3 +70,14 @@ export {
     isRedirectErrorObject,
     isGenericErrorObject,
 } from "./errors";
+
+// STOPGAP for gofractally/psibase#2311 phase 4.
+export {
+    type OwnEvents,
+    type OwnEventsRequest,
+    type OwnEventsMessage,
+    isOwnEventsRequest,
+    isOwnEventsMessage,
+    buildOwnEventsRequest,
+    buildOwnEventsMessage,
+} from "./own-events";
