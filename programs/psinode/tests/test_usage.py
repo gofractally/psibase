@@ -189,6 +189,10 @@ class TestUsage(unittest.TestCase):
         # Nobody selects another identity through /me
         with anon.get('/me', service='x-usage', params={'id': 'account:alice'}) as reply:
             self.assertEqual(reply.json()['identity'], 'ip:' + CLIENT)
+        # A token for another app signs nobody in, but says who pays
+        elsewhere = forwarded_api(a, '203.0.113.52')
+        elsewhere.session.headers['Authorization'] = 'Bearer ' + token
+        self.assertEqual(me(elsewhere)['identity'], 'account:alice')
         # An expired or invalid token is an anonymous client
         bad = forwarded_api(a, '203.0.113.51')
         bad.session.headers['Authorization'] = 'Bearer ' + token[:-4] + 'AAAA'
