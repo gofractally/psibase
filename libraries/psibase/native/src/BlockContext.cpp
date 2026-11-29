@@ -1,4 +1,5 @@
 #include <psibase/TransactionContext.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
@@ -114,7 +115,15 @@ namespace psibase
          db.kvPut(StatusRow::db, status->key(), *status);
       // A change to the limit takes effect with the block after the one that
       // makes it.
-      maxBlockSize = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key()).maxBlockSize;
+      {
+         auto config     = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
+         maxBlockSize    = config.maxBlockSize;
+         maxUiEvents     = config.maxUiEvents;
+         uiEventCount    = 0;
+         uiEvents.reset();
+         if (keepUiEvents && systemContext.uiEvents)
+            uiEvents = systemContext.uiEvents->open(maxUiEvents);
+      }
       transactionBytes = 0;
       startBytes       = 0;
       started          = true;
@@ -1049,6 +1058,51 @@ namespace psibase
          callOnTransaction(id, trace);
          throw;
       }
+   }
+
+   BlockContext::~BlockContext() = default;
+
+   void BlockContext::emitUiEvent(AccountNumber         service,
+                                  std::span<const char> event,
+                                  const UiEventMark&    transactionStart)
+   {
+      // The limit is checked the same way everywhere. Nothing else here
+      // may depend on whether this node keeps the events. (The size of one
+      // event is bounded by the caller, so the count bounds the bytes.)
+      if (uiEventCount >= maxUiEvents)
+      {
+         // A producer that took the transaction from its queue offers it
+         // again in a later block, unless the transaction is over the
+         // limit by itself: then no block has room for it.
+         if (deferUncompiledCode && uiEventCount - transactionStart < maxUiEvents)
+         {
+            deferral = "the block has no room for the transaction's UI events";
+            throw TransactionDeferred{*deferral};
+         }
+         throw std::runtime_error("transaction exceeds the UI events a block may emit");
+      }
+      ++uiEventCount;
+      if (uiEvents)
+         uiEvents->append(service, event);
+   }
+
+   void BlockContext::rollbackUiEvents(const UiEventMark& mark)
+   {
+      // What the buffer holds is the events counted
+      if (uiEvents && uiEvents->count() > mark)
+         uiEvents->rollbackTo(mark);
+      uiEventCount = mark;
+   }
+
+   std::unique_ptr<UiEventBlock> BlockContext::takeUiEvents(const Checksum256& blockId)
+   {
+      if (uiEvents)
+      {
+         uiEvents->blockNum = current.header.blockNum;
+         uiEvents->blockId  = blockId;
+         uiEvents->previous = current.header.previous;
+      }
+      return std::move(uiEvents);
    }
 
    psibase::BlockTime BlockContext::getHeadBlockTime()

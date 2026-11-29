@@ -293,6 +293,13 @@ namespace SystemService
       /// block that breaks it. The new limit applies from the next block.
       void setMaxBlockSize(uint32_t bytes);
 
+      /// Sets the most UI events a block may emit
+      ///
+      /// A transaction that would take a block over the limit does not fit
+      /// in it. This is a consensus rule: every node counts, whether or not
+      /// it keeps UI events. The new limit applies from the next block.
+      void setMaxUiEvents(uint32_t count);
+
       /// Adds a callback that will be run whenever the trigger happens.
       /// - onTransaction is run at the end of every transaction
       /// - onBlock runs at the end of every block
@@ -411,6 +418,7 @@ namespace SystemService
                 method(kvNotify, service, db, keyLen, oldValueLen, newValueLen),
                 method(setSnapTime, seconds),
                 method(setMaxBlockSize, bytes),
+                method(setMaxUiEvents, count),
                 method(addCallback, type, objective, action),
                 method(removeCallback, type, objective, action),
                 method(regEvIdx, service),

@@ -3,6 +3,7 @@
 #include <boost/container/flat_map.hpp>
 #include <boost/log/attributes/constant.hpp>
 #include <iostream>
+#include <psibase/UiEvents.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/BlockContext.hpp>
 #include <psibase/KvMerkle.hpp>
@@ -1091,6 +1092,8 @@ namespace psibase
          }
          if (head != original_head)
          {
+            // Says nothing if the head is the last block published
+            uiEventsHeadIs();
             callback(head->info);
          }
       }
@@ -1191,7 +1194,8 @@ namespace psibase
          if (!state->revision)
          {
             BlockContext ctx(*systemContext, prev->revision, writer, false);
-            auto         blockPtr = *get(state->blockId());
+            ctx.keepUiEvents = true;
+            auto blockPtr    = *get(state->blockId());
             PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, state->info.header, state->blockId());
             try
             {
@@ -1223,6 +1227,8 @@ namespace psibase
                // TODO: diff header fields
                check(id == state->blockId(), "blockId does not match");
                state->revision = newRevision;
+               // For execute_fork, which makes the block the head
+               executedUiEvents = ctx.takeUiEvents(id);
 
                try
                {
@@ -1263,10 +1269,36 @@ namespace psibase
                   return false;
                }
                systemContext->sharedDatabase.setHead(*writer, nextState->revision);
+               publishUiEvents(nextState);
                prev = nextState;
             }
          }
          return true;
+      }
+      // UI events (gofractally/psibase#2311). A block's events are given
+      // to the node's hub once the block is the head, so that state read
+      // after seeing them is at least as new as they are.
+      //
+      // The events of the block execute_block ran last. A block that was
+      // executed earlier (a fork that is switched back to) has none: its
+      // subscribers are told to read their state again.
+      std::unique_ptr<UiEventBlock> executedUiEvents;
+      void publishUiEvents(const BlockHeaderState* state)
+      {
+         auto events = std::move(executedUiEvents);
+         if (auto& hub = systemContext->uiEvents)
+         {
+            if (events && events->blockId == state->blockId())
+               hub->publish(std::move(events));
+            else
+               hub->headChanged(state->blockNum(), state->blockId());
+         }
+      }
+      // The head is `head`, however it got there
+      void uiEventsHeadIs()
+      {
+         if (auto& hub = systemContext->uiEvents)
+            hub->headChanged(head->blockNum(), head->blockId());
       }
       LightHeaderState light_validate()
       {
@@ -1392,6 +1424,7 @@ namespace psibase
          }
          systemContext->sharedDatabase.setHead(*writer, revision);
          head = &pos->second;
+         uiEventsHeadIs();
          // Do not call commit(). It tries to step forward over blocks that
          // we don't have.
          commitIndex = head->blockNum();
@@ -1700,6 +1733,7 @@ namespace psibase
       {
          assert(!blockContext);
          blockContext.emplace(*systemContext, head->revision, writer, true);
+         blockContext->keepUiEvents = true;
          blockContext->start(std::forward<A>(a)...);
          blockContext->callStartBlock();
       }
@@ -1948,6 +1982,11 @@ namespace psibase
                 blockContext->writeRevision(prover, *claim, head->getNextAuthRevision());
             systemContext->sharedDatabase.setHead(*writer, revision);
             assert(head->blockId() == blockContext->current.header.previous);
+            if (auto events = blockContext->takeUiEvents(id))
+            {
+               if (auto& hub = systemContext->uiEvents)
+                  hub->publish(std::move(events));
+            }
             BlockInfo info;
             info.header  = blockContext->current.header;
             info.blockId = id;

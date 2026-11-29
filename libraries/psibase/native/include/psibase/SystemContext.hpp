@@ -10,6 +10,7 @@ namespace psibase
    struct Mount;
    class FileStore;
    class UsageMeter;
+   class UiEventHub;
 
    struct SystemContext
    {
@@ -25,6 +26,9 @@ namespace psibase
       // Plain files kept by node-local services (gofractally/psibase#2312).
       // Null where there is no place for them.
       std::shared_ptr<FileStore> files;
+      // UI events (gofractally/psibase#2311). Null where there are none
+      // (the tester); a hub that was not started keeps nothing.
+      std::shared_ptr<UiEventHub> uiEvents;
 
       void setNumMemories(size_t n)
       {
@@ -54,6 +58,7 @@ namespace psibase
       std::shared_ptr<Mount>   mountpoints();
       std::shared_ptr<UsageMeter> usage();
       std::shared_ptr<FileStore>  files();
+      std::shared_ptr<UiEventHub> uiEvents();
 
       std::unique_ptr<SystemContext> getSystemContext();
       void                           addSystemContext(std::unique_ptr<SystemContext> context);

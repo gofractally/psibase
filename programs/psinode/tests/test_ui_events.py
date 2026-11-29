@@ -1,0 +1,179 @@
+#!/usr/bin/python
+
+# Live UI events (gofractally/psibase#2311): a service emits, the node
+# delivers to the WebSockets that subscribed and may see the event.
+
+import asyncio
+import json
+import struct
+import testutil
+import unittest
+import urllib3
+import websockets
+from name import account_to_number
+from predicates import *
+from services import Transact
+
+SUBSCRIBED, EVENTS, RESET = 0, 1, 2
+EMITTER = 'ui-emitter'
+
+def websocket_url(node, path='/', service=None):
+    url = urllib3.util.parse_url(node.url)
+    host = service + '.' + url.host if service is not None else url.host
+    return urllib3.util.Url('ws', url.auth, host, url.port, path).url
+
+def parse(message):
+    '''(kind, block, [(service, type, data)])'''
+    assert isinstance(message, bytes), message
+    kind, block = struct.unpack_from('<BI', message, 0)
+    events = []
+    if kind == EVENTS:
+        (n,) = struct.unpack_from('<I', message, 5)
+        sizes = struct.unpack_from('<%dI' % n, message, 9)
+        pos = 9 + 4 * n
+        for size in sizes:
+            body = message[pos:pos + size]
+            pos += size
+            # A packed UiEventBody: service, type, where the data starts
+            # (2 bytes, from the start of the body), then the data
+            service, type_, offset = struct.unpack_from('<QQH', body, 0)
+            events.append((service, type_, bytes(body[offset:])))
+        assert pos == len(message)
+    else:
+        assert len(message) == 5
+    return kind, block, events
+
+class Listener:
+    def __init__(self, websocket):
+        self.websocket = websocket
+        self.after = None
+    async def subscribe(self, filters):
+        await self.websocket.send(json.dumps({'filters': filters}))
+        kind, block, _ = parse(await asyncio.wait_for(self.websocket.recv(), 10))
+        assert kind == SUBSCRIBED, kind
+        self.after = block
+    async def texts(self, count, timeout=15):
+        '''the data of the next `count` events, with the block of each'''
+        result = []
+        while len(result) < count:
+            kind, block, events = parse(await asyncio.wait_for(self.websocket.recv(), timeout))
+            assert kind == EVENTS, kind
+            assert block > self.after
+            for service, type_, data in events:
+                assert service == account_to_number(EMITTER)
+                result.append((data.decode(), type_, block))
+        return result
+    async def quiet(self, seconds=3):
+        try:
+            message = await asyncio.wait_for(self.websocket.recv(), seconds)
+        except asyncio.TimeoutError:
+            return True
+        raise AssertionError('unexpected message: %r' % (parse(message),))
+
+class TestUiEvents(unittest.TestCase):
+    @testutil.psinode_test
+    async def test_ui_events(self, cluster):
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+
+        transact = Transact(a)
+        alice_token = transact.login('alice')
+        bob_token = transact.login('bob')
+        url = websocket_url(a, '/subscribe', service='x-events')
+        def connect(token=None):
+            headers = {'Authorization': 'Bearer ' + token} if token else {}
+            return websockets.unix_connect(a.socketpath, url, additional_headers=headers)
+        def push(method, data, sender='alice'):
+            return asyncio.to_thread(transact.push_action, sender, EMITTER, method, data)
+
+        async with connect() as ws_anon, connect(alice_token) as ws_alice, \
+                   connect(bob_token) as ws_bob, connect() as ws_other:
+            anon, alice, bob, other = (Listener(w) for w in (ws_anon, ws_alice, ws_bob, ws_other))
+            await anon.subscribe([{'service': EMITTER}])
+            await alice.subscribe([{'service': EMITTER}])
+            # Only the events of type bit 1
+            await bob.subscribe([{'service': EMITTER, 'mask': 2}])
+            # Another service's events
+            await other.subscribe([{'service': 'tokens'}])
+            head = a.get_block_header()['blockNum']
+            self.assertLessEqual(anon.after, head)
+
+            # A public event: everybody who asked for its type
+            await push('pub', {'bit': 0, 'text': 'hello'})
+            self.assertEqual([t[:2] for t in await anon.texts(1)], [('hello', 1)])
+            self.assertEqual([t[:2] for t in await alice.texts(1)], [('hello', 1)])
+
+            # For alice only
+            await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'for alice'})
+            self.assertEqual([t[:2] for t in await alice.texts(1)], [('for alice', 1)])
+
+            # For bob, of the type he asked for and of one he did not
+            await push('priv', {'bit': 0, 'audience': ['bob'], 'text': 'not this type'})
+            await push('priv', {'bit': 1, 'audience': ['alice', 'bob'], 'text': 'both'})
+            self.assertEqual([t[:2] for t in await bob.texts(1)], [('both', 2)])
+            self.assertEqual([t[:2] for t in await alice.texts(1)], [('both', 2)])
+
+            # A transaction that fails emitted nothing; neither did bytes
+            # that are not an event
+            with self.assertRaises(Exception):
+                await push('fail', {'text': 'never'})
+            await push('raw', {'event': '00ff00ff'})
+
+            # Many in one transaction: one message, in order
+            await push('many', {'count': 300, 'size': 100})
+            got = await anon.texts(300)
+            self.assertEqual({t[0] for t in got}, {'x' * 100})
+            self.assertEqual(len({t[2] for t in got}), 1)
+            self.assertEqual(len(await alice.texts(300)), 300)
+
+            # Nothing else reached anybody: the anonymous socket saw only
+            # public events, bob only his type, the other service nothing
+            await push('pub', {'bit': 0, 'text': 'last'})
+            self.assertEqual([t[:2] for t in await anon.texts(1)], [('last', 1)])
+            self.assertEqual([t[:2] for t in await alice.texts(1)], [('last', 1)])
+            await bob.quiet()
+            await other.quiet(1)
+
+            # An empty subscription ends it
+            await ws_anon.send(json.dumps({'filters': []}))
+            await asyncio.sleep(1)
+            await push('pub', {'bit': 0, 'text': 'after'})
+            self.assertEqual([t[:2] for t in await alice.texts(1)], [('after', 1)])
+            await anon.quiet()
+
+    @testutil.psinode_test
+    async def test_limits(self, cluster):
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+
+        a.push_action('transact', 'transact', 'setMaxUiEvents', {'count': 10})
+        a.wait(new_block())
+        a.wait(new_block())
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            listener = Listener(ws)
+            await listener.subscribe([{'service': EMITTER}])
+            # Fits
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'many', {'count': 10, 'size': 10})
+            self.assertEqual(len(await listener.texts(10)), 10)
+            # Does not, in any block
+            with self.assertRaises(Exception):
+                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'many', {'count': 11, 'size': 10})
+            # The largest arguments an event may carry, and one byte more
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'many', {'count': 1, 'size': 2048})
+            self.assertEqual(len((await listener.texts(1))[0][0]), 2048)
+            with self.assertRaises(Exception):
+                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'many', {'count': 1, 'size': 2049})
+            # The node refuses a limit it cannot index
+            with self.assertRaises(Exception):
+                a.push_action('transact', 'transact', 'setMaxUiEvents', {'count': 100000})
+
+if __name__ == '__main__':
+    testutil.main()

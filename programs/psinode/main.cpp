@@ -1440,6 +1440,7 @@ void run(const std::string&              db_path,
          std::string                     tls_key,
          const PsinodeServiceConfig&     extra_options,
          const psibase::UsageSettings&   usage_settings,
+         bool                            ui_events,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
@@ -1876,6 +1877,7 @@ void run(const std::string&              db_path,
       http_config->num_threads      = 4;
       http_config->max_request_size = 20 * 1024 * 1024;
       http_config->idle_timeout_us  = http_timeout.duration.count();
+      http_config->ui_events        = ui_events;
       http_config->listen           = listen;
       http_config->status           = http::http_status{
           .slow = system->sharedDatabase.isSlow(), .startup = 1, .needgenesis = 1};
@@ -2204,6 +2206,7 @@ int main(int argc, char* argv[])
    Timeout                  http_timeout;
    std::size_t              service_threads;
    psibase::UsageSettings   usage_settings;
+   bool                     ui_events = true;
    std::vector<std::string> usage_trusted_proxies;
    std::uint64_t            proof_timeout_ms;
    PsinodeServiceConfig     extra_options;
@@ -2298,6 +2301,10 @@ int main(int argc, char* argv[])
        "The maximum time for HTTP clients to send or receive a message");
    opt("service-threads", po::value(&service_threads)->default_value(1, "")->value_name("num"),
        "The number of threads that run async actions posted by services");
+   // UI events (gofractally/psibase#2311). Read when the node starts.
+   opt("ui-events", po::value(&ui_events)->default_value(true, "on"),
+       "Keep the UI events that services emit and deliver them to the WebSockets that subscribe. "
+       "Off, a node keeps none and nobody can subscribe");
    // Usage metering (gofractally/psibase#2270). Read when the node starts.
    opt("usage-metering", po::value(&usage_settings.enabled)->default_value(true, "on"),
        "Record how much each connection identity (account, client address, peer) uses of this "
@@ -2486,7 +2493,7 @@ int main(int argc, char* argv[])
          run(db_path, db_template, DbConfig{db_cache_policy, db_sync}, AccountNumber{producer}, keys,
              passphrase, pkcs11_modules, listen, mountpoints, http_timeout, service_threads,
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
-             restart);
+             ui_events, restart);
          if (!restart.args || !restart.args->restart)
          {
             PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Shutdown";
