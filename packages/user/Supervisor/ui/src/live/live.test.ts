@@ -1,0 +1,1049 @@
+// The feed of installed apps: live/ with a fake socket and fake plugins.
+// (`Supervisor.asPage`, the turn these are given, is tested in
+// as-page.test.ts.)
+import { buildLiveAppsRequest } from "@psibase/common-lib/messaging";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { accountNumber } from "../sign-in/account-keys";
+import { type CallHandler } from "../window-messaging";
+import { registerLiveApps } from "./feed";
+import { ACCESS_WORDS } from "./grants";
+import { type AsPage, HOME_PAGE_APP, NeedsUser, NotAllowed } from "./home-page";
+import { liveCodec } from "./psio";
+
+// The network is called "net"; the home page is the app `www`.
+vi.mock("../utils", () => ({
+    networkNamePromise: Promise.resolve("net"),
+    // As utils.ts reads it, with this supervisor at supervisor.psibase.localhost.
+    serviceFromOrigin: (origin: string) => {
+        const { hostname } = new URL(origin);
+        const [first, ...root] = hostname.split(".");
+        return root.join(".") === "psibase.localhost" ? first : undefined;
+    },
+}));
+
+const HOME = "https://www.psibase.localhost";
+const TOKENS2 = accountNumber("tokens2");
+const CHAT = accountNumber("chat");
+const TRANSACT = accountNumber("transact");
+
+const toHex = (bytes: Uint8Array) =>
+    Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+// What Python psio (the node tests' client, test_ui_events.py) packs:
+//   Request(token='', subscribe=[Filter(transact, 1 << 55, 1)])
+//   Request(token='tok', query=Query(7, tokens2, '/graphql', None, None,
+//                                    '{ wallet }', 5, 2))
+//   Request(unsubscribe=[tokens2])
+const PYTHON = {
+    first:
+        "0c0000000c0000000d0000000e000000010001040000000a00" +
+        "8c95ac26bcac0d0a12000000000000800001",
+    query:
+        "100000001000000014000000150000001600000001746f6b0000240000000700" +
+        "0000002b798cfa07a40d240000002c0000002d0000002e000000390000004100" +
+        "00002f6772617068716c0000017b2077616c6c6574207d0500000000000000" +
+        "02",
+    unsubscribe: "0800000008000000090000000001002b798cfa07a40d",
+};
+
+// The node's messages, laid out as own-events.test.ts holds them against
+// Python's bytes. Every record starts with the size of its fixed part.
+const u16 = (n: number) => [n & 255, (n >> 8) & 255];
+const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];
+const u64 = (n: bigint) =>
+    Array.from({ length: 8 }, (_, i) => Number((n >> BigInt(8 * i)) & 255n));
+const message = (...parts: number[][]) => new Uint8Array(parts.flat()).buffer;
+const UI = 1n << 56n;
+/** A packed UiEventBody. */
+const body = (service: bigint, type: bigint, ...data: number[]) => [
+    ...u16(18),
+    ...u64(service),
+    ...u64(type),
+    ...u16(18),
+    ...data,
+];
+const events = (block: number, sub: number, ...bodies: number[][]) => {
+    let at = 4 * bodies.length;
+    const starts = bodies.map((b) => u32((at += b.length) - b.length));
+    return message([1], u32(12), u32(block), u32(sub), u32(12), ...starts, ...bodies);
+};
+const result = (sub: number, block: number, status: number, text: string) =>
+    message([3], u32(14), u32(sub), u32(block), u16(status), u32(14), [
+        ...new TextEncoder().encode(text),
+    ]);
+const reset = (block: number) => message([2], [4], u32(block));
+const gap = (sub: number, oldest: number) =>
+    message([4], [8], u32(sub), u32(oldest));
+
+// The records of the socket once more, to read what was sent and to make
+// the node's block event; the test may use psio directly.
+const psio = await import("../../../../../../external/psio/js/src/index");
+const Sent = (() => {
+    const { record, optional, list, utf8, u8, u32, u64 } = psio;
+    return record("EventSocketRequest", {
+        token: optional(utf8),
+        unsubscribe: optional(list(u64)),
+        subscribe: optional(
+            list(record("F", { service: u64, mask: optional(u64), kinds: optional(u8) })),
+        ),
+        query: optional(
+            record("Q", {
+                sub: u32,
+                service: u64,
+                target: utf8,
+                method: optional(utf8),
+                contentType: optional(utf8),
+                body: optional(utf8),
+                mask: optional(u64),
+                kinds: optional(u8),
+            }),
+        ),
+    });
+})();
+const BlockEvent = psio.record("BlockEvent", {
+    blockNum: psio.u32,
+    time: psio.i64,
+    producer: psio.u64,
+    commitNum: psio.u32,
+    blockId: psio.fixedBytes(32),
+    previous: psio.fixedBytes(32),
+});
+/** The node's event for `block`, made at `ms` since the epoch. */
+const blockEvent = (block: number, ms: number) =>
+    body(
+        TRANSACT,
+        UI | (1n << 55n),
+        ...BlockEvent.encode({
+            blockNum: block,
+            time: BigInt(ms) * 1000n,
+            producer: accountNumber("prod"),
+            commitNum: block - 1,
+            blockId: new Uint8Array(32).fill(1),
+            previous: new Uint8Array(32).fill(2),
+        }),
+    );
+const blockDone = (block: number, ms: number) => events(block, 0, blockEvent(block, ms));
+
+class FakeSocket {
+    static all: FakeSocket[] = [];
+    sent: Uint8Array[] = [];
+    closed = false;
+    binaryType = "";
+    onopen?: (() => void) | null;
+    onmessage?: ((message: { data: ArrayBuffer | string }) => void) | null;
+    onclose?: (() => void) | null;
+    onerror?: (() => void) | null;
+    constructor(readonly url: string) {
+        FakeSocket.all.push(this);
+    }
+    send(data: unknown) {
+        // Only bytes are sent: a string would be a text frame.
+        expect(data).toBeInstanceOf(Uint8Array);
+        this.sent.push(data as Uint8Array);
+    }
+    close() {
+        this.closed = true;
+    }
+    /** What was sent from the `from`th message on, unpacked. */
+    read(from = 0) {
+        return this.sent.slice(from).map((bytes) => Sent.decode(bytes));
+    }
+}
+
+// Fake plugins. A view is one byte: how many events it was given. An
+// event whose data ends in 0xff does not fit; one that ends in 0xee makes
+// the plugin fail.
+const card = (state: Uint8Array) => ({
+    title: "Tokens",
+    lines: [{ label: "events", value: String(state[0]) }],
+    link: "/",
+});
+const plugin = (query: string) => ({
+    query: () => ({ target: "/graphql", body: query, mask: undefined, kinds: undefined }),
+    open: (_answer: Uint8Array, _block: number) => new Uint8Array([0]),
+    apply: (state: Uint8Array, block: number, bodies: Uint8Array[]) => {
+        if (bodies.some((b) => b.at(-1) === 0xee)) throw new Error("it broke");
+        return {
+            state: new Uint8Array([state[0] + bodies.length]),
+            notices: bodies.map((b) => ({
+                title: `event ${b.at(-1)} of block ${block}`,
+                text: "memo",
+                link: "/",
+            })),
+            restart: bodies.some((b) => b.at(-1) === 0xff),
+        };
+    },
+    summary: card,
+});
+type Plugin = { [method: string]: (...params: any[]) => unknown };
+
+/** The tokens: secrets that must reach the node and nothing else. */
+const TOKENS: Record<string, string> = {
+    "tokens2:alice": "SECRET-alice-tokens2",
+    "chat:alice": "SECRET-alice-chat",
+    "www:alice": "SECRET-alice-www",
+    "tokens2:bob": "SECRET-bob-tokens2",
+};
+
+const setUp = () => {
+    FakeSocket.all = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    localStorage.clear();
+    const posted: { data: any; target: unknown }[] = [];
+    vi.spyOn(window.parent, "postMessage").mockImplementation(((
+        data: any,
+        target: unknown,
+    ) => void posted.push({ data, target })) as any);
+
+    const world = {
+        user: "alice" as string | undefined,
+        plugins: { tokens2: plugin("{ wallet }"), chat: plugin("{ inbox }") } as Record<
+            string,
+            Plugin
+        >,
+        /** The apps the user said yes to on the prompt page, and each asking. */
+        approved: new Set<string>(),
+        asked: [] as { caller: string; words: string }[],
+        /** The apps a plugin does not let read: by installed app. */
+        distrusts: {} as Record<string, string[]>,
+        /** Every turn asked of the supervisor, and every plugin call. */
+        turns: [] as { origin: string; app: string | undefined }[],
+        calls: [] as { app: string; method: string; params: unknown[] }[],
+    };
+    const asPage: AsPage = async (origin, app, run) => {
+        world.turns.push({ origin, app });
+        await Promise.resolve();
+        if (app && !world.plugins[app]) throw new Error("Plugin download failed.");
+        // The page's app, as the supervisor reads its origin.
+        const first = new URL(origin).hostname.split(".")[0];
+        const caller = first === "net" ? "homepage" : first;
+        return run({
+            caller,
+            askUser: (words) => {
+                world.asked.push({ caller, words });
+                if (!world.approved.has(caller)) throw new NeedsUser();
+                return true;
+            },
+            user: world.user,
+            token: (world.user && app && TOKENS[`${app}:${world.user}`]) || undefined,
+            loadMs: 3,
+            view: (method, params) => {
+                if (world.distrusts[app!]?.includes(caller)) throw new NotAllowed();
+                world.calls.push({ app: app!, method, params });
+                return world.plugins[app!][method](...params);
+            },
+        });
+    };
+    const handlers: CallHandler[] = [];
+    registerLiveApps(handlers, asPage);
+
+    /** A page at `origin` asks. What else it puts in the message is not read. */
+    const ask = (
+        origin: string,
+        id: string,
+        action: Parameters<typeof buildLiveAppsRequest>[1],
+        app?: string,
+    ) =>
+        handlers[0].dispatch({
+            data: {
+                ...buildLiveAppsRequest(id, action, app),
+                origin: HOME,
+                caller: HOME_PAGE_APP,
+                service: HOME_PAGE_APP,
+                token: "theirs",
+            },
+            origin,
+        } as MessageEvent);
+    const payloads = (from = 0) => posted.slice(from).map((p) => p.data.payload);
+    const feeds = (from = 0) =>
+        payloads(from)
+            .filter((p) => p.kind === "feed")
+            .map((p) => p.feed);
+    /** The answer to the request `id`, once it is there. */
+    const answer = (id: string) =>
+        vi.waitFor(() => {
+            const found = posted.find((p) => p.data.id === id);
+            expect(found).toBeDefined();
+            return found!.data.payload;
+        });
+    const socketNo = (n: number) =>
+        vi.waitFor(() => {
+            expect(FakeSocket.all).toHaveLength(n);
+            return FakeSocket.all[n - 1];
+        });
+    return { world, posted, ask, payloads, feeds, answer, socketNo };
+};
+
+/** Lets everything that is queued run, and timers up to `ms` fire. */
+const run = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+const say = (socket: FakeSocket, data: ArrayBuffer) => socket.onmessage!({ data });
+const states = (feed: any) =>
+    Object.fromEntries(feed.apps.map((a: any) => [a.app, a.state]));
+
+beforeEach(() => {
+    vi.useRealTimers();
+});
+afterEach(() => {
+    // Ends the feed of the test before: a page that is not the home page
+    // cannot, so the home page does.
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+/** Subscribes (as the home page, if not said) and opens the socket; timers are fake from here. */
+const subscribed = async (t: ReturnType<typeof setUp>, id = "feed", origin = HOME) => {
+    t.ask(origin, id, "subscribe");
+    const socket = await t.socketNo(FakeSocket.all.length + 1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    socket.onopen!();
+    await run();
+    return socket;
+};
+
+describe("the packed requests", () => {
+    it("are byte for byte what the node's Python client packs", async () => {
+        const { pack } = await liveCodec();
+        expect(
+            toHex(
+                pack({
+                    token: "",
+                    subscribe: [{ service: TRANSACT, mask: 1n << 55n, kinds: 1 }],
+                }),
+            ),
+        ).toBe(PYTHON.first);
+        expect(
+            toHex(
+                pack({
+                    token: "tok",
+                    query: {
+                        sub: 7,
+                        service: TOKENS2,
+                        target: "/graphql",
+                        body: "{ wallet }",
+                        mask: 5n,
+                        kinds: 2,
+                    },
+                }),
+            ),
+        ).toBe(PYTHON.query);
+        expect(toHex(pack({ unsubscribe: [TOKENS2] }))).toBe(PYTHON.unsubscribe);
+    });
+
+    it("reads the node's block event, and nothing else as one", async () => {
+        const { blockEvent: read } = await liveCodec();
+        const at = (bytes: number[]) => read(new Uint8Array(bytes), TRANSACT);
+        expect(at(blockEvent(41, 1_700_000_000_123))).toEqual({
+            block: 41,
+            time: 1_700_000_000_123,
+        });
+        // Another event of the transaction service; the same bit from
+        // another service; bytes that are no block event; no body at all.
+        const data = blockEvent(41, 5).slice(20);
+        expect(at(body(TRANSACT, UI | 1n, ...data))).toBeUndefined();
+        expect(at(body(TOKENS2, UI | (1n << 55n), ...data))).toBeUndefined();
+        expect(at(body(TRANSACT, UI | (1n << 55n), 1, 2, 3))).toBeUndefined();
+        expect(at([1, 2, 3])).toBeUndefined();
+    });
+});
+
+describe("who may use it", () => {
+    const WALLET = "https://tokens2.psibase.localhost";
+    const once = async (t: ReturnType<typeof setUp>, origin: string, action: any, app?: string) => {
+        const id = `q${t.posted.length}-${action}`;
+        t.ask(origin, id, action, app);
+        const payload = await t.answer(id);
+        // Told where it came from, and nowhere else.
+        expect(t.posted.find((p) => p.data.id === id)!.target).toBe(origin);
+        return payload;
+    };
+
+    it("is the home page by default; any other app is told it has not been granted", async () => {
+        const t = setUp();
+        expect(HOME_PAGE_APP).toBe("www");
+        expect(await once(t, HOME, "granted")).toEqual({ kind: "granted", apps: ["www"] });
+        expect(await once(t, HOME, "list")).toEqual({ kind: "apps", apps: ["tokens2"] });
+        // Whatever port it is served on.
+        expect(await once(t, "https://www.psibase.localhost:8573", "list")).toEqual({
+            kind: "apps",
+            apps: ["tokens2"],
+        });
+        const stored = localStorage.length;
+
+        for (const origin of [
+            WALLET,
+            "https://supervisor.psibase.localhost",
+            // The older homepage app, under its own name and the network's.
+            "https://homepage.psibase.localhost",
+            "https://net.psibase.localhost",
+        ])
+            for (const action of ["subscribe", "list", "install", "remove", "granted", "revoke"])
+                expect(await once(t, origin, action, "chat")).toEqual({ kind: "not-granted" });
+        // A page that is no app of this network, whatever it calls itself,
+        // is refused before anything is looked at.
+        const turns = t.world.turns.length;
+        for (const origin of ["https://www.evil.example", "https://www.psibase.localhost.evil.example"])
+            for (const action of ["subscribe", "list", "install", "access", "granted"])
+                expect(await once(t, origin, action, "chat")).toEqual({
+                    kind: "error",
+                    message: "Not an app of this network",
+                });
+        expect(t.world.turns).toHaveLength(turns);
+        // Nothing was done for any of them: no plugin was called, the user
+        // was not asked, no socket was opened and nothing was stored.
+        expect(t.world.calls).toEqual([]);
+        expect(t.world.asked).toEqual([]);
+        expect(FakeSocket.all).toEqual([]);
+        expect(localStorage.length).toBe(stored);
+    });
+
+    it("grants an app only when the user said yes on the prompt, and serves it then", async () => {
+        const t = setUp();
+        // Asking: the user has to decide. Nothing is granted meanwhile.
+        expect(await once(t, WALLET, "access")).toEqual({ kind: "prompt" });
+        expect(t.world.asked).toEqual([{ caller: "tokens2", words: ACCESS_WORDS }]);
+        expect(await once(t, WALLET, "list")).toEqual({ kind: "not-granted" });
+        expect(await once(t, WALLET, "access")).toEqual({ kind: "prompt" });
+        expect(await once(t, HOME, "granted")).toEqual({ kind: "granted", apps: ["www"] });
+
+        // The user approved on the prompt page; the page asks again.
+        t.world.approved.add("tokens2");
+        expect(await once(t, WALLET, "access")).toEqual({ kind: "access" });
+        expect(await once(t, HOME, "granted")).toEqual({
+            kind: "granted",
+            apps: ["www", "tokens2"],
+        });
+        expect(await once(t, WALLET, "list")).toEqual({ kind: "apps", apps: ["tokens2"] });
+        // Having it already: not asked again.
+        const asked = t.world.asked.length;
+        expect(await once(t, WALLET, "access")).toEqual({ kind: "access" });
+        expect(await once(t, HOME, "access")).toEqual({ kind: "access" });
+        expect(t.world.asked).toHaveLength(asked);
+        // A granted app is not the home page: it cannot see or revoke access.
+        for (const action of ["granted", "revoke"])
+            expect(await once(t, WALLET, action, "www")).toEqual({
+                kind: "error",
+                message: "Only the home page may see or revoke access",
+            });
+
+        // The grant is the user's who made it: bob's list is the default.
+        t.world.user = "bob";
+        expect(await once(t, WALLET, "list")).toEqual({ kind: "not-granted" });
+        // And nobody signed in cannot be asked.
+        t.world.user = undefined;
+        expect(await once(t, WALLET, "access")).toEqual({
+            kind: "error",
+            message: "Nobody is signed in",
+        });
+        t.world.user = "alice";
+
+        // Its feed: the plugin calls are made as the granted page, here
+        // the wallet's own, and its queries carry the user's token.
+        const socket = await subscribed(t, "wallet-feed", WALLET);
+        expect(t.world.turns.at(-1)).toEqual({ origin: WALLET, app: "tokens2" });
+        expect(socket.read(1)).toMatchObject([
+            { token: "SECRET-alice-tokens2", query: { service: TOKENS2 } },
+        ]);
+        expect(t.posted.filter((p) => p.data.id === "wallet-feed").every((p) => p.target === WALLET)).toBe(true);
+    });
+
+    it("lets the home page revoke: the app's feed ends and it cannot ask again", async () => {
+        const t = setUp();
+        t.world.approved.add("tokens2");
+        expect(await once(t, WALLET, "access")).toEqual({ kind: "access" });
+        const socket = await subscribed(t, "wallet-feed", WALLET);
+        say(socket, result(1, 40, 200, "{}"));
+        await run();
+        expect(states(t.feeds().at(-1))).toEqual({ tokens2: "ready" });
+
+        // The home page cannot revoke itself.
+        expect((await once(t, HOME, "revoke", "www")).kind).toBe("error");
+        expect(await once(t, HOME, "revoke", "tokens2")).toEqual({ kind: "granted", apps: ["www"] });
+        // The running feed: the next event is not given to any plugin, the
+        // page is told, and the socket is closed.
+        const calls = t.world.calls.length;
+        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 1)));
+        say(socket, blockDone(41, 1000));
+        await run();
+        expect(t.world.calls).toHaveLength(calls);
+        expect(t.posted.filter((p) => p.data.id === "wallet-feed").at(-1)!.data.payload).toEqual({
+            kind: "not-granted",
+        });
+        expect(socket.closed).toBe(true);
+        vi.useRealTimers();
+        expect(await once(t, WALLET, "list")).toEqual({ kind: "not-granted" });
+        // The prompt still remembers the user's yes, so asking again would
+        // not ask the user: it is refused instead.
+        const asked = t.world.asked.length;
+        expect(await once(t, WALLET, "access")).toEqual({
+            kind: "error",
+            message: "Access was revoked and cannot be asked for again",
+        });
+        expect(t.world.asked).toHaveLength(asked);
+    });
+
+    it("does not let a granted page see an app whose plugin refuses that page", async () => {
+        const t = setUp();
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["tokens2", "chat"]),
+        );
+        // The user granted "mail" the feed; tokens2's plugin trusts the
+        // home page for reading, not mail. chat's plugin trusts both.
+        t.world.approved.add("mail");
+        t.world.distrusts.tokens2 = ["mail"];
+        const MAIL = "https://mail.psibase.localhost";
+        expect(await once(t, MAIL, "access")).toEqual({ kind: "access" });
+        const socket = await subscribed(t, "mail-feed", MAIL);
+        expect(t.feeds().at(-1).apps).toEqual([
+            { app: "tokens2", state: "failed", error: "not allowed" },
+            { app: "chat", state: "querying" },
+        ]);
+        // Nothing of tokens2 was asked of the node for mail.
+        expect(socket.read(1).map((r) => r.query?.service)).toEqual([CHAT]);
+        expect(socket.sent.map((b) => new TextDecoder().decode(b)).join()).not.toContain(
+            "SECRET-alice-tokens2",
+        );
+        // The home page, at the same time, is trusted by tokens2.
+        vi.useRealTimers();
+        const home = await subscribed(t, "home-feed", HOME);
+        expect(t.feeds().at(-1).apps).toMatchObject([
+            { app: "tokens2", state: "querying" },
+            { app: "chat", state: "querying" },
+        ]);
+        expect(home.read(1).map((r) => r.query?.service)).toEqual([TOKENS2, CHAT]);
+    });
+});
+
+describe("the installed list", () => {
+    it("starts as tokens2, is kept per user, and survives a reload", async () => {
+        const t = setUp();
+        const apps = async (id: string, action: "list" | "install" | "remove", app?: string) => {
+            t.ask(HOME, id, action, app);
+            return (await t.answer(id)) as { kind: string; apps?: string[]; message?: string };
+        };
+        expect((await apps("1", "list")).apps).toEqual(["tokens2"]);
+        expect((await apps("2", "install", "chat")).apps).toEqual(["tokens2", "chat"]);
+        // Again changes nothing.
+        expect((await apps("3", "install", "chat")).apps).toEqual(["tokens2", "chat"]);
+        expect((await apps("4", "remove", "tokens2")).apps).toEqual(["chat"]);
+        expect((await apps("5", "list")).apps).toEqual(["chat"]);
+
+        // What cannot be installed: not an account name; the service
+        // whose event announces blocks.
+        for (const [id, name] of [["6", "Not A Name"], ["7", "transact"], ["8", ""]]) {
+            const refused = await apps(id, "install", name);
+            expect(refused.kind).toBe("error");
+        }
+        expect((await apps("9", "list")).apps).toEqual(["chat"]);
+
+        // Another user has their own list; alice's is as she left it.
+        t.world.user = "bob";
+        expect((await apps("10", "list")).apps).toEqual(["tokens2"]);
+        expect((await apps("11", "install", "chat")).apps).toEqual(["tokens2", "chat"]);
+        t.world.user = "alice";
+        expect((await apps("12", "list")).apps).toEqual(["chat"]);
+
+        // It is in the supervisor's own storage, so it is there after a
+        // reload; removing the last app leaves an empty list, not the
+        // first one again.
+        expect(
+            JSON.parse(localStorage.getItem("psibase.live-apps.installed.v1:alice")!),
+        ).toEqual(["chat"]);
+        expect((await apps("13", "remove", "chat")).apps).toEqual([]);
+        expect((await apps("14", "list")).apps).toEqual([]);
+
+        // Nobody signed in: there is no list.
+        t.world.user = undefined;
+        expect(await apps("15", "list")).toEqual({
+            kind: "error",
+            message: "Nobody is signed in",
+        });
+        // None of it opened a socket.
+        expect(FakeSocket.all).toEqual([]);
+    });
+});
+
+describe("each installed app", () => {
+    it("goes installing -> loading plugin -> querying -> ready, on one socket, with its own token", async () => {
+        const t = setUp();
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["tokens2", "chat"]),
+        );
+        expect(FakeSocket.all).toEqual([]);
+        t.ask(HOME, "feed", "subscribe");
+        const socket = await t.socketNo(1);
+        expect(socket.url).toMatch(/^wss?:\/\/x-events[.:].*\/subscribe$/);
+        expect(socket.binaryType).toBe("arraybuffer");
+        // Told at once, before anything is connected.
+        expect(t.feeds().at(-1)).toMatchObject({
+            connection: "connecting",
+            signedIn: true,
+            apps: [
+                { app: "tokens2", state: "installing" },
+                { app: "chat", state: "installing" },
+            ],
+            notices: [],
+        });
+        expect(socket.sent).toEqual([]);
+        expect(t.world.calls).toEqual([]);
+
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        socket.onopen!();
+        // First: as nobody, the block event, alone under number 0.
+        expect(socket.sent.map(toHex)).toEqual([PYTHON.first]);
+        await run();
+        // Then each app's query, with THAT app's token in the same message.
+        expect(socket.read(1)).toEqual([
+            {
+                token: "SECRET-alice-tokens2",
+                unsubscribe: null,
+                subscribe: null,
+                query: {
+                    sub: 1,
+                    service: TOKENS2,
+                    target: "/graphql",
+                    method: null,
+                    contentType: null,
+                    body: "{ wallet }",
+                    mask: null,
+                    kinds: null,
+                },
+            },
+            {
+                token: "SECRET-alice-chat",
+                unsubscribe: null,
+                subscribe: null,
+                query: expect.objectContaining({ sub: 2, service: CHAT, body: "{ inbox }" }),
+            },
+        ]);
+        // Every plugin call was made as the home page that asked.
+        expect(t.world.turns.every((turn) => turn.origin === HOME)).toBe(true);
+        expect(t.world.calls.map((c) => `${c.app}.${c.method}`)).toEqual([
+            "tokens2.query",
+            "chat.query",
+        ]);
+        // The states the page saw on the way.
+        expect(t.feeds().map((f) => `${f.connection} ${JSON.stringify(states(f))}`)).toEqual([
+            'idle {"tokens2":"installing"}',
+            'idle {"tokens2":"installing","chat":"installing"}',
+            'connecting {"tokens2":"installing","chat":"installing"}',
+            'open {"tokens2":"installing","chat":"installing"}',
+            'open {"tokens2":"loading plugin","chat":"installing"}',
+            'open {"tokens2":"querying","chat":"installing"}',
+            'open {"tokens2":"querying","chat":"loading plugin"}',
+            'open {"tokens2":"querying","chat":"querying"}',
+        ]);
+
+        // The answers: each plugin opens its own, and gives its card.
+        say(socket, result(2, 40, 200, '{"data":"chat"}'));
+        say(socket, result(1, 40, 200, '{"data":"tokens"}'));
+        await run();
+        const opened = t.world.calls.filter((c) => c.method === "open");
+        expect(
+            opened.map((c) => [c.app, new TextDecoder().decode(c.params[0] as Uint8Array), c.params[1]]),
+        ).toEqual([
+            ["chat", '{"data":"chat"}', 40],
+            ["tokens2", '{"data":"tokens"}', 40],
+        ]);
+        expect(t.feeds().at(-1)).toMatchObject({
+            connection: "open",
+            apps: [
+                { app: "tokens2", state: "ready", card: card(new Uint8Array([0])) },
+                { app: "chat", state: "ready", card: card(new Uint8Array([0])) },
+            ],
+        });
+        expect(t.feeds().at(-1).block).toBeUndefined();
+        expect(t.feeds().at(-1).counters).toMatchObject({
+            queries: 2,
+            events: 0,
+            blocks: 0,
+            plugins: [
+                { app: "tokens2", loadMs: 3, calls: 3 },
+                { app: "chat", loadMs: 3, calls: 3 },
+            ],
+        });
+        // Still the one socket.
+        expect(FakeSocket.all).toHaveLength(1);
+    });
+
+    it("is told once per block, after every app's events of it, with notices stamped", async () => {
+        const t = setUp();
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["tokens2", "chat"]),
+        );
+        const socket = await subscribed(t);
+        say(socket, result(1, 40, 200, "{}"));
+        say(socket, result(2, 40, 200, "{}"));
+        await run();
+        const before = t.posted.length;
+
+        // Block 41: two events of tokens2 (and one of another service,
+        // which its plugin is not given), one of chat, then the block.
+        const T = 1_700_000_041_000;
+        say(
+            socket,
+            events(41, 1, body(TOKENS2, UI | 2n, 7), body(CHAT, UI | 2n, 9), body(TOKENS2, UI | 4n, 8)),
+        );
+        say(socket, events(41, 2, body(CHAT, UI | 1n, 5)));
+        say(socket, blockDone(41, T));
+        // Block 42 has nothing for anybody but is announced.
+        say(socket, blockDone(42, T + 1000));
+        await run();
+
+        const applied = t.world.calls.filter((c) => c.method === "apply");
+        expect(applied.map((c) => [c.app, c.params[1], (c.params[2] as Uint8Array[]).length])).toEqual([
+            ["tokens2", 41, 2],
+            ["chat", 41, 1],
+        ]);
+        // One message per block, each the whole picture.
+        expect(t.posted.slice(before).every((p) => p.data.id === "feed")).toBe(true);
+        expect(t.feeds().slice(-2)).toEqual([
+            {
+                connection: "open",
+                signedIn: true,
+                block: 41,
+                time: T,
+                apps: [
+                    { app: "tokens2", state: "ready", card: card(new Uint8Array([2])) },
+                    { app: "chat", state: "ready", card: card(new Uint8Array([1])) },
+                ],
+                notices: [
+                    { app: "tokens2", title: "event 7 of block 41", text: "memo", link: "/", block: 41, time: T },
+                    { app: "tokens2", title: "event 8 of block 41", text: "memo", link: "/", block: 41, time: T },
+                    { app: "chat", title: "event 5 of block 41", text: "memo", link: "/", block: 41, time: T },
+                ],
+                counters: expect.objectContaining({ events: 3, blocks: 2, queries: 2 }),
+            },
+            expect.objectContaining({ block: 42, time: T + 1000, notices: [] }),
+        ]);
+        expect(t.posted).toHaveLength(before + 2);
+        // The counters count what crossed the socket.
+        const { bytesSent, bytesReceived } = t.feeds().at(-1).counters;
+        expect(bytesSent).toBe(socket.sent.reduce((n, b) => n + b.byteLength, 0));
+        expect(bytesReceived).toBeGreaterThan(0);
+    });
+
+    it("holds events until their answer, and drops what is under an old number", async () => {
+        const t = setUp();
+        const socket = await subscribed(t);
+        expect(socket.read(1)).toMatchObject([{ query: { sub: 1 } }]);
+
+        // Before the answer: this subscription's events wait. Another
+        // number's events, answer and gap are dropped for good.
+        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 1)));
+        say(socket, events(41, 9, body(TOKENS2, UI | 2n, 2)));
+        say(socket, result(9, 40, 200, "not this one"));
+        say(socket, gap(9, 3));
+        say(socket, blockDone(41, 1000));
+        await run();
+        expect(t.world.calls.map((c) => c.method)).toEqual(["query"]);
+        expect(states(t.feeds().at(-1))).toEqual({ tokens2: "querying" });
+
+        // The answer, then an event that came after it: the held one is
+        // applied first.
+        say(socket, result(1, 40, 200, "{}"));
+        say(socket, events(42, 1, body(TOKENS2, UI | 2n, 3)));
+        say(socket, blockDone(42, 2000));
+        await run();
+        expect(
+            t.world.calls.slice(1).map((c) => (c.method === "apply" ? `apply ${c.params[1]}` : c.method)),
+        ).toEqual(["open", "summary", "apply 41", "summary", "apply 42", "summary"]);
+        const last = t.feeds().at(-1);
+        expect(last).toMatchObject({
+            block: 42,
+            apps: [{ app: "tokens2", state: "ready", card: card(new Uint8Array([2])) }],
+        });
+        // The notice of block 41 is given that block's time, which was seen.
+        expect(last.notices.map((n: any) => [n.title, n.block, n.time])).toEqual([
+            ["event 1 of block 41", 41, 1000],
+            ["event 3 of block 42", 42, 2000],
+        ]);
+    });
+
+    it("queries again under a new number after a gap, a reset, a restart and a refused query", async () => {
+        const t = setUp();
+        const socket = await subscribed(t);
+        let sub = 1;
+        const ready = async () => {
+            say(socket, result(sub, 40, 200, "{}"));
+            await run();
+            expect(states(t.feeds().at(-1))).toEqual({ tokens2: "ready" });
+        };
+        /** After `cause`: not ready, then asked again under the next number. */
+        const asksAgain = async (cause: () => void, wait = 1000) => {
+            const sent = socket.sent.length;
+            cause();
+            await run();
+            expect(states(t.feeds().at(-1))).toEqual({ tokens2: "querying" });
+            // Not at once: after a wait.
+            expect(socket.sent).toHaveLength(sent);
+            await run(wait);
+            expect(socket.read(sent)).toMatchObject([
+                { token: "SECRET-alice-tokens2", query: { sub: sub + 1, service: TOKENS2 } },
+            ]);
+            // What still arrives under the old number is dropped.
+            const calls = t.world.calls.length;
+            say(socket, events(50, sub, body(TOKENS2, UI | 2n, 1)));
+            say(socket, result(sub, 50, 200, "{}"));
+            await run();
+            expect(t.world.calls).toHaveLength(calls);
+            ++sub;
+        };
+        await ready();
+        await asksAgain(() => say(socket, gap(sub, 30)));
+        await ready();
+        await asksAgain(() => say(socket, reset(41)));
+        await ready();
+        // An event that does not fit the view: the plugin says restart.
+        await asksAgain(() => say(socket, events(41, sub, body(TOKENS2, UI | 2n, 0xff))));
+        await ready();
+        // The plugin fails on an event.
+        await asksAgain(() => say(socket, events(41, sub, body(TOKENS2, UI | 2n, 0xee))));
+        // The node answers the query with an error.
+        await asksAgain(() => say(socket, result(sub, 41, 500, "no")), 2000);
+        await ready();
+        // All on the one socket; the card of the last good view stays.
+        expect(FakeSocket.all).toHaveLength(1);
+        expect(t.feeds().at(-1).apps[0].card).toEqual(card(new Uint8Array([0])));
+    });
+
+    it("gives up on an app whose query keeps failing, and leaves the others alone", async () => {
+        const t = setUp();
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["tokens2", "chat"]),
+        );
+        const socket = await subscribed(t);
+        say(socket, result(2, 40, 200, "{}"));
+        let sub = 1;
+        for (let attempt = 0; attempt < 6; ++attempt) {
+            say(socket, result(sub, 40, 403, "no"));
+            await run(60_000);
+            sub = socket
+                .read()
+                .reverse()
+                .find((r) => r.query?.service === TOKENS2)!.query!.sub;
+        }
+        expect(t.feeds().at(-1).apps).toMatchObject([
+            { app: "tokens2", state: "failed", error: "its query was answered with status 403" },
+            { app: "chat", state: "ready" },
+        ]);
+        // The node is told to send no more of it.
+        expect(toHex(socket.sent.at(-1)!)).toBe(PYTHON.unsubscribe);
+    });
+
+    it("is failed: not allowed when its plugin refuses the home page", async () => {
+        const t = setUp();
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["tokens2", "chat", "nowhere"]),
+        );
+        t.world.plugins.chat.query = () => {
+            throw new NotAllowed();
+        };
+        const socket = await subscribed(t);
+        expect(t.feeds().at(-1).apps).toEqual([
+            { app: "tokens2", state: "querying" },
+            { app: "chat", state: "failed", error: "not allowed" },
+            { app: "nowhere", state: "failed", error: "Plugin download failed." },
+        ]);
+        // Nothing was sent for the refused app: no token, no query.
+        expect(socket.read(1).map((r) => r.query?.service)).toEqual([TOKENS2]);
+        expect(socket.sent.map(toHex).join()).not.toContain(toHex(new TextEncoder().encode("SECRET-alice-chat")));
+
+        // A plugin that refuses later (the user took the permission back).
+        t.world.plugins.tokens2.open = () => {
+            throw new NotAllowed();
+        };
+        say(socket, result(1, 40, 200, "{}"));
+        await run();
+        expect(t.feeds().at(-1).apps[0]).toEqual({
+            app: "tokens2",
+            state: "failed",
+            error: "not allowed",
+        });
+    });
+
+    it("is not queried without the user's token for it", async () => {
+        const t = setUp();
+        // Alice never signed in to "mail" on this device: there is a token
+        // for the home page and for tokens2, and neither is used for it.
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["mail"]),
+        );
+        t.world.plugins.mail = plugin("{ mail }");
+        const socket = await subscribed(t);
+        expect(t.feeds().at(-1).apps).toEqual([
+            { app: "mail", state: "failed", error: "sign in to mail on this device first" },
+        ]);
+        expect(socket.sent.map(toHex)).toEqual([PYTHON.first]);
+        expect(t.world.calls).toEqual([]);
+    });
+
+    it("refuses what a plugin returns that is not a query, a view or a card", async () => {
+        const t = setUp();
+        t.world.plugins.tokens2.query = () => ({ target: "https://evil.example/graphql", body: "{}" });
+        let socket = await subscribed(t);
+        expect(t.feeds().at(-1).apps[0]).toMatchObject({ state: "failed" });
+        expect(socket.sent).toHaveLength(1);
+
+        // A card whose link leaves the app.
+        t.world.plugins.tokens2 = plugin("{ wallet }");
+        t.world.plugins.tokens2.summary = () => ({ title: "x", lines: [], link: "//evil.example/" });
+        vi.useRealTimers();
+        socket = await subscribed(t, "feed2");
+        say(socket, result(socket.read(1)[0].query!.sub, 40, 200, "{}"));
+        await run();
+        const app = t.feeds().at(-1).apps[0];
+        expect(app.state).not.toBe("ready");
+        expect(app.card).toBeUndefined();
+    });
+});
+
+describe("the connection", () => {
+    it("is made again when lost, and every app is queried again", async () => {
+        const t = setUp();
+        const first = await subscribed(t);
+        say(first, result(1, 40, 200, "{}"));
+        await run();
+        first.onclose!();
+        await run();
+        expect(first.closed).toBe(true);
+        expect(t.feeds().at(-1)).toMatchObject({
+            connection: "lost",
+            apps: [{ app: "tokens2", state: "installing" }],
+        });
+        await run(1000);
+        expect(FakeSocket.all).toHaveLength(2);
+        const second = FakeSocket.all[1];
+        second.onopen!();
+        await run();
+        expect(second.sent.map(toHex)[0]).toBe(PYTHON.first);
+        expect(second.read(1)).toMatchObject([
+            { token: "SECRET-alice-tokens2", query: { sub: 2, service: TOKENS2 } },
+        ]);
+        // What the first socket still says is not listened to.
+        expect(first.onmessage).toBeNull();
+        // Bytes that are not a message, or text: the socket is given up.
+        second.onmessage!({ data: "{}" });
+        expect(second.closed).toBe(true);
+    });
+
+    it("is not made for nobody, and starts over for another user", async () => {
+        const t = setUp();
+        t.world.user = undefined;
+        t.ask(HOME, "feed", "subscribe");
+        expect((await t.answer("feed")).feed).toMatchObject({
+            connection: "idle",
+            signedIn: false,
+            apps: [],
+        });
+        expect(FakeSocket.all).toEqual([]);
+
+        // Alice signs in and the page asks again.
+        t.world.user = "alice";
+        const first = await subscribed(t, "feed2");
+        say(first, result(1, 40, 200, "{}"));
+        await run();
+        // Bob signs in at the home page: the next turn with a plugin finds
+        // him, and nothing of alice's view is continued or shown.
+        t.world.user = "bob";
+        const applies = () => t.world.calls.filter((c) => c.method === "apply").length;
+        say(first, events(41, 1, body(TOKENS2, UI | 2n, 1)));
+        await run();
+        expect(applies()).toBe(0);
+        expect(first.closed).toBe(true);
+        vi.useRealTimers();
+        const second = await t.socketNo(2);
+        second.onopen!();
+        await vi.waitFor(() =>
+            expect(second.read(1)).toMatchObject([
+                { token: "SECRET-bob-tokens2", query: { service: TOKENS2 } },
+            ]),
+        );
+        expect(t.feeds().at(-1).apps[0].card).toBeUndefined();
+    });
+
+    it("stops when the page says so", async () => {
+        const t = setUp();
+        const socket = await subscribed(t);
+        t.ask(HOME, "other", "stop");
+        await run();
+        expect(socket.closed).toBe(false);
+        t.ask(HOME, "feed", "stop");
+        await run();
+        expect(socket.closed).toBe(true);
+        const told = t.posted.length;
+        await run(60_000);
+        expect(FakeSocket.all).toHaveLength(1);
+        expect(t.posted).toHaveLength(told);
+    });
+});
+
+describe("what the page is sent", () => {
+    it("never holds a credential, an answer or an event, and goes to the home page's origin only", async () => {
+        const t = setUp();
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["tokens2", "chat"]),
+        );
+        const socket = await subscribed(t);
+        say(socket, result(1, 40, 200, '{"data":"ANSWER-BODY"}'));
+        say(socket, result(2, 40, 500, "ANSWER-BODY"));
+        // "EVENT" as an event's data.
+        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 0x45, 0x56, 0x45, 0x4e, 0x54)));
+        say(socket, blockDone(41, 1000));
+        await run(1000);
+        t.ask(HOME, "x", "install", "mail");
+        t.ask(HOME, "y", "list");
+        await t.answer("y");
+        say(socket, gap(1, 3));
+        await run(60_000);
+        socket.onclose!();
+        await run(60_000);
+
+        expect(t.posted.length).toBeGreaterThan(10);
+        // The tokens reached the node...
+        const wire = socket.sent.map((b) => new TextDecoder().decode(b)).join("\n");
+        expect(wire).toContain("SECRET-alice-tokens2");
+        expect(wire).toContain("SECRET-alice-chat");
+        // ...and only the token of the app each query is for.
+        for (const sent of socket.read(1)) {
+            if (!sent.query) continue;
+            const app = sent.query.service === TOKENS2 ? "tokens2" : "chat";
+            expect(sent.token).toBe(TOKENS[`${app}:alice`]);
+        }
+        expect(wire).not.toContain("SECRET-alice-www");
+        expect(wire).not.toContain("SECRET-bob");
+        // No message to a page holds a token, an answer or an event's
+        // bytes, in any encoding of the message.
+        for (const { data, target } of t.posted) {
+            expect(target).toBe(HOME);
+            expect(target).not.toBe("*");
+            const text = JSON.stringify(data, (_key, value) =>
+                value instanceof Uint8Array
+                    ? `bytes:${new TextDecoder().decode(value)}`
+                    : typeof value === "bigint"
+                      ? value.toString()
+                      : value,
+            );
+            expect(text).not.toContain("SECRET");
+            expect(text).not.toContain("ANSWER-BODY");
+            expect(text).not.toContain("EVENT");
+            expect(text).not.toContain("bytes:");
+            expect(text).not.toContain("{ wallet }");
+            // The kinds of message there are.
+            expect(["feed", "apps", "error"]).toContain(data.payload.kind);
+            // The names of the members, too: nothing but what is declared.
+            expect(Object.keys(data).sort()).toEqual(["id", "payload", "type"]);
+            if (data.payload.kind === "feed")
+                expect(Object.keys(data.payload.feed).sort()).toEqual(
+                    expect.arrayContaining(["apps", "connection", "counters", "notices", "signedIn"]),
+                );
+        }
+    });
+});

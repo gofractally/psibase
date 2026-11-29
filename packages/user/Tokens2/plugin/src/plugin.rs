@@ -7,6 +7,7 @@ use bindings::host::accounts::api as accounts;
 use bindings::nft::plugin::user as nft;
 use bindings::sites::plugin::api as sites;
 use bindings::sites::plugin::types::File;
+use bindings::exports::host::home::view as home;
 use exports::authorized::Guest as Authorized;
 use exports::issuer::Guest as Issuer;
 use exports::live::Guest as Live;
@@ -22,6 +23,8 @@ use std::collections::BTreeMap;
 use tokens2::Wrapper as Tokens2;
 use tokens2_core::view::{TokenInfo, View};
 use tokens2_core::{token_flag, user_flag};
+
+use logic::HOME_PAGE_APP;
 
 struct Tokens2Plugin;
 
@@ -177,24 +180,28 @@ fn live_view(view: &View, restart: bool) -> types::LiveView {
 
 // ---------------------------------------------------------------------
 
+// Reading the wallet is open, without a question to the user, to the
+// network's home page (`HOME_PAGE_APP`): every function that only reads
+// lists it. Nothing that acts does.
+
 impl Live for Tokens2Plugin {
     // Neither of these asks the node anything: the query is run over the
     // node's event socket, by the supervisor, so that its answer and the
     // events after it are one stream.
-    #[psibase_plugin::authorized(High)]
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn query(watch: Vec<u32>) -> Result<String, Error> {
         let watch = logic::watch_list(&watch)?;
         Ok(logic::snapshot_query(accounts::get_current_user().as_deref(), &watch)?)
     }
 
-    #[psibase_plugin::authorized(High)]
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn open(answer: String, block: u32, watch: Vec<u32>) -> Result<types::LiveView, Error> {
         let watch = logic::watch_list(&watch)?;
         let view = logic::view_from_snapshot(&answer, current_account()?, block, &watch)?;
         Ok(live_view(&view, false))
     }
 
-    #[psibase_plugin::authorized(High)]
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn apply(state: Vec<u8>, block: u32, events: Vec<Vec<u8>>) -> Result<types::LiveView, Error> {
         let mut view = View::from_bytes(&state).ok_or(ErrorType::BadState)?;
         // A view is one account's. If somebody else is signed in now,
@@ -205,6 +212,65 @@ impl Live for Tokens2Plugin {
         let consistent = logic::apply_bodies(&mut view, block, &events);
         supply_missing(&mut view)?;
         Ok(live_view(&view, !consistent))
+    }
+}
+
+/// The wallet for a home page (`host:home/view`): the same view as `live`,
+/// given out as a card and as notices instead of as the wallet itself.
+/// The supervisor calls these as the home page, so the authorization on
+/// each is what decides whether a home page may have them.
+impl home::Guest for Tokens2Plugin {
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    fn query() -> Result<home::Request, Error> {
+        Ok(home::Request {
+            target: "/graphql".to_string(),
+            body: logic::snapshot_query(Some(&current_user()?), &[])?,
+            mask: None,
+            kinds: None,
+        })
+    }
+
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    fn open(answer: Vec<u8>, block: u32) -> Result<Vec<u8>, Error> {
+        let answer = String::from_utf8(answer).map_err(|_| ErrorType::Query("not text".into()))?;
+        let me = logic::account(&current_user()?)?.value;
+        Ok(logic::view_from_snapshot(&answer, me, block, &[])?.to_bytes())
+    }
+
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    fn apply(state: Vec<u8>, block: u32, events: Vec<Vec<u8>>) -> Result<home::Applied, Error> {
+        let mut view = View::from_bytes(&state).ok_or(ErrorType::BadState)?;
+        // A view is one account's. If somebody else is signed in now,
+        // it is not theirs to continue, and they are told nothing of it.
+        if current_account()? != view.me {
+            return Ok(home::Applied { state, notices: Vec::new(), restart: true });
+        }
+        let Some(events) = logic::block_events(&view, block, &events) else {
+            return Ok(home::Applied { state, notices: Vec::new(), restart: false });
+        };
+        let mut places = logic::precisions(&view);
+        let consistent = view.apply_block(block, &events);
+        supply_missing(&mut view)?;
+        places.extend(logic::precisions(&view));
+        let notices = logic::notices(view.me, &places, &events)
+            .into_iter()
+            .map(|notice| home::Notice { title: notice.title, text: notice.text, link: notice.link })
+            .collect();
+        Ok(home::Applied { state: view.to_bytes(), notices, restart: !consistent })
+    }
+
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    fn summary(state: Vec<u8>) -> Result<home::Card, Error> {
+        let card = logic::card(&View::from_bytes(&state).ok_or(ErrorType::BadState)?);
+        Ok(home::Card {
+            title: card.title,
+            lines: card
+                .lines
+                .into_iter()
+                .map(|(label, value)| home::CardLine { label, value })
+                .collect(),
+            link: card.link,
+        })
     }
 }
 
@@ -360,14 +426,14 @@ impl Issuer for Tokens2Plugin {
 }
 
 impl Queries for Tokens2Plugin {
-    #[psibase_plugin::authorized(None)]
+    #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
     fn token(token_id: u32) -> Result<Option<types::TokenInfo>, Error> {
         let json = server::post_graphql_get_json(&logic::token_query(token_id))?;
         Ok(logic::token_from_json(&json)?
             .map(|(id, info)| token_info(logic::token_details(id, &info))))
     }
 
-    #[psibase_plugin::authorized(None)]
+    #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
     fn owned_tokens() -> Result<Vec<types::OwnedToken>, Error> {
         let query = logic::owned_tokens_query(&current_user()?)?;
         let json = server::post_graphql_get_json(&query)?;
@@ -380,7 +446,7 @@ impl Queries for Tokens2Plugin {
             .collect())
     }
 
-    #[psibase_plugin::authorized(High)]
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn history(token_id: u32, first: u32, after: String) -> Result<types::ActivityPage, Error> {
         let query = logic::history_query(&current_user()?, token_id, first, &after)?;
         let raw = logic::history_from_json(&server::post_graphql_get_json(&query)?)?;

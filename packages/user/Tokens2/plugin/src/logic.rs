@@ -7,7 +7,7 @@ use psibase::AccountNumber;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use tokens2_core::events::{self, Event};
+use tokens2_core::events::{self, Event, Source};
 use tokens2_core::view::{TokenInfo, View};
 use tokens2_core::{decimal, hook, token_flag, user_flag, Hash};
 
@@ -430,22 +430,210 @@ pub fn tokens_from_json(json: &str) -> Result<Vec<(u32, TokenInfo)>> {
 // ---------------------------------------------------------------------
 // Keeping the view current
 
-/// Applies one block's event bodies to the view. Bodies of other
-/// services, and bodies that are not an event of this one, are passed
-/// over. `false`: the view could not have been complete; start again.
-/// A block the view already covers changes nothing.
-pub fn apply_bodies(view: &mut View, block: u32, bodies: &[Vec<u8>]) -> bool {
+/// The events of this service among one block's bodies, in order. Bodies
+/// of other services, and bodies that are not an event of this one, are
+/// passed over. `None`: the view already covers `block`.
+pub fn block_events(view: &View, block: u32, bodies: &[Vec<u8>]) -> Option<Vec<Event>> {
     if block <= view.block {
-        return true;
+        return None;
     }
     let service = tokens2::SERVICE.value;
-    let events: Vec<Event> = bodies
+    Some(
+        bodies
+            .iter()
+            .filter_map(|body| events::unpack_body(body))
+            .filter(|(emitter, _)| *emitter == service)
+            .map(|(_, event)| event)
+            .collect(),
+    )
+}
+
+/// Applies one block's event bodies to the view. `false`: the view could
+/// not have been complete; start again. A block the view already covers
+/// changes nothing.
+pub fn apply_bodies(view: &mut View, block: u32, bodies: &[Vec<u8>]) -> bool {
+    match block_events(view, block, bodies) {
+        Some(events) => view.apply_block(block, &events),
+        None => true,
+    }
+}
+
+// ---------------------------------------------------------------------
+// For a home page (`host:home/view`): what happened, and a card
+
+/// The app whose page may read the user's wallet through this plugin
+/// without being asked about: the network's home page, the app `www`.
+/// This is the one place the name is written.
+pub const HOME_PAGE_APP: &str = "www";
+
+/// Where a notice or the card leads: the wallet.
+const WALLET_PATH: &str = "/";
+
+/// Something to tell the user. Mirrors the WIT `notice` of `host:home`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub text: String,
+    pub link: String,
+}
+
+/// The decimal places of every token the view holds. A view forgets a
+/// token nothing of the user's mentions any more, so a notice about the
+/// event that ended the mention needs the places from before it.
+pub fn precisions(view: &View) -> BTreeMap<u32, u8> {
+    view.tokens.iter().map(|(id, info)| (*id, info.precision)).collect()
+}
+
+/// What to tell `me` about one block's events: only what somebody else
+/// did that concerns them. An event that echoes `me`'s own action (they
+/// sent, accepted, declined, took back; they, as a custodian, held or
+/// released) tells them nothing new and gives no notice. The events do
+/// not say who acted, so "own action" is decided by `me`'s part in the
+/// event. Amounts are written with the token's decimal places from
+/// `precisions`; a token not listed is written whole.
+pub fn notices(me: u64, precisions: &BTreeMap<u32, u8>, events: &[Event]) -> Vec<Notice> {
+    let amount = |token: u32, raw: u64| {
+        let places = precisions.get(&token).copied().unwrap_or(0);
+        format!("{} of token #{token}", decimal::format(raw, places))
+    };
+    let notice = |title: String, memo: &str| Notice {
+        title,
+        text: memo.to_string(),
+        link: WALLET_PATH.to_string(),
+    };
+    let mut told = Vec::new();
+    if me == 0 {
+        return told;
+    }
+    for event in events {
+        match event {
+            // Sent to me and waiting for me to accept.
+            Event::Credited { token, creditor, debitor, amount: raw, memo }
+                if *debitor == me && *creditor != me =>
+            {
+                let from = account_name(*creditor);
+                told.push(notice(format!("{from} sent you {}", amount(*token, *raw)), memo));
+            }
+            // Sent to me and already in my balance.
+            Event::Transferred { token, from, to, amount: raw, memo }
+                if *to == me && *from != me =>
+            {
+                let from = account_name(*from);
+                told.push(notice(format!("You received {} from {from}", amount(*token, *raw)), memo));
+            }
+            // What I sent: accepted, declined.
+            Event::Debited { token, creditor, debitor, amount: raw, memo }
+                if *creditor == me && *debitor != me =>
+            {
+                let by = account_name(*debitor);
+                told.push(notice(format!("{by} accepted {}", amount(*token, *raw)), memo));
+            }
+            Event::Rejected { token, creditor, debitor, amount: raw, memo }
+                if *creditor == me && *debitor != me =>
+            {
+                let by = account_name(*debitor);
+                told.push(notice(format!("{by} declined {}", amount(*token, *raw)), memo));
+            }
+            // What was sent to me and waiting: taken back by its sender.
+            Event::Uncredited { token, creditor, debitor, amount: raw, memo }
+                if *debitor == me && *creditor != me =>
+            {
+                let by = account_name(*creditor);
+                told.push(notice(format!("{by} took back {}", amount(*token, *raw)), memo));
+            }
+            // Recalled by the token's issuer: from my balance, from what
+            // I sent and was waiting, from what was waiting for me, or
+            // from what a custodian and I had between us.
+            Event::Recalled { token, from, source, amount: raw, memo } => {
+                let what = amount(*token, *raw);
+                let title = match source {
+                    Source::Balance if *from == me => {
+                        format!("The issuer recalled {what} from you")
+                    }
+                    Source::Pending(debitor) if *from == me => {
+                        format!("The issuer recalled {what} that you sent to {}", account_name(*debitor))
+                    }
+                    Source::Pending(debitor) if *debitor == me => {
+                        format!("The issuer recalled {what} that {} sent you", account_name(*from))
+                    }
+                    Source::Held(account) if *account == me => {
+                        format!("The issuer recalled {what} that {} held for you", account_name(*from))
+                    }
+                    Source::Held(account) if *from == me => {
+                        format!("The issuer recalled {what} that you held for {}", account_name(*account))
+                    }
+                    _ => continue,
+                };
+                told.push(notice(title, memo));
+            }
+            // A custodian and my tokens.
+            Event::Held { token, custodian, account, amount: raw }
+                if *account == me && *custodian != me =>
+            {
+                let by = account_name(*custodian);
+                told.push(notice(format!("{by} now holds {} for you", amount(*token, *raw)), ""));
+            }
+            Event::Released { token, custodian, account, amount: raw }
+                if *account == me && *custodian != me =>
+            {
+                let by = account_name(*custodian);
+                told.push(notice(
+                    format!("{by} released {} it held for you", amount(*token, *raw)),
+                    "",
+                ));
+            }
+            _ => {}
+        }
+    }
+    told
+}
+
+/// The app's card on a home page. Mirrors the WIT `card` of `host:home`;
+/// a line is (label, value).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub title: String,
+    pub lines: Vec<(String, String)>,
+    pub link: String,
+}
+
+/// The most balances a card lists.
+pub const CARD_BALANCES: usize = 5;
+
+/// A decimal amount with its whole part in groups of three: "1,204.5000".
+pub fn grouped(amount: &str) -> String {
+    let (whole, rest) = match amount.find('.') {
+        Some(dot) => amount.split_at(dot),
+        None => (amount, ""),
+    };
+    let mut text = String::with_capacity(amount.len() + whole.len() / 3);
+    for (i, digit) in whole.chars().enumerate() {
+        if i != 0 && (whole.len() - i) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text + rest
+}
+
+/// The card: the first few balances that are not empty, by token number,
+/// and how many transfers wait for the user to accept.
+pub fn card(view: &View) -> Card {
+    let mut lines: Vec<(String, String)> = view
+        .balances
         .iter()
-        .filter_map(|body| events::unpack_body(body))
-        .filter(|(emitter, _)| *emitter == service)
-        .map(|(_, event)| event)
+        .filter(|(_, raw)| **raw != 0)
+        .take(CARD_BALANCES)
+        .map(|(token, raw)| {
+            let places = view.tokens.get(token).map_or(0, |info| info.precision);
+            (format!("Token #{token}"), grouped(&decimal::format(*raw, places)))
+        })
         .collect();
-    view.apply_block(block, &events)
+    let waiting = view.pending.keys().filter(|(_, debitor, _)| *debitor == view.me).count();
+    if waiting != 0 {
+        lines.push(("Waiting for you".to_string(), waiting.to_string()));
+    }
+    Card { title: "Tokens".to_string(), lines, link: WALLET_PATH.to_string() }
 }
 
 // ---------------------------------------------------------------------
