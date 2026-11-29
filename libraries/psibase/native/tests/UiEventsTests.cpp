@@ -1,5 +1,7 @@
 #include <psibase/UiEvents.hpp>
 
+#include <psibase/BlockContext.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <psio/pssz.hpp>
 
@@ -905,4 +907,47 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
    auto record = std::span<const char>{gap}.subspan(1);
    REQUIRE(psio::validate_pssz<NewerGap>(record).ok());
    CHECK(!psio::from_pssz<NewerGap>(record).newest.has_value());
+}
+
+// The node's own event is the last of its block, and a block's messages go
+// out in the order subscriptions first match: a socket that subscribes to
+// the block event by itself gets it after everything else of that block, so
+// it marks the block complete.
+TEST_CASE("the block event is the last message of its block on a socket", "[uievents]")
+{
+   UiEventDispatcher dispatcher;
+   auto              sink = std::make_shared<TestSink>();
+   // As a supervisor does: the block event alone under 0, a query's
+   // subscription per app. Listed with the block event first, to show the
+   // order does not come from the order of the filters.
+   dispatcher.subscribe(sink, UiSubscription{{
+                                  {blockEventService, blockEventBit | eventKindBits, AccountNumber{}, 0},
+                                  {account("tokens"), ~0ull, account("alice"), 17},
+                                  {account("symbol"), ~0ull, account("alice"), 18},
+                              }});
+   for (BlockNum num = 1; num <= 3; ++num)
+   {
+      auto block = makeBlock(num);
+      if (num != 2)
+         block->append(account("symbol"), EventKind::ui, packed({}, 1, "s", true));
+      if (num != 3)
+         block->append(account("tokens"), EventKind::history, packed({}, 1, "t", false, {account("alice")}));
+      // What ForkDb does before it publishes
+      BlockHeader header;
+      header.blockNum = num;
+      BlockContext::addBlockEvent(*block, header);
+      dispatcher.dispatch(block);
+   }
+   std::vector<std::pair<BlockNum, std::uint32_t>> order;
+   for (const auto& r : sink->received)
+      order.push_back({r.block, r.sub});
+   CHECK(order == std::vector<std::pair<BlockNum, std::uint32_t>>{
+                      {1, 18}, {1, 17}, {1, 0}, {2, 17}, {2, 0}, {3, 18}, {3, 0}});
+   // And it says which block
+   auto last = sink->received.back();
+   REQUIRE(last.events.size() == 1);
+   CHECK(last.events[0].service == blockEventService);
+   CHECK(last.events[0].type == (blockEventBit | eventKindBit(EventKind::ui)));
+   auto event = psio::from_pssz<BlockEvent>(last.events[0].data);
+   CHECK(event.blockNum == 3);
 }

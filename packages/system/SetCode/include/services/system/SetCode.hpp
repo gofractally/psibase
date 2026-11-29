@@ -60,6 +60,22 @@ namespace SystemService
    using DefaultVmVersionTable = psibase::Table<DefaultVmVersionRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(DefaultVmVersionTable)
 
+   /// The public UI event the service emits (gofractally/psibase#2311) when
+   /// the code an account runs changes. It says what the service's query
+   /// already tells anybody who asks.
+   struct CodeChanged
+   {
+      /// The event bit of this event among the service's
+      static constexpr std::uint64_t eventBit = 1;
+
+      psibase::AccountNumber service;
+      /// All zeros: the account no longer has code
+      psibase::Checksum256 codeHash  = {};
+      std::uint8_t         vmType    = 0;
+      std::uint8_t         vmVersion = 0;
+      PSIO_REFLECT(CodeChanged, service, codeHash, vmType, vmVersion)
+   };
+
    /// All compiled code is uploaded to the chain through this service
    struct SetCode : psibase::Service
    {
