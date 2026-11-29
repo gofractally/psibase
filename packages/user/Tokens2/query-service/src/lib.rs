@@ -1,0 +1,212 @@
+//! The token ledger's queries.
+//!
+//! `wallet` and `publicView` return a `tokens2_core::view::View` as it
+//! is: the page's plugin turns it back into a view and keeps it current
+//! by applying the service's events. Amounts are the stored integers,
+//! written as decimal digits in a string because a JSON number cannot
+//! hold a u64; the plugin formats them with the token's precision.
+
+mod types;
+
+/// The most ids one query takes, and the most rows one list returns.
+pub const MAX_IDS: usize = 100;
+/// The page of history returned when neither `first` nor `last` is given.
+pub const DEFAULT_PAGE: i32 = 50;
+
+/// A page size as asked for, held to what one query may return.
+pub fn page_size(asked: Option<i32>) -> Option<i32> {
+    asked.map(|n| n.clamp(0, MAX_IDS as i32))
+}
+
+#[psibase::service(name = "tokens2+1")]
+#[allow(non_snake_case)]
+mod service {
+    use crate::types::{Activity, Token, WalletSnapshot};
+    use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
+    use async_graphql::*;
+    use nft::tables::NftTable;
+    use psibase::services::{http_server, nft as nft_service, transact};
+    use psibase::*;
+    use std::collections::BTreeSet;
+    use tokens2::chain::Chain;
+    use tokens2::tables::tables::TokenTable;
+    use tokens2_core::view;
+
+    fn ledger() -> Chain {
+        Chain::reader(tokens2::SERVICE)
+    }
+
+    /// The block the state being read is as of: a query runs on the
+    /// state at the end of the head block.
+    fn head_block() -> u32 {
+        transact::Wrapper::call().headBlock().blockNum
+    }
+
+    fn watch_set(watch: Option<Vec<u32>>) -> async_graphql::Result<BTreeSet<u32>> {
+        let watch = watch.unwrap_or_default();
+        if watch.len() > MAX_IDS {
+            return Err(async_graphql::Error::new("at most 100 tokens may be watched"));
+        }
+        Ok(watch.into_iter().filter(|id| *id != 0).collect())
+    }
+
+    fn read_token(chain: &Chain, id: u32) -> Option<Token> {
+        view::read_token(chain, id).map(|info| Token::new(id, &info))
+    }
+
+    struct Query {
+        user: Option<AccountNumber>,
+    }
+
+    impl Query {
+        fn check_user_auth(&self, user: AccountNumber) -> async_graphql::Result<()> {
+            if self.user != Some(user) {
+                return Err(async_graphql::Error::new(format!(
+                    "permission denied: '{}' must authorize your app to make this query. Send it through `tokens2:plugin/authorized::graphql`.",
+                    user
+                )));
+            }
+            Ok(())
+        }
+    }
+
+    #[Object]
+    impl Query {
+        /// Everything `user` may see of the ledger, as of `block`: the
+        /// start of a live view. `watch` lists tokens whose details are
+        /// wanted whether or not the user holds them. The user only.
+        async fn wallet(
+            &self,
+            user: AccountNumber,
+            watch: Option<Vec<u32>>,
+        ) -> async_graphql::Result<WalletSnapshot> {
+            self.check_user_auth(user)?;
+            let watch = watch_set(watch)?;
+            let block = head_block();
+            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), user.value, block, &watch)))
+        }
+
+        /// The same for a reader who is not signed in: the system token
+        /// and the watched tokens. Public.
+        async fn publicView(&self, watch: Option<Vec<u32>>) -> async_graphql::Result<WalletSnapshot> {
+            let watch = watch_set(watch)?;
+            let block = head_block();
+            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), 0, block, &watch)))
+        }
+
+        /// A token's public details.
+        async fn token(&self, tokenId: u32) -> Option<Token> {
+            read_token(&ledger(), tokenId)
+        }
+
+        /// The public details of up to 100 tokens, in the order asked;
+        /// null where there is no such token.
+        async fn tokens(&self, ids: Vec<u32>) -> async_graphql::Result<Vec<Option<Token>>> {
+            if ids.len() > MAX_IDS {
+                return Err(async_graphql::Error::new("at most 100 tokens per query"));
+            }
+            let chain = ledger();
+            Ok(ids.into_iter().map(|id| read_token(&chain, id)).collect())
+        }
+
+        /// The tokens whose owner NFT `user` holds, at most 100. Public.
+        ///
+        /// Ownership is the `nft` service's state: this follows that
+        /// service's events, not this one's. There is no index from an
+        /// NFT to its token, so only the first 500 tokens are looked at.
+        async fn ownedTokens(&self, user: AccountNumber) -> Vec<Token> {
+            // The NFTs `user` holds that this service minted, by the nft
+            // service's (owner, issuer, id) index.
+            let issuer = tokens2::SERVICE;
+            let held: BTreeSet<u32> = NftTable::with_service(nft_service::SERVICE)
+                .get_index_by_owner()
+                .range((user, issuer, 0)..=(user, issuer, u32::MAX))
+                .take(MAX_IDS)
+                .map(|nft| nft.id)
+                .collect();
+            if held.is_empty() {
+                return Vec::new();
+            }
+            let chain = ledger();
+            let by_nft = TokenTable::with_service(tokens2::SERVICE).get_index_by_nft();
+            held.into_iter()
+                .filter_map(|nft| by_nft.get(&nft))
+                .filter_map(|token| read_token(&chain, token.id))
+                .collect()
+        }
+
+        /// The stored history of `user`'s holdings: the events that name
+        /// the account, optionally of one token. Edges are in the order
+        /// the events happened; `last` and `before` page back from the
+        /// newest, and with neither `first` nor `last` the newest 50 are
+        /// returned. At most 100 a page. The user only.
+        async fn history(
+            &self,
+            user: AccountNumber,
+            tokenId: Option<u32>,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<EventConnection<Activity>> {
+            self.check_user_auth(user)?;
+            if first.is_some() && last.is_some() {
+                return Err(async_graphql::Error::new("give `first` or `last`, not both"));
+            }
+            let first = page_size(first);
+            let last = match (first, page_size(last)) {
+                (None, None) => Some(DEFAULT_PAGE),
+                (_, last) => last,
+            };
+
+            let mut condition = String::from("(a = ? OR b = ?)");
+            if let Some(token) = tokenId {
+                condition.push_str(&format!(" AND token_id = {token}"));
+            }
+            EventQuery::new("history.tokens2.activity")
+                .condition_with_params(condition, vec![user.to_string(), user.to_string()])
+                .first(first)
+                .last(last)
+                .before(before)
+                .after(after)
+                .query()
+        }
+    }
+
+    #[action]
+    #[allow(unused_variables)]
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys",
+        );
+
+        // A registered server may be reused by another account. A session
+        // for that account's host must not open the private queries here.
+        let root = http_server::Wrapper::call().rootHost(request.host.clone());
+        let root = root.to_string_lossy();
+        let user =
+            request.host.eq_ignore_ascii_case(&format!("tokens2.{root}")).then_some(user).flatten();
+
+        None.or_else(|| serve_graphql(&request, Query { user }))
+            .or_else(|| serve_graphiql(&request))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_sizes_are_bounded() {
+        assert_eq!(page_size(None), None);
+        assert_eq!(page_size(Some(10)), Some(10));
+        assert_eq!(page_size(Some(100_000)), Some(100));
+        assert_eq!(page_size(Some(-1)), Some(0));
+    }
+}

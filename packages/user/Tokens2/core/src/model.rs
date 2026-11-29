@@ -412,12 +412,15 @@ pub mod fuzz {
                 let amount = small(r, amount);
                 let t = l.token(token)?;
                 let to = r.pick(&[alice, bob, carol, dave]);
+            // A token without a policy: the policy-only actions are
+            // tried by an account that exists and is not its policy.
+            let policy = if t.policy != 0 { t.policy } else { c.fee };
                 Some(match r.below(6) {
                     0 | 1 => (account, Action::Credit { token, to, amount, memo }),
                     2 => (account, Action::ToSub { token, sub: r.pick(&["a", "b"]).into(), amount }),
                     3 => (l.nft_owner(t.nft)?, Action::Recall { token, from: account, source: Source::Balance, amount, memo }),
-                    4 => (t.policy, Action::PolicyMove { token, from: account, to, amount, memo }),
-                    _ => (t.policy, r.pick(&[
+                    4 => (policy, Action::PolicyMove { token, from: account, to, amount, memo }),
+                    _ => (policy, r.pick(&[
                         Action::PolicyBurn { token, from: account, amount, memo: String::new() },
                         Action::PolicyMint { token, to, amount, memo: String::new() },
                     ])),
