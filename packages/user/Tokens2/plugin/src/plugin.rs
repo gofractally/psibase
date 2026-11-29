@@ -256,24 +256,14 @@ impl Transfer for Tokens2Plugin {
 
 impl Settings for Tokens2Plugin {
     #[psibase_plugin::authorized(High)]
-    fn set_auto_accept(enabled: bool) -> Result<(), Error> {
-        Tokens2::add_to_tx().setUserConf(user_flag::AUTO_DEBIT.trailing_zeros() as u8, enabled);
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(High)]
     fn set_keep_zero(enabled: bool) -> Result<(), Error> {
-        Tokens2::add_to_tx().setUserConf(user_flag::KEEP_ZERO.trailing_zeros() as u8, enabled);
+        Tokens2::add_to_tx().setKeepZero(0, enabled);
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
     fn set_token_auto_accept(token_id: u32, enabled: bool) -> Result<(), Error> {
-        Tokens2::add_to_tx().setBalConf(
-            token_id,
-            user_flag::AUTO_DEBIT.trailing_zeros() as u8,
-            enabled,
-        );
+        Tokens2::add_to_tx().setAutoAcc(token_id, enabled);
         Ok(())
     }
 

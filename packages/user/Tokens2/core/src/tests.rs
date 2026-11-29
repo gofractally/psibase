@@ -76,10 +76,9 @@ fn credit_waits_unless_the_receiver_asked_otherwise() {
     l.push(ALICE, &Action::Uncredit { token: t, to: BOB, amount: 500, memo: memo() }).unwrap();
     assert_eq!((bal(&l, ALICE, t), l.pending(ALICE, BOB, t)), (90, 0));
 
-    // Accepting automatically is said for one token, never for all:
-    // accepting a token is agreeing to its terms.
-    assert_eq!(l.push(BOB, &Action::SetUserConf { index: 0, enabled: true }), Err(Error::PerTokenOnly));
-    l.push(BOB, &Action::SetBalConf { token: t, index: 0, enabled: true }).unwrap();
+    // Accepting automatically is said for one token; there is no way to
+    // say it for all: accepting a token is agreeing to its terms.
+    l.push(BOB, &Action::SetAutoAccept { token: t, enabled: true }).unwrap();
     credit(&mut l, ALICE, BOB, t, 5).unwrap();
     assert_eq!((bal(&l, BOB, t), l.pending(ALICE, BOB, t)), (15, 0));
     assert!(matches!(l.events.last().unwrap().1, Event::Transferred { .. }));
@@ -88,7 +87,7 @@ fn credit_waits_unless_the_receiver_asked_otherwise() {
     credit(&mut l, ALICE, BOB, other, 5).unwrap();
     assert_eq!((bal(&l, BOB, other), l.pending(ALICE, BOB, other)), (0, 5));
 
-    l.push(BOB, &Action::SetBalConf { token: t, index: 0, enabled: false }).unwrap();
+    l.push(BOB, &Action::SetAutoAccept { token: t, enabled: false }).unwrap();
     credit(&mut l, ALICE, BOB, t, 5).unwrap();
     assert_eq!(l.pending(ALICE, BOB, t), 5);
     l.push(BOB, &Action::Reject { token: t, from: ALICE, memo: memo() }).unwrap();
@@ -129,8 +128,9 @@ fn refusals() {
     );
     assert_eq!(l.push(ALICE, &Action::Create { precision: 19, max_issued: 1 }), Err(Error::BadPrecision));
     assert_eq!(l.push(ALICE, &Action::Create { precision: 0, max_issued: 0 }), Err(Error::ZeroAmount));
-    assert_eq!(l.push(ALICE, &Action::SetUserConf { index: 2, enabled: true }), Err(Error::BadFlag));
-    assert_eq!(l.push(ALICE, &Action::SetUserConf { index: 200, enabled: true }), Err(Error::BadFlag));
+    assert_eq!(l.push(ALICE, &Action::SetTokenConf { token: t, index: 3, enabled: true }), Err(Error::BadFlag));
+    assert_eq!(l.push(ALICE, &Action::SetTokenConf { token: t, index: 200, enabled: true }), Err(Error::BadFlag));
+    assert_eq!(l.push(ALICE, &Action::SetAutoAccept { token: 77, enabled: true }), Err(Error::TokenNotFound));
     assert_eq!(l.push(ALICE, &Action::SetSysToken { token: t }), Err(Error::Unauthorized));
     // A refused action leaves nothing behind.
     assert_eq!((bal(&l, ALICE, t), l.circulation(t)), (100, (100, 100)));
@@ -170,7 +170,7 @@ fn burn_and_recall_reduce_supply() {
 fn untransferable_lets_only_the_owner_credit() {
     let mut l = ledger();
     let t = token(&mut l, ALICE, 100);
-    l.push(BOB, &Action::SetBalConf { token: t, index: 0, enabled: true }).unwrap();
+    l.push(BOB, &Action::SetAutoAccept { token: t, enabled: true }).unwrap();
     credit(&mut l, ALICE, BOB, t, 10).unwrap();
     l.push(ALICE, &Action::SetTokenConf { token: t, index: 0, enabled: true }).unwrap();
     assert_eq!(credit(&mut l, BOB, CAROL, t, 1), Err(Error::Untransferable));
@@ -222,7 +222,7 @@ fn keep_zero_keeps_the_row_and_nothing_else_differs() {
     l.push(ALICE, &Action::Burn { token: t, amount: 10, memo: memo() }).unwrap();
     assert_eq!(l.balance(ALICE, t), None);
     l.push(ALICE, &Action::Mint { token: t, amount: 10, memo: memo() }).unwrap();
-    l.push(ALICE, &Action::SetUserConf { index: 1, enabled: true }).unwrap();
+    l.push(ALICE, &Action::SetKeepZero { token: 0, enabled: true }).unwrap();
     l.push(ALICE, &Action::Burn { token: t, amount: 10, memo: memo() }).unwrap();
     assert_eq!(l.balance(ALICE, t), Some(0));
     assert_eq!(snapshot(&l, ALICE, 0, &BTreeSet::new()).balances.len(), 0);
@@ -276,7 +276,7 @@ fn an_overriding_policy_acts_in_place_of_the_action() {
     assert_eq!((l.pending(ALICE, BOB, t), l.pending(ALICE, TREASURY, t)), (45, 5));
     l.push(BOB, &Action::Debit { token: t, from: ALICE, amount: 45, memo: memo() }).unwrap();
     // A receiver that accepts this token directly gets it directly.
-    l.push(BOB, &Action::SetBalConf { token: t, index: 0, enabled: true }).unwrap();
+    l.push(BOB, &Action::SetAutoAccept { token: t, enabled: true }).unwrap();
     credit(&mut l, ALICE, BOB, t, 10).unwrap();
     assert_eq!((bal(&l, ALICE, t), bal(&l, BOB, t), l.pending(ALICE, TREASURY, t)), (40, 54, 6));
     assert_eq!(l.circulation(t), (100, 100));
@@ -494,7 +494,7 @@ fn query_plus_events_is_the_next_query() {
     assert!(accepted > 20_000, "only {accepted} actions were accepted");
     let kinds = [
         "Create", "Mint", "Burn", "Recall", "Credit", "Uncredit", "Debit", "Reject", "Hold",
-        "Release", "SetUserConf", "SetBalConf", "DelBalConf",
+        "Release", "SetAutoAccept", "SetKeepZero", "DelBalConf",
         "SetTokenConf", "SetIcon", "RemoveIcon", "SetSysToken", "SetPolicy", "PolicyMove",
         "PolicyMint", "PolicyBurn",
     ];
