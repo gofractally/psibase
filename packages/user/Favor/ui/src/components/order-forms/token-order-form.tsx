@@ -18,6 +18,7 @@ import {
     invertQuotedRate,
 } from "@/lib/amount";
 import { amountFieldValidator, useAppForm } from "@/lib/form";
+import { tokenLabel } from "@/lib/token";
 import type { Asset } from "@/lib/graphql";
 
 import { cn } from "@shared/lib/utils";
@@ -151,7 +152,7 @@ export function TokenOrderForm({
                 children={(values) => {
                     const asset = assets.find((a) => a.id === values.assetId);
                     const sym = asset?.symbol.toUpperCase();
-                    const tokenLabel = tokenId ? `#${tokenId}` : "token";
+                    const tokenName = tokenId ? tokenLabel(tokenId) : "token";
                     const favorPrec =
                         values.assetId !== undefined
                             ? precisionOf(values.assetId)
@@ -245,12 +246,12 @@ export function TokenOrderForm({
                                     <field.TextField
                                         label={
                                             sym
-                                                ? `Price: 1 ${sym} = ? ${tokenLabel}`
+                                                ? `Price: 1 ${sym} = ? ${tokenName}`
                                                 : "Price"
                                         }
                                         inputMode="decimal"
                                         placeholder="0.45"
-                                        endContent={amountUnit(tokenLabel)}
+                                        endContent={amountUnit(tokenName)}
                                     />
                                 )}
                             />

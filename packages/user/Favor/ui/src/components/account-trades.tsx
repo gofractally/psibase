@@ -9,8 +9,8 @@ import { useAssetMap } from "@/hooks/use-assets";
 import {
     useCashQuotes,
     usePosterFxOffers,
-    useTokenPrecisionMap,
 } from "@/hooks/use-favor-data";
+import { useTokenDisplayMap } from "@/hooks/use-token-display";
 import { displayAmount, formatFxToRate } from "@/lib/amount";
 
 
@@ -56,7 +56,7 @@ export function AccountTrades({
         isLoading: quotesLoading,
         isError: quotesError,
     } = useCashQuotes(account);
-    const tokenPrecisions = useTokenPrecisionMap(quotes.map((q) => q.tokenId));
+    const tokens = useTokenDisplayMap(quotes.map((q) => q.tokenId));
     const loading = policiesLoading || quotesLoading;
     const error = policiesError || quotesError;
     const empty = policies.length === 0 && quotes.length === 0;
@@ -187,9 +187,8 @@ export function AccountTrades({
                                 const favorPrec = byId.has(q.assetId)
                                     ? precisionOf(q.assetId)
                                     : undefined;
-                                const tokenPrec =
-                                    tokenPrecisions.precision.get(q.tokenId);
-                                const tokenLabel = `#${q.tokenId}`;
+                                const tokenPrec = tokens.precisionOf(q.tokenId);
+                                const tokenLabel = tokens.labelOf(q.tokenId);
                                 const favorLabel = symbolOf(q.assetId);
                                 const price =
                                     favorPrec === undefined ||

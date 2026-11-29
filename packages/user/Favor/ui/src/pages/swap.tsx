@@ -45,6 +45,7 @@ import {
 } from "@/lib/favor-errors";
 import { amountFieldValidator } from "@/lib/form";
 import { swapReadiness } from "@/lib/swap-readiness";
+import { tokenLabel } from "@/lib/token";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { Button } from "@shared/shadcn/ui/button";
@@ -221,7 +222,7 @@ export function SwapPage() {
             .sort((a, b) => a[0] - b[0])
             .map(([id, n]) => ({
                 id,
-                label: `Token #${id}`,
+                label: tokenLabel(id),
                 detail: `${n} pool${n === 1 ? "" : "s"}`,
             }));
     }, [pools]);
@@ -337,7 +338,6 @@ export function SwapPage() {
     });
     const plan = tokenSwap.plan;
 
-    const tokenLabel = (id: number | null) => (id != null ? `Token #${id}` : "");
     const paySymbol =
         payToken != null
             ? tokenLabel(payToken)

@@ -1,10 +1,8 @@
 import { useEffect, useRef } from "react";
 
 import { useAssetMap } from "@/hooks/use-assets";
-import {
-    useObligations,
-    useTokenPrecisionMap,
-} from "@/hooks/use-favor-data";
+import { useObligations } from "@/hooks/use-favor-data";
+import { useTokenDisplay } from "@/hooks/use-token-display";
 import {
     useCashIn,
     useCashOut,
@@ -178,11 +176,9 @@ export function TakeTradeDialog({
         isLoading: obligationsLoading,
         isError: obligationsError,
     } = useObligations();
-    const tokenId = quote?.tokenId ?? 0;
-    const { precision: tokenPrecisions, failed: tokenFailures } =
-        useTokenPrecisionMap([tokenId]);
-    const tokenPrec = tokenId > 0 ? tokenPrecisions.get(tokenId) : undefined;
-    const tokenFailed = tokenId > 0 && tokenFailures.has(tokenId);
+    const token = useTokenDisplay(quote?.tokenId);
+    const tokenPrec = token.precision;
+    const tokenFailed = token.failed;
     const nowSec = Math.floor(Date.now() / 1000);
     const assetPrec = (id: number): number | undefined =>
         byId.has(id) ? precisionOf(id) : undefined;
@@ -251,12 +247,12 @@ export function TakeTradeDialog({
         : quote?.isOut
           ? symbolOf(quote.assetId)
           : quote
-            ? `#${quote.tokenId}`
+            ? token.label
             : "";
     const toSymbol = policy
         ? symbolOf(policy.toAsset)
         : quote?.isOut
-          ? `#${quote.tokenId}`
+          ? token.label
           : quote
             ? symbolOf(quote.assetId)
             : "";

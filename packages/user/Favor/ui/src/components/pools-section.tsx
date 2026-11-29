@@ -25,6 +25,7 @@ import {
     useAppForm,
 } from "@/lib/form";
 import type { Asset, FavorRelay, TokenRelay } from "@/lib/graphql";
+import { tokenLabel, tokenPrecisionMessage } from "@/lib/token";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 
@@ -383,9 +384,7 @@ function TokenPoolForm({
         const state = tokenState.current;
         if (state.tokenId === undefined) return undefined;
         if (state.precision === undefined) {
-            return state.failed
-                ? `Couldn't load precision for token #${state.tokenId}.`
-                : `Token #${state.tokenId} precision is still loading.`;
+            return tokenPrecisionMessage(state.tokenId, state.failed);
         }
         const invalid = amountFieldValidator(state.precision, {
             allowZero: false,
@@ -397,7 +396,7 @@ function TokenPoolForm({
         if (walletReady && humanToRaw(value, state.precision) > have) {
             return have > 0n
                 ? `More than your balance (${displayAmount(walletBalance!)}).`
-                : `You have none of token #${state.tokenId}.`;
+                : `You have none of ${tokenLabel(state.tokenId)}.`;
         }
         return undefined;
     };
@@ -463,7 +462,7 @@ function TokenPoolForm({
                                 }
                                 symbolB={
                                     tokenId !== undefined
-                                        ? `#${tokenId}`
+                                        ? tokenLabel(tokenId)
                                         : "Token"
                                 }
                                 precisionA={prec}
@@ -565,9 +564,10 @@ function TokenPoolForm({
                                     className="text-sm text-destructive"
                                     role="status"
                                 >
-                                    {tokenFailed.has(tokenId)
-                                        ? `Couldn't load precision for token #${tokenId}.`
-                                        : `Token #${tokenId} precision is still loading.`}
+                                    {tokenPrecisionMessage(
+                                        tokenId,
+                                        tokenFailed.has(tokenId),
+                                    )}
                                 </p>
                             ) : null}
                             <form.AppForm>

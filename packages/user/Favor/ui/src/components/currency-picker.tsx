@@ -7,6 +7,7 @@ import { defaultAssetId } from "@/components/asset-select";
 import { useAccountGroups } from "@/hooks/use-account-groups";
 import { useActivityFeed } from "@/hooks/use-favor-data";
 import { currencyGlyph, formatRawAmount } from "@/lib/amount";
+import { tokenLabel } from "@/lib/token";
 import {
     currencyMatches,
     currencyNet,
@@ -79,7 +80,7 @@ export function CurrencyPicker({
             ? undefined
             : (tokenOptions?.find((option) => option.id === tokenId) ?? {
                   id: tokenId,
-                  label: `Token #${tokenId}`,
+                  label: tokenLabel(tokenId),
                   detail: "",
               });
     const selected = selectedToken

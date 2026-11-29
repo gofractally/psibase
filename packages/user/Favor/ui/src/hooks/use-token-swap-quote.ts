@@ -5,6 +5,7 @@ import { useQuotePath } from "@/hooks/use-favor-mutations";
 import { formatRawAmount, humanToRaw } from "@/lib/amount";
 import { NO_ROUTE_MESSAGE, favorErrorMessage } from "@/lib/favor-errors";
 import { fetchTokenSwapQuote, type TokenRelay } from "@/lib/graphql";
+import { tokenLabel } from "@/lib/token";
 
 /** Pools whose route and curve are priced for one swap. The best one wins. */
 const MAX_POOLS = 4;
@@ -129,7 +130,7 @@ export function useTokenSwapQuote({
                 pool.owner !== user,
         );
         if (candidates.length === 0) {
-            setError(`No pool swaps this IOU for token #${tokenId}.`);
+            setError(`No pool swaps this IOU for ${tokenLabel(tokenId)}.`);
             setSearching(false);
             return;
         }

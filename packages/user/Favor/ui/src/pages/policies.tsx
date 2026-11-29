@@ -22,8 +22,8 @@ import {
     useCashQuotes,
     useClaimOffers,
     useFxOffers,
-    useTokenPrecisionMap,
 } from "@/hooks/use-favor-data";
+import { useTokenDisplayMap } from "@/hooks/use-token-display";
 import {
     useRemoveBuyClaimOffer,
     useRemoveCashQuote,
@@ -91,9 +91,7 @@ export function PoliciesPage() {
     const [editingOffer, setEditingOffer] = useState<FxOffer | null>(null);
 
     const orders = useMemo(() => groupFxOffers(currency), [currency]);
-    const tokenPrecisions = useTokenPrecisionMap(
-        cashQuotes.map((q) => q.tokenId),
-    );
+    const tokens = useTokenDisplayMap(cashQuotes.map((q) => q.tokenId));
     const removing =
         removeOffer.isPending ||
         removeOffers.isPending ||
@@ -477,10 +475,8 @@ export function PoliciesPage() {
                                 const favorPrec = byId.has(q.assetId)
                                     ? precisionOf(q.assetId)
                                     : undefined;
-                                const tokenPrec = tokenPrecisions.precision.get(
-                                    q.tokenId,
-                                );
-                                const tokenLabel = `#${q.tokenId}`;
+                                const tokenPrec = tokens.precisionOf(q.tokenId);
+                                const tokenLabel = tokens.labelOf(q.tokenId);
                                 const favorLabel = symbolOf(q.assetId);
                                 const from = q.isOut ? favorLabel : tokenLabel;
                                 const to = q.isOut ? tokenLabel : favorLabel;
