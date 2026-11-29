@@ -676,10 +676,6 @@ function IouPools({
                     </Table>
                 </div>
             )}
-            <p className="text-muted-foreground text-xs">
-                Removing a pool leaves money already owed. The fee is your
-                forward, not this pool.
-            </p>
             <Dialog
                 open={editing !== null}
                 onOpenChange={(next) => {
@@ -784,10 +780,6 @@ function TokenPools({
                     </Table>
                 </div>
             )}
-            <p className="text-muted-foreground text-xs">
-                Removing a token pool returns the tokens still in it. A direct
-                swap pays your forwarding fee on that IOU.
-            </p>
         </section>
     );
 }

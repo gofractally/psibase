@@ -474,7 +474,7 @@ export function RoutingPolicyDialog({
                                             children={(field) => (
                                                 <field.SwitchField
                                                     label="Allow unknown next hop"
-                                                    description="If off, you must already have a credit line to them (limit 0 is enough). If on, they can become your creditor without that line."
+                                                    description="If off, you must already have a credit line to them in any currency (limit 0 is enough), or owe them in this one. If on, they can become your creditor without that."
                                                     disabled={locked}
                                                 />
                                             )}

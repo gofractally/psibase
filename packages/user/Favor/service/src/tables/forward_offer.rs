@@ -35,15 +35,16 @@ impl ForwardOffer {
         assert!(self.is_live(), "forward offer expired");
     }
 
-    /// Closed: poster lined `next_creditor` (0-limit is enough) or already
-    /// owes them. Pure unwind (`new_draw == 0`) does not need that.
+    /// Closed: poster lined `next_creditor` in any asset (0-limit is enough)
+    /// or already owes them in this one. Pure unwind (`new_draw == 0`) does
+    /// not need that.
     fn assert_known(&self, next_creditor: AccountNumber, new_draw: u64) {
         if self.allow_unknown || new_draw == 0 {
             return;
         }
         assert!(
             Connection::knows(self.poster, next_creditor, self.asset_id),
-            "unknown counterparty (no credit line or existing debt to them; set allow_unknown or post a 0-limit line)"
+            "unknown counterparty (no credit line to them in any asset, and no debt to them in this one; set allow_unknown or post a 0-limit line)"
         );
     }
 

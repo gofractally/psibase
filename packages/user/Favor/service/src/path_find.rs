@@ -273,26 +273,43 @@ fn admit(labels: &mut Vec<Label>, new: Label) -> bool {
     true
 }
 
+/// Who each account consents to as a creditor. Matches
+/// [`Connection::knows`](crate::tables::Connection::knows).
+#[derive(Default)]
+struct Known {
+    /// `(who, them)`: `who` has lined `them` in some asset.
+    lined: HashSet<(AccountNumber, AccountNumber)>,
+    /// `(who, them, asset)`: `who` already owes `them` in that asset.
+    owes: HashSet<(AccountNumber, AccountNumber, u16)>,
+}
+
+impl Known {
+    fn contains(&self, who: AccountNumber, them: AccountNumber, asset_id: u16) -> bool {
+        self.lined.contains(&(who, them)) || self.owes.contains(&(who, them, asset_id))
+    }
+}
+
 struct LineIndex<'a> {
     by_debtor: HashMap<AccountNumber, Vec<&'a LineEdge>>,
-    known: HashSet<(AccountNumber, AccountNumber, u16)>,
+    known: Known,
 }
 
 /// Index lines by debtor for expansion. Known matches Connection::knows:
-/// who lined them, or who already owes them. Them owing who is not
-/// enough (anyone can `deposit`); a hop with new_draw == 0 still proceeds.
+/// who lined them in any asset, or who already owes them in this one. Them
+/// owing who is not enough (they can `deposit` alone); a hop with
+/// new_draw == 0 still proceeds.
 fn index_lines(lines: &[LineEdge]) -> LineIndex<'_> {
     let mut by_debtor: HashMap<AccountNumber, Vec<&LineEdge>> = HashMap::new();
-    let mut known: HashSet<(AccountNumber, AccountNumber, u16)> = HashSet::new();
+    let mut known = Known::default();
     for l in lines {
         if l.is_line {
-            known.insert((l.creditor, l.debtor, l.asset_id));
+            known.lined.insert((l.creditor, l.debtor));
         }
         if l.exposure > 0 {
-            known.insert((l.debtor, l.creditor, l.asset_id));
+            known.owes.insert((l.debtor, l.creditor, l.asset_id));
         }
         if l.reverse_claim > 0 {
-            known.insert((l.creditor, l.debtor, l.asset_id));
+            known.owes.insert((l.creditor, l.debtor, l.asset_id));
         }
         if l.capacity > 0 {
             by_debtor.entry(l.debtor).or_default().push(l);
@@ -588,7 +605,7 @@ fn walk_exact_out(
     asset: u16,
     hops_left: u8,
     lines_by_debtor: &HashMap<AccountNumber, Vec<&LineEdge>>,
-    known: &HashSet<(AccountNumber, AccountNumber, u16)>,
+    known: &Known,
     lines: &[LineEdge],
     routing: &[RoutingEdge],
     fx: &[FxEdge],
@@ -796,7 +813,7 @@ fn note_exact_sequence(
     lines: &[LineEdge],
     routing: &[RoutingEdge],
     fx: &[FxEdge],
-    known: &HashSet<(AccountNumber, AccountNumber, u16)>,
+    known: &Known,
     now: i64,
     best: &mut Option<PathQuote>,
 ) {
@@ -833,7 +850,7 @@ fn sequence_fits(
     sender: AccountNumber,
     lines: &[LineEdge],
     routing: &[RoutingEdge],
-    known: &HashSet<(AccountNumber, AccountNumber, u16)>,
+    known: &Known,
     now: i64,
 ) -> bool {
     let mut debtor = sender;
@@ -862,7 +879,7 @@ fn sequence_fits(
             let new_draw = draw.saturating_sub(line.reverse_claim);
             if !policy.allow_unknown
                 && new_draw > 0
-                && !known.contains(&(debtor, hop.account, hop.asset_id))
+                && !known.contains(debtor, hop.account, hop.asset_id)
             {
                 return false;
             }
@@ -882,7 +899,7 @@ fn expand_hops(
     amount_in: u64,
     book: &RelayBook,
     lines_by_debtor: &HashMap<AccountNumber, Vec<&LineEdge>>,
-    known: &HashSet<(AccountNumber, AccountNumber, u16)>,
+    known: &Known,
     routing: &[RoutingEdge],
     now: i64,
     sender: AccountNumber,
@@ -919,9 +936,7 @@ fn expand_hops(
             continue;
         }
         let new_draw = draw.saturating_sub(line.reverse_claim);
-        if !rpol.allow_unknown
-            && new_draw > 0
-            && !known.contains(&(debtor, line.creditor, hop_asset))
+        if !rpol.allow_unknown && new_draw > 0 && !known.contains(debtor, line.creditor, hop_asset)
         {
             continue;
         }
@@ -1911,6 +1926,70 @@ mod tests {
         )
         .expect("0-limit line is enough");
         assert_eq!(q.amount_out, 100);
+    }
+
+    /// A line says who gary trusts, in any asset. Gary lined steve in asset 2,
+    /// so the closed forward may borrow from steve in asset 1.
+    #[test]
+    fn closed_global_knows_a_line_in_another_asset() {
+        let mut lines = vec![
+            line("gary", "alice", 1, 10_000),
+            line("steve", "gary", 1, 10_000),
+        ];
+        lines.push(LineEdge {
+            creditor: acct("gary"),
+            debtor: acct("steve"),
+            asset_id: 2,
+            capacity: 0,
+            reverse_claim: 0,
+            exposure: 0,
+            is_line: true,
+        });
+        let mut closed = global_rte("gary", 1, 0);
+        closed.allow_unknown = false;
+        let q = find(
+            &lines,
+            &[closed],
+            &[],
+            "alice",
+            "steve",
+            100,
+            1,
+            Some(1),
+            4,
+            0,
+        )
+        .expect("a line to steve in any asset is consent");
+        assert_eq!(q.amount_out, 100);
+    }
+
+    /// A debt is asset-specific. Gary owing steve in asset 2 does not make
+    /// steve known for a new draw in asset 1.
+    #[test]
+    fn closed_global_does_not_know_a_debt_in_another_asset() {
+        let mut lines = vec![
+            line("gary", "alice", 1, 10_000),
+            line("steve", "gary", 1, 10_000),
+        ];
+        lines.push(reverse_only("gary", "steve", 2, 5));
+        let mut closed = global_rte("gary", 1, 0);
+        closed.allow_unknown = false;
+        assert!(
+            find(
+                &lines,
+                &[closed],
+                &[],
+                "alice",
+                "steve",
+                100,
+                1,
+                Some(1),
+                4,
+                0,
+            )
+            .is_none(),
+            "a debt to steve in asset 2 is no consent in asset 1"
+        );
     }
 
     /// Cafe coffee: john has a prepaid reverse claim, closed specific

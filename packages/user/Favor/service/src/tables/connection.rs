@@ -72,13 +72,19 @@ impl Connection {
 
     /// Consent for `them` to become (or remain) a creditor of `who`.
     ///
-    /// True if `who` lined `them` (0-limit is enough) or `who` already owes
-    /// `them`. Not if only `them` owes `who` — anyone can create that with
-    /// `deposit`. A hop that only unwinds such a reverse claim is allowed
-    /// separately (`new_draw == 0`).
+    /// True if `who` lined `them` in **any** asset (0-limit is enough), or
+    /// `who` already owes `them` in **this** asset. A line says who `who`
+    /// trusts, and only `who` can post it, so it counts in every asset. The
+    /// hop still needs `them`'s own line to `who` in the hop's asset for
+    /// capacity. A debt is asset-specific: it is no statement about other
+    /// assets.
+    ///
+    /// Not if only `them` owes `who`: `them` can create that alone, by
+    /// signing `deposit`. A hop that only unwinds such a reverse claim is
+    /// allowed separately (`new_draw == 0`).
     pub fn knows(who: AccountNumber, them: AccountNumber, asset_id: u16) -> bool {
-        let connection = Self::get_live(who, them, asset_id);
-        connection.line.is_some() || connection.reverse.value > 0
+        Pair::has_line_in_any_asset(who, them)
+            || Self::get_live(who, them, asset_id).reverse.value > 0
     }
 
     /// The direction that is owed between `a` and `b`, if either is.

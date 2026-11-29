@@ -1236,32 +1236,37 @@ mod service {
     }
 
     /// Where the chain lets a payee-run payment start: the payee, an account
-    /// the payer lined (even at 0) or owes, in that asset, or an account that
-    /// owes the payer, where the draw only unwinds the claim. Any other first
+    /// the payer lined in any asset (even at 0), an account she owes in that
+    /// asset, or an account that owes the payer, where the draw only unwinds
+    /// the claim. Any other first
     /// hop can still use what that account already owes the payer, and no more.
     fn limit_first_hops_to_payer_consent(
         lines: &mut [favor::path_find::LineEdge],
         payer: AccountNumber,
         payee: AccountNumber,
     ) {
-        let mut known: std::collections::HashSet<(AccountNumber, u16)> =
+        // Same rule as `Connection::knows`: a line counts in every asset, a
+        // debt only in its own.
+        let mut lined: std::collections::HashSet<AccountNumber> = std::collections::HashSet::new();
+        let mut owes: std::collections::HashSet<(AccountNumber, u16)> =
             std::collections::HashSet::new();
         for row in pairs_involving(payer) {
-            for (creditor, debtor, asset_id, _) in pair_lines(&row) {
+            for (creditor, debtor, _, _) in pair_lines(&row) {
                 if creditor == payer {
-                    known.insert((debtor, asset_id));
+                    lined.insert(debtor);
                 }
             }
             if let Some((creditor, debtor, _)) = pair_owed(&row) {
                 if debtor == payer {
-                    known.insert((creditor, row.asset_id));
+                    owes.insert((creditor, row.asset_id));
                 }
             }
         }
         for edge in lines.iter_mut() {
             if edge.debtor == payer
                 && edge.creditor != payee
-                && !known.contains(&(edge.creditor, edge.asset_id))
+                && !lined.contains(&edge.creditor)
+                && !owes.contains(&(edge.creditor, edge.asset_id))
             {
                 // Unwind only: the same shape as a reverse-claim-only edge.
                 edge.capacity = edge.reverse_claim;

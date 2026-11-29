@@ -114,6 +114,17 @@ impl Pair {
         Self::get(low, high, asset_id).and_then(|row| row.line_of(creditor == low))
     }
 
+    /// Whether `creditor` has a line to `debtor` in any asset (a 0 limit
+    /// counts). Only `creditor` can post one, so it is that account's own
+    /// consent to `debtor`.
+    pub fn has_line_in_any_asset(creditor: AccountNumber, debtor: AccountNumber) -> bool {
+        let (low, high) = order(creditor, debtor);
+        PairTable::read()
+            .get_index_pk()
+            .range((low, high, 0)..=(low, high, u16::MAX))
+            .any(|row| row.line_of(creditor == low).is_some())
+    }
+
     /// Both claims and `creditor`'s line to `debtor`, from one read.
     /// Returns `(line, forward, reverse)`: forward is what `debtor` owes
     /// `creditor`, reverse is what `creditor` owes `debtor`.

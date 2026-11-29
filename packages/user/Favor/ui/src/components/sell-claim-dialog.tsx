@@ -71,7 +71,12 @@ function applyTakeFee(
     return out > 0n ? out : null;
 }
 
-/** `Connection::knows(debtor, buyer)`: the debtor lined the buyer, or the debtor already owes the buyer. */
+/**
+ * `Connection::knows(debtor, buyer, asset)`: the debtor lined the buyer in any
+ * asset, or the debtor already owes the buyer in this one. A line is the
+ * debtor's own consent to the buyer, so it counts in every asset. A debt says
+ * nothing about other assets.
+ */
 function debtorKnowsBuyer(
     lines: CreditLine[],
     obligations: Obligation[],
@@ -80,14 +85,7 @@ function debtorKnowsBuyer(
     assetId: number,
     precision: number,
 ): boolean {
-    if (
-        lines.some(
-            (l) =>
-                l.creditor === debtor &&
-                l.debtor === buyer &&
-                l.assetId === assetId,
-        )
-    ) {
+    if (lines.some((l) => l.creditor === debtor && l.debtor === buyer)) {
         return true;
     }
     return obligations.some(
@@ -567,7 +565,8 @@ export function SellClaimDialog({
                                 </span>{" "}
                                 ({target.symbol}). A new draw needs{" "}
                                 {target.debtor} to know you — a line from
-                                them to you, or they already owe you — and
+                                them to you in any currency, or they already
+                                owe you in {target.symbol} — and
                                 your credit line to them. Unwinding what
                                 you already owe them needs neither. You get
                                 the claim on {target.debtor}; the seller
@@ -585,8 +584,9 @@ export function SellClaimDialog({
                                 ({target.symbol}) to a buyer with a live
                                 buy-claim offer. A new draw needs{" "}
                                 {target.debtor} to know the buyer — a line
-                                from {target.debtor} to them, or{" "}
-                                {target.debtor} already owes them — and the
+                                from {target.debtor} to them in any currency,
+                                or {target.debtor} already owes them in{" "}
+                                {target.symbol} — and the
                                 buyer's credit line. Unwinding what the
                                 buyer already owes needs neither. You
                                 receive a claim on the buyer for face after
@@ -624,8 +624,8 @@ export function SellClaimDialog({
                             ) : options.length === 0 ? (
                                 <p className="text-muted-foreground text-sm">
                                     {takingAsk
-                                        ? `None of your contacts or connections (or the typed account) currently have a live sell-claim offer on ${target.debtor} in ${target.symbol} you can take. A new draw needs ${target.debtor} to know you; unwinding what you already owe them does not. The cost needs the seller's credit line to you, unless it only pays down what they already owe you.`
-                                        : `None of your contacts or connections (or the typed account) currently have a live buy-claim offer on ${target.debtor} in ${target.symbol} you can fill. A new draw needs ${target.debtor} to know the buyer; unwinding what the buyer already owes does not.`}
+                                        ? `None of your contacts or connections (or the typed account) currently have a live sell-claim offer on ${target.debtor} in ${target.symbol} you can take. A new draw needs ${target.debtor} to know you (a line to you in any currency, or a debt to you in ${target.symbol}); unwinding what you already owe them does not. The cost needs the seller's credit line to you, unless it only pays down what they already owe you.`
+                                        : `None of your contacts or connections (or the typed account) currently have a live buy-claim offer on ${target.debtor} in ${target.symbol} you can fill. A new draw needs ${target.debtor} to know the buyer (a line to them in any currency, or a debt to them in ${target.symbol}); unwinding what the buyer already owes does not.`}
                                 </p>
                             ) : (
                                 <ul className="max-h-48 space-y-1.5 overflow-y-auto">

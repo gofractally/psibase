@@ -217,7 +217,7 @@ Not a table: a snapshot of one `Pair` row. For creditor C, debtor D, asset X:
 
 **Draw** of 1000 against a 400 reverse claim: unwind 400 + new_draw 600. After net, D owes C 600. `remaining` (depleting lines) is consumed only for **new_draw**.
 
-`knows(who, them, asset)`: `who` lined `them` (0-limit is enough), or `who` already owes `them`. A claim only the other way (`them` owes `who`) is not enough — anyone can create that with `deposit`. A hop that only unwinds such a reverse claim (`new_draw == 0`) is still allowed.
+`knows(who, them, asset)`: `who` lined `them` in **any** asset (0-limit is enough), or `who` already owes `them` in **this** asset. A line says who `who` trusts and only `who` can post it, so it counts in every asset; the hop still needs `them`’s own line to `who` in the hop’s asset for capacity. A debt says nothing about other assets, so it stays per-asset. A claim only the other way (`them` owes `who`) is not enough: `them` can create that alone by signing `deposit`. A hop that only unwinds such a reverse claim (`new_draw == 0`) is still allowed.
 
 ---
 
@@ -237,7 +237,7 @@ The current path debtor (the previous hop’s account) must have a **live path-f
 - Expired specific does **not** block the global.
 - Fees are Stripe-style: `out = in × (1 − percent) − fixed`. Hop 0 has no fee.
 
-- `allow_unknown`: if off, the poster must already know the next hop (lined them, or already owes them). A hop that only unwinds a reverse claim does not need that. If on, anyone who lined the poster can become their creditor. Checked at **pay** time, not when posting. A specific offer may be posted before that hop knows the poster; at pay time the hop still needs a line, existing debt, or unwind capacity.
+- `allow_unknown`: if off, the poster must already know the next hop (lined them in any asset, or already owes them in this one). A hop that only unwinds a reverse claim does not need that. If on, anyone who lined the poster can become their creditor. Checked at **pay** time, not when posting. A specific offer may be posted before that hop knows the poster; at pay time the hop still needs a line, existing debt, or unwind capacity.
 
 ### Currency change
 
@@ -306,7 +306,7 @@ The taker signs a bound. `sell_claim` rejects proceeds below `min_proceeds`. `bu
 
 The offer’s face budget is separate from a credit line. Each take spends that face amount and leaves the row at 0 so the poster can top up by posting again. A zero post is rejected. A spent specific offer still blocks the global one until it is removed or topped up.
 
-When the take creates new exposure, the **debtor must know the buyer** (line to them, or a live claim). New exposure requires the **buyer’s credit line** to the debtor and is **capped** with the same capacity as a path hop (reverse claim + headroom). A depleting line’s own budget is spent only on **new_draw**. A take that only unwinds a reverse claim needs no buyer line. The offer is the spread and the face budget; the line is who and how much new exposure. Checks run at **take**, not at post.
+When the take creates new exposure, the **debtor must know the buyer** (a line to them in any asset, or a live claim in this one). New exposure requires the **buyer’s credit line** to the debtor and is **capped** with the same capacity as a path hop (reverse claim + headroom). A depleting line’s own budget is spent only on **new_draw**. A take that only unwinds a reverse claim needs no buyer line. The offer is the spread and the face budget; the line is who and how much new exposure. Checks run at **take**, not at post.
 
 ---
 

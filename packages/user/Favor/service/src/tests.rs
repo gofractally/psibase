@@ -3039,6 +3039,115 @@ mod tests {
         Ok(())
     }
 
+    /// John runs an AUD/USD pool and forwards only for people he knows. Isabelle
+    /// swaps AUD for USD through it. John lined her in AUD, which is how she
+    /// pays him. She lined John in USD, which is how he pays her. John has no
+    /// USD line to her, and does not need one: his AUD line already says he
+    /// knows her. The quote and the payment agree.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_line_in_any_asset_makes_the_next_hop_known(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let john = account!("john");
+        let isabelle = account!("isabelle");
+        chain.new_account(john).unwrap();
+        chain.new_account(isabelle).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(isabelle, aud, Quantity::new(100_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, isabelle)
+            .st_crd_lne(john, usd, Quantity::new(100_000), false)
+            .get()?;
+        for asset in [aud, usd] {
+            Wrapper::push_from(&chain, john)
+                .st_glb_fwd(asset, Quantity::new(0), 0, never(), false)
+                .get()?;
+        }
+        post_relay(&chain, john, usd, aud);
+        ensure_route_key(&chain);
+        assert!(Pair::line(john, isabelle, usd).is_none());
+
+        let quote = quote_between(
+            &chain,
+            isabelle,
+            isabelle,
+            isabelle,
+            (aud, usd),
+            1_000,
+            false,
+        );
+        Wrapper::push_from(&chain, isabelle)
+            .path_pay(
+                quote.route,
+                Quantity::new(quote.amount_in),
+                Quantity::new(quote.min_return),
+                0,
+            )
+            .get()?;
+        assert_eq!(exp(&chain, john, isabelle, aud), quote.amount_in);
+        assert_eq!(exp(&chain, isabelle, john, usd), quote.amount_out);
+        Ok(())
+    }
+
+    /// A debt is not a line. John owing Isabelle in AUD says nothing about USD,
+    /// so with no line to her in any asset he does not know her, and a closed
+    /// forward will not borrow USD from her.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_debt_in_another_asset_does_not_make_the_next_hop_known(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let john = account!("john");
+        let isabelle = account!("isabelle");
+        chain.new_account(john).unwrap();
+        chain.new_account(isabelle).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        // John owes Isabelle AUD, which she can unwind to pay him, so the first
+        // hop needs no line. John signs this himself.
+        Wrapper::push_from(&chain, john)
+            .deposit(isabelle, aud, Quantity::new(5_000), 0)
+            .get()?;
+        Wrapper::push_from(&chain, isabelle)
+            .st_crd_lne(john, usd, Quantity::new(100_000), false)
+            .get()?;
+        for asset in [aud, usd] {
+            Wrapper::push_from(&chain, john)
+                .st_glb_fwd(asset, Quantity::new(0), 0, never(), false)
+                .get()?;
+        }
+        post_relay(&chain, john, usd, aud);
+        assert!(Pair::line(john, isabelle, aud).is_none());
+        assert!(Pair::line(john, isabelle, usd).is_none());
+
+        let route = seal(
+            &chain,
+            isabelle,
+            vec![hop(john, aud), hop(isabelle, usd)],
+            Quantity::new(1_000),
+        );
+        let err = pay_error(&chain, isabelle, route, 1_000, 1);
+        assert!(err.contains("unknown counterparty"), "{err}");
+
+        // One 0-limit line from John, in either asset, is the consent.
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(isabelle, aud, Quantity::new(0), false)
+            .get()?;
+        let route = seal(
+            &chain,
+            isabelle,
+            vec![hop(john, aud), hop(isabelle, usd)],
+            Quantity::new(1_000),
+        );
+        Wrapper::push_from(&chain, isabelle)
+            .path_pay(route, Quantity::new(1_000), Quantity::new(1), 0)
+            .get()?;
+        Ok(())
+    }
+
     /// Mallory cannot open Alice's closed forward by owing her dust, then
     /// lining her so a path would new_draw.
     #[psibase::test_case(packages("Favor"))]
