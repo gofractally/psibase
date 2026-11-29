@@ -54,6 +54,28 @@ mod service {
         nftDetail: Option<NftDetail>,
     }
 
+    /// An offer of an NFT that has not been accepted or taken back.
+    #[derive(SimpleObject)]
+    struct OfferView {
+        nftId: NID,
+        creditor: AccountNumber,
+        debitor: AccountNumber,
+    }
+
+    /// Everything one account may see of the nft service, for a page that
+    /// then keeps it current from the events the account is sent
+    /// (`nft::events::View`).
+    #[derive(SimpleObject)]
+    struct AccountView {
+        /// The NFTs the account owns, including ones it has on offer.
+        owned: Vec<NID>,
+        /// Offers the account is either side of.
+        offers: Vec<OfferView>,
+        /// The account's stored choice about accepting offers at once;
+        /// null means the default applies.
+        autoAccept: Option<bool>,
+    }
+
     struct Query {
         user: Option<AccountNumber>,
     }
@@ -116,6 +138,38 @@ mod service {
                 .before(before)
                 .after(after)
                 .query()
+        }
+
+        /// What `user` owns, the offers to and from `user`, and `user`'s
+        /// setting: the start of a live view. At most 1000 of each; an
+        /// account with more pages through `nfts`, `userCredits` and
+        /// `userDebits`. The account itself only.
+        async fn accountView(&self, user: AccountNumber) -> async_graphql::Result<AccountView> {
+            self.check_user_auth(user)?;
+            const MOST: usize = 1000;
+            let service = psibase::services::nft::SERVICE;
+            let lo = AccountNumber::new(0);
+            let hi = AccountNumber::new(u64::MAX);
+            let owned = NftTable::with_service(service)
+                .get_index_by_owner()
+                .range((user, lo, 0)..=(user, hi, NID::MAX))
+                .take(MOST)
+                .map(|nft| nft.id)
+                .collect();
+            let credits = CreditTable::with_service(service);
+            let by_creditor = credits.get_index_by_creditor();
+            let by_debitor = credits.get_index_by_debitor();
+            let offers = by_creditor
+                .range((user, 0)..=(user, NID::MAX))
+                .take(MOST)
+                .chain(by_debitor.range((user, 0)..=(user, NID::MAX)).take(MOST))
+                .map(|c| OfferView { nftId: c.nftId, creditor: c.creditor, debitor: c.debitor })
+                .collect();
+            let autoAccept = nft::tables::NftHolderTable::with_service(service)
+                .get_index_pk()
+                .get(&user)
+                .map(|holder| holder.autodebit);
+            Ok(AccountView { owned, offers, autoAccept })
         }
 
         /// NFTs filtered by issuer, holder, or both.
