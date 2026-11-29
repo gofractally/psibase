@@ -156,21 +156,21 @@ pub mod service {
         run(Action::Release { token: token_id, account: account.value, amount });
     }
 
-    /// One of the sender's settings for every token, by bit number:
-    /// 1 emptied balances keep their row. (0, credits arrive directly,
-    /// can only be set for one token: see `setBalConf`.)
+    /// Credits of this token to the sender arrive directly from now on
+    /// (`enabled`), or wait to be accepted again. It is said token by
+    /// token and cannot be said for all: accepting a token is agreeing to
+    /// its terms.
     #[action]
-    fn setUserConf(index: u8, enabled: bool) {
-        run(Action::SetUserConf { index, enabled });
+    fn setAutoAcc(token_id: u32, enabled: bool) {
+        run(Action::SetAutoAccept { token: token_id, enabled });
     }
 
-    /// The sender's settings for one token, by bit number: 0 credits of
-    /// this token arrive directly instead of waiting to be accepted;
-    /// 1 an emptied balance keeps its row. Accepting a token is agreeing
-    /// to its terms, so accepting automatically is said token by token.
+    /// The sender's emptied balances keep their rows, which saves creating
+    /// them again: of every token (`token_id` 0), or of one token, which
+    /// then goes by its own setting. Changes storage and nothing else.
     #[action]
-    fn setBalConf(token_id: u32, index: u8, enabled: bool) {
-        run(Action::SetBalConf { token: token_id, index, enabled });
+    fn setKeepZero(token_id: u32, enabled: bool) {
+        run(Action::SetKeepZero { token: token_id, enabled });
     }
 
     /// Removes the sender's settings for one token.

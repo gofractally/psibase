@@ -177,7 +177,7 @@ class TestTokens2Live(unittest.TestCase):
         await push('alice', 'uncredit', {**t, 'debitor': 'bob', 'amount': 50, 'memo': ''})
         await push('bob', 'reject', {**t, 'creditor': 'alice', 'memo': 'too much'})
         # Bob asks for credits to arrive directly; the next one does.
-        await push('bob', 'setBalConf', {**t, 'index': 0, 'enabled': True})
+        await push('bob', 'setAutoAcc', {**t, 'enabled': True})
         await push('alice', 'credit', {**t, 'debitor': 'bob', 'amount': 700, 'memo': 'direct'})
         # And back, which waits, because alice has not asked.
         await push('bob', 'credit', {**t, 'debitor': 'alice', 'amount': 25, 'memo': 'change'})
@@ -187,7 +187,7 @@ class TestTokens2Live(unittest.TestCase):
         await push('bob', 'hold', {**t, 'account': 'alice', 'amount': 200})
         await refused('alice', 'release', {**t, 'account': 'alice', 'amount': 1})
         await push('bob', 'release', {**t, 'account': 'alice', 'amount': 50})
-        await push('bob', 'setBalConf', {**t, 'index': 1, 'enabled': True})
+        await push('bob', 'setKeepZero', {**t, 'enabled': True})
         # Supply: burn, recall from a balance, from what is held and from a pending amount
         await push('bob', 'burn', {**t, 'amount': 10, 'memo': 'gone'})
         await push('alice', 'recall', {**t, 'from': 'bob', 'amount': 5, 'memo': 'back'})

@@ -40,10 +40,14 @@ pub enum Action {
     /// The sender takes `amount` of what it holds for `account` back into
     /// its own balance, to send it on or because it was spent.
     Release { token: Tid, account: Account, amount: Amount },
-    /// One of the sender's `user_flag` settings, by bit number: for every
-    /// token, or for one token (which then replaces the general ones).
-    SetUserConf { index: u8, enabled: bool },
-    SetBalConf { token: Tid, index: u8, enabled: bool },
+    /// Credits of this token to the sender arrive directly from now on,
+    /// or wait to be accepted again. There is no such setting for all
+    /// tokens: accepting a token is agreeing to its terms.
+    SetAutoAccept { token: Tid, enabled: bool },
+    /// The sender's emptied balances keep their rows: of every token
+    /// (`token` 0), or of one, which then goes by its own setting.
+    SetKeepZero { token: Tid, enabled: bool },
+    /// Removes the sender's settings for one token.
     DelBalConf { token: Tid },
     /// One of a token's `token_flag` settings, by bit number. Owner only.
     SetTokenConf { token: Tid, index: u8, enabled: bool },
@@ -88,9 +92,12 @@ pub fn execute<L: Ledger>(
         Action::Reject { token, from, memo } => reject(l, sender, *token, *from, memo),
         Action::Hold { token, account, amount } => hold(l, sender, *token, *account, *amount),
         Action::Release { token, account, amount } => release(l, sender, *token, *account, *amount),
-        Action::SetUserConf { index, enabled } => set_user_conf(l, sender, *index, *enabled),
-        Action::SetBalConf { token, index, enabled } => {
-            set_bal_conf(l, sender, *token, *index, *enabled)
+        Action::SetAutoAccept { token, enabled } => {
+            set_bal_flag(l, sender, *token, user_flag::AUTO_DEBIT, *enabled)
+        }
+        Action::SetKeepZero { token: 0, enabled } => set_keep_zero(l, sender, *enabled),
+        Action::SetKeepZero { token, enabled } => {
+            set_bal_flag(l, sender, *token, user_flag::KEEP_ZERO, *enabled)
         }
         Action::DelBalConf { token } => del_bal_conf(l, sender, *token),
         Action::SetTokenConf { token, index, enabled } => {
@@ -508,10 +515,17 @@ fn changed(flags: u8, index: u8, enabled: bool, all: u8) -> Result<u8> {
     Ok(if enabled { flags | bit } else { flags & !bit })
 }
 
-fn set_user_conf<L: Ledger>(l: &mut L, sender: Account, index: u8, enabled: bool) -> Result<Option<Tid>> {
+fn with(flags: u8, bit: u8, enabled: bool) -> u8 {
+    if enabled {
+        flags | bit
+    } else {
+        flags & !bit
+    }
+}
+
+fn set_keep_zero<L: Ledger>(l: &mut L, sender: Account, enabled: bool) -> Result<Option<Tid>> {
     let before = l.user_flags(sender);
-    let flags = changed(before, index, enabled, user_flag::ALL)?;
-    require(flags & !user_flag::FOR_ALL_TOKENS == 0, Error::PerTokenOnly)?;
+    let flags = with(before, user_flag::KEEP_ZERO, enabled);
     if flags != before {
         l.set_user_flags(sender, flags);
         l.emit(Audience::of(&[sender]), Event::UserConfSet { account: sender, flags });
@@ -519,16 +533,16 @@ fn set_user_conf<L: Ledger>(l: &mut L, sender: Account, index: u8, enabled: bool
     Ok(None)
 }
 
-fn set_bal_conf<L: Ledger>(
+fn set_bal_flag<L: Ledger>(
     l: &mut L,
     sender: Account,
     token: Tid,
-    index: u8,
+    bit: u8,
     enabled: bool,
 ) -> Result<Option<Tid>> {
     get_token(l, token)?;
     let before = l.bal_flags(sender, token);
-    let flags = changed(before.unwrap_or(0), index, enabled, user_flag::ALL)?;
+    let flags = with(before.unwrap_or(0), bit, enabled);
     if before != Some(flags) {
         l.set_bal_flags(sender, token, Some(flags));
         l.emit(Audience::of(&[sender]), Event::BalConfSet { account: sender, token, flags });

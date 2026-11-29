@@ -51,8 +51,6 @@ pub mod user_flag {
     /// shows whether a row exists.
     pub const KEEP_ZERO: u8 = 1 << 1;
     pub const ALL: u8 = AUTO_DEBIT | KEEP_ZERO;
-    /// What may be set for every token at once.
-    pub const FOR_ALL_TOKENS: u8 = KEEP_ZERO;
 }
 
 /// What a token's owner may set about the token.
@@ -104,7 +102,6 @@ pub enum Error {
     NothingPending,
     BadPrecision,
     BadFlag,
-    PerTokenOnly,
     OneWayFlag,
     MemoTooLong,
     NoBalConf,
@@ -139,7 +136,6 @@ impl Error {
             Error::NothingPending => "nothing pending",
             Error::BadPrecision => "precision too large",
             Error::BadFlag => "no such setting",
-            Error::PerTokenOnly => "accepting automatically is set for one token at a time",
             Error::OneWayFlag => "this setting cannot be turned off",
             Error::MemoTooLong => "memo too long",
             Error::NoBalConf => "no setting for this token",
