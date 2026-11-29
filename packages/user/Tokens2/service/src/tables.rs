@@ -1,0 +1,138 @@
+//! The service's rows. Absent means zero: a balance, a pending amount or
+//! a sub-account balance that is not stored is 0. Index numbers and key
+//! orders are final.
+
+#[psibase::service_tables]
+pub mod tables {
+    use psibase::{AccountNumber, Checksum256};
+
+    /// Service-wide settings: one row.
+    #[table(name = "SettingsTable", index = 0)]
+    #[derive(Debug, Default, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct SettingsRow {
+        /// The number of the newest token.
+        pub last_token: u32,
+        /// The token the network charges in; 0 until set.
+        pub sys_token: u32,
+    }
+    impl SettingsRow {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A token. Public.
+    #[table(name = "TokenTable", index = 1)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct TokenRow {
+        #[primary_key]
+        pub id: u32,
+        pub precision: u8,
+        pub flags: u8,
+        pub nft: u32,
+        pub issued: u64,
+        pub burned: u64,
+        pub max_issued: u64,
+        pub policy: AccountNumber,
+        pub hooks: u32,
+    }
+
+    /// A token's icon: the hash of a file stored by `sites`. Public.
+    #[table(name = "IconTable", index = 2)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct IconRow {
+        #[primary_key]
+        pub token: u32,
+        pub hash: Checksum256,
+    }
+
+    /// What an account holds of a token. Read by the account only.
+    #[table(name = "BalanceTable", index = 3)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct BalanceRow {
+        pub account: AccountNumber,
+        pub token: u32,
+        pub amount: u64,
+    }
+    impl BalanceRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.token)
+        }
+    }
+
+    /// What `creditor` has sent `debitor` and `debitor` has not yet
+    /// accepted. Read by those two only.
+    #[table(name = "PendingTable", index = 4)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct PendingRow {
+        pub creditor: AccountNumber,
+        pub debitor: AccountNumber,
+        pub token: u32,
+        pub amount: u64,
+    }
+    impl PendingRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber, u32) {
+            (self.creditor, self.debitor, self.token)
+        }
+        #[secondary_key(1)]
+        fn by_debitor(&self) -> (AccountNumber, AccountNumber, u32) {
+            (self.debitor, self.creditor, self.token)
+        }
+    }
+
+    /// An account's settings for every token. Read by the account only.
+    #[table(name = "UserConfTable", index = 5)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct UserConfRow {
+        #[primary_key]
+        pub account: AccountNumber,
+        pub flags: u8,
+    }
+
+    /// An account's settings for one token, replacing its general ones.
+    #[table(name = "BalConfTable", index = 6)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct BalConfRow {
+        pub account: AccountNumber,
+        pub token: u32,
+        pub flags: u8,
+    }
+    impl BalConfRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.token)
+        }
+    }
+
+    /// A sub-account its owner created by hand. One that only holds
+    /// balances has no row here.
+    #[table(name = "SubTable", index = 7)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct SubRow {
+        pub account: AccountNumber,
+        pub sub: String,
+    }
+    impl SubRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, String) {
+            (self.account, self.sub.clone())
+        }
+    }
+
+    /// What a sub-account holds of a token.
+    #[table(name = "SubBalanceTable", index = 8)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct SubBalanceRow {
+        pub account: AccountNumber,
+        pub sub: String,
+        pub token: u32,
+        pub amount: u64,
+    }
+    impl SubBalanceRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, String, u32) {
+            (self.account, self.sub.clone(), self.token)
+        }
+    }
+}

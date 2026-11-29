@@ -155,6 +155,13 @@ pub mod service {
     }
 
     /// Removes content from the caller's subdomain
+    /// The size in bytes of the stored content with this hash, or `None`
+    /// if no content with this hash is stored.
+    #[action]
+    fn getSize(contentHash: Checksum256) -> Option<u32> {
+        unimplemented!()
+    }
+
     #[action]
     fn remove(path: psio::pssz::RawString) {
         unimplemented!()
