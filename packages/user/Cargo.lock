@@ -4528,6 +4528,8 @@ dependencies = [
  "serde",
  "serde_json",
  "symbol-pkg",
+ "tokens2",
+ "tokens2-pkg",
 ]
 
 [[package]]
