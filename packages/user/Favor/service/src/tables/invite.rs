@@ -7,6 +7,7 @@ use psibase::{
 use crate::tables::{
     emit_pair_activity,
     tables::{Asset, FavorInvite, FavorInviteTable, Pair},
+    Connection,
 };
 
 impl FavorInvite {
@@ -42,6 +43,7 @@ impl FavorInvite {
         asset_id: u16,
         amount: Quantity,
         deplete_on_debit: bool,
+        deposit: Quantity,
     ) {
         assert!(
             Self::get(invite_id).is_none(),
@@ -52,8 +54,14 @@ impl FavorInvite {
             "favor invites are single-use (num_accounts must be 1)"
         );
         assert!(
-            amount.value > 0,
-            "invite credit limit must be greater than zero"
+            amount.value > 0 || deposit.value > 0,
+            "invite needs a credit line or a deposit"
+        );
+        // The claim hook books this. A failure there would block the claim, so
+        // refuse anything the ledger could not hold now.
+        assert!(
+            i64::try_from(deposit.value).is_ok(),
+            "invite deposit is too large"
         );
         Asset::get_assert(asset_id);
 
@@ -85,13 +93,19 @@ impl FavorInvite {
             deplete_on_debit,
             created_at: now,
             claimed_by: None,
+            deposit: (deposit.value > 0).then_some(deposit),
         }
         .save();
     }
 
-    /// First successful claimee: extend a line if none exists and record
-    /// `claimed_by` so the inviter can nickname them. A second claimee is
-    /// ignored. Inviter and unknown accounts do not consume the seat.
+    /// First successful claimee: extend a line if none exists, book the
+    /// deposit if there is one, and record `claimed_by` so the inviter can
+    /// nickname them. A second claimee is ignored, so the deposit is booked at
+    /// most once. Inviter and unknown accounts do not consume the seat.
+    ///
+    /// The deposit is the inviter owing the claimee, the same book as the
+    /// `deposit` action: the inviter's signature on `cr_invite` is the consent.
+    /// It nets against anything the claimee already owes the inviter.
     ///
     /// Does not erase the row or call `invite.delInvite` (this runs from the
     /// accept hook; invite cannot reenter itself). The inviter can `rm_invite`
@@ -106,7 +120,7 @@ impl FavorInvite {
         if !psibase::services::accounts::Wrapper::call().exists(accepter) {
             return;
         }
-        if Pair::line(self.inviter, accepter, self.asset_id).is_none() {
+        if self.limit.value > 0 && Pair::line(self.inviter, accepter, self.asset_id).is_none() {
             Pair::set_line(
                 self.inviter,
                 accepter,
@@ -126,6 +140,23 @@ impl FavorInvite {
                 self.asset_id,
                 0,
                 "",
+            );
+        }
+        if let Some(deposit) = self.deposit.filter(|d| d.value > 0) {
+            let netted =
+                Connection::get_live(accepter, self.inviter, self.asset_id).deposit(deposit);
+            // Same row a `deposit` action writes: the receiver is the actor.
+            emit_pair_activity(
+                self.inviter,
+                accepter,
+                self.inviter,
+                self.asset_id,
+                "deposit",
+                deposit,
+                netted,
+                self.asset_id,
+                0,
+                "Invite deposit",
             );
         }
         let mut row = self.clone();

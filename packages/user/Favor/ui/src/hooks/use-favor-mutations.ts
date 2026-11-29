@@ -1056,8 +1056,11 @@ export function useCreateInvite() {
     return useMutation({
         mutationFn: async (p: {
             assetId: number;
+            /** Credit line the claimee gets. `"0"` for none. */
             limit: string;
             depleteOnDebit: boolean;
+            /** What you will owe the claimee, booked at the claim. `"0"` for none. */
+            deposit?: string;
         }): Promise<{ inviteId: number; inviteToken: string }> => {
             const res = (await supervisor.functionCall({
                 service: FAVOR_SERVICE,
@@ -1067,6 +1070,7 @@ export function useCreateInvite() {
                     p.assetId,
                     p.limit,
                     p.depleteOnDebit,
+                    p.deposit ?? "0",
                 ],
             })) as Record<string, unknown>;
             const inviteId = Number(res.inviteId ?? res.invite_id);

@@ -470,12 +470,16 @@ interface api {
         max-owed: string,
     ) -> result<_, error>;
 
-    /// Create a single-use network+Favor invite that extends a credit line to the claimee.
-    /// `limit` is a human decimal. Returns the invite token for the claim URL.
+    /// Create a single-use network+Favor invite for whoever claims it first.
+    /// `limit` is a human decimal credit line the claimee gets (`"0"` for none).
+    /// `deposit` is a human decimal you will owe the claimee, booked at the claim
+    /// (`"0"` for none). One of the two must be positive. Both are in `asset-id`.
+    /// Returns the invite token for the claim URL.
     create-invite: func(
         asset-id: u16,
         limit: string,
         deplete-on-debit: bool,
+        deposit: string,
     ) -> result<created-invite, error>;
 
     /// Revoke a Favor invite. Inviter only.

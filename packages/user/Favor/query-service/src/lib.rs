@@ -478,8 +478,11 @@ mod service {
         createdAt: i64,
         /// Invite-service expiry (`0` if the invite record is gone).
         expiry: i64,
-        /// First claimee; null until claimed.
+        /// First claimee; null until then.
         claimedBy: Option<AccountNumber>,
+        /// What the inviter will owe the claimee, booked at the claim. 0 when
+        /// the invite carries only a line.
+        deposit: Decimal,
     }
 
     #[derive(SimpleObject)]
@@ -516,6 +519,7 @@ mod service {
                 createdAt: time_sec(row.created_at),
                 expiry: time_sec(expiry),
                 claimedBy: row.claimed_by,
+                deposit: Decimal::new(row.deposit.unwrap_or_default(), p),
             }
         }
     }

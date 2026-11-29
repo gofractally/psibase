@@ -33,7 +33,7 @@ define_trust! {
             - Buy or sell claims under a posted claim offer
             - Post cash quotes, fund/withdraw the cash vault, cash_in (from your vault)
             - Post or remove a Favor relay or a token relay
-            - Create or revoke Favor invites (onboard + extend a credit line, one claimee)
+            - Create or revoke Favor invites (onboard + extend a credit line and/or record a deposit you owe, one claimee)
             - Register a new asset
         ",
         High => "
@@ -1077,10 +1077,18 @@ impl Api for FavorPlugin {
         asset_id: u16,
         limit: String,
         deplete_on_debit: bool,
+        deposit: String,
     ) -> Result<CreatedInvite, Error> {
         trust::assert_authorized(trust::FunctionName::create_invite)?;
         const NUM_ACCOUNTS: u16 = 1;
-        let amount = parse_amount_nonzero(asset_id, &limit)?;
+        let amount = parse_amount(asset_id, &limit)?;
+        let deposit = parse_amount(asset_id, &deposit)?;
+        if amount.value == 0 && deposit.value == 0 {
+            return Err(ErrorType::ConversionError(
+                "an invite needs a credit line or a deposit".into(),
+            )
+            .into());
+        }
         let details = bindings::invite::plugin::inviter::prepare_new_invite(
             NUM_ACCOUNTS,
             &favor::SERVICE.to_string(),
@@ -1092,6 +1100,7 @@ impl Api for FavorPlugin {
             asset_id,
             amount,
             deplete_on_debit,
+            deposit,
         }
         .packed();
         add_action_to_transaction(favor::action_structs::cr_invite::ACTION_NAME, &packed)?;

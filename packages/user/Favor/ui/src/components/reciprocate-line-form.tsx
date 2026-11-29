@@ -14,7 +14,7 @@ import {
 import { useSaveContact } from "@/hooks/use-save-contact";
 import { displayAmount } from "@/lib/amount";
 import { amountFieldValidator, useAppForm } from "@/lib/form";
-import type { PendingReciprocal } from "@/lib/invite";
+import { isPositiveAmount, type PendingReciprocal } from "@/lib/invite";
 
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -57,11 +57,14 @@ export function ReciprocateLineForm({
     );
     const symbol = symbolOf(terms.assetId);
     const received = displayAmount(terms.limit);
-
+    const owedToYou = displayAmount(terms.deposit);
+    // A deposit-only invite has no line to mirror, so the line back starts empty.
+    const hasLine = isPositiveAmount(terms.limit);
+    const hasDeposit = isPositiveAmount(terms.deposit);
 
     const form = useAppForm({
         defaultValues: {
-            limit: received,
+            limit: hasLine ? received : "",
             deplete: terms.depleteOnDebit,
             allowBook: true,
             allowForward: true,
@@ -108,7 +111,7 @@ export function ReciprocateLineForm({
 
     useEffect(() => {
         form.reset({
-            limit: displayAmount(terms.limit),
+            limit: hasLine ? displayAmount(terms.limit) : "",
             deplete: terms.depleteOnDebit,
             allowBook: true,
             allowForward: true,
@@ -135,13 +138,28 @@ export function ReciprocateLineForm({
                     <span className="text-foreground font-medium">
                         {terms.inviter}
                     </span>{" "}
-                    lined you{" "}
-                    <span className="text-foreground font-medium">
-                        {received} {symbol}
-                    </span>
+                    {hasLine ? (
+                        <>
+                            lined you{" "}
+                            <span className="text-foreground font-medium">
+                                {received} {symbol}
+                            </span>
+                        </>
+                    ) : null}
+                    {hasLine && hasDeposit ? " and " : null}
+                    {hasDeposit ? (
+                        <>
+                            now owes you{" "}
+                            <span className="text-foreground font-medium">
+                                {owedToYou} {symbol}
+                            </span>
+                        </>
+                    ) : null}
                     {skipLine
                         ? ". You already have a line back. Nickname them to add them to Payees, or skip."
-                        : ". Return the favour with the same terms, edit them, or skip."}
+                        : hasLine
+                          ? ". Return the favour with the same terms, edit them, or skip."
+                          : ". You can offer them a line back, or skip."}
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -166,7 +184,7 @@ export function ReciprocateLineForm({
                         )}
                     />
                 ) : null}
-                {skipLine ? null : (
+                {skipLine || !hasLine ? null : (
                 <dl className="text-muted-foreground grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
                     <dt>Their line to you</dt>
                     <dd className="text-foreground text-right font-mono">

@@ -419,6 +419,7 @@ export function AccountsPage() {
                 assets={assets}
                 precisionOf={precisionOf}
                 assetId={selectedAssetId}
+                onInviteCreated={setShareInviteId}
             />
 
             {!isLoading && !isError ? (
@@ -692,6 +693,7 @@ function PendingInviteRow({
     onOpen: () => void;
 }) {
     const offered = humanToRaw(invite.limit || "0", precision);
+    const deposit = humanToRaw(invite.deposit || "0", precision);
     const expired = invite.expiry > 0 && invite.expiry * 1000 < Date.now();
     return (
         <button
@@ -710,14 +712,21 @@ function PendingInviteRow({
                     {expired
                         ? "Expired. Revoke it to get a new one."
                         : "Waiting to be claimed. Tap for the link."}
+                    {!expired && deposit > 0n && offered > 0n
+                        ? ` Also offers a line of ${formatMoney(offered, precision, symbol)}.`
+                        : ""}
                 </div>
             </div>
             <div className="shrink-0 text-right">
                 <p className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase sm:text-xs">
-                    You offered up to
+                    {deposit > 0n ? "You will owe them" : "You offered up to"}
                 </p>
                 <p className="text-muted-foreground text-lg font-semibold tracking-tight whitespace-nowrap sm:text-2xl">
-                    {formatMoney(offered, precision, symbol)}
+                    {formatMoney(
+                        deposit > 0n ? deposit : offered,
+                        precision,
+                        symbol,
+                    )}
                 </p>
             </div>
             <ChevronRight

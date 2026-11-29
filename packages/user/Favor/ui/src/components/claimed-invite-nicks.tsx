@@ -19,7 +19,8 @@ import {
 
 /**
  * One card per claimed invite. Finishing a card (nickname or skip) removes the
- * invite row, which refunds the invite fee. The credit line stays.
+ * invite row, which refunds the invite fee. The credit line and any deposit
+ * were booked at the claim, so they stay.
  */
 export function ClaimedInviteNicks({
     returnPath,
@@ -59,8 +60,8 @@ export function ClaimedInviteNicks({
                             </CardTitle>
                             <CardDescription>
                                 {known
-                                    ? "Their credit line is in your balances."
-                                    : "Nickname them to add them to Payees. Skip if you only want the credit line."}
+                                    ? "They are in your balances."
+                                    : "Nickname them to add them to Payees. Skip if you do not need them as a contact."}
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-3">

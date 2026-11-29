@@ -325,7 +325,8 @@ pub mod tables {
     }
 
     /// Invite created through Favor: the first accept extends a credit line to
-    /// that claimee (skipped if a line already exists) and records `claimed_by`.
+    /// that claimee (skipped if a line already exists), books the deposit if
+    /// there is one, and records `claimed_by`.
     #[table(name = "FavorInviteTable", index = 8)]
     #[derive(Default, Clone, Pack, Unpack, ToSchema, Serialize, Deserialize, Debug)]
     pub struct FavorInvite {
@@ -338,6 +339,9 @@ pub mod tables {
         pub created_at: TimePointSec,
         /// Set on the first successful claim; `None` until then.
         pub claimed_by: Option<AccountNumber>,
+        /// What the inviter will owe the claimee, in `asset_id`, booked at the
+        /// claim. `None` (rows from before this field) or zero means none.
+        pub deposit: Option<Quantity>,
     }
 
     impl FavorInvite {

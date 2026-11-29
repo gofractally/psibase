@@ -157,7 +157,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 |--------|---------|
 | `st_crd_lne` | Set credit line (limit, deplete) |
 | `rm_crd_lne` | Remove a credit line (0-limit is not a remove) |
-| `cr_invite` / `rm_invite` | Create / delete a Favor invite; first accept extends a credit line (limit, deplete) to the claimee |
+| `cr_invite` / `rm_invite` | Create / delete a Favor invite. The first accept extends a credit line (limit, deplete) to the claimee and/or books a `deposit` the inviter owes them (limit or deposit must be positive). Nothing is booked until the claim, so revoking an unclaimed invite leaves nothing to undo. The deposit nets like any other |
 | `st_bk_ath` / `rm_bk_ath` | Debtor lets a creditor `book` onto them up to `remaining` (optional expiry) |
 | `book` | Creditor books onto a debtor under their book-auth; same ledger as `deposit`, auto-nets |
 | `st_fwd_ofr` / `st_glb_fwd` | Specific / global path-forward offer (fee, expiry, `allow_unknown`) |

@@ -90,7 +90,10 @@ pub mod service {
     /// Create a Favor invite. Caller is the inviter; `invite_id` / `invite_payload`
     /// come from `invite:plugin` `prepare-new-invite`. `num_accounts` must be 1.
     /// The first [`onInvAccept`] extends a credit line to that claimee (no-op if
-    /// a line already exists) and records `claimed_by`.
+    /// a line already exists, or if `amount` is 0), books `deposit` as a debt
+    /// the inviter owes the claimee, and records `claimed_by`. `amount` or
+    /// `deposit` must be positive. Nothing is booked until the claim, so
+    /// revoking an unclaimed invite leaves nothing to undo.
     #[action]
     fn cr_invite(
         invite_id: u32,
@@ -99,6 +102,7 @@ pub mod service {
         asset_id: u16,
         amount: Quantity,
         deplete_on_debit: bool,
+        deposit: Quantity,
     ) {
         FavorInvite::add(
             invite_id,
@@ -107,6 +111,7 @@ pub mod service {
             asset_id,
             amount,
             deplete_on_debit,
+            deposit,
         );
     }
 

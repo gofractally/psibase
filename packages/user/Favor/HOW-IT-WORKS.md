@@ -274,6 +274,8 @@ Off-graph value enters here: cash, dinner, groceries. The **receiver** (signer) 
 
 Optional `request_id` to fulfill a please-book.
 
+**Deposit for someone not on Favor yet.** An invite can carry a deposit (and a credit line, or both). Nothing is booked when you create it. Whoever claims it first becomes your creditor for that amount, booked the same way as a `deposit` and netted against anything they already owed you. Revoke an unclaimed invite and nothing needs undoing. The link is a bearer token, so hand it over like cash.
+
 ### Two request kinds (`st_req`)
 
 Counterparty, amount, memo (80 bytes), optional expiry. Fulfillment is partial (`remaining` declines). Poster can `rm_req` while still open. Cancel erases the row; a fully paid request stays with `remaining = 0`.

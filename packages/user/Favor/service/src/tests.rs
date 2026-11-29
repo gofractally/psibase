@@ -6339,7 +6339,15 @@ mod tests {
         let limit = Quantity::new(10_000);
 
         Wrapper::push_from(&chain, alice)
-            .cr_invite(invite_id, invite_payload(1), 1, usd, limit, false)
+            .cr_invite(
+                invite_id,
+                invite_payload(1),
+                1,
+                usd,
+                limit,
+                false,
+                Quantity::new(0),
+            )
             .get()?;
 
         let stored = FavorInvite::get_assert(invite_id);
@@ -6418,6 +6426,7 @@ mod tests {
                 usd,
                 Quantity::new(99_000),
                 false,
+                Quantity::new(0),
             )
             .get()?;
 
@@ -6441,6 +6450,155 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Favor"))]
+    fn test_invite_deposit_only_books_a_debt_at_claim(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+
+        let alice = account!("alice");
+        let bob = account!("bob");
+        let carol = account!("carol");
+        chain.new_account(alice).unwrap();
+        chain.new_account(bob).unwrap();
+        chain.new_account(carol).unwrap();
+
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let invite_id = 11u32;
+        Wrapper::push_from(&chain, alice)
+            .cr_invite(
+                invite_id,
+                invite_payload(7),
+                1,
+                usd,
+                Quantity::new(0),
+                false,
+                Quantity::new(5_000),
+            )
+            .get()?;
+
+        // Nothing is booked until someone claims.
+        assert_eq!(exp(&chain, bob, alice, usd), 0);
+
+        let hook = psibase::services::invite::Wrapper::SERVICE;
+        Wrapper::push_from(&chain, hook)
+            .onInvAccept(invite_id, bob)
+            .get()?;
+        assert_eq!(exp(&chain, bob, alice, usd), 5_000);
+        assert!(Pair::line(alice, bob, usd).is_none());
+        assert_eq!(FavorInvite::get_assert(invite_id).claimed_by, Some(bob));
+
+        // A repeat claim and a second claimee book nothing more.
+        Wrapper::push_from(&chain, hook)
+            .onInvAccept(invite_id, bob)
+            .get()?;
+        Wrapper::push_from(&chain, hook)
+            .onInvAccept(invite_id, carol)
+            .get()?;
+        assert_eq!(exp(&chain, bob, alice, usd), 5_000);
+        assert_eq!(exp(&chain, carol, alice, usd), 0);
+
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_invite_deposit_and_line_stack(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+
+        let alice = account!("alice");
+        let bob = account!("bob");
+        chain.new_account(alice).unwrap();
+        chain.new_account(bob).unwrap();
+
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let invite_id = 12u32;
+        Wrapper::push_from(&chain, alice)
+            .cr_invite(
+                invite_id,
+                invite_payload(8),
+                1,
+                usd,
+                Quantity::new(10_000),
+                false,
+                Quantity::new(5_000),
+            )
+            .get()?;
+
+        Wrapper::push_from(&chain, psibase::services::invite::Wrapper::SERVICE)
+            .onInvAccept(invite_id, bob)
+            .get()?;
+
+        // Alice owes Bob the deposit, and Bob may still draw on her line.
+        assert_eq!(exp(&chain, bob, alice, usd), 5_000);
+        assert_eq!(Pair::line(alice, bob, usd).unwrap().limit.value, 10_000);
+
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_invite_deposit_nets_against_what_the_claimee_owes(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+
+        let alice = account!("alice");
+        let bob = account!("bob");
+        chain.new_account(alice).unwrap();
+        chain.new_account(bob).unwrap();
+
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        // Bob already owes Alice 2_000.
+        Wrapper::push_from(&chain, bob)
+            .deposit(alice, usd, Quantity::new(2_000), 0)
+            .get()?;
+
+        let invite_id = 13u32;
+        Wrapper::push_from(&chain, alice)
+            .cr_invite(
+                invite_id,
+                invite_payload(9),
+                1,
+                usd,
+                Quantity::new(0),
+                false,
+                Quantity::new(5_000),
+            )
+            .get()?;
+        Wrapper::push_from(&chain, psibase::services::invite::Wrapper::SERVICE)
+            .onInvAccept(invite_id, bob)
+            .get()?;
+
+        assert_eq!(exp(&chain, alice, bob, usd), 0);
+        assert_eq!(exp(&chain, bob, alice, usd), 3_000);
+
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_invite_needs_a_line_or_a_deposit(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+
+        let alice = account!("alice");
+        chain.new_account(alice).unwrap();
+
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let result = Wrapper::push_from(&chain, alice)
+            .cr_invite(
+                14,
+                invite_payload(10),
+                1,
+                usd,
+                Quantity::new(0),
+                false,
+                Quantity::new(0),
+            )
+            .get();
+        assert!(result.is_err());
+        assert!(FavorInvite::list_by_inviter(alice).is_empty());
+
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
     fn test_invite_rejects_num_accounts_other_than_one(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
@@ -6451,7 +6609,15 @@ mod tests {
 
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         let result = Wrapper::push_from(&chain, alice)
-            .cr_invite(1, invite_payload(5), 2, usd, Quantity::new(5_000), false)
+            .cr_invite(
+                1,
+                invite_payload(5),
+                2,
+                usd,
+                Quantity::new(5_000),
+                false,
+                Quantity::new(0),
+            )
             .get();
         assert!(result.is_err());
         assert!(FavorInvite::list_by_inviter(alice).is_empty());
@@ -6480,6 +6646,7 @@ mod tests {
                 usd,
                 Quantity::new(5_000),
                 false,
+                Quantity::new(0),
             )
             .get()?;
 
@@ -6511,6 +6678,7 @@ mod tests {
                 usd,
                 Quantity::new(5_000),
                 false,
+                Quantity::new(0),
             )
             .get()?;
 
@@ -6552,6 +6720,7 @@ mod tests {
                 usd,
                 Quantity::new(5_000),
                 false,
+                Quantity::new(0),
             )
             .get()?;
 

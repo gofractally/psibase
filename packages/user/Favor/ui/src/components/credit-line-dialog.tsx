@@ -16,7 +16,7 @@ import {
     useAppForm,
 } from "@/lib/form";
 import type { Asset, CreditLine } from "@/lib/graphql";
-import { rememberInviteToken } from "@/lib/invite";
+import { isPositiveAmount, rememberInviteToken } from "@/lib/invite";
 
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -81,6 +81,7 @@ export function CreditLineDialog({
             limit: "100",
             deplete: false,
             allowForward: true,
+            deposit: "",
         },
         onSubmit: async ({ value }) => {
             const debtor = isEdit ? editing!.debtor : value.debtor.trim();
@@ -93,6 +94,7 @@ export function CreditLineDialog({
                     assetId,
                     limit: value.limit.trim(),
                     depleteOnDebit: value.deplete,
+                    deposit: value.deposit.trim() || "0",
                 });
                 rememberInviteToken(created.inviteId, created.inviteToken);
                 onOpenChange(false);
@@ -135,6 +137,7 @@ export function CreditLineDialog({
                     precisionOf(editing.assetId),
                 ).replace(/,/g, ""),
                 deplete: editing.depleteOnDebit,
+                deposit: "",
                 allowForward: !liveGlobalForward(
                     forwardOffers,
                     editing.assetId,
@@ -148,6 +151,7 @@ export function CreditLineDialog({
                 limit: prefillLimit ?? "100",
                 deplete: prefillDeplete ?? false,
                 allowForward: true,
+                deposit: "",
             });
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -241,11 +245,20 @@ export function CreditLineDialog({
                             const symbol = assets
                                 .find((asset) => asset.id === aid)
                                 ?.symbol.toUpperCase();
-                            // An invite needs a real limit. A line may be zero.
+                            // An invite needs a real limit, unless it carries a
+                            // deposit. A line may be zero.
                             const validator =
                                 aid !== undefined
                                     ? amountFieldValidator(precisionOf(aid), {
-                                          allowZero: !inviting,
+                                          allowZero:
+                                              !inviting ||
+                                              isPositiveAmount(values.deposit),
+                                      })
+                                    : undefined;
+                            const depositValidator =
+                                aid !== undefined
+                                    ? amountFieldValidator(precisionOf(aid), {
+                                          allowEmpty: true,
                                       })
                                     : undefined;
                             return (
@@ -270,6 +283,30 @@ export function CreditLineDialog({
                                             />
                                         )}
                                     />
+                                    {inviting ? (
+                                        <form.AppField
+                                            name="deposit"
+                                            validators={
+                                                depositValidator
+                                                    ? {
+                                                          onChange:
+                                                              depositValidator,
+                                                          onSubmit:
+                                                              depositValidator,
+                                                      }
+                                                    : undefined
+                                            }
+                                            children={(field) => (
+                                                <field.TextField
+                                                    label="You owe them (optional)"
+                                                    description="Something they gave you. They start with a claim on you, booked when they claim the invite. Leave the limit at 0 for a deposit only."
+                                                    inputMode="decimal"
+                                                    placeholder="0"
+                                                    endContent={amountUnit(symbol)}
+                                                />
+                                            )}
+                                        />
+                                    ) : null}
                                 </>
                             );
                         }}

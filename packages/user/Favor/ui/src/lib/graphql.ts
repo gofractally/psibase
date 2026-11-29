@@ -152,6 +152,8 @@ const zFavorInvite = z.object({
     createdAt: z.number(),
     expiry: z.number(),
     claimedBy: z.string().nullish(),
+    /** What the inviter will owe the claimee, booked at the claim. */
+    deposit: z.string().default("0"),
 });
 
 const zActivity = z.object({
@@ -290,7 +292,7 @@ export async function fetchBuyClaimOffers(
     return all.filter((o) => o.isBuy);
 }
 
-const inviteFields = `id inviter assetId limit depleteOnDebit createdAt expiry claimedBy`;
+const inviteFields = `id inviter assetId limit depleteOnDebit createdAt expiry claimedBy deposit`;
 
 export async function fetchInvites(inviter: string): Promise<FavorInvite[]> {
     const data = await gqlAuth<{ invites: FavorInvite[] }>(

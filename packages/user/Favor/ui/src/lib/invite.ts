@@ -6,12 +6,17 @@ const TOKEN_KEY = (id: number) => `favor.invite.token.${id}`;
 const RECIPROCAL_KEY = "favor.invite.reciprocal";
 
 
-/** Terms of the line just received, used to prefill "line them back". */
+/**
+ * What an invite gave you: a line (limit may be 0 when it is only a deposit)
+ * and/or a debt the inviter now owes you. Used to prefill "line them back".
+ */
 export type PendingReciprocal = {
     inviter: string;
     assetId: number;
     limit: string;
     depleteOnDebit: boolean;
+    /** What the inviter now owes you. `"0"` when the invite had no deposit. */
+    deposit: string;
 };
 
 const zPendingReciprocal = z.object({
@@ -19,7 +24,13 @@ const zPendingReciprocal = z.object({
     assetId: z.number().int().nonnegative(),
     limit: z.string().min(1),
     depleteOnDebit: z.boolean(),
+    deposit: z.string().default("0"),
 });
+
+/** True for a decimal string above zero. */
+export function isPositiveAmount(amount: string | undefined): boolean {
+    return Number(amount || "0") > 0;
+}
 
 export function inviteClaimUrl(token: string): string {
     return new URL(

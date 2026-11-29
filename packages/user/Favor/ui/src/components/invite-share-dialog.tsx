@@ -5,7 +5,11 @@ import { useAssetMap } from "@/hooks/use-assets";
 import { useInvites } from "@/hooks/use-favor-data";
 import { useDeleteInvite } from "@/hooks/use-favor-mutations";
 import { displayAmount } from "@/lib/amount";
-import { inviteClaimUrl, recalledInviteToken } from "@/lib/invite";
+import {
+    inviteClaimUrl,
+    isPositiveAmount,
+    recalledInviteToken,
+} from "@/lib/invite";
 
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -48,9 +52,18 @@ export function InviteShareDialog({
     const token = inviteId !== null ? recalledInviteToken(inviteId) : undefined;
     const url = token ? inviteClaimUrl(token) : undefined;
 
-    const line = invite
-        ? ` of ${displayAmount(invite.limit)} ${symbolOf(invite.assetId)}`
-        : "";
+    const symbol = invite ? symbolOf(invite.assetId) : "";
+    const hasDeposit = !!invite && isPositiveAmount(invite.deposit);
+    const gifts = invite
+        ? [
+              isPositiveAmount(invite.limit)
+                  ? `your credit line of ${displayAmount(invite.limit)} ${symbol}`
+                  : null,
+              hasDeposit
+                  ? `a debt from you of ${displayAmount(invite.deposit)} ${symbol}`
+                  : null,
+          ].filter((g): g is string => g !== null)
+        : [];
 
     const revoke = async () => {
         if (inviteId === null) return;
@@ -80,10 +93,17 @@ export function InviteShareDialog({
                     </DialogTitle>
                     <DialogDescription>
                         {url
-                            ? `Anyone with this link, or who scans the code, can create an account if they need one and land in Favor with your credit line${line}.`
+                            ? `Anyone with this link, or who scans the code, can create an account if they need one and land in Favor with ${gifts.join(" and ") || "your invite"}.`
                             : "This invite's link was created on another device, so it can't be shown here. Revoke it to make a new one."}
                     </DialogDescription>
                 </DialogHeader>
+                {url && hasDeposit ? (
+                    <p className="text-xs text-amber-800 dark:text-amber-300">
+                        Treat this link like cash. Whoever claims it first is
+                        owed the deposit, and nothing is booked until they do.
+                        Revoke it before then and nothing happens.
+                    </p>
+                ) : null}
                 {url ? (
                     <div className="flex flex-col items-center gap-5">
                         <div className="rounded-xl bg-white p-4 shadow-sm">

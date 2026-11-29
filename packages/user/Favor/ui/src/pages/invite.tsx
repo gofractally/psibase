@@ -18,6 +18,7 @@ import { inviteClaimedBy } from "@/lib/contacts";
 import {
     forgetPendingReciprocal,
     importInviteToken,
+    isPositiveAmount,
     peekPendingReciprocal,
     rememberPendingReciprocal,
     rejectActiveInvite,
@@ -42,12 +43,14 @@ function termsFromInvite(row: {
     assetId: number;
     limit: string;
     depleteOnDebit: boolean;
+    deposit: string;
 }): PendingReciprocal {
     return {
         inviter: row.inviter,
         assetId: row.assetId,
         limit: displayAmount(row.limit),
         depleteOnDebit: row.depleteOnDebit,
+        deposit: displayAmount(row.deposit),
     };
 }
 
@@ -248,7 +251,7 @@ export function InvitePage() {
                     <CardTitle>Invite already claimed</CardTitle>
                     <CardDescription>
                         This Favor invite was claimed by {claimedBy}. Ask the
-                        sender for a new one if you still need a line.
+                        sender for a new one if you still need it.
                     </CardDescription>
                 </CardHeader>
             </Card>
@@ -276,6 +279,9 @@ export function InvitePage() {
 
     const symbol = symbolOf(row.assetId);
     const limit = displayAmount(row.limit);
+    const deposit = displayAmount(row.deposit);
+    const hasLine = isPositiveAmount(row.limit);
+    const hasDeposit = isPositiveAmount(row.deposit);
 
     return (
         <Card className="mx-auto mt-4 w-[350px]">
@@ -288,24 +294,48 @@ export function InvitePage() {
                     <span className="text-foreground font-medium">
                         {row.inviter}
                     </span>{" "}
-                    invited you onto the network and Favor, with a credit line of{" "}
-                    , with a credit line of{" "}
-                    <span className="text-foreground font-medium">
-                        {limit} {symbol}
-                    </span>
+                    invited you onto the network and Favor
+                    {hasLine ? (
+                        <>
+                            , with a credit line of{" "}
+                            <span className="text-foreground font-medium">
+                                {limit} {symbol}
+                            </span>
+                        </>
+                    ) : null}
+                    {hasDeposit ? (
+                        <>
+                            , and they will owe you{" "}
+                            <span className="text-foreground font-medium">
+                                {deposit} {symbol}
+                            </span>
+                        </>
+                    ) : null}
                     .
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
                 <dl className="text-muted-foreground grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
-                    <dt>Limit</dt>
-                    <dd className="text-foreground text-right font-mono">
-                        {limit} {symbol}
-                    </dd>
-                    <dt>Limit shrinks</dt>
-                    <dd className="text-foreground text-right">
-                        {row.depleteOnDebit ? "yes" : "no"}
-                    </dd>
+                    {hasLine ? (
+                        <>
+                            <dt>Limit</dt>
+                            <dd className="text-foreground text-right font-mono">
+                                {limit} {symbol}
+                            </dd>
+                            <dt>Limit shrinks</dt>
+                            <dd className="text-foreground text-right">
+                                {row.depleteOnDebit ? "yes" : "no"}
+                            </dd>
+                        </>
+                    ) : null}
+                    {hasDeposit ? (
+                        <>
+                            <dt>They will owe you</dt>
+                            <dd className="text-foreground text-right font-mono">
+                                {deposit} {symbol}
+                            </dd>
+                        </>
+                    ) : null}
                 </dl>
                 <Button
                     className="w-full"
