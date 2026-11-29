@@ -1,0 +1,678 @@
+<!doctype html>
+<!--
+    The network's home page, served at www.<root>.
+
+    Everything needed for the first paint is in this file: the shell below
+    and its styles. The script is a module, so it never holds up the paint,
+    and it loads the supervisor's library only after the shell is on screen.
+    Until the supervisor answers, the page stays on the placeholders and
+    says "Connecting".
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>Home</title>
+        <style>
+            :root {
+                --bg: #f5f6f8;
+                --panel: #ffffff;
+                --ink: #151922;
+                --muted: #5b6474;
+                --line: #e2e5eb;
+                --accent: #3b5bdb;
+                --accent-ink: #ffffff;
+                --ok: #1c9a55;
+                --warn: #c27803;
+                --bad: #c5302c;
+                --skel: #e8ebf0;
+                --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 2px 6px rgba(16, 24, 40, 0.04);
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #0d1015;
+                    --panel: #151920;
+                    --ink: #e7eaf0;
+                    --muted: #97a1b2;
+                    --line: #252b35;
+                    --accent: #8098ff;
+                    --accent-ink: #0b1020;
+                    --ok: #4cc38a;
+                    --warn: #f0b34a;
+                    --bad: #ff8078;
+                    --skel: #212732;
+                    --shadow: none;
+                }
+            }
+            * {
+                box-sizing: border-box;
+            }
+            html {
+                -webkit-text-size-adjust: 100%;
+            }
+            body {
+                margin: 0;
+                background: var(--bg);
+                color: var(--ink);
+                font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+            }
+            h1, h2, h3, p, ol, ul, dl, dd {
+                margin: 0;
+                padding: 0;
+            }
+            ol, ul {
+                list-style: none;
+            }
+            a {
+                color: inherit;
+                text-decoration: none;
+            }
+            [hidden] {
+                display: none !important;
+            }
+            :focus-visible {
+                outline: 2px solid var(--accent);
+                outline-offset: 2px;
+                border-radius: 6px;
+            }
+            .wrap {
+                max-width: 1080px;
+                margin: 0 auto;
+                padding: 0 20px;
+            }
+            .grow {
+                flex: 1;
+                min-width: 0;
+            }
+            .muted {
+                color: var(--muted);
+            }
+
+            /* header */
+            .top {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                padding-top: 18px;
+                padding-bottom: 14px;
+            }
+            .brand {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                font-weight: 650;
+                font-size: 17px;
+                letter-spacing: -0.01em;
+                min-width: 0;
+            }
+            .brand span:last-child {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .logo {
+                width: 28px;
+                height: 28px;
+                flex: none;
+                border-radius: 9px;
+                background: var(--accent);
+                display: grid;
+                place-items: center;
+            }
+            .logo::after {
+                content: "";
+                width: 10px;
+                height: 10px;
+                border-radius: 50%;
+                background: var(--accent-ink);
+            }
+            .account {
+                margin-left: auto;
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                font-size: 13.5px;
+                color: var(--muted);
+                white-space: nowrap;
+            }
+
+            /* buttons */
+            .btn {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 6px;
+                height: 34px;
+                padding: 0 14px;
+                border: 1px solid var(--line);
+                border-radius: 9px;
+                background: var(--panel);
+                color: var(--ink);
+                font: inherit;
+                font-size: 13.5px;
+                font-weight: 600;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .btn:hover:not(:disabled) {
+                border-color: var(--muted);
+            }
+            .btn.primary {
+                background: var(--accent);
+                border-color: var(--accent);
+                color: var(--accent-ink);
+            }
+            .btn.primary:hover:not(:disabled) {
+                filter: brightness(1.08);
+                border-color: var(--accent);
+            }
+            .btn.quiet {
+                border-color: transparent;
+                background: transparent;
+                color: var(--muted);
+            }
+            .btn.quiet:hover:not(:disabled) {
+                color: var(--ink);
+                border-color: var(--line);
+            }
+            .btn:disabled {
+                cursor: default;
+                opacity: 0.6;
+            }
+            .btn.done:disabled {
+                opacity: 1;
+                color: var(--ok);
+                background: transparent;
+            }
+
+            /* status strip */
+            .status {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 6px 10px;
+                min-height: 42px;
+                padding: 8px 14px;
+                border: 1px solid var(--line);
+                border-radius: 12px;
+                background: var(--panel);
+                font-size: 13.5px;
+                color: var(--muted);
+            }
+            .status strong {
+                color: var(--ink);
+                font-weight: 600;
+            }
+            .status .block {
+                margin-left: auto;
+                font-variant-numeric: tabular-nums;
+            }
+            .dot {
+                width: 8px;
+                height: 8px;
+                flex: none;
+                border-radius: 50%;
+                background: var(--warn);
+                animation: pulse 1.4s ease-in-out infinite;
+            }
+            [data-connection="live"] .dot {
+                background: var(--ok);
+                animation: none;
+            }
+            [data-connection="lost"] .dot,
+            [data-connection="error"] .dot,
+            [data-connection="refused"] .dot {
+                background: var(--bad);
+                animation: none;
+            }
+            [data-connection="signed-out"] .dot {
+                background: var(--muted);
+                animation: none;
+            }
+            #status-doing:not(:empty)::before {
+                content: "·";
+                margin: 0 8px 0 6px;
+            }
+            .flash {
+                margin-top: 10px;
+                padding: 9px 14px;
+                border: 1px solid var(--bad);
+                border-radius: 12px;
+                color: var(--bad);
+                font-size: 13.5px;
+            }
+
+            /* layout */
+            main.wrap {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr);
+                gap: 30px;
+                padding-top: 26px;
+                padding-bottom: 30px;
+            }
+            .col {
+                display: grid;
+                gap: 30px;
+                align-content: start;
+                min-width: 0;
+            }
+            @media (min-width: 900px) {
+                main.wrap {
+                    grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+                    gap: 34px;
+                }
+            }
+            h2 {
+                font-size: 12.5px;
+                font-weight: 650;
+                letter-spacing: 0.06em;
+                text-transform: uppercase;
+                color: var(--muted);
+                margin-bottom: 12px;
+            }
+            .grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+                gap: 14px;
+            }
+            .panel,
+            .card {
+                background: var(--panel);
+                border: 1px solid var(--line);
+                border-radius: 14px;
+                box-shadow: var(--shadow);
+            }
+
+            /* app cards */
+            .card {
+                position: relative;
+                overflow: hidden;
+                display: flex;
+                flex-direction: column;
+                gap: 14px;
+                padding: 16px;
+                min-height: 168px;
+            }
+            .card-head {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+            }
+            h3 {
+                font-size: 15px;
+                font-weight: 650;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .sub {
+                font-size: 12.5px;
+                color: var(--muted);
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .mark {
+                --h: 226;
+                width: 38px;
+                height: 38px;
+                flex: none;
+                border-radius: 11px;
+                display: grid;
+                place-items: center;
+                color: #fff;
+                font-weight: 700;
+                font-size: 16px;
+                background: linear-gradient(135deg, hsl(var(--h) 62% 54%), hsl(calc(var(--h) + 28) 66% 42%));
+            }
+            .chip {
+                flex: none;
+                padding: 2px 9px;
+                border-radius: 999px;
+                border: 1px solid var(--line);
+                font-size: 12px;
+                color: var(--muted);
+            }
+            .chip.bad {
+                color: var(--bad);
+                border-color: currentColor;
+            }
+            .lines {
+                display: grid;
+                gap: 7px;
+                flex: 1;
+                align-content: start;
+            }
+            .line {
+                display: flex;
+                justify-content: space-between;
+                gap: 12px;
+                font-size: 14px;
+            }
+            .line dt {
+                color: var(--muted);
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .line dd {
+                font-weight: 600;
+                font-variant-numeric: tabular-nums;
+                white-space: nowrap;
+            }
+            .problem {
+                flex: 1;
+                font-size: 13.5px;
+                color: var(--muted);
+            }
+            .card > .muted {
+                flex: 1;
+                font-size: 13.5px;
+            }
+            .card-foot {
+                display: flex;
+                gap: 8px;
+                margin-top: auto;
+            }
+            .card-foot .push {
+                margin-left: auto;
+            }
+            .bar {
+                position: absolute;
+                inset: 0 0 auto 0;
+                height: 2px;
+                background: linear-gradient(90deg, transparent, var(--accent), transparent) 0 0 / 40% 100% no-repeat;
+                animation: sweep 1.3s linear infinite;
+            }
+            .empty {
+                grid-column: 1 / -1;
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 12px;
+                padding: 18px;
+                border: 1px dashed var(--line);
+                border-radius: 14px;
+                color: var(--muted);
+            }
+
+            /* featured */
+            .feat {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                padding: 12px 16px;
+            }
+            .feat + .feat {
+                border-top: 1px solid var(--line);
+            }
+            .feat p {
+                font-size: 13.5px;
+                color: var(--muted);
+            }
+            .feat-act {
+                display: flex;
+                gap: 8px;
+                flex: none;
+            }
+            @media (max-width: 520px) {
+                .feat {
+                    flex-wrap: wrap;
+                }
+                .feat-act {
+                    width: 100%;
+                    padding-left: 50px;
+                }
+            }
+
+            /* activity */
+            .notice a,
+            .notice.skeleton {
+                display: flex;
+                gap: 12px;
+                padding: 12px 16px;
+            }
+            .notice + .notice {
+                border-top: 1px solid var(--line);
+            }
+            .notice a:hover {
+                background: color-mix(in srgb, var(--accent) 7%, transparent);
+            }
+            .notice .mark {
+                width: 30px;
+                height: 30px;
+                border-radius: 9px;
+                font-size: 13px;
+            }
+            .notice strong {
+                display: block;
+                font-size: 14px;
+                font-weight: 600;
+                overflow-wrap: anywhere;
+            }
+            .notice .memo {
+                display: block;
+                font-size: 13.5px;
+                overflow-wrap: anywhere;
+            }
+            .notice .meta {
+                display: block;
+                margin-top: 2px;
+                font-size: 12.5px;
+                color: var(--muted);
+            }
+            .notice.new {
+                animation: arrive 0.35s ease-out;
+            }
+            .quiet-note {
+                padding: 18px 16px;
+                font-size: 13.5px;
+                color: var(--muted);
+            }
+
+            /* how this page loaded */
+            footer.wrap {
+                padding-bottom: 40px;
+                font-size: 13px;
+                color: var(--muted);
+            }
+            summary {
+                cursor: pointer;
+                width: fit-content;
+                padding: 4px 2px;
+            }
+            .stats {
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+                gap: 6px 28px;
+                margin-top: 10px;
+            }
+            .stats div {
+                display: flex;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 4px 0;
+                border-bottom: 1px solid var(--line);
+            }
+            .stats dd {
+                color: var(--ink);
+                font-variant-numeric: tabular-nums;
+                text-align: right;
+            }
+
+            /* placeholders */
+            .skel {
+                display: block;
+                height: 12px;
+                border-radius: 6px;
+                background: var(--skel);
+                animation: pulse 1.4s ease-in-out infinite;
+            }
+            .mark.skel {
+                height: 38px;
+                border-radius: 11px;
+            }
+            .notice .mark.skel {
+                height: 30px;
+            }
+            .skel + .skel {
+                margin-top: 8px;
+            }
+            .lines .skel + .skel {
+                margin-top: 3px;
+            }
+            .pill {
+                width: 92px;
+                height: 34px;
+                border-radius: 9px;
+            }
+            .w25 { width: 25%; }
+            .w40 { width: 40%; }
+            .w60 { width: 60%; }
+            .w80 { width: 80%; }
+
+            @keyframes pulse {
+                50% { opacity: 0.45; }
+            }
+            @keyframes sweep {
+                from { background-position: -70% 0; }
+                to { background-position: 170% 0; }
+            }
+            @keyframes arrive {
+                from { opacity: 0; transform: translateY(-10px); }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                * {
+                    animation: none !important;
+                }
+            }
+        </style>
+        <script type="module" src="/src/main.ts"></script>
+    </head>
+    <body>
+        <header class="wrap top">
+            <a class="brand" href="/">
+                <span class="logo" aria-hidden="true"></span>
+                <span id="network">Home</span>
+            </a>
+            <div class="account" id="account">
+                <span class="skel pill" aria-hidden="true"></span>
+            </div>
+        </header>
+
+        <div class="wrap">
+            <div class="status" id="status" data-connection="connecting">
+                <span class="dot" aria-hidden="true"></span>
+                <span id="status-say" role="status" aria-live="polite"><strong id="status-conn">Connecting…</strong><span id="status-doing"></span></span>
+                <button class="btn quiet" id="status-retry" data-act="resubscribe" hidden>Try again</button>
+                <span class="block" id="status-block"></span>
+            </div>
+            <p class="flash" id="flash" role="alert" hidden></p>
+        </div>
+
+        <main class="wrap">
+            <div class="col">
+                <section aria-labelledby="h-apps">
+                    <h2 id="h-apps">Your apps</h2>
+                    <div class="grid" id="apps" aria-busy="true">
+                        <div class="card" aria-hidden="true">
+                            <div class="card-head">
+                                <span class="mark skel"></span>
+                                <div class="grow"><span class="skel w40"></span><span class="skel w60"></span></div>
+                            </div>
+                            <div class="lines"><span class="skel w80"></span><span class="skel w60"></span></div>
+                        </div>
+                        <div class="card" aria-hidden="true">
+                            <div class="card-head">
+                                <span class="mark skel"></span>
+                                <div class="grow"><span class="skel w40"></span><span class="skel w60"></span></div>
+                            </div>
+                            <div class="lines"><span class="skel w80"></span><span class="skel w60"></span></div>
+                        </div>
+                    </div>
+                </section>
+
+                <section aria-labelledby="h-featured">
+                    <h2 id="h-featured">Featured apps</h2>
+                    <!--
+                        A small catalogue shipped with the page: the registry
+                        service that will list a network's apps comes later.
+                        `data-home` marks an app whose plugin provides the home
+                        view (host:home/view) and so can be installed here; the
+                        others can only be opened.
+                    -->
+                    <ul class="panel" id="featured">
+                        <li class="feat" data-app="tokens2" data-home>
+                            <span class="mark" style="--h: 226" aria-hidden="true">T</span>
+                            <div class="grow">
+                                <h3>Tokens</h3>
+                                <p>Hold, send and receive tokens, and create your own.</p>
+                            </div>
+                            <div class="feat-act">
+                                <a class="btn quiet" data-open href="#">Open</a>
+                                <button class="btn primary" data-act="install" disabled>Install</button>
+                            </div>
+                        </li>
+                        <li class="feat" data-app="explorer">
+                            <span class="mark" style="--h: 168" aria-hidden="true">E</span>
+                            <div class="grow">
+                                <h3>Explorer</h3>
+                                <p>Look through the network's blocks and transactions.</p>
+                            </div>
+                            <div class="feat-act"><a class="btn" data-open href="#">Open</a></div>
+                        </li>
+                        <li class="feat" data-app="fractals">
+                            <span class="mark" style="--h: 286" aria-hidden="true">F</span>
+                            <div class="grow">
+                                <h3>Fractals</h3>
+                                <p>Communities that meet, rank contributions and govern themselves.</p>
+                            </div>
+                            <div class="feat-act"><a class="btn" data-open href="#">Open</a></div>
+                        </li>
+                        <li class="feat" data-app="workshop">
+                            <span class="mark" style="--h: 24" aria-hidden="true">W</span>
+                            <div class="grow">
+                                <h3>Workshop</h3>
+                                <p>Build an app of your own and publish it to the network.</p>
+                            </div>
+                            <div class="feat-act"><a class="btn" data-open href="#">Open</a></div>
+                        </li>
+                    </ul>
+                </section>
+            </div>
+
+            <div class="col">
+                <section aria-labelledby="h-activity">
+                    <h2 id="h-activity">Activity</h2>
+                    <div class="panel">
+                        <ol id="activity" aria-live="polite" aria-relevant="additions">
+                            <li class="notice skeleton" aria-hidden="true">
+                                <span class="mark skel"></span>
+                                <div class="grow"><span class="skel w80"></span><span class="skel w40"></span></div>
+                            </li>
+                            <li class="notice skeleton" aria-hidden="true">
+                                <span class="mark skel"></span>
+                                <div class="grow"><span class="skel w60"></span><span class="skel w25"></span></div>
+                            </li>
+                            <li class="notice skeleton" aria-hidden="true">
+                                <span class="mark skel"></span>
+                                <div class="grow"><span class="skel w80"></span><span class="skel w40"></span></div>
+                            </li>
+                        </ol>
+                        <p class="quiet-note" id="activity-empty" hidden></p>
+                    </div>
+                </section>
+            </div>
+        </main>
+
+        <footer class="wrap">
+            <details id="stats">
+                <summary>How this page loaded</summary>
+                <dl class="stats" id="stats-list"></dl>
+            </details>
+        </footer>
+    </body>
+</html>
