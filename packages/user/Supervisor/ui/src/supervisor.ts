@@ -31,6 +31,7 @@ import {
     VIEW_PLUGIN,
     withStorageMark,
 } from "./live/home-page";
+import { loadGuestSession } from "./guest-session";
 import { type OwnEventsIdentity, ownEventsTokenIs } from "./own-events";
 import { getRecoverableError } from "./plugin/errors";
 import { PluginLoader } from "./plugin/plugin-loader";
@@ -615,7 +616,20 @@ export class Supervisor implements AppInterface {
                                 throw new NeedsUser();
                             }
                         };
-                        const result = run({ caller, user, userKeys, token, loadMs, view, askUser });
+                        // What the node admits the events socket with:
+                        // the guest's token, or else the user's for the
+                        // service whose event the block event is.
+                        const admission = (): string | undefined =>
+                            loadGuestSession()?.token ??
+                            ((user &&
+                                this.supervisorCall(
+                                    getCallArgs("host", "auth", "api", "get-service-query-token", [
+                                        "transact",
+                                        user,
+                                    ]),
+                                )) ||
+                                undefined);
+                        const result = run({ caller, user, userKeys, token, admission, loadMs, view, askUser });
                         // The instances are disposed below: nothing may
                         // be left to run after this returns.
                         assert(

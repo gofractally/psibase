@@ -56,6 +56,13 @@ export const createLiveSocket = (
         state: (state: Connection) => void;
         message: (message: SocketMessage) => void;
     },
+    /**
+     * A token the node admits the socket with, and under which the block
+     * event is read: the guest's, or the user's for the block event's
+     * service. A node that requires identity closes a socket that asks as
+     * nobody. None: asked as nobody, which other nodes answer.
+     */
+    admission: () => string | undefined = () => undefined,
 ) => {
     const counters = { queries: 0, bytesSent: 0, bytesReceived: 0 };
     let wanted = false;
@@ -91,10 +98,10 @@ export const createLiveSocket = (
         on.state("connecting");
         mine.onopen = () => {
             ready = true;
-            // As nobody, whatever session the browser sent with the
-            // connection; then the block event, under number 0.
+            // The admission token and, with it, the block event, under
+            // number 0. An app's query brings its own token (below).
             send(mine, {
-                token: "",
+                token: admission() ?? "",
                 subscribe: [
                     {
                         service: account(BLOCK_EVENT_SERVICE),
