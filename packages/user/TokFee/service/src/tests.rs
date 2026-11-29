@@ -53,7 +53,7 @@ fn a_policy_overrides_a_transfer_on_chain(chain: psibase::Chain) -> Result<(), p
     Tokens::push_from(&chain, bob).debit(token, alice, 90, "".into()).get()?;
     assert_eq!(read.getBalance(token, bob).get()?, 90);
     // Once bob accepts this token directly, it arrives directly.
-    Tokens::push_from(&chain, bob).setBalConf(token, 0, true).get()?;
+    Tokens::push_from(&chain, bob).setAutoAcc(token, true).get()?;
     a.credit(token, bob, 100, "again".into()).get()?;
     assert_eq!(read.getBalance(token, alice).get()?, 800);
     assert_eq!(read.getBalance(token, bob).get()?, 180);
