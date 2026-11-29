@@ -2358,6 +2358,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/www-ui@workspace:user/Www/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/www-ui@workspace:user/Www/ui"
+  dependencies:
+    "@types/node": "npm:^22.15.0"
+    eslint: "npm:^9.15.0"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/xadmin-ui@workspace:local/XAdmin/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/xadmin-ui@workspace:local/XAdmin/ui"
