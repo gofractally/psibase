@@ -33,6 +33,9 @@ namespace psibase::tester::raw
    TESTER_NATIVE(getFork) void getFork(std::uint32_t chain, const psibase::Checksum256& id);
    TESTER_NATIVE(destroyChain) void destroyChain(std::uint32_t chain);
    TESTER_NATIVE(finishBlock) void finishBlock(std::uint32_t chain_index);
+   /// The events (gofractally/psibase#2311) of the blocks finished since the
+   /// last call: a packed std::vector<EmittedEvent>, read with getResult.
+   TESTER_NATIVE(takeEvents) std::uint32_t takeEvents(std::uint32_t chain_index);
    TESTER_NATIVE(runAction)
    std::uint32_t runAction(std::uint32_t chain_index,
                            RunMode       mode,

@@ -35,6 +35,10 @@ extern "C" {
     /// This does nothing if a block isn't currently being produced.
     pub fn finishBlock(chain_handle: u32);
 
+    /// The events (gofractally/psibase#2311) of the blocks finished since
+    /// the last call: a packed `Vec<EmittedEvent>`, read with `getResult`.
+    pub fn takeEvents(chain_handle: u32) -> u32;
+
     /// Push a transaction
     ///
     /// `chain_handle` identifies the chain to push to. `transaction/transaction_size`
