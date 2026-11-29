@@ -40,8 +40,9 @@ fn sample() -> View {
     view.pending.insert((n("alice"), n("bob"), 1), 500);
     view.pending.insert((n("carol"), n("alice"), 2), 3);
     view.bal_flags.insert(2, 2);
-    view.subs.insert("savings".into());
-    view.sub_balances.insert(("savings".into(), 1), 5);
+    // An exchange holds some for alice; alice holds some for bob.
+    view.held.insert((n("exchange"), n("alice"), 1), 5);
+    view.held.insert((n("alice"), n("bob"), 2), 9);
     view
 }
 
@@ -79,15 +80,21 @@ fn snapshot_json(view: &View, field: &str) -> String {
         .collect();
     let bal_flags: Vec<_> =
         view.bal_flags.iter().map(|(t, f)| serde_json::json!({"tokenId": t, "flags": f})).collect();
-    let sub_balances: Vec<_> = view
-        .sub_balances
+    let held: Vec<_> = view
+        .held
         .iter()
-        .map(|((s, t), a)| serde_json::json!({"sub": s, "tokenId": t, "amount": a.to_string()}))
+        .map(|((c, a, t), amount)| {
+            serde_json::json!({
+                "custodian": AccountNumber::new(*c).to_string(),
+                "account": AccountNumber::new(*a).to_string(),
+                "tokenId": t, "amount": amount.to_string(),
+            })
+        })
         .collect();
     serde_json::json!({"data": {field: {
         "block": view.block, "sysToken": view.sys_token, "userFlags": view.user_flags,
         "tokens": tokens, "balances": balances, "pending": pending, "balFlags": bal_flags,
-        "subs": view.subs.iter().collect::<Vec<_>>(), "subBalances": sub_balances,
+        "held": held,
     }}})
     .to_string()
 }
@@ -136,7 +143,7 @@ fn a_literal_snapshot_reads() {
                    "burned":"1","maxIssued":"18446744073709551615","policy":"","hooks":2147483649,
                    "iconHash":null}],
         "balances":[{"tokenId":3,"amount":"18446744073709551615"}],
-        "pending":[],"balFlags":[],"subs":[],"subBalances":[]}}}"#;
+        "pending":[],"balFlags":[],"held":[]}}}"#;
     let view = view_from_snapshot(json, n("alice"), &[]).unwrap();
     assert_eq!(view.block, 10);
     assert_eq!(view.balances[&3], u64::MAX);
@@ -196,10 +203,24 @@ fn the_wallet_shows_the_view() {
         wallet.token_settings,
         vec![TokenSettingLine { token_id: 2, auto_accept: false, keep_zero: true }]
     );
-    assert_eq!(wallet.subs, vec!["savings".to_string()]);
+    // Each row is on the side the user is on, and on no other.
     assert_eq!(
-        wallet.sub_balances,
-        vec![SubBalanceLine { sub: "savings".into(), token_id: 1, amount: "0.0005".into() }]
+        wallet.held_for_me,
+        vec![HeldLine {
+            custodian: "exchange".into(),
+            account: "alice".into(),
+            token_id: 1,
+            amount: "0.0005".into()
+        }]
+    );
+    assert_eq!(
+        wallet.holding,
+        vec![HeldLine {
+            custodian: "alice".into(),
+            account: "bob".into(),
+            token_id: 2,
+            amount: "9".into()
+        }]
     );
     let two = &wallet.tokens[1];
     assert_eq!(two.id, 2);
@@ -274,17 +295,57 @@ fn a_token_first_seen_in_an_event_is_missing_until_supplied() {
 }
 
 #[test]
-fn a_recall_from_a_sub_account_is_applied() {
+fn a_recall_of_held_tokens_is_applied() {
+    // Seen by the depositor.
     let mut view = sample();
     let recall = Event::Recalled {
         token: 1,
-        from: n("alice"),
-        source: Source::Sub("savings".into()),
+        from: n("exchange"),
+        source: Source::Held(n("alice")),
         amount: 5,
         memo: String::new(),
     };
     assert!(apply_bodies(&mut view, 42, &[body(SERVICE, &recall)]));
-    assert!(view.sub_balances.is_empty());
+    assert!(wallet(&view).held_for_me.is_empty());
+    assert_eq!(view.balances[&1], 12_345);
+    // Seen by the custodian.
+    let recall = Event::Recalled {
+        token: 2,
+        from: n("alice"),
+        source: Source::Held(n("bob")),
+        amount: 4,
+        memo: String::new(),
+    };
+    assert!(apply_bodies(&mut view, 43, &[body(SERVICE, &recall)]));
+    assert_eq!(wallet(&view).holding[0].amount, "5");
+    assert_eq!(view.balances[&2], u64::MAX);
+}
+
+#[test]
+fn held_and_released_are_applied_from_each_side() {
+    let (alice, bob, exchange) = (n("alice"), n("bob"), n("exchange"));
+    // The depositor's balance does not move; what is held for them does.
+    let mut view = sample();
+    let held = Event::Held { token: 1, custodian: exchange, account: alice, amount: 10 };
+    let released = Event::Released { token: 1, custodian: exchange, account: alice, amount: 15 };
+    assert!(apply_bodies(&mut view, 42, &[body(SERVICE, &held)]));
+    assert_eq!(wallet(&view).held_for_me[0].amount, "0.0015");
+    assert_eq!(view.balances[&1], 12_345);
+    assert!(apply_bodies(&mut view, 43, &[body(SERVICE, &released)]));
+    assert!(wallet(&view).held_for_me.is_empty());
+    assert_eq!(view.balances[&1], 12_345);
+    // The custodian's balance does.
+    let held = Event::Held { token: 1, custodian: alice, account: bob, amount: 345 };
+    let released = Event::Released { token: 1, custodian: alice, account: bob, amount: 45 };
+    assert!(apply_bodies(&mut view, 44, &[body(SERVICE, &held)]));
+    assert_eq!(view.balances[&1], 12_000);
+    assert!(apply_bodies(&mut view, 45, &[body(SERVICE, &released)]));
+    assert_eq!(view.balances[&1], 12_045);
+    let holding = wallet(&view).holding;
+    assert_eq!((holding[0].account.as_str(), holding[0].amount.as_str()), ("bob", "0.0300"));
+    // Releasing more than is held means the view missed something.
+    let released = Event::Released { token: 1, custodian: alice, account: bob, amount: 301 };
+    assert!(!apply_bodies(&mut view, 46, &[body(SERVICE, &released)]));
 }
 
 #[test]
@@ -351,9 +412,6 @@ fn accounts() {
 fn limits() {
     assert_eq!(check_memo(&"m".repeat(80)), Ok(()));
     assert_eq!(check_memo(&"m".repeat(81)), Err(ErrorType::MemoTooLong));
-    assert_eq!(check_sub("s"), Ok(()));
-    assert_eq!(check_sub(""), Err(ErrorType::BadSubName));
-    assert_eq!(check_sub(&"s".repeat(81)), Err(ErrorType::BadSubName));
     assert_eq!(check_precision(18), Ok(()));
     assert_eq!(check_precision(19), Err(ErrorType::BadPrecision));
     assert_eq!(watch_list(&[3, 0, 1, 3]), Ok(vec![1, 3]));
@@ -400,11 +458,11 @@ fn query_text() {
 fn history_is_shown_newest_first() {
     let json = r#"{"data":{"history":{"edges":[
         {"cursor":"11","node":{"block":{"blockTime":"2026-11-29T10:00:00Z"},"tokenId":1,"kind":3,
-            "a":"alice","b":"","amount":"10000","memo":"first","sub":""}},
+            "a":"alice","b":"","amount":"10000","memo":"first"}},
         {"cursor":"15","node":{"block":{"blockTime":null},"tokenId":1,"kind":11,
-            "a":"alice","b":"","amount":"5","memo":"","sub":"savings"}},
+            "a":"exchange","b":"alice","amount":"5","memo":""}},
         {"cursor":20,"node":{"block":null,"tokenId":2,"kind":6,
-            "a":"alice","b":"bob","amount":"7","memo":"lunch","sub":""}}
+            "a":"alice","b":"bob","amount":"7","memo":"lunch"}}
     ],"pageInfo":{"hasPreviousPage":true}}}}"#;
     let raw = history_from_json(json).unwrap();
     assert_eq!(raw.token_ids(), vec![1, 2]);
@@ -420,11 +478,15 @@ fn history_is_shown_newest_first() {
             counterparty: "bob".into(),
             amount: "7".into(),
             memo: "lunch".into(),
-            sub: String::new(),
             time: String::new(),
         }
     );
-    assert_eq!((page.items[1].kind.as_str(), page.items[1].sub.as_str()), ("to-sub", "savings"));
+    // Held: the custodian, then the account the tokens are held for.
+    let held = &page.items[1];
+    assert_eq!(
+        (held.kind.as_str(), held.account.as_str(), held.counterparty.as_str()),
+        ("held", "exchange", "alice")
+    );
     assert_eq!(page.items[1].amount, "0.0005");
     assert_eq!(page.items[2].kind, "minted");
     assert_eq!(page.items[2].time, "2026-11-29T10:00:00Z");
@@ -442,7 +504,7 @@ fn every_stored_event_has_a_name() {
     let names: Vec<_> = (0..=13).map(kind_name).collect();
     assert!(names[..3].iter().all(Option::is_none) && names[13].is_none());
     assert_eq!(names[3], Some("minted"));
-    assert_eq!(names[12], Some("from-sub"));
+    assert_eq!(names[12], Some("released"));
     // The numbers are the events' own.
     let a = n("alice");
     let m = String::new;
@@ -455,8 +517,8 @@ fn every_stored_event_has_a_name() {
         (Event::Debited { token: 1, creditor: a, debitor: a, amount: 1, memo: m() }, "debited"),
         (Event::Uncredited { token: 1, creditor: a, debitor: a, amount: 1, memo: m() }, "uncredited"),
         (Event::Rejected { token: 1, creditor: a, debitor: a, amount: 1, memo: m() }, "rejected"),
-        (Event::ToSub { token: 1, account: a, sub: m(), amount: 1 }, "to-sub"),
-        (Event::FromSub { token: 1, account: a, sub: m(), amount: 1 }, "from-sub"),
+        (Event::Held { token: 1, custodian: a, account: a, amount: 1 }, "held"),
+        (Event::Released { token: 1, custodian: a, account: a, amount: 1 }, "released"),
     ];
     for (event, name) in events {
         assert_eq!(kind_name(event.index()), Some(name));

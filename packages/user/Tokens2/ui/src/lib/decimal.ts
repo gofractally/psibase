@@ -6,7 +6,6 @@ const MAX_UNITS = (1n << 64n) - 1n;
 
 export const MAX_PRECISION = 18;
 export const MAX_MEMO_BYTES = 80;
-export const MAX_SUB_NAME_BYTES = 80;
 export const MAX_ICON_BYTES = 32 * 1024;
 
 /**

@@ -6,6 +6,7 @@ This file is the specification. Where something is designed but not built, it sa
 
 - [What it keeps from the existing token service, and what changes](#what-it-keeps-and-what-changes)
 - [Layout](#layout)
+- [Custody balances](#custody-balances)
 - [Tables](#tables)
 - [Actions](#actions)
 - [Events](#events)
@@ -19,7 +20,7 @@ This file is the specification. Where something is designed but not built, it sa
 
 ## What it keeps, and what changes
 
-Kept: create, mint, burn, recall; credit with a pending balance that the receiver accepts (`debit`), the sender takes back (`uncredit`) or the receiver sends back (`reject`); sub-accounts; settings per account and per token; token ownership held as an NFT; untransferable and unrecallable tokens; token icons; a system token. A credit still waits to be accepted unless the receiver has chosen to receive directly.
+Kept: create, mint, burn, recall; credit with a pending balance that the receiver accepts (`debit`), the sender takes back (`uncredit`) or the receiver sends back (`reject`); settings per account and per token; token ownership held as an NFT; untransferable and unrecallable tokens; token icons; a system token. A credit still waits to be accepted unless the receiver has chosen to receive directly.
 
 Changed:
 
@@ -27,15 +28,15 @@ Changed:
 |---|---|---|
 | A direct transfer (receiver accepts automatically) | Creates and deletes a pending row and two index rows | Two balance writes |
 | Pending balances | Keyed by a counter, with a separate index table per party | Keyed by (creditor, debitor, token), second index by debitor |
-| Sub-accounts | Keyed by a counter; a row for every sub-account | Keyed by (account, name, token); a row only for sub-accounts made by hand |
+| Sub-accounts | An account's own named pockets, keyed by a counter and a free-text name | Gone. In their place are [custody balances](#custody-balances): what one account holds for another, keyed by (custodian, account, token). The key is account numbers; no table has a free-text name in it |
 | Amounts in events | Decimal strings | Integers |
-| Events | Three, told apart by an `action` string; several actions emit nothing | Twenty-two, one per kind of change, each with its readers; every change a query can show is reported |
+| Events | Three, told apart by an `action` string; several actions emit nothing | Twenty, one per kind of change, each with its readers; every change a query can show is reported |
 | A recall | Does not say which balance it took from | Names the source |
 | Icons | The image passes through the service (32 KiB) | The service is given the file's hash |
 | Symbol mapping | In `symbol` | Not in this service; a token is known by its number |
 | Extending a token | Not possible | A token can name a policy service that is asked before its actions |
 
-Absent means zero. A balance, a pending amount or a sub-account balance that is not stored is 0, and reaching 0 removes the row. No query and no event shows whether a row exists. (An account can ask that its emptied balances keep their rows, which saves the cost of creating them again; that changes storage and nothing else.)
+Absent means zero. A balance, a pending amount or an amount held that is not stored is 0, and reaching 0 removes the row. No query and no event shows whether a row exists. (An account can ask that its emptied balances keep their rows, which saves the cost of creating them again; that changes storage and nothing else.)
 
 ## Layout
 
@@ -49,6 +50,32 @@ Absent means zero. A balance, a pending amount or a sub-account balance that is 
 
 The rules are written once, in `core/src/actions.rs`, against a trait (`core/src/ledger.rs`) that stands for storage and for the other services. On chain the trait is the database; in tests it is a few maps. That is what makes the invariant below testable without a node.
 
+## Custody balances
+
+A custody balance is tokens that one account holds for another, recorded by the token service itself.
+
+A service that takes deposits, such as an exchange, would otherwise keep one pooled balance and its own private table of who is owed what. Nothing ties that table to the tokens: a bug can credit a depositor with money that is not there, or spend one depositor's funds on another's withdrawal, and nobody outside the service can check.
+
+With custody balances the service moves each deposit into a balance named for the depositor. The amounts owed are then real token balances:
+
+- they cannot add up to more than the service holds;
+- the service has to name whose funds it is using each time it moves any;
+- an issuer can recall one depositor's funds without touching the rest;
+- the depositor can see, from the token service, what is held for them.
+
+The custodian controls the balance. The depositor has no authority over it here: to get funds out they ask the custodian, which releases the amount to its own balance and sends it.
+
+How it works:
+
+- `hold(token, account, amount)`: the sender, as custodian, sets `amount` of its own balance aside as held for `account`. The account must exist and cannot be the sender.
+- `release(token, account, amount)`: the custodian takes `amount` of what it holds for `account` back into its own balance. Only the custodian can do this.
+- `recallHeld(token, custodian, account, amount, memo)`: the token's owner destroys part of what `custodian` holds for `account`.
+- `getHeld(token, custodian, account)`: what is held, for other services to read.
+
+A custody balance is keyed by (custodian, account, token): three numbers. There are no names to choose, check or compare, and no free-text string anywhere in the service's tables.
+
+Holding and releasing are done by services in their own code. The wallet has no buttons for them: it shows a person what is held for them and by whom ("Held for you"), and, for an account that is itself a custodian, a read-only list of what it holds for others.
+
 ## Tables
 
 | Table | Key | Holds | Who may read it |
@@ -60,8 +87,9 @@ The rules are written once, in `core/src/actions.rs`, against a trait (`core/src
 | `PendingTable` | (creditor, debitor, token); also by (debitor, creditor, token) | amount | the two accounts |
 | `UserConfTable` | account | settings for every token | the account |
 | `BalConfTable` | (account, token) | settings for one token, replacing the general ones | the account |
-| `SubTable` | (account, name) | nothing: the row means the sub-account was created by hand | the account |
-| `SubBalanceTable` | (account, name, token) | amount | the account |
+| `HeldTable` | (custodian, account, token); also by (account, custodian, token) | amount the custodian holds for the account | the two accounts |
+
+Every key is made of account numbers and token numbers. No table holds a free-text name.
 
 In circulation is `issued - burned`. A burn and a recall both add to `burned`.
 
@@ -71,26 +99,27 @@ Account settings: credits arrive directly; emptied balances keep their rows.
 
 ## Actions
 
-Amounts are integers in the token's smallest unit. A memo is at most 80 bytes, a sub-account name 1 to 80.
+Amounts are integers in the token's smallest unit. A memo is at most 80 bytes.
 
 | Action | Who | Does |
 |---|---|---|
 | `create(precision, max_issued)` | anyone | A token owned by the sender, through an NFT. The NFT goes straight to the sender unless the sender has asked to accept NFTs by hand, in which case it waits and the wallet offers "Accept ownership". Gives the token's number |
 | `mint(token, amount, memo)` | owner | New tokens into the owner's balance |
 | `burn(token, amount, memo)` | holder | Destroys the sender's own tokens |
-| `recall`, `recallSub`, `recallPend` | owner | Destroys tokens in someone's balance, sub-account or pending amount; refused once unrecallable |
+| `recall`, `recallHeld`, `recallPend` | owner | Destroys tokens in someone's balance, in what a custodian holds for an account, or in a pending amount; refused once unrecallable |
 | `credit(token, debitor, amount, memo)` | holder | Sends; waits to be accepted unless the receiver receives directly |
 | `debit(token, creditor, amount, memo)` | receiver | Accepts |
 | `uncredit(token, debitor, amount, memo)` | sender | Takes back up to `amount` of what is waiting |
 | `reject(token, creditor, memo)` | receiver | Sends back everything that is waiting |
-| `toSub`, `fromSub`, `createSub`, `deleteSub` | account | Sub-accounts |
+| `hold(token, account, amount)` | custodian | Sets part of the sender's own balance aside as held for `account` |
+| `release(token, account, amount)` | custodian | Takes part of what the sender holds for `account` back into the sender's balance |
 | `setUserConf`, `setBalConf`, `delBalConf` | account | Settings |
 | `setTokenConf(token, index, enabled)` | owner | Token flags |
 | `setIcon(token, hash, kind)`, `removeIcon` | owner | The icon |
 | `setSysToken(token)` | the service | Once |
 | `setPolicy(token, policy)` | owner | Until the policy is locked |
 | `polMove`, `polMint`, `polBurn` | the token's overriding policy | See [Policies](#policies-extending-a-token) |
-| `getToken`, `getBalance`, `getPending`, `getSubBal`, `getSysToken` | other services | Reads |
+| `getToken`, `getBalance`, `getPending`, `getHeld`, `getSysToken` | other services | Reads |
 
 An action first checks what needs no balance, then asks the token's policy, then reads, changes and reports. Nothing read before the policy is asked is used after it.
 
@@ -107,14 +136,14 @@ History events are the record a page shows and pages through. UI events only tel
 | 2 | `TokenPolicySet(token, policy, hooks)` | history | everybody | the token's policy |
 | 3 | `Minted(token, to, amount, memo)` | history | `to` | balance up |
 | 4 | `Burned(token, account, amount, memo)` | history | `account` | balance down |
-| 5 | `Recalled(token, from, source, amount, memo)` | history | `from`, the owner, and the debitor when the source is a pending amount | the named source down |
+| 5 | `Recalled(token, from, source, amount, memo)` | history | `from`, the owner, and the other account of the source: the account the tokens were held for, or the debitor of a pending amount | the named source down |
 | 6 | `Transferred(token, from, to, amount, memo)` | history | both | `from` down, `to` up |
 | 7 | `Credited(token, creditor, debitor, amount, memo)` | history | both | creditor down, pending up |
 | 8 | `Debited(…)` | history | both | pending down, debitor up |
 | 9 | `Uncredited(…)` | history | both | pending down, creditor up |
 | 10 | `Rejected(…)` | history | both | pending down, creditor up |
-| 11 | `ToSub(token, account, sub, amount)` | history | `account` | balance down, sub-account up |
-| 12 | `FromSub(token, account, sub, amount)` | history | `account` | sub-account down, balance up |
+| 11 | `Held(token, custodian, account, amount)` | history | both | custodian's balance down, held up |
+| 12 | `Released(token, custodian, account, amount)` | history | both | held down, custodian's balance up |
 | 13 | `Supply(token, issued, burned)` | UI | everybody | the token's totals; with every mint, burn and recall |
 | 14 | `IconSet(token, hash)` | UI | everybody | the icon |
 | 15 | `IconRemoved(token)` | UI | everybody | the icon |
@@ -122,18 +151,18 @@ History events are the record a page shows and pages through. UI events only tel
 | 17 | `UserConfSet(account, flags)` | UI | `account` | settings |
 | 18 | `BalConfSet(account, token, flags)` | UI | `account` | settings for one token |
 | 19 | `BalConfDeleted(account, token)` | UI | `account` | settings for one token |
-| 20 | `SubCreated(account, sub)` | UI | `account` | a sub-account made by hand |
-| 21 | `SubDeleted(account, sub)` | UI | `account` | a sub-account made by hand |
 
-The number is the event's bit in a subscription mask and is part of the interface. `source` is the account's balance, one of its sub-accounts by name, or its pending amount to a named debitor.
+The number is the event's bit in a subscription mask and is part of the interface. There are twenty, 0 to 19. `source` is the account's balance (`Balance`), what the account holds as custodian for a named account (`Held(account)`), or its pending amount to a named debitor (`Pending(debitor)`).
+
+The account that tokens are held for reads `Held` and `Released`: it is told when what is held for it changes. Being told gives it no authority over the tokens.
 
 **Bytes.** An event is given to the node's `emitEvent` in the layout of `psibase/UiEvent.hpp` (gofractally/psibase#2311): the readers, then a body of service, type and data. The data of each event is its fields in order, little-endian, a string as one length byte and its bytes, a hash as 32 bytes (`core/src/events.rs`, `core/src/wire.rs`). This is not yet the packed format the node's history index will read by schema; it changes with the SDK's event helper.
 
-**Stored history.** Until the node indexes history events itself, each history event is also written through the `events` service: `activity(token_id, kind, a, b, amount, memo, sub)` for events 3 to 12 and `tokenLog(token_id, kind, value, account)` for 0 to 2. That is the only thing the history page reads. It costs a second emit per history event and goes when the index exists.
+**Stored history.** Until the node indexes history events itself, each history event is also written through the `events` service: `activity(token_id, kind, a, b, amount, memo)` for events 3 to 12 (for 11 and 12, `a` is the custodian and `b` the account the tokens are held for) and `tokenLog(token_id, kind, value, account)` for 0 to 2. That is the only thing the history page reads. It costs a second emit per history event and goes when the index exists.
 
 ## The live view
 
-A view (`core/src/view.rs`) is one reader's picture of the ledger: the reader's own balances, pending amounts, sub-accounts and settings, and the public details of every token those mention, plus any token the reader asked to watch.
+A view (`core/src/view.rs`) is one reader's picture of the ledger: the reader's own balances, pending amounts and settings, the amounts held where the reader is either side (what others hold for it, and what it holds for others), and the public details of every token those mention, plus any token the reader asked to watch.
 
 - The query (`view::snapshot`, served as `wallet(user)` by the query service) returns the view as of a block.
 - `View::apply_block` applies the events of one later block, in the order they were emitted. It only adds, subtracts, replaces and removes; it never decides anything the service decided.
@@ -154,7 +183,7 @@ A token's owner can name a **policy**: a service that is asked before the token'
 
 **What a policy implements** (`service/src/lib.rs`, `policy_iface`):
 
-- `tokHooks(token) -> u32`: which actions it wants to be asked about, one bit each (mint, burn, recall, credit, debit, uncredit, reject, toSub, fromSub), and bit 31 if it overrides. Asked once, when the policy is set. The policy's author decides this, so an owner cannot attach a policy with its checks left out.
+- `tokHooks(token) -> u32`: which actions it wants to be asked about, one bit each (mint, burn, recall, credit, debit, uncredit, reject, hold, release), and bit 31 if it overrides. Asked once, when the policy is set. The policy's author decides this, so an owner cannot attach a policy with its checks left out.
 - `tokHook(hook, token, sender, other, amount, text) -> u8`: an action is about to happen. The answer is one of:
 
 | Answer | Meaning |
@@ -207,14 +236,14 @@ Not built: a request page that shows the requesting app's own description of wha
 
 | Level | What runs | What it shows |
 |---|---|---|
-| Rules | `core/src/tests.rs`, natively | Each rule and each refusal |
+| Rules | `core/src/tests.rs`, natively | Each rule and each refusal. Custody: `a_custodian_holds_tokens_for_others` (what is held for one depositor cannot be taken as another's; only the custodian releases; both sides are told; the depositor's query shows it) |
 | The invariant | `query_plus_events_is_the_next_query`, natively | Over about 60,000 blocks of random actions (half chosen from the ledger's state so that they succeed), for each account twice and for two readers who are not signed in: the events are packed, checked against their readers as a node checks them, unpacked, applied, and the result compared with a fresh query. Also: every reader of a private event is someone the event is about, everyone it is about is a reader, no UI event is to nobody, supply equals what is held, and every kind of action succeeded. |
 | The bytes | `packed_events_match_the_node_layout`, `malformed_bodies_are_refused` | The layout against the example in `psibase/UiEvent.hpp`; truncated and over-long bodies |
 | On chain | `service/src/tests.rs` (`cargo psibase test`) | One random sequence of 800 actions is played to the chain and to the model. The outcome of every action agrees (success, or the same refusal), and the stored rows of every table agree throughout. |
 | A policy on chain | `packages/user/TokFee` (`cargo psibase test`) | The example policy overrides a transfer on a chain; a failing override fails the whole action; the policy-only actions are refused to everyone else; the lock holds |
-| Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown |
-| On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; each party of a transfer is sent it; an account's sub-accounts and settings are its alone. It records, for each connection, the query before, every block of events, and the query after. |
-| In a browser | `ui/e2e/wallet.mjs` (Chromium, two people with passkeys, a local chain) | Sign-up through the sign-in framework, create and mint, send and accept, receiving directly, history by page, a request link, sub-accounts, and that nothing private is shown signed out |
+| Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown; amounts held, released and recalled, as the custodian sees them and as the depositor does |
+| On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; each party of a transfer is sent it; tokens held and released are sent to the custodian and to the account they are held for, and to nobody else; an account's settings are its alone; a recall is sent to the account, the owner and the account the tokens were held for or waiting for. It records, for each connection, the query before, every block of events, and the query after. |
+| In a browser | `ui/e2e/wallet.mjs` (Chromium, two people with passkeys, a local chain) | Sign-up through the sign-in framework, create and mint, send and accept, receiving directly, history by page, a request link, that there is no sub-account page, a custodian (an account driven from the command line) holding tokens for one of the two and releasing them, shown live under "Held for you", and that nothing private is shown signed out |
 | The recording, through the plugin | `plugin/tests/replay.rs` | For every recorded connection, the first query with the recorded events applied by the plugin's own code is the last query |
 
 Together the last two cover the path from the service to what the page would show, without a browser: service, `emitEvent`, the node's filter by reader, the socket, the plugin's decoding and reducer, and the query.

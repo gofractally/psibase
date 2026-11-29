@@ -77,9 +77,11 @@ pub struct BalFlags {
     pub flags: u8,
 }
 
+/// Tokens `custodian` holds for `account`.
 #[derive(SimpleObject)]
-pub struct SubBalance {
-    pub sub: String,
+pub struct Held {
+    pub custodian: String,
+    pub account: String,
     pub token_id: u32,
     pub amount: String,
 }
@@ -95,8 +97,9 @@ pub struct WalletSnapshot {
     pub balances: Vec<Balance>,
     pub pending: Vec<Pending>,
     pub bal_flags: Vec<BalFlags>,
-    pub subs: Vec<String>,
-    pub sub_balances: Vec<SubBalance>,
+    /// What others hold for the reader, and what the reader holds for
+    /// others.
+    pub held: Vec<Held>,
 }
 
 impl WalletSnapshot {
@@ -126,12 +129,12 @@ impl WalletSnapshot {
                 .iter()
                 .map(|(token, flags)| BalFlags { token_id: *token, flags: *flags })
                 .collect(),
-            subs: view.subs.iter().cloned().collect(),
-            sub_balances: view
-                .sub_balances
+            held: view
+                .held
                 .iter()
-                .map(|((sub, token), amount)| SubBalance {
-                    sub: sub.clone(),
+                .map(|((custodian, account, token), amount)| Held {
+                    custodian: name(*custodian),
+                    account: name(*account),
                     token_id: *token,
                     amount: amount.to_string(),
                 })
@@ -142,6 +145,8 @@ impl WalletSnapshot {
 
 /// A stored `activity` event of the token service. `kind` is the number
 /// of the event in `tokens2_core::events`; `b` may be the empty account.
+/// For tokens held and released, `a` is the custodian and `b` the account
+/// they are held for.
 #[derive(Deserialize, SimpleObject)]
 pub struct Activity {
     #[serde(deserialize_with = "deserialize_number_from_string")]
@@ -154,5 +159,4 @@ pub struct Activity {
     #[serde(deserialize_with = "deserialize_string_from_number")]
     pub amount: String,
     pub memo: String,
-    pub sub: String,
 }

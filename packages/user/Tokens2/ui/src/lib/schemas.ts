@@ -29,6 +29,14 @@ const zPendingTransfer = z.object({
     amount: z.string(),
 });
 
+/** Tokens `custodian` holds for `account`. */
+const zHeld = z.object({
+    custodian: z.string(),
+    account: z.string(),
+    tokenId: z.number().int(),
+    amount: z.string(),
+});
+
 export const zWallet = z.object({
     user: z.string(),
     block: z.number().int(),
@@ -45,14 +53,10 @@ export const zWallet = z.object({
             keepZero: z.boolean(),
         })
         .array(),
-    subs: z.string().array(),
-    subBalances: z
-        .object({
-            sub: z.string(),
-            tokenId: z.number().int(),
-            amount: z.string(),
-        })
-        .array(),
+    /** What others hold for the user. */
+    heldForMe: zHeld.array(),
+    /** What the user, as a custodian, holds for others. */
+    holding: zHeld.array(),
 });
 
 /** `state` is opaque: it goes back to the plugin as it came. */
@@ -70,7 +74,6 @@ export const zActivity = z.object({
     counterparty: z.string(),
     amount: z.string(),
     memo: z.string(),
-    sub: z.string(),
     time: z.string(),
 });
 
@@ -83,5 +86,6 @@ export type TokenInfo = z.infer<typeof zTokenInfo>;
 export type OwnedToken = z.infer<typeof zOwnedToken>;
 export type Wallet = z.infer<typeof zWallet>;
 export type PendingTransfer = z.infer<typeof zPendingTransfer>;
+export type Held = z.infer<typeof zHeld>;
 export type Activity = z.infer<typeof zActivity>;
 export type ActivityPage = z.infer<typeof zActivityPage>;
