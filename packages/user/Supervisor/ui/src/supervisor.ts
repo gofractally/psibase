@@ -21,6 +21,7 @@ import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 import { AppInterface } from "./app-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
+import { type OwnEventsIdentity, ownEventsTokenIs } from "./own-events";
 import { getRecoverableError } from "./plugin/errors";
 import { PluginLoader } from "./plugin/plugin-loader";
 import { Plugins } from "./plugin/plugins";
@@ -180,7 +181,11 @@ export class Supervisor implements AppInterface {
                 }
             }
 
-            setQueryToken(this.getActiveQueryToken());
+            const queryToken = this.getActiveQueryToken();
+            setQueryToken(queryToken);
+            // STOPGAP (#2311 phase 4): a sign-out or another account ends
+            // the page's event subscription. See own-events.ts.
+            ownEventsTokenIs(queryToken);
 
             // Phase 1: Compile app plugins (NO instantiation yet — Memory deferred).
             // The sync call to getAuthServices below only touches Phase 0 plugins.
@@ -474,6 +479,28 @@ export class Supervisor implements AppInterface {
     // Calls from this tab run one at a time: the loader and the call context
     // belong to the tab and are not re-entrant.
     private entryQueue: Promise<unknown> = Promise.resolve();
+
+    // STOPGAP (#2311 phase 4), for own-events.ts only: the app the calling
+    // page belongs to and the signed-in user's query token for it. It takes
+    // its turn like a plugin call, because finding the token is one.
+    ownEventsIdentity(callerOrigin: string): Promise<OwnEventsIdentity> {
+        const run = async () => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(callerOrigin);
+                await this.preload([pluginId("host", "auth")]);
+                const { app, origin } = this.parentOrigination!;
+                assertTruthy(app, "Root app unrecognized");
+                return { app, origin, token: this.getActiveQueryToken() };
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
 
     // This is an entrypoint for apps to call into plugins.
     async entry(
