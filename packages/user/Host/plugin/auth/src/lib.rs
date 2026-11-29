@@ -22,6 +22,11 @@ use crate::bindings::{
 
 struct HostAuth;
 
+thread_local! {
+    /// True while a service's query token is being made.
+    static MAKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const DB: Database = Database {
     mode: DbMode::NonTransactional,
     duration: StorageDuration::Persistent,
@@ -29,6 +34,10 @@ const DB: Database = Database {
 
 fn bucket_id(user: &str) -> String {
     format!("query_tokens-{}", user)
+}
+
+fn service_bucket_id(user: &str) -> String {
+    format!("service_tokens-{}", user)
 }
 
 fn post_to_app(app: &str, endpoint: &str, body: String) -> HttpRequest {
@@ -148,6 +157,35 @@ impl Api for HostAuth {
         Bucket::new(DB, &bucket_id(&user))
             .get(&app)
             .map(|t| psio::from_pssz::<String>(&t).unwrap())
+    }
+
+    fn get_service_query_token(service: String, user: String) -> Option<String> {
+        check_caller(
+            &["host", "supervisor"],
+            "get-service-query-token@host:auth/api",
+        );
+
+        // Kept apart from the apps the user signed in to: a token made
+        // because some plugin queried its service does not make that
+        // service an app the user is signed in to.
+        let bucket = Bucket::new(DB, &service_bucket_id(&user));
+        if let Some(kept) = bucket
+            .get(&service)
+            .or_else(|| Bucket::new(DB, &bucket_id(&user)).get(&service))
+        {
+            return Some(psio::from_pssz::<String>(&kept).unwrap());
+        }
+        // Making a token itself asks the node things (the root domain, the
+        // login), through the same path that asks for a token. Those
+        // requests need none and go out without one.
+        if MAKING.with(|m| m.replace(true)) {
+            return None;
+        }
+        let made = Transact::get_query_token(&service, &user).ok();
+        MAKING.with(|m| m.set(false));
+        let token = made?;
+        bucket.set(&service, &psio::to_pssz(&token));
+        Some(token)
     }
 }
 
