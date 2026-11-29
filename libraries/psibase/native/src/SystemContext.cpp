@@ -23,6 +23,7 @@ namespace psibase
       std::shared_ptr<UsageMeter>                 usage;
       std::shared_ptr<FileStore>                  files;
       std::shared_ptr<UiEventHub>                 uiEvents;
+      bool                                        trace = true;
 
       // TODO: This assumes that systemContexts are always returned to the cache
       std::vector<SystemContext*> allSystemContexts;
@@ -96,6 +97,14 @@ namespace psibase
       return impl->uiEvents;
    }
 
+   void SharedState::setTrace(bool trace)
+   {
+      std::lock_guard<std::mutex> lock{impl->mutex};
+      impl->trace = trace;
+      for (auto* context : impl->allSystemContexts)
+         context->trace = trace;
+   }
+
    bool SharedState::needGenesis() const
    {
       auto sharedDb = [&]
@@ -129,7 +138,8 @@ namespace psibase
                                                                      impl->mountpoints,
                                                                      impl->usage,
                                                                      impl->files,
-                                                                     impl->uiEvents});
+                                                                     impl->uiEvents,
+                                                                     impl->trace});
          impl->allSystemContexts.push_back(result.get());
          return result;
       }
