@@ -58,6 +58,7 @@ export type Held = {
 
 export type TokenSetting = {
     tokenId: TID;
+    /** Credits of this token arrive directly. There is no general one. */
     autoAccept: boolean;
     keepZero: boolean;
 };
@@ -70,7 +71,6 @@ export type Wallet = {
     tokens: TokenInfo[];
     balances: Balance[];
     pending: PendingTransfer[];
-    autoAccept: boolean;
     keepZero: boolean;
     tokenSettings: TokenSetting[];
     /** What others hold for the user. */
@@ -123,13 +123,17 @@ export type TokenFlag = "untransferable" | "unrecallable" | "policy-locked";
 class Live extends PluginInterface {
     protected override readonly _intf = "live" as const;
 
-    /** The JSON text to send on the x-events socket. */
-    get subscription() {
-        return this._call<[], string>("subscription");
+    /** The GraphQL text of the wallet query, for `queryOwnService`. */
+    get query() {
+        return this._call<[watch: TID[]], string>("query");
     }
 
-    get start() {
-        return this._call<[watch: TID[]], LiveView>("start");
+    /** The view the query's answer, read at `block`, describes. */
+    get open() {
+        return this._call<
+            [answer: string, block: number, watch: TID[]],
+            LiveView
+        >("open");
     }
 
     get apply() {
@@ -176,10 +180,6 @@ class Transfer extends PluginInterface {
 
 class Settings extends PluginInterface {
     protected override readonly _intf = "settings" as const;
-
-    get setAutoAccept() {
-        return this._call<[enabled: boolean]>("setAutoAccept");
-    }
 
     get setKeepZero() {
         return this._call<[enabled: boolean]>("setKeepZero");

@@ -58,7 +58,9 @@ interface types {
         amount: string,
     }
 
-    /// The user's settings for one token, replacing the general ones.
+    /// The user's settings for one token. `auto-accept`: credits of this
+    /// token arrive directly; there is no such setting for all tokens.
+    /// `keep-zero` replaces the general one.
     record token-setting {
         token-id: u32,
         auto-accept: bool,
@@ -75,8 +77,8 @@ interface types {
         tokens: list<token-info>,
         balances: list<balance>,
         pending: list<pending-transfer>,
-        /// Credits arrive directly instead of waiting to be accepted.
-        auto-accept: bool,
+        /// Emptied balances keep their rows, for every token that has no
+        /// setting of its own.
         keep-zero: bool,
         token-settings: list<token-setting>,
         /// What others hold for the user: `account` is the user.
@@ -92,7 +94,7 @@ interface types {
         state: list<u8>,
         wallet: wallet,
         /// The view could not be kept current (an event did not fit what
-        /// it held): call `start` again.
+        /// it held, or somebody else is signed in): ask again.
         restart: bool,
     }
 
@@ -131,21 +133,26 @@ interface types {
 /// The wallet kept current without asking again: ask once, then apply
 /// what the node sends.
 ///
-/// The page opens a WebSocket to `/subscribe` on the `x-events` site,
-/// sends the text `subscription()` gives, waits for the "subscribed"
-/// message, calls `start`, and from then on hands each "events" message
-/// whose block is later than the wallet's block to `apply`. On a "reset"
-/// message, on `restart`, or when the socket closes, it starts again.
+/// The plugin does not ask: the query goes over the node's event socket
+/// (`/subscribe` on the `x-events` site), which answers it and then sends
+/// this service's events from the block after the answer's. The page has
+/// the supervisor send the text `query` gives, hands the answer and its
+/// block to `open`, and from then on hands each "events" message to
+/// `apply`. On a "reset" or "gap" message, on `restart`, or when the
+/// socket closes, it starts again from `query`.
 interface live {
     use host:types/types.{error};
     use types.{live-view};
 
-    /// The JSON text to send on the socket.
-    subscription: func() -> string;
-
-    /// The signed-in user's wallet as of now. `watch` lists tokens whose
+    /// The GraphQL text that asks for the signed-in user's wallet, or for
+    /// what is public when nobody is signed in. `watch` lists tokens whose
     /// details are wanted whether or not the user holds them.
-    start: func(watch: list<u32>) -> result<live-view, error>;
+    query: func(watch: list<u32>) -> result<string, error>;
+
+    /// The view the query's answer describes. `answer` is the body of the
+    /// socket's "result" message and `block` the block that message says
+    /// it was read at; `watch` is what `query` was given.
+    open: func(answer: string, block: u32, watch: list<u32>) -> result<live-view, error>;
 
     /// The wallet after the events of `block`. `events` are the bodies
     /// of that block's message, in order.
@@ -172,12 +179,14 @@ interface transfer {
 interface settings {
     use host:types/types.{error};
 
+    /// Emptied balances keep their rows: for every token.
     set-keep-zero: func(enabled: bool) -> result<_, error>;
     /// Credits of this token arrive directly from now on, or wait to be
     /// accepted again. Said token by token: accepting a token is agreeing
     /// to its terms, so there is no setting for all tokens.
     set-token-auto-accept: func(token-id: u32, enabled: bool) -> result<_, error>;
-    /// Back to the general settings for this token.
+    /// Removes the user's settings for this token: its credits wait to be
+    /// accepted again, and its emptied balance goes by `set-keep-zero`.
     clear-token-settings: func(token-id: u32) -> result<_, error>;
 }
 

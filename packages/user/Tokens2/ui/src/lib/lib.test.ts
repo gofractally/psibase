@@ -214,12 +214,12 @@ describe("mergeHead", () => {
 });
 
 describe("activityChanged", () => {
-    const wallet = (amount: string, autoAccept = false) => ({
+    const wallet = (amount: string, keepZero = false) => ({
         balances: [{ tokenId: 1, amount }],
         pending: [],
         heldForMe: [] as unknown[],
         holding: [],
-        autoAccept,
+        keepZero,
     });
 
     it("sees a balance change and ignores a setting", () => {
