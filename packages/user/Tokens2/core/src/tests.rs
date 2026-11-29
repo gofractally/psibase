@@ -136,12 +136,12 @@ fn burn_and_recall_reduce_supply() {
     let t = token(&mut l, ALICE, 100);
     credit(&mut l, ALICE, BOB, t, 40).unwrap();
     l.push(BOB, &Action::Debit { token: t, from: ALICE, amount: 30, memo: memo() }).unwrap();
-    l.push(BOB, &Action::ToSub { token: t, sub: "save".into(), amount: 10 }).unwrap();
+    l.push(BOB, &Action::Hold { token: t, account: CAROL, amount: 10 }).unwrap();
     l.push(BOB, &Action::Burn { token: t, amount: 5, memo: memo() }).unwrap();
     let recall = |source| Action::Recall { token: t, from: BOB, source, amount: 3, memo: memo() };
     assert_eq!(l.push(BOB, &recall(Source::Balance)), Err(Error::NotOwner));
     l.push(ALICE, &recall(Source::Balance)).unwrap();
-    l.push(ALICE, &recall(Source::Sub("save".into()))).unwrap();
+    l.push(ALICE, &recall(Source::Held(CAROL))).unwrap();
     l.push(
         ALICE,
         &Action::Recall { token: t, from: ALICE, source: Source::Pending(BOB), amount: 4, memo: memo() },
@@ -149,7 +149,7 @@ fn burn_and_recall_reduce_supply() {
     .unwrap();
     let tok = l.token(t).unwrap();
     assert_eq!((tok.issued, tok.burned), (100, 15));
-    assert_eq!((bal(&l, BOB, t), l.sub_balance(BOB, "save", t), l.pending(ALICE, BOB, t)), (12, 7, 6));
+    assert_eq!((bal(&l, BOB, t), l.held(BOB, CAROL, t), l.pending(ALICE, BOB, t)), (12, 7, 6));
     assert_eq!(l.circulation(t), (85, 85));
 
     l.push(ALICE, &Action::SetTokenConf { token: t, index: 1, enabled: true }).unwrap();
@@ -174,22 +174,39 @@ fn untransferable_lets_only_the_owner_credit() {
 }
 
 #[test]
-fn sub_accounts() {
+fn a_custodian_holds_tokens_for_others() {
     let mut l = ledger();
     let t = token(&mut l, ALICE, 100);
-    assert_eq!(l.push(ALICE, &Action::ToSub { token: t, sub: "".into(), amount: 1 }), Err(Error::BadSubName));
-    l.push(ALICE, &Action::ToSub { token: t, sub: "a".into(), amount: 10 }).unwrap();
-    assert_eq!(l.push(ALICE, &Action::DeleteSub { sub: "a".into() }), Err(Error::NoSuchSub));
-    l.push(ALICE, &Action::CreateSub { sub: "a".into() }).unwrap();
-    assert_eq!(l.push(ALICE, &Action::CreateSub { sub: "a".into() }), Err(Error::SubExists));
-    assert_eq!(l.push(ALICE, &Action::DeleteSub { sub: "a".into() }), Err(Error::SubNotEmpty));
+    // Bob deposits with alice; alice records it as held for bob.
+    assert_eq!(l.push(ALICE, &Action::Hold { token: t, account: ALICE, amount: 1 }), Err(Error::SelfTransfer));
+    assert_eq!(l.push(ALICE, &Action::Hold { token: t, account: NOBODY, amount: 1 }), Err(Error::NoSuchAccount));
+    assert_eq!(l.push(ALICE, &Action::Hold { token: t, account: BOB, amount: 0 }), Err(Error::ZeroAmount));
+    assert_eq!(l.push(ALICE, &Action::Hold { token: t, account: BOB, amount: 101 }), Err(Error::Insufficient));
+    l.push(ALICE, &Action::Hold { token: t, account: BOB, amount: 30 }).unwrap();
+    l.push(ALICE, &Action::Hold { token: t, account: CAROL, amount: 20 }).unwrap();
+    assert_eq!((bal(&l, ALICE, t), l.held(ALICE, BOB, t), l.held(ALICE, CAROL, t)), (50, 30, 20));
+    // What is held for one depositor cannot be taken as another's.
     assert_eq!(
-        l.push(ALICE, &Action::FromSub { token: t, sub: "a".into(), amount: 11 }),
+        l.push(ALICE, &Action::Release { token: t, account: CAROL, amount: 21 }),
         Err(Error::Insufficient)
     );
-    l.push(ALICE, &Action::FromSub { token: t, sub: "a".into(), amount: 10 }).unwrap();
-    l.push(ALICE, &Action::DeleteSub { sub: "a".into() }).unwrap();
-    assert_eq!(bal(&l, ALICE, t), 100);
+    // The depositor has no authority over it: only the custodian releases.
+    assert_eq!(
+        l.push(BOB, &Action::Release { token: t, account: BOB, amount: 1 }),
+        Err(Error::Insufficient)
+    );
+    // A withdrawal: released to the custodian, then sent.
+    l.push(ALICE, &Action::Release { token: t, account: BOB, amount: 30 }).unwrap();
+    assert_eq!((bal(&l, ALICE, t), l.held(ALICE, BOB, t)), (80, 0));
+    assert_eq!(l.circulation(t), (100, 100));
+    // Both the custodian and the depositor are told, and nobody else.
+    let (audience, event) = l.events.last().unwrap().clone();
+    assert_eq!(audience, Audience::of(&[ALICE, BOB]));
+    assert!(matches!(event, Event::Released { custodian: ALICE, account: BOB, amount: 30, .. }));
+    // The depositor sees what is held for them.
+    let carol = snapshot(&l, CAROL, 0, &BTreeSet::new());
+    assert_eq!(carol.held.get(&(ALICE, CAROL, t)), Some(&20));
+    assert!(carol.balances.is_empty());
 }
 
 #[test]
@@ -463,8 +480,8 @@ fn query_plus_events_is_the_next_query() {
     // kind of action has to have succeeded many times.
     assert!(accepted > 20_000, "only {accepted} actions were accepted");
     let kinds = [
-        "Create", "Mint", "Burn", "Recall", "Credit", "Uncredit", "Debit", "Reject", "ToSub",
-        "FromSub", "CreateSub", "DeleteSub", "SetUserConf", "SetBalConf", "DelBalConf",
+        "Create", "Mint", "Burn", "Recall", "Credit", "Uncredit", "Debit", "Reject", "Hold",
+        "Release", "SetUserConf", "SetBalConf", "DelBalConf",
         "SetTokenConf", "SetIcon", "RemoveIcon", "SetSysToken", "SetPolicy", "PolicyMove",
         "PolicyMint", "PolicyBurn",
     ];

@@ -72,13 +72,6 @@ pub fn check_memo(memo: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn check_sub(sub: &str) -> Result<()> {
-    if sub.is_empty() || sub.len() > tokens2_core::MAX_SUB_NAME {
-        return Err(ErrorType::BadSubName);
-    }
-    Ok(())
-}
-
 pub fn check_precision(precision: u8) -> Result<()> {
     if precision > tokens2_core::MAX_PRECISION {
         return Err(ErrorType::BadPrecision);
@@ -146,8 +139,8 @@ const TOKEN_FIELDS: &str = "id precision flags nft issued burned maxIssued polic
 fn snapshot_fields() -> String {
     format!(
         "block sysToken userFlags tokens {{ {TOKEN_FIELDS} }} balances {{ tokenId amount }} \
-         pending {{ creditor debitor tokenId amount }} balFlags {{ tokenId flags }} subs \
-         subBalances {{ sub tokenId amount }}"
+         pending {{ creditor debitor tokenId amount }} balFlags {{ tokenId flags }} \
+         held {{ custodian account tokenId amount }}"
     )
 }
 
@@ -219,7 +212,7 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
     }
     Ok(format!(
         "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} tokenId kind a b \
-         amount memo sub }} }} pageInfo {{ hasPreviousPage }} }} }}"
+         amount memo }} }} pageInfo {{ hasPreviousPage }} }} }}"
     ))
 }
 
@@ -313,8 +306,9 @@ struct FlagsJson {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SubAmountJson {
-    sub: String,
+struct HeldJson {
+    custodian: String,
+    account: String,
     token_id: u32,
     amount: String,
 }
@@ -329,8 +323,7 @@ struct SnapshotJson {
     balances: Vec<AmountJson>,
     pending: Vec<PendingJson>,
     bal_flags: Vec<FlagsJson>,
-    subs: Vec<String>,
-    sub_balances: Vec<SubAmountJson>,
+    held: Vec<HeldJson>,
 }
 
 #[derive(Deserialize)]
@@ -368,10 +361,9 @@ pub fn view_from_snapshot(json: &str, me: u64, watch: &[u32]) -> Result<View> {
     for row in &snapshot.bal_flags {
         view.bal_flags.insert(row.token_id, row.flags);
     }
-    view.subs = snapshot.subs.into_iter().collect();
-    for row in snapshot.sub_balances {
-        let amount = raw_amount(&row.amount)?;
-        view.sub_balances.insert((row.sub, row.token_id), amount);
+    for row in &snapshot.held {
+        let key = (account_value(&row.custodian)?, account_value(&row.account)?, row.token_id);
+        view.held.insert(key, raw_amount(&row.amount)?);
     }
     Ok(view)
 }
@@ -489,8 +481,9 @@ pub struct PendingLine {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubBalanceLine {
-    pub sub: String,
+pub struct HeldLine {
+    pub custodian: String,
+    pub account: String,
     pub token_id: u32,
     pub amount: String,
 }
@@ -513,8 +506,10 @@ pub struct WalletData {
     pub auto_accept: bool,
     pub keep_zero: bool,
     pub token_settings: Vec<TokenSettingLine>,
-    pub subs: Vec<String>,
-    pub sub_balances: Vec<SubBalanceLine>,
+    /// What others hold for the user.
+    pub held_for_me: Vec<HeldLine>,
+    /// What the user, as a custodian, holds for others.
+    pub holding: Vec<HeldLine>,
 }
 
 pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
@@ -540,6 +535,18 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
 pub fn wallet(view: &View) -> WalletData {
     let amount = |token: u32, raw: u64| {
         decimal::format(raw, view.tokens.get(&token).map_or(0, |info| info.precision))
+    };
+    let held = |mine: bool| -> Vec<HeldLine> {
+        view.held
+            .iter()
+            .filter(|((custodian, _, _), _)| (*custodian == view.me) == mine)
+            .map(|((custodian, account, token), raw)| HeldLine {
+                custodian: account_name(*custodian),
+                account: account_name(*account),
+                token_id: *token,
+                amount: amount(*token, *raw),
+            })
+            .collect()
     };
     WalletData {
         user: account_name(view.me),
@@ -572,16 +579,8 @@ pub fn wallet(view: &View) -> WalletData {
                 keep_zero: flags & user_flag::KEEP_ZERO != 0,
             })
             .collect(),
-        subs: view.subs.iter().cloned().collect(),
-        sub_balances: view
-            .sub_balances
-            .iter()
-            .map(|((sub, token), raw)| SubBalanceLine {
-                sub: sub.clone(),
-                token_id: *token,
-                amount: amount(*token, *raw),
-            })
-            .collect(),
+        held_for_me: held(false),
+        holding: held(true),
     }
 }
 
@@ -599,8 +598,8 @@ pub fn kind_name(kind: u8) -> Option<&'static str> {
         8 => "debited",
         9 => "uncredited",
         10 => "rejected",
-        11 => "to-sub",
-        12 => "from-sub",
+        11 => "held",
+        12 => "released",
         _ => return None,
     })
 }
@@ -621,7 +620,6 @@ struct ActivityJson {
     b: String,
     amount: String,
     memo: String,
-    sub: String,
 }
 
 #[derive(Deserialize)]
@@ -660,7 +658,6 @@ pub struct ActivityLine {
     pub counterparty: String,
     pub amount: String,
     pub memo: String,
-    pub sub: String,
     pub time: String,
 }
 
@@ -704,7 +701,6 @@ impl RawHistory {
                 counterparty: node.b,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
-                sub: node.sub,
                 time: node.block.and_then(|block| block.block_time).unwrap_or_default(),
             });
         }

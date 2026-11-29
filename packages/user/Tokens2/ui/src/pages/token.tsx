@@ -90,7 +90,7 @@ export const TokenPage = () => {
 
     const balance = balanceOf(wallet, tokenId);
     const hasBalance = balance !== undefined && !isZero(balance);
-    const subBalances = wallet.subBalances.filter((s) => s.tokenId === tokenId);
+    const heldForMe = wallet.heldForMe.filter((h) => h.tokenId === tokenId);
     const own = wallet.tokenSettings.find((s) => s.tokenId === tokenId);
     const autoAccept = own ? own.autoAccept : wallet.autoAccept;
     const settingBusy =
@@ -146,26 +146,23 @@ export const TokenPage = () => {
                             Burn
                         </Button>
                     </div>
-                    {subBalances.length > 0 && (
-                        <div>
+                    {heldForMe.length > 0 && (
+                        <div data-testid="held-for-you">
                             <div className="text-muted-foreground text-sm">
-                                In your sub-accounts (
-                                <Link to="/subs" className="hover:underline">
-                                    manage
-                                </Link>
-                                )
+                                Held for you, on top of your balance. To get
+                                these back, ask whoever holds them.
                             </div>
                             <ul className="divide-y">
-                                {subBalances.map((s) => (
+                                {heldForMe.map((h) => (
                                     <li
-                                        key={s.sub}
+                                        key={h.custodian}
                                         className="flex justify-between gap-4 py-1.5 text-sm"
                                     >
                                         <span className="truncate">
-                                            {s.sub}
+                                            by {h.custodian}
                                         </span>
                                         <span className="tabular-nums">
-                                            {formatAmount(s.amount)}
+                                            {formatAmount(h.amount)}
                                         </span>
                                     </li>
                                 ))}
