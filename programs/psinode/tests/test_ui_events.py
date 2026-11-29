@@ -401,6 +401,49 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual((sub, texts), (5, ['public']))
 
     @testutil.psinode_test
+    async def test_identity_gate(self, cluster):
+        # A node that answers only whom it can bill holds the socket to the
+        # same rule as a request: nobody is told nothing, not even what is
+        # public
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        alice_token = transact.login('alice', app=EMITTER)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+
+        # Not required: anybody may subscribe to what is public
+        async with connect() as ws:
+            await Listener(ws).subscribe([{'service': EMITTER}])
+
+        with a.put('/identity_gate', service='x-http', json={'required': True}) as reply:
+            reply.raise_for_status()
+
+        async with connect() as ws:
+            await ws.send(request(subscribe=filters([{'service': EMITTER}])))
+            with self.assertRaises(websockets.exceptions.ConnectionClosed):
+                await asyncio.wait_for(ws.recv(), 10)
+        async with connect() as ws:
+            await ws.send(request(query=Query(3, account_to_number(EMITTER),
+                                              target='/common/tapos/head', method='GET')))
+            with self.assertRaises(websockets.exceptions.ConnectionClosed):
+                await asyncio.wait_for(ws.recv(), 10)
+        # An account, with its token for the service, is served
+        async with connect() as ws:
+            alice = Listener(ws)
+            await alice.sign_in(alice_token)
+            await alice.subscribe([{'service': EMITTER}])
+        # Its token for one service does not serve it another's
+        async with connect() as ws:
+            await ws.send(request(token=alice_token, subscribe=filters([{'service': 'transact'}])))
+            with self.assertRaises(websockets.exceptions.ConnectionClosed):
+                await asyncio.wait_for(ws.recv(), 10)
+
+    @testutil.psinode_test
     async def test_limits(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])

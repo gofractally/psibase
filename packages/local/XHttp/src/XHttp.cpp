@@ -693,6 +693,17 @@ std::optional<HttpReply> XHttp::query(HttpRequest request)
    return recurse().to<HttpServer>().query(std::move(request));
 }
 
+bool XHttp::identityRequired()
+{
+   check(getSender() == AccountNumber{"x-events"}, "Wrong sender");
+   bool required = false;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      required = open<IdentityGateTable>().get({}).value_or(IdentityGateRow{}).required;
+   }
+   return required;
+}
+
 std::string XHttp::rootHost(psio::pssz_view<std::string> host)
 {
    return std::string(getRootHost(host));

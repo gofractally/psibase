@@ -138,6 +138,13 @@ mod service {
         unimplemented!()
     }
 
+    /// Whether this node answers only requests it can bill to somebody.
+    /// Called by x-events.
+    #[action]
+    fn identityRequired() -> bool {
+        unimplemented!()
+    }
+
     /// Called by the host at the beginning of a session
     #[action]
     fn startSession() {
