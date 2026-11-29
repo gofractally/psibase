@@ -172,8 +172,10 @@ interface transfer {
 interface settings {
     use host:types/types.{error};
 
-    set-auto-accept: func(enabled: bool) -> result<_, error>;
     set-keep-zero: func(enabled: bool) -> result<_, error>;
+    /// Credits of this token arrive directly from now on, or wait to be
+    /// accepted again. Said token by token: accepting a token is agreeing
+    /// to its terms, so there is no setting for all tokens.
     set-token-auto-accept: func(token-id: u32, enabled: bool) -> result<_, error>;
     /// Back to the general settings for this token.
     clear-token-settings: func(token-id: u32) -> result<_, error>;
