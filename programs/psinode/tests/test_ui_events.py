@@ -413,8 +413,12 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual(len((await listener.texts(1))[0][0]), 2048)
             with self.assertRaises(Exception):
                 await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'many', {'count': 1, 'size': 2049})
-            # History events have their own limit
-            a.push_action('transact', 'transact', 'setMaxHistoryEvents', {'count': 1})
+            # History events have their own limit. Every transaction emits
+            # one of its own (TransactionApplied), so this leaves room for
+            # one more: `mixed` emits two.
+            with self.assertRaises(Exception):
+                a.push_action('transact', 'transact', 'setMaxHistoryEvents', {'count': 0})
+            a.push_action('transact', 'transact', 'setMaxHistoryEvents', {'count': 2})
             a.wait(new_block())
             a.wait(new_block())
             with self.assertRaises(Exception):
