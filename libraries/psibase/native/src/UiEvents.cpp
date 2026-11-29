@@ -469,6 +469,35 @@ namespace psibase
          sink->uiReset(after, false);
    }
 
+   std::size_t eventsOfBlockHeader(std::vector<char>&  header,
+                                   const UiEventBlock& block,
+                                   std::uint32_t       sub,
+                                   const UiSelection&  selection)
+   {
+      // [u8 which message][u32 block][u32 sub][u32 where the list begins]
+      // and the list: [u32 where body i begins] * n, the bodies after.
+      static constexpr std::size_t fixed = 1 + 4 + 4 + 4;
+      const std::uint32_t          n     = selection.count;
+      header.resize(fixed + std::size_t{n} * 4);
+      static_assert(
+          std::is_same_v<std::variant_alternative_t<1, EventSocketMessage>, EventsOfBlock>);
+      header[0] = 1;  // which alternative of EventSocketMessage
+      std::uint32_t listAt = 4 + 4 + 4;  // from the start of the record
+      std::memcpy(header.data() + 1, &block.blockNum, 4);
+      std::memcpy(header.data() + 5, &sub, 4);
+      std::memcpy(header.data() + 9, &listAt, 4);
+      std::uint32_t at  = n * 4;  // from the start of the list
+      std::size_t   pos = fixed;
+      selection.forEach(
+          [&](std::uint32_t i)
+          {
+             std::memcpy(header.data() + pos, &at, 4);
+             pos += 4;
+             at += block.bodies[i].size;
+          });
+      return fixed + at;
+   }
+
    // ---------------------------------------------------------------------
    // UiEventHub
 
