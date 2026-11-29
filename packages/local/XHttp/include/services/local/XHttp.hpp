@@ -187,6 +187,14 @@ namespace LocalService
       auto serveSys(psibase::HttpRequest request, std::optional<std::int32_t> socket)
           -> std::optional<psibase::HttpReply>;
 
+      /// The reply `request` would get from the chain, for a request that
+      /// arrived as a message on the events socket and not as an HTTP
+      /// request of its own (gofractally/psibase#2311). Called by x-events.
+      /// It is passed on as a forwarded request is: only this service knows
+      /// whether the node requires requests to be identified, and says so
+      /// to the chain's HTTP service.
+      std::optional<psibase::HttpReply> query(psibase::HttpRequest request);
+
       /// Called by the host at the beginning of a session
       void startSession();
 
@@ -208,6 +216,7 @@ namespace LocalService
                 method(log, severity, attr(msg, utf8)),
                 method(rootHost, attr(host, utf8)),
                 method(serveSys, request, socket),
+                method(query, request),
                 method(startSession),
                 method(isSecure, socket))
 

@@ -131,6 +131,13 @@ mod service {
         unimplemented!()
     }
 
+    /// The reply `request` would get from the chain, for a request that
+    /// arrived as a message on the events socket. Called by x-events.
+    #[action]
+    fn query(request: HttpRequest) -> Option<HttpReply> {
+        unimplemented!()
+    }
+
     /// Called by the host at the beginning of a session
     #[action]
     fn startSession() {
