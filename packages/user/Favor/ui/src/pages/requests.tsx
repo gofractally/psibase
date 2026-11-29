@@ -225,7 +225,6 @@ export function RequestsPage() {
         <div className="space-y-10">
             <PageHeader
                 title="Requests"
-                description="An invoice asks someone to pay you. A deposit request asks them to book value they already received. Only they can book it."
                 action={
                     <Button
                         type="button"

@@ -152,7 +152,6 @@ export function PayeesPage() {
         <div className="space-y-8">
             <PageHeader
                 title="Payees"
-                description="Common recipients from your Contacts app — like a banking payee list. Book a deposit, or an expense if they authorized you."
                 action={
                     <div className="flex flex-wrap items-center gap-2">
                         <ShowContactsButton returnPath="/payees" />

@@ -8,13 +8,14 @@ import {
     ArrowUpRight,
     ChevronRight,
     GitBranch,
-    Handshake,
+    HandCoins,
+    Landmark,
     Plus,
     Route,
     UserPlus,
 } from "lucide-react";
 
-import { ActivityFeed } from "@/components/activity-feed";
+import { ActionMenu } from "@/components/currency-card";
 import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
 import { ForwardBanner } from "@/components/forward-banner";
 import { CreditLineDialog } from "@/components/credit-line-dialog";
@@ -30,19 +31,12 @@ import {
     RoutingPolicyDialog,
     type RoutingPolicyPrefill,
 } from "@/components/routing-policy-dialog";
-import {
-    BuyClaimOfferDialog,
-    type BuyClaimPrefill,
-} from "@/components/buy-claim-offer-dialog";
+
 import { useAssetMap } from "@/hooks/use-assets";
 import { useAccountGroups } from "@/hooks/use-account-groups";
 import { useEnableForwarding } from "@/hooks/use-enable-forwarding";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
-import {
-    useBuyClaimOffers,
-    useForwardOffers,
-    useInvites,
-} from "@/hooks/use-favor-data";
+import { useForwardOffers, useInvites } from "@/hooks/use-favor-data";
 import { useInvalidateLedger } from "@/hooks/use-favor-mutations";
 import {
     accountHref,
@@ -68,17 +62,15 @@ import { Avatar } from "@shared/components/avatar";
 import { cn } from "@shared/lib/utils";
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
-import { Label } from "@shared/shadcn/ui/label";
-import { Separator } from "@shared/shadcn/ui/separator";
+
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
-import { Switch } from "@shared/shadcn/ui/switch";
+
 import {
     Tooltip,
     TooltipContent,
     TooltipTrigger,
 } from "@shared/shadcn/ui/tooltip";
 
-const RECENT_ACTIVITY = 5;
 
 export function AccountsPage() {
     const { label } = useFavorContacts("/accounts");
@@ -100,8 +92,8 @@ export function AccountsPage() {
     const refresh = useInvalidateLedger();
     const { data: forwardOffers = [], isSuccess: forwardOffersReady } =
         useForwardOffers();
-    const { data: buyClaimOffers = [] } = useBuyClaimOffers();
-    const { assets, byId, symbolOf, precisionOf } = useAssetMap();
+
+    const { assets, symbolOf, precisionOf } = useAssetMap();
 
     const nowSec = Math.floor(Date.now() / 1000);
 
@@ -112,15 +104,11 @@ export function AccountsPage() {
     const [routingOpen, setRoutingOpen] = useState(false);
     const [routingPrefill, setRoutingPrefill] =
         useState<RoutingPolicyPrefill | null>(null);
-    const [buyClaimOpen, setBuyClaimOpen] = useState(false);
-    const [buyClaimPrefill, setBuyClaimPrefill] =
-        useState<BuyClaimPrefill | null>(null);
-    // A new key: the old per-side keys defaulted to hiding, and a line you
-    // just offered has no balance, so it vanished from the list.
-    const [hideEmpty, setHideEmpty] = useLocalStorage(
-        "favor.accounts.hideEmpty",
-        false,
-    );
+
+    // Lines with no balance start folded away. Saving a line here opens them,
+    // because a line you just offered has no balance and would otherwise
+    // seem to vanish.
+    const [showEmpty, setShowEmpty] = useState(false);
     const [storedAssetId, setStoredAssetId] = useLocalStorage<number | null>(
         "favor.accounts.assetId",
         null,
@@ -149,23 +137,7 @@ export function AccountsPage() {
             ),
         [forwardOffers, nowSec, selectedAssetId],
     );
-    const globalBuyClaimOn = useMemo(() => {
-        if (
-            selectedAssetId === undefined ||
-            !byId.has(selectedAssetId)
-        ) {
-            return false;
-        }
-        const precision = precisionOf(selectedAssetId);
-        return buyClaimOffers.some(
-            (p) =>
-                p.isGlobal &&
-                p.isBuy &&
-                p.assetId === selectedAssetId &&
-                (p.expiresAt === 0 || p.expiresAt >= nowSec) &&
-                humanToRaw(p.remaining, precision) > 0n,
-        );
-    }, [buyClaimOffers, byId, nowSec, precisionOf, selectedAssetId]);
+
 
     const openRouting = (prefill?: RoutingPolicyPrefill | null) => {
         setRoutingPrefill(prefill ?? null);
@@ -204,10 +176,6 @@ export function AccountsPage() {
         selectedAssetId !== undefined &&
         !globalForwardOn;
 
-    const openBuyClaim = (prefill?: BuyClaimPrefill | null) => {
-        setBuyClaimPrefill(prefill ?? null);
-        setBuyClaimOpen(true);
-    };
 
     const savingsInCurrency = useMemo(
         () => groupsInAsset(savingsAll, selectedAssetId),
@@ -227,10 +195,10 @@ export function AccountsPage() {
     );
     const rows = useMemo(
         () =>
-            hideEmpty
-                ? rowsInCurrency.filter((r) => r.hasBalance)
-                : rowsInCurrency,
-        [rowsInCurrency, hideEmpty],
+            showEmpty
+                ? rowsInCurrency
+                : rowsInCurrency.filter((r) => r.hasBalance),
+        [rowsInCurrency, showEmpty],
     );
     const { data: invites = [] } = useInvites();
     // Claimed invites are already real credit lines. They show as account
@@ -264,7 +232,6 @@ export function AccountsPage() {
         <div className="space-y-6 overflow-x-hidden sm:space-y-8">
             <PageHeader
                 title="Accounts"
-                description="What others owe you and what you owe, one currency at a time."
                 action={
                     <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                         <Button
@@ -279,13 +246,9 @@ export function AccountsPage() {
                             <TooltipTrigger asChild>
                                 <Button
                                     type="button"
-                                    variant="outline"
-                                    className={cn(
-                                        "min-h-11 flex-1 gap-1.5 sm:min-h-9 sm:flex-none",
-                                        globalForwardOn
-                                            ? "border-emerald-500/60 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
-                                            : "border-red-500/70 text-red-700 hover:bg-red-500/10 dark:text-red-400",
-                                    )}
+                                    variant="ghost"
+                                    size="sm"
+                                    className="text-muted-foreground min-h-11 gap-2 sm:min-h-8"
                                     disabled={enablingForward}
                                     aria-label={
                                         globalForwardOn
@@ -308,8 +271,19 @@ export function AccountsPage() {
                                             : onForwardClick
                                     }
                                 >
+                                    <span
+                                        aria-hidden
+                                        className={cn(
+                                            "size-2 rounded-full",
+                                            globalForwardOn
+                                                ? "bg-emerald-500"
+                                                : "bg-red-500",
+                                        )}
+                                    />
                                     <Route className="size-4" />
-                                    Forward
+                                    {globalForwardOn
+                                        ? "Forwarding on"
+                                        : "Forwarding off"}
                                 </Button>
                             </TooltipTrigger>
                             <TooltipContent side="bottom" className="max-w-xs">
@@ -320,40 +294,7 @@ export function AccountsPage() {
                                       : "Forwarding is off. Click to set the terms and turn it on."}
                             </TooltipContent>
                         </Tooltip>
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    className={cn(
-                                        "min-h-11 flex-1 gap-1.5 sm:min-h-9 sm:flex-none",
-                                        globalBuyClaimOn
-                                            ? "border-emerald-500/60 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
-                                            : "border-red-500/70 text-red-700 hover:bg-red-500/10 dark:text-red-400",
-                                    )}
-                                    aria-label={
-                                        globalBuyClaimOn
-                                            ? "Global buy-claim offer is on — click to edit"
-                                            : "Global buy-claim offer is off — click to post one"
-                                    }
-                                    onClick={() =>
-                                        openBuyClaim(
-                                            selectedAssetId !== undefined
-                                                ? { assetId: selectedAssetId }
-                                                : null,
-                                        )
-                                    }
-                                >
-                                    <Handshake className="size-4" />
-                                    Buy claims
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom" className="max-w-xs">
-                                {globalBuyClaimOn
-                                    ? "Global buy-claim on — others can sell you claims. Click to edit."
-                                    : "No global buy-claim — post one to buy others' claims."}
-                            </TooltipContent>
-                        </Tooltip>
+
                     </div>
                 }
             />
@@ -409,15 +350,6 @@ export function AccountsPage() {
                 prefill={routingPrefill}
             />
 
-            <BuyClaimOfferDialog
-                open={buyClaimOpen}
-                onOpenChange={(open) => {
-                    setBuyClaimOpen(open);
-                    if (!open) setBuyClaimPrefill(null);
-                }}
-                assets={assets}
-                prefill={buyClaimPrefill}
-            />
 
             <CreditLineDialog
                 open={creditLineOpen}
@@ -427,6 +359,7 @@ export function AccountsPage() {
                 editing={null}
                 assetId={selectedAssetId}
                 onInviteCreated={setShareInviteId}
+                onSaved={() => setShowEmpty(true)}
             />
 
             <InviteShareDialog
@@ -443,81 +376,45 @@ export function AccountsPage() {
             />
 
             <section className="space-y-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
-                    <div className="min-w-0">
-                        <h2 className="text-base font-semibold tracking-tight sm:text-lg">
-                            Balances
-                            {rows.length > 0 ? (
-                                <Badge
-                                    variant="secondary"
-                                    className="ml-2 align-middle"
-                                >
-                                    {rows.length}
-                                </Badge>
-                            ) : null}
-                        </h2>
-                        <p className="text-muted-foreground text-sm">
-                            Who owes whom
-                            {currencySymbol ? ` in ${currencySymbol}` : ""}. Tap
-                            an account for details.
-                        </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        {emptyCount > 0 || hideEmpty ? (
-                            <div className="flex items-center gap-2 pr-1">
-                                <Label
-                                    htmlFor="hide-empty"
-                                    className="text-muted-foreground text-xs font-normal"
-                                >
-                                    Hide empty ({emptyCount})
-                                </Label>
-                                <Switch
-                                    id="hide-empty"
-                                    checked={hideEmpty}
-                                    onCheckedChange={setHideEmpty}
-                                    aria-label="Hide credit lines with no balance"
-                                />
-                            </div>
+                <div className="flex items-center justify-between gap-3">
+                    <h2 className="text-base font-semibold tracking-tight sm:text-lg">
+                        Balances
+                        {rows.length > 0 ? (
+                            <Badge
+                                variant="secondary"
+                                className="ml-2 align-middle"
+                            >
+                                {rows.length}
+                            </Badge>
                         ) : null}
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="min-h-11 gap-1.5 sm:min-h-8"
-                                    aria-label="Offer a credit line"
-                                    onClick={() => setCreditLineOpen(true)}
-                                >
-                                    <Plus className="size-4" />
-                                    Credit line
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom" className="max-w-xs">
-                                Let someone owe you, up to a limit you choose.
-                                Leave the account empty to invite someone new.
-                            </TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="min-h-11 gap-1.5 sm:min-h-8"
-                                    aria-label="Book a deposit"
-                                    onClick={() => setCreateOpen(true)}
-                                >
-                                    <Plus className="size-4" />
-                                    Deposit
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom" className="max-w-xs">
-                                Record value you received outside Favor. You owe
-                                the depositor.
-                            </TooltipContent>
-                        </Tooltip>
-                    </div>
+                    </h2>
+                    <ActionMenu
+                        label="Add"
+                        icon={Plus}
+                        groups={[
+                            {
+                                title: "Add",
+                                items: [
+                                    {
+                                        key: "credit-line",
+                                        label: "Credit line",
+                                        description:
+                                            `Let someone owe you ${currencySymbol || "money"}, up to a limit.`,
+                                        icon: Landmark,
+                                        onClick: () => setCreditLineOpen(true),
+                                    },
+                                    {
+                                        key: "deposit",
+                                        label: "Deposit",
+                                        description:
+                                            `Record ${currencySymbol || "something"} you received. You owe the person who gave it.`,
+                                        icon: HandCoins,
+                                        onClick: () => setCreateOpen(true),
+                                    },
+                                ],
+                            },
+                        ]}
+                    />
                 </div>
 
                 <ClaimedInviteNicks returnPath="/accounts" />
@@ -545,7 +442,7 @@ export function AccountsPage() {
                     <EmptyAccounts
                         symbol={currencySymbol}
                         hiddenCount={emptyCount}
-                        onShowHidden={() => setHideEmpty(false)}
+                        onShowHidden={() => setShowEmpty(true)}
                     />
                 ) : (
                     <div className="divide-y overflow-hidden rounded-xl border">
@@ -569,27 +466,19 @@ export function AccountsPage() {
                         ))}
                     </div>
                 )}
-            </section>
-
-            <Separator />
-
-            <section className="space-y-4">
-                <div className="flex items-end justify-between gap-3">
-                    <h2 className="text-base font-semibold tracking-tight sm:text-lg">
-                        Recent activity
-                    </h2>
-                    <Link
-                        to="/history"
-                        className="text-muted-foreground hover:text-foreground text-sm underline-offset-4 hover:underline"
+                {emptyCount > 0 && rows.length > 0 ? (
+                    <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="text-muted-foreground h-auto p-0 text-xs"
+                        onClick={() => setShowEmpty((v) => !v)}
                     >
-                        View all
-                    </Link>
-                </div>
-                <ActivityFeed
-                    assetId={selectedAssetId}
-                    limit={RECENT_ACTIVITY}
-                    showFilters={false}
-                />
+                        {showEmpty
+                            ? `Hide ${emptyCount} with no balance`
+                            : `Show ${emptyCount} with no balance`}
+                    </Button>
+                ) : null}
             </section>
         </div>
     );

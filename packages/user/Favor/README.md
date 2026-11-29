@@ -196,7 +196,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 - `/payees` — contacts; deposit
 - `/requests` — invoices and please-book
 - `/tokens` — the tokens you hold in Favor: add or withdraw them. Cash quotes are posted from Trade and filled from the poster's account page (`/cash` redirects here)
-- `/policies` — path-forward offers, buy-claim offers, and currency policies
+- `/trade` — the offers you have posted: two-way rates, debt-settling offers, token orders and claim offers. Place an order from the + button. Forwarding is a status chip on Accounts (`/policies` redirects to `/trade`)
 
 New assets are registered from the currency picker on Accounts. `/assets` redirects there.
 

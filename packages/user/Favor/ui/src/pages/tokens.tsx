@@ -48,7 +48,7 @@ export function TokensPage() {
         <div className="mx-auto w-full max-w-xl space-y-6">
             <PageHeader
                 title="Tokens"
-                description="Tokens you hold in Favor. Your token orders pay out of here, and so does filling an order that wants tokens."
+                description="Tokens you hold in Favor."
             />
 
             <section className="space-y-3 rounded-xl border p-4">

@@ -1,6 +1,12 @@
 import { useEffect, useState, type ComponentType } from "react";
 
-import { ArrowLeft, ArrowLeftRight, Coins, Handshake } from "lucide-react";
+import {
+    ArrowLeft,
+    ArrowLeftRight,
+    Coins,
+    Handshake,
+    ReceiptText,
+} from "lucide-react";
 
 import { OfferRepayDialog } from "@/components/currency-deal-dialog";
 import {
@@ -22,7 +28,7 @@ import {
     DialogTitle,
 } from "@shared/shadcn/ui/dialog";
 
-type Step = "choose" | "two-way" | "settle" | "token";
+type Step = "choose" | "two-way" | "settle" | "token" | "claims";
 
 const CHOICES: {
     step: Exclude<Step, "choose">;
@@ -50,6 +56,13 @@ const CHOICES: {
         description: "Buy or sell an IOU for tokens through your vault.",
         icon: Coins,
     },
+    {
+        step: "claims",
+        title: "Buy claims",
+        description:
+            "Offer to buy other people's claims on anyone, at a fee or a discount you set.",
+        icon: ReceiptText,
+    },
 ];
 
 const TITLES: Record<Step, string> = {
@@ -57,14 +70,18 @@ const TITLES: Record<Step, string> = {
     "two-way": "Two-way rate",
     settle: "Settle a debt",
     token: "IOU for tokens",
+    claims: "Buy claims",
 };
 
 export function PlaceOrderDialog({
     open,
     onOpenChange,
+    onBuyClaims,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    /** Hand off to the buy-claims offer dialog, which the page owns. */
+    onBuyClaims: () => void;
 }) {
     const { assets, symbolOf, precisionOf } = useAssetMap();
     const { label } = useFavorContacts("/trade");
@@ -112,7 +129,14 @@ export function PlaceOrderDialog({
                                     key={choice.step}
                                     type="button"
                                     className="hover:bg-muted/40 flex items-start gap-3 rounded-xl border p-4 text-left transition-colors"
-                                    onClick={() => setStep(choice.step)}
+                                    onClick={() => {
+                                        if (choice.step === "claims") {
+                                            done();
+                                            onBuyClaims();
+                                            return;
+                                        }
+                                        setStep(choice.step);
+                                    }}
                                 >
                                     <choice.icon
                                         aria-hidden

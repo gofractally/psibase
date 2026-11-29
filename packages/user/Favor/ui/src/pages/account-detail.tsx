@@ -1,9 +1,8 @@
 import { useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 
 import {
     ArrowDownUp,
-    ArrowLeft,
     ArrowLeftRight,
     CircleMinus,
     GitBranch,
@@ -523,7 +522,7 @@ export function AccountDetailPage() {
                     key: "request-deposit",
                     label: "A deposit",
                     description:
-                        "Ask them to record value you gave them outside Favor.",
+                        "Ask them to record something you already gave them.",
                     icon: HandCoins,
                     onClick: () => {
                         setRequestPrefill({
@@ -550,7 +549,7 @@ export function AccountDetailPage() {
                     key: "deposit",
                     label: "Record a deposit",
                     description:
-                        "Record value you received outside Favor. You owe the depositor.",
+                        "Record something you received. You owe the person who gave it.",
                     icon: HandCoins,
                     onClick: () => setDepositOpen(true),
                 },
@@ -585,12 +584,7 @@ export function AccountDetailPage() {
     return (
         <div className="space-y-8">
             <div className="space-y-4">
-                <Button variant="ghost" size="sm" className="-ml-2 gap-1.5" asChild>
-                    <Link to="/accounts">
-                        <ArrowLeft className="size-4" />
-                        Accounts
-                    </Link>
-                </Button>
+
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="flex items-center gap-3">
                         <Avatar account={account} className="size-12" />

@@ -42,8 +42,8 @@ function isKnownKind(kind: number | undefined): kind is number {
 function kindHelp(kind: number, lockedParty?: string): string {
     if (kind === REQUEST_PLEASE_BOOK) {
         return lockedParty
-            ? `Ask ${lockedParty} to book a deposit from you (they received value off-graph). Only they can book it.`
-            : "Ask someone to book a deposit from you (they received value off-graph). Only they can book it.";
+            ? `Ask ${lockedParty} to record a deposit from you, for something you already gave them. Only they can record it.`
+            : "Ask someone to record a deposit from you, for something you already gave them. Only they can record it.";
     }
     return lockedParty
         ? `Ask ${lockedParty} to path-pay you. Last hop must be you.`

@@ -46,6 +46,11 @@ export function NewDepositLoanDialog({
 }) {
     const deposit = useDeposit();
     const lockedDepositor = initialAccount?.trim() || undefined;
+    const lockedSymbol =
+        lockedAssetId === undefined
+            ? undefined
+            : assets.find((a) => a.id === lockedAssetId)?.symbol.toUpperCase();
+    const received = lockedSymbol ?? "something";
     const amountFor = (assetId: number | undefined) =>
         assetId === undefined ? "1" : unitAmount(precisionOf(assetId));
 
@@ -91,11 +96,11 @@ export function NewDepositLoanDialog({
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-md">
                 <DialogHeader>
-                    <DialogTitle>Book a deposit</DialogTitle>
+                    <DialogTitle>Record a deposit</DialogTitle>
                     <DialogDescription>
                         {lockedDepositor
-                            ? `You received value outside Favor. You owe ${lockedDepositor}, and they hold the asset. Overlapping claims net on their own.`
-                            : "You received value outside Favor. You owe the depositor, and they hold the asset. Overlapping claims net on their own."}
+                            ? `You received ${received} from ${lockedDepositor}, so you owe them. Overlapping claims net on their own.`
+                            : `You received ${received}, so you owe the person who gave it. Overlapping claims net on their own.`}
                     </DialogDescription>
                 </DialogHeader>
                 <form

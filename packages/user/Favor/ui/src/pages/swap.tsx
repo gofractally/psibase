@@ -185,10 +185,7 @@ export function SwapPage() {
 
     return (
         <div>
-            <PageHeader
-                title="Swap"
-                description="Pay in one currency, get another back. Someone else sets the rate. Post a pool below to set one."
-            />
+            <PageHeader title="Swap" />
             <Card className="mx-auto w-full max-w-md gap-0 overflow-hidden py-0">
                 <div className="flex flex-col gap-4 p-4">
                     <AmountRow

@@ -2,6 +2,10 @@ import { useMemo, useState } from "react";
 
 import { Plus } from "lucide-react";
 
+import {
+    BuyClaimOfferDialog,
+    type BuyClaimPrefill,
+} from "@/components/buy-claim-offer-dialog";
 import { formatExpiresAt } from "@/components/expires-at-picker";
 import { PageHeader } from "@/components/page-header";
 import { PlaceOrderDialog } from "@/components/place-order-dialog";
@@ -12,14 +16,21 @@ import {
 import { useAssetMap } from "@/hooks/use-assets";
 import {
     useCashQuotes,
+    useClaimOffers,
     useFxOffers,
     useTokenPrecisionMap,
 } from "@/hooks/use-favor-data";
 import {
+    useRemoveBuyClaimOffer,
     useRemoveCashQuote,
     useRemoveFxOffer,
     useRemoveFxOffers,
+    useRemoveGlobalBuyClaimOffer,
+    useRemoveGlobalSellClaimOffer,
+    useRemoveSellClaimOffer,
 } from "@/hooks/use-favor-mutations";
+import { ppmToPercentInput } from "@/lib/form";
+import type { ClaimOffer } from "@/lib/graphql";
 import { displayAmount, formatFxToRate } from "@/lib/amount";
 import { groupFxOffers } from "@/lib/orders";
 
@@ -36,8 +47,17 @@ import {
 
 export function PoliciesPage() {
     const { data: user } = useCurrentUser();
-    const { byId, symbolOf, precisionOf } = useAssetMap();
+    const { assets, byId, symbolOf, precisionOf } = useAssetMap();
     const { data: currency = [] } = useFxOffers();
+    const { data: claimOffers = [] } = useClaimOffers();
+    const removeBuy = useRemoveBuyClaimOffer();
+    const removeSell = useRemoveSellClaimOffer();
+    const removeGlobalBuy = useRemoveGlobalBuyClaimOffer();
+    const removeGlobalSell = useRemoveGlobalSellClaimOffer();
+    const [claimOpen, setClaimOpen] = useState(false);
+    const [claimPrefill, setClaimPrefill] = useState<BuyClaimPrefill | null>(
+        null,
+    );
     const { data: cashQuotes = [] } = useCashQuotes(user ?? null);
     const removeOffer = useRemoveFxOffer();
     const removeOffers = useRemoveFxOffers();
@@ -50,7 +70,34 @@ export function PoliciesPage() {
         cashQuotes.map((q) => q.tokenId),
     );
     const removing =
-        removeOffer.isPending || removeOffers.isPending || removeCash.isPending;
+        removeOffer.isPending ||
+        removeOffers.isPending ||
+        removeCash.isPending ||
+        removeBuy.isPending ||
+        removeSell.isPending ||
+        removeGlobalBuy.isPending ||
+        removeGlobalSell.isPending;
+
+    const editClaim = (o: ClaimOffer) => {
+        setClaimPrefill({
+            assetId: o.assetId,
+            side: o.isSell ? "sell" : "buy",
+            ...(o.isGlobal ? {} : { debtor: o.debtor }),
+        });
+        setClaimOpen(true);
+    };
+    const removeClaim = (o: ClaimOffer) => {
+        if (o.isGlobal) {
+            (o.isSell ? removeGlobalSell : removeGlobalBuy).mutate({
+                assetId: o.assetId,
+            });
+        } else {
+            (o.isSell ? removeSell : removeBuy).mutate({
+                debtor: o.debtor,
+                assetId: o.assetId,
+            });
+        }
+    };
 
     const iou = (assetId: number) => ({
         kind: "favor" as const,
@@ -64,13 +111,16 @@ export function PoliciesPage() {
             precisionOf(to),
         )} ${symbolOf(to)}`;
 
-    const empty = orders.length === 0 && cashQuotes.length === 0;
+    const empty =
+        orders.length === 0 &&
+        cashQuotes.length === 0 &&
+        claimOffers.length === 0;
 
     return (
         <div className="space-y-10">
             <PageHeader
                 title="Trade"
-                description="Orders you have posted. Swap uses someone else's rate instead."
+                description="Offers you have posted."
                 action={
                     <Button
                         type="button"
@@ -293,6 +343,63 @@ export function PoliciesPage() {
                                     </TableRow>
                                 );
                             })}
+                            {claimOffers.map((o) => {
+                                const sym = symbolOf(o.assetId);
+                                const pct = ppmToPercentInput(o.feePercentPpm);
+                                return (
+                                    <TableRow
+                                        key={`claim-${o.isSell ? 2 : 1}-${o.isGlobal ? "*" : o.debtor}-${o.assetId}`}
+                                    >
+                                        <TableCell>
+                                            {o.isSell
+                                                ? "Sells claims"
+                                                : "Buys claims"}
+                                        </TableCell>
+                                        <TableCell>
+                                            {o.isGlobal
+                                                ? `${sym} on anyone`
+                                                : `${sym} on ${o.debtor}`}
+                                        </TableCell>
+                                        <TableCell className="text-muted-foreground text-right text-sm">
+                                            {Number(pct) === 0
+                                                ? "Face value"
+                                                : Number(pct) > 0
+                                                  ? `${pct}% fee`
+                                                  : `${pct.replace("-", "")}% discount`}
+                                        </TableCell>
+                                        <TableCell className="text-right font-mono text-sm">
+                                            {displayAmount(o.remaining)} {sym}
+                                        </TableCell>
+                                        <TableCell className="text-right font-mono text-sm">
+                                            {displayAmount(o.feeFixed)} {sym}
+                                        </TableCell>
+                                        <TableCell className="text-right text-sm">
+                                            {formatExpiresAt(o.expiresAt)}
+                                        </TableCell>
+                                        <TableCell className="text-right">
+                                            <div className="flex flex-wrap justify-end gap-2">
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    onClick={() => editClaim(o)}
+                                                >
+                                                    Edit
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    disabled={removing}
+                                                    onClick={() => removeClaim(o)}
+                                                >
+                                                    Remove
+                                                </Button>
+                                            </div>
+                                        </TableCell>
+                                    </TableRow>
+                                );
+                            })}
                             {cashQuotes.map((q) => {
                                 const favorPrec = byId.has(q.assetId)
                                     ? precisionOf(q.assetId)
@@ -396,7 +503,23 @@ export function PoliciesPage() {
                 </div>
             </section>
 
-            <PlaceOrderDialog open={orderOpen} onOpenChange={setOrderOpen} />
+            <PlaceOrderDialog
+                open={orderOpen}
+                onOpenChange={setOrderOpen}
+                onBuyClaims={() => {
+                    setClaimPrefill(null);
+                    setClaimOpen(true);
+                }}
+            />
+            <BuyClaimOfferDialog
+                open={claimOpen}
+                onOpenChange={(open) => {
+                    setClaimOpen(open);
+                    if (!open) setClaimPrefill(null);
+                }}
+                assets={assets}
+                prefill={claimPrefill}
+            />
             <TradeNetworkDialog
                 pair={network}
                 onOpenChange={(open) => {

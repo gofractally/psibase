@@ -37,6 +37,7 @@ export function CreditLineDialog({
     prefillDebtor,
     assetId: lockedAssetId,
     onInviteCreated,
+    onSaved,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -53,6 +54,8 @@ export function CreditLineDialog({
      * offering a line to an existing account. Called with the new invite's id.
      */
     onInviteCreated?: (inviteId: number) => void;
+    /** Called after a line or invite is saved, not when the dialog is cancelled. */
+    onSaved?: () => void;
 }) {
     const setLine = useSetCreditLine();
     const removeLine = useRemoveCreditLine();
@@ -87,6 +90,7 @@ export function CreditLineDialog({
                 });
                 rememberInviteToken(created.inviteId, created.inviteToken);
                 onOpenChange(false);
+                onSaved?.();
                 onInviteCreated?.(created.inviteId);
                 return;
             }
@@ -110,6 +114,7 @@ export function CreditLineDialog({
                 });
             }
             onOpenChange(false);
+            onSaved?.();
         },
     });
 
@@ -142,6 +147,11 @@ export function CreditLineDialog({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, editing, precisionOf, prefillDebtor, lockedAssetId]);
 
+    const lockedSymbol =
+        lockedAssetId === undefined
+            ? undefined
+            : assets.find((a) => a.id === lockedAssetId)?.symbol.toUpperCase();
+
     const editSymbol =
         isEdit && editing
             ? (assets.find((a) => a.id === editing.assetId)?.symbol.toUpperCase() ??
@@ -160,7 +170,7 @@ export function CreditLineDialog({
                     <DialogDescription>
                         {isEdit
                             ? `Update limit or revolving terms for ${editing!.debtor} in ${editSymbol}. A zero limit still keeps them as a known counterparty (needed if they may hold a claim on you). Remove the line to drop that.`
-                            : "Set how much they may draw, and keep outstanding, against you. What they draw is an asset you hold. A zero limit still keeps the line."}
+                            : `Set how much${lockedSymbol ? ` ${lockedSymbol}` : ""} they may draw against you. A zero limit still keeps the line.`}
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -226,13 +236,7 @@ export function CreditLineDialog({
                                     : undefined;
                             return (
                                 <>
-                                    {inviting ? (
-                                        <p className="text-muted-foreground text-sm">
-                                            No account entered, so this makes an
-                                            invite. You get a link to share, and
-                                            the line starts when they claim it.
-                                        </p>
-                                    ) : null}
+
                                     <form.AppField
                                         name="limit"
                                         validators={

@@ -2,6 +2,7 @@ import {
     ArrowDownUp,
     ArrowLeftRight,
     Coins,
+    History,
     Contact,
     Inbox,
     ScrollText,
@@ -23,6 +24,7 @@ const items: {
     end?: boolean;
 }[] = [
     { to: "/accounts", label: "Accounts", icon: ScrollText },
+    { to: "/history", label: "History", icon: History },
     { to: "/swap", label: "Swap", icon: ArrowDownUp },
     { to: "/requests", label: "Requests", icon: Inbox },
     { to: "/payees", label: "Payees", icon: Contact },
