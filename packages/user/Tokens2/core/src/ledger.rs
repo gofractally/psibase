@@ -3,8 +3,8 @@
 //! and calls to `accounts`, `nft`, `sites` and a token's policy; in tests
 //! it is a few maps.
 //!
-//! Absent means zero. A balance, a pending amount and a sub-account
-//! balance that are not stored are 0, and storing 0 removes the row
+//! Absent means zero. A balance, a pending amount and an amount
+//! held that are not stored are 0, and storing 0 removes the row
 //! (except a balance whose owner asked to keep empty rows). No query and
 //! no event shows whether a row exists.
 
@@ -50,10 +50,11 @@ pub struct HookCall {
     /// Who sent the action.
     pub sender: Account,
     /// The other account of the action, or 0: the receiver of a credit,
-    /// the creditor of a debit, the account recalled from.
+    /// the creditor of a debit, the account recalled from, the account
+    /// tokens are held for.
     pub other: Account,
     pub amount: Amount,
-    /// The memo, or the sub-account's name.
+    /// The memo; empty for holding and releasing.
     pub text: String,
 }
 
@@ -117,15 +118,11 @@ pub trait Ledger {
     /// settings for all tokens apply.
     fn bal_flags(&self, account: Account, token: Tid) -> Option<u8>;
     fn set_bal_flags(&mut self, account: Account, token: Tid, flags: Option<u8>);
-    /// Whether the account created this sub-account by hand. One that
-    /// only holds balances has no row.
-    fn sub_created(&self, account: Account, sub: &str) -> bool;
-    fn set_sub_created(&mut self, account: Account, sub: &str, created: bool);
-    fn sub_balance(&self, account: Account, sub: &str, token: Tid) -> Amount;
+    /// What `custodian` holds for `account`: tokens the custodian
+    /// controls and has set aside as owed to that account.
+    fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount;
     /// 0 removes the row.
-    fn set_sub_balance(&mut self, account: Account, sub: &str, token: Tid, amount: Amount);
-    /// Whether the sub-account holds anything: one seek.
-    fn sub_holds_any(&self, account: Account, sub: &str) -> bool;
+    fn set_held(&mut self, custodian: Account, account: Account, token: Tid, amount: Amount);
 
     // Other services.
     fn account_exists(&self, account: Account) -> bool;
@@ -157,6 +154,8 @@ pub trait LedgerRead: Ledger {
     /// Pending amounts the account is either side of.
     fn pending_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)>;
     fn bal_flags_of(&self, account: Account) -> Vec<(Tid, u8)>;
-    fn subs_created_of(&self, account: Account) -> Vec<String>;
-    fn sub_balances_of(&self, account: Account) -> Vec<(String, Tid, Amount)>;
+    /// Amounts held that the account is either side of: what it holds
+    /// for others, and what others hold for it. (custodian, account,
+    /// token, amount)
+    fn held_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)>;
 }

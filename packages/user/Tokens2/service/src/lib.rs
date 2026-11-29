@@ -73,10 +73,22 @@ pub mod service {
         run(Action::Recall { token: token_id, from: from.value, source: Source::Balance, amount, memo });
     }
 
-    /// As `recall`, from one of `from`'s sub-accounts.
+    /// As `recall`, from what `custodian` holds for `account`.
     #[action]
-    fn recallSub(token_id: u32, from: AccountNumber, sub: String, amount: u64, memo: String) {
-        run(Action::Recall { token: token_id, from: from.value, source: Source::Sub(sub), amount, memo });
+    fn recallHeld(
+        token_id: u32,
+        custodian: AccountNumber,
+        account: AccountNumber,
+        amount: u64,
+        memo: String,
+    ) {
+        run(Action::Recall {
+            token: token_id,
+            from: custodian.value,
+            source: Source::Held(account.value),
+            amount,
+            memo,
+        });
     }
 
     /// As `recall`, from what `creditor` sent `debitor` and is waiting.
@@ -124,28 +136,24 @@ pub mod service {
         run(Action::Reject { token: token_id, from: creditor.value, memo });
     }
 
-    /// Moves `amount` from the sender's balance to its sub-account `sub`.
+    /// For a custodian, such as an exchange that takes deposits: sets
+    /// `amount` of the sender's own balance aside as held for `account`.
+    /// What a custodian owes each depositor is then a balance kept here,
+    /// not a number in the custodian's own tables: the amounts cannot add
+    /// up to more than it holds, and it must say whose funds it is using
+    /// each time it moves any. The sender keeps control of what it holds;
+    /// `account` can see it and has no authority over it.
     #[action]
-    fn toSub(token_id: u32, sub: String, amount: u64) {
-        run(Action::ToSub { token: token_id, sub, amount });
+    fn hold(token_id: u32, account: AccountNumber, amount: u64) {
+        run(Action::Hold { token: token_id, account: account.value, amount });
     }
 
-    /// Moves `amount` from the sender's sub-account `sub` to its balance.
+    /// Takes `amount` of what the sender holds for `account` back into
+    /// the sender's own balance, to send it on (a withdrawal) or because
+    /// it was spent.
     #[action]
-    fn fromSub(token_id: u32, sub: String, amount: u64) {
-        run(Action::FromSub { token: token_id, sub, amount });
-    }
-
-    /// A sub-account that stays when empty, until deleted.
-    #[action]
-    fn createSub(sub: String) {
-        run(Action::CreateSub { sub });
-    }
-
-    /// Deletes an empty sub-account made with `createSub`.
-    #[action]
-    fn deleteSub(sub: String) {
-        run(Action::DeleteSub { sub });
+    fn release(token_id: u32, account: AccountNumber, amount: u64) {
+        run(Action::Release { token: token_id, account: account.value, amount });
     }
 
     /// One of the sender's settings for every token, by bit number:
@@ -240,9 +248,10 @@ pub mod service {
         Chain::own().pending(creditor.value, debitor.value, token_id)
     }
 
+    /// What `custodian` holds for `account`.
     #[action]
-    fn getSubBal(token_id: u32, account: AccountNumber, sub: String) -> u64 {
-        Chain::own().sub_balance(account.value, &sub, token_id)
+    fn getHeld(token_id: u32, custodian: AccountNumber, account: AccountNumber) -> u64 {
+        Chain::own().held(custodian.value, account.value, token_id)
     }
 
     /// The token the network charges in, or 0.
@@ -264,7 +273,6 @@ pub mod service {
         b: AccountNumber,
         amount: u64,
         memo: String,
-        sub: String,
     ) {
     }
 
@@ -295,26 +303,26 @@ pub(crate) mod stored {
             }
             Event::Minted { token, to: a, amount, memo }
             | Event::Burned { token, account: a, amount, memo } => {
-                log.activity(token, kind, n(a), n(0), amount, memo, String::new());
+                log.activity(token, kind, n(a), n(0), amount, memo);
             }
             Event::Recalled { token, from, source, amount, memo } => {
-                let (b, sub) = match source {
-                    Source::Balance => (0, String::new()),
-                    Source::Sub(sub) => (0, sub),
-                    Source::Pending(debitor) => (debitor, String::new()),
+                let b = match source {
+                    Source::Balance => 0,
+                    Source::Held(account) => account,
+                    Source::Pending(debitor) => debitor,
                 };
-                log.activity(token, kind, n(from), n(b), amount, memo, sub);
+                log.activity(token, kind, n(from), n(b), amount, memo);
             }
             Event::Transferred { token, from: a, to: b, amount, memo }
             | Event::Credited { token, creditor: a, debitor: b, amount, memo }
             | Event::Debited { token, creditor: a, debitor: b, amount, memo }
             | Event::Uncredited { token, creditor: a, debitor: b, amount, memo }
             | Event::Rejected { token, creditor: a, debitor: b, amount, memo } => {
-                log.activity(token, kind, n(a), n(b), amount, memo, String::new());
+                log.activity(token, kind, n(a), n(b), amount, memo);
             }
-            Event::ToSub { token, account, sub, amount }
-            | Event::FromSub { token, account, sub, amount } => {
-                log.activity(token, kind, n(account), n(0), amount, String::new(), sub);
+            Event::Held { token, custodian, account, amount }
+            | Event::Released { token, custodian, account, amount } => {
+                log.activity(token, kind, n(custodian), n(account), amount, String::new());
             }
             _ => {}
         }

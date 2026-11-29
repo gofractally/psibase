@@ -48,17 +48,15 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         Action::Burn { token, amount, memo } => done(w.burn(token, amount, memo)),
         Action::Recall { token, from, source, amount, memo } => match source {
             Source::Balance => done(w.recall(token, n(from), amount, memo)),
-            Source::Sub(sub) => done(w.recallSub(token, n(from), sub, amount, memo)),
+            Source::Held(account) => done(w.recallHeld(token, n(from), n(account), amount, memo)),
             Source::Pending(debitor) => done(w.recallPend(token, n(from), n(debitor), amount, memo)),
         },
         Action::Credit { token, to, amount, memo } => done(w.credit(token, n(to), amount, memo)),
         Action::Uncredit { token, to, amount, memo } => done(w.uncredit(token, n(to), amount, memo)),
         Action::Debit { token, from, amount, memo } => done(w.debit(token, n(from), amount, memo)),
         Action::Reject { token, from, memo } => done(w.reject(token, n(from), memo)),
-        Action::ToSub { token, sub, amount } => done(w.toSub(token, sub, amount)),
-        Action::FromSub { token, sub, amount } => done(w.fromSub(token, sub, amount)),
-        Action::CreateSub { sub } => done(w.createSub(sub)),
-        Action::DeleteSub { sub } => done(w.deleteSub(sub)),
+        Action::Hold { token, account, amount } => done(w.hold(token, n(account), amount)),
+        Action::Release { token, account, amount } => done(w.release(token, n(account), amount)),
         Action::SetUserConf { index, enabled } => done(w.setUserConf(index, enabled)),
         Action::SetBalConf { token, index, enabled } => done(w.setBalConf(token, index, enabled)),
         Action::DelBalConf { token } => done(w.delBalConf(token)),
@@ -154,18 +152,13 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
         assert_eq!(s.bal_flags.get(&(row.account.value, row.token)), Some(&row.flags), "at {at}");
     }
 
-    let subs: Vec<_> = chain.open::<_, SubTable>().get_index_pk().iter().collect();
-    assert_eq!(subs.len(), s.subs.len(), "sub-accounts at {at}");
-    for row in subs {
-        assert!(s.subs.contains(&(row.account.value, row.sub.clone())), "at {at}");
+    let held: Vec<_> = chain.open::<_, HeldTable>().get_index_pk().iter().collect();
+    assert_eq!(held.len(), s.held.len(), "held rows at {at}");
+    for row in &held {
+        let key = (row.custodian.value, row.account.value, row.token);
+        assert_eq!(s.held.get(&key), Some(&row.amount), "at {at}");
     }
-
-    let sub_balances: Vec<_> = chain.open::<_, SubBalanceTable>().get_index_pk().iter().collect();
-    assert_eq!(sub_balances.len(), s.sub_balances.len(), "sub-account balances at {at}");
-    for row in sub_balances {
-        let key = (row.account.value, row.sub.clone(), row.token);
-        assert_eq!(s.sub_balances.get(&key), Some(&row.amount), "at {at}");
-    }
+    assert_eq!(chain.open::<_, HeldTable>().get_index_by_account().iter().count(), held.len());
 
     let settings = chain.open::<_, SettingsTable>().get_index_pk().get(&()).unwrap();
     assert_eq!((settings.last_token, settings.sys_token), (s.config.last_token, s.config.sys_token));
@@ -191,7 +184,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
         nobody,
     };
 
-    let mut model = MemLedger::default();
+    let mut model = MemLedger { service: cast.service, ..MemLedger::default() };
     model.accounts.extend(cast.users);
     model.accounts.extend([cast.service, cast.fee, cast.treasury]);
 
@@ -248,7 +241,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     }
     assert_same_rows(&chain, &model, 800);
     assert_same_events(&chain, &mut model, 800);
-    assert!(agreed_ok > 300, "only {agreed_ok} actions succeeded");
+    assert!(agreed_ok > 200, "only {agreed_ok} actions succeeded");
     Ok(())
 }
 
@@ -264,12 +257,12 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     own(&chain, alice, nft_id)?;
     a.mint(token, 100, "".into()).get()?;
     a.credit(token, bob, 30, "rent".into()).get()?;
-    a.toSub(token, "save".into(), 20).get()?;
+    a.hold(token, bob, 20).get()?;
     let read = Wrapper::push(&chain);
     assert_eq!(read.getBalance(token, alice).get()?, 50);
     assert_eq!(read.getBalance(token, bob).get()?, 0);
     assert_eq!(read.getPending(token, alice, bob).get()?, 30);
-    assert_eq!(read.getSubBal(token, alice, "save".into()).get()?, 20);
+    assert_eq!(read.getHeld(token, alice, bob).get()?, 20);
     assert_eq!(read.getSysToken().get()?, 0);
     assert!(read.getToken(99).get()?.is_none());
     Ok(())

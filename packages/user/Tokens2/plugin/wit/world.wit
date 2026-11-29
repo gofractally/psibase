@@ -48,8 +48,12 @@ interface types {
         amount: string,
     }
 
-    record sub-balance {
-        sub: string,
+    /// Tokens that `custodian` (normally a service, such as an exchange)
+    /// holds for `account`. The custodian controls them; `account` can
+    /// see them and gets them back by asking the custodian.
+    record held {
+        custodian: string,
+        account: string,
         token-id: u32,
         amount: string,
     }
@@ -75,9 +79,11 @@ interface types {
         auto-accept: bool,
         keep-zero: bool,
         token-settings: list<token-setting>,
-        /// Sub-accounts the user created by hand.
-        subs: list<string>,
-        sub-balances: list<sub-balance>,
+        /// What others hold for the user: `account` is the user.
+        held-for-me: list<held>,
+        /// What the user, as a custodian, holds for others: `custodian`
+        /// is the user.
+        holding: list<held>,
     }
 
     /// A live view: `state` is opaque and is handed back to `apply`
@@ -95,15 +101,16 @@ interface types {
         /// Where this entry is, for `page`'s `after`.
         cursor: string,
         /// minted, burned, recalled, transferred, credited, debited,
-        /// uncredited, rejected, to-sub, from-sub
+        /// uncredited, rejected, held, released
         kind: string,
         token-id: u32,
-        /// The accounts involved; `counterparty` may be empty.
+        /// The accounts involved; `counterparty` may be empty. For held
+        /// and released, `account` is the custodian and `counterparty`
+        /// the account the tokens are held for.
         account: string,
         counterparty: string,
         amount: string,
         memo: string,
-        sub: string,
         /// When, as an ISO-8601 time; empty if not known.
         time: string,
     }
@@ -159,11 +166,6 @@ interface transfer {
     /// Takes back up to `amount` of what was sent to `to` and is waiting.
     cancel: func(token-id: u32, debitor: string, amount: string, memo: string) -> result<_, error>;
     burn: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
-
-    to-sub: func(token-id: u32, sub: string, amount: string) -> result<_, error>;
-    from-sub: func(token-id: u32, sub: string, amount: string) -> result<_, error>;
-    create-sub: func(sub: string) -> result<_, error>;
-    delete-sub: func(sub: string) -> result<_, error>;
 }
 
 /// The user's own settings.

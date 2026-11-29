@@ -3,7 +3,7 @@
 //! A view is started by a query ([`snapshot`]) and kept current by
 //! applying the events the reader is sent ([`View::apply`]). It holds the
 //! same rows the service's tables hold, restricted to what this reader
-//! may see: its own balances, pending amounts, sub-accounts and settings,
+//! may see: its own balances, pending amounts, amounts held and settings,
 //! and the public details of every token those mention.
 //!
 //! Applying an event only adds, subtracts, replaces and removes. It never
@@ -57,10 +57,9 @@ pub struct View {
     /// The reader's settings for all tokens, and for single tokens.
     pub user_flags: u8,
     pub bal_flags: BTreeMap<Tid, u8>,
-    /// Sub-accounts the reader created by hand.
-    pub subs: BTreeSet<String>,
-    /// Non-zero sub-account balances.
-    pub sub_balances: BTreeMap<(String, Tid), Amount>,
+    /// Non-zero amounts held, by (custodian, account, token): what
+    /// others hold for the reader, and what the reader holds for others.
+    pub held: BTreeMap<(Account, Account, Tid), Amount>,
 }
 
 fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
@@ -93,12 +92,11 @@ pub fn snapshot<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSe
             .map(|(creditor, debitor, token, amount)| ((creditor, debitor, token), amount))
             .collect();
         view.bal_flags = l.bal_flags_of(me).into_iter().collect();
-        view.subs = l.subs_created_of(me).into_iter().collect();
-        view.sub_balances = l
-            .sub_balances_of(me)
+        view.held = l
+            .held_of(me)
             .into_iter()
-            .filter(|row| row.2 != 0)
-            .map(|(sub, token, amount)| ((sub, token), amount))
+            .filter(|row| row.3 != 0)
+            .map(|(custodian, account, token, amount)| ((custodian, account, token), amount))
             .collect();
     }
     for id in view.mentioned() {
@@ -148,7 +146,7 @@ impl View {
         ids.extend(self.balances.keys());
         ids.extend(self.pending.keys().map(|key| key.2));
         ids.extend(self.bal_flags.keys());
-        ids.extend(self.sub_balances.keys().map(|key| key.1));
+        ids.extend(self.held.keys().map(|key| key.2));
         ids
     }
 
@@ -242,9 +240,9 @@ impl View {
                         ok &= sub(&mut self.balances, *token, *amount);
                     }
                 }
-                Source::Sub(name) => {
-                    if *from == me {
-                        ok &= sub(&mut self.sub_balances, (name.clone(), *token), *amount);
+                Source::Held(account) => {
+                    if *from == me || *account == me {
+                        ok &= sub(&mut self.held, (*from, *account, *token), *amount);
                     }
                 }
                 Source::Pending(debitor) => {
@@ -286,15 +284,19 @@ impl View {
                     add(&mut self.balances, *token, *amount);
                 }
             }
-            Event::ToSub { token, account, sub: name, amount } => {
-                if *account == me {
+            Event::Held { token, custodian, account, amount } => {
+                if *custodian == me {
                     ok &= sub(&mut self.balances, *token, *amount);
-                    add(&mut self.sub_balances, (name.clone(), *token), *amount);
+                }
+                if *custodian == me || *account == me {
+                    add(&mut self.held, (*custodian, *account, *token), *amount);
                 }
             }
-            Event::FromSub { token, account, sub: name, amount } => {
-                if *account == me {
-                    ok &= sub(&mut self.sub_balances, (name.clone(), *token), *amount);
+            Event::Released { token, custodian, account, amount } => {
+                if *custodian == me || *account == me {
+                    ok &= sub(&mut self.held, (*custodian, *account, *token), *amount);
+                }
+                if *custodian == me {
                     add(&mut self.balances, *token, *amount);
                 }
             }
@@ -313,16 +315,6 @@ impl View {
                     self.bal_flags.remove(token);
                 }
             }
-            Event::SubCreated { account, sub } => {
-                if *account == me {
-                    self.subs.insert(sub.clone());
-                }
-            }
-            Event::SubDeleted { account, sub } => {
-                if *account == me {
-                    self.subs.remove(sub);
-                }
-            }
         }
         ok
     }
@@ -333,7 +325,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(1).u64(self.me).u32(self.block).u32(self.sys_token).u8(self.user_flags);
+        w.u8(2).u64(self.me).u32(self.block).u32(self.sys_token).u8(self.user_flags);
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
             w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.burned);
@@ -359,20 +351,16 @@ impl View {
         for (token, flags) in &self.bal_flags {
             w.u32(*token).u8(*flags);
         }
-        w.u32(self.subs.len() as u32);
-        for sub in &self.subs {
-            w.str(sub);
-        }
-        w.u32(self.sub_balances.len() as u32);
-        for ((sub, token), amount) in &self.sub_balances {
-            w.str(sub).u32(*token).u64(*amount);
+        w.u32(self.held.len() as u32);
+        for ((custodian, account, token), amount) in &self.held {
+            w.u64(*custodian).u64(*account).u32(*token).u64(*amount);
         }
         w.0
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 1 {
+        if r.u8()? != 2 {
             return None;
         }
         let mut v = View {
@@ -414,10 +402,7 @@ impl View {
             v.bal_flags.insert(r.u32()?, r.u8()?);
         }
         for _ in 0..r.u32()? {
-            v.subs.insert(r.str()?);
-        }
-        for _ in 0..r.u32()? {
-            v.sub_balances.insert((r.str()?, r.u32()?), r.u64()?);
+            v.held.insert((r.u64()?, r.u64()?, r.u32()?), r.u64()?);
         }
         r.end()?;
         Some(v)

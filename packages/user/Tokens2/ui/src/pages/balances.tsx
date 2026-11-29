@@ -1,6 +1,7 @@
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
+import { HeldForYou, HoldingForOthers } from "@/components/held";
 import {
     AwaitingAcceptance,
     WaitingForYou,
@@ -112,6 +113,9 @@ export const Balances = () => {
                     )}
                 </CardContent>
             </Card>
+
+            <HeldForYou wallet={wallet} />
+            <HoldingForOthers wallet={wallet} />
         </PageContainer>
     );
 };

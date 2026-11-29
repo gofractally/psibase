@@ -28,15 +28,22 @@ export function mergeHead<T extends { cursor: string }>(
     };
 }
 
+type ActivityState = {
+    balances: unknown;
+    pending: unknown;
+    heldForMe: unknown;
+    holding: unknown;
+};
+
 /**
  * Whether two wallets differ in anything history records: balances,
- * transfers waiting to be accepted, sub-account balances.
+ * transfers waiting to be accepted, amounts held.
  */
 export function activityChanged(
-    a: { balances: unknown; pending: unknown; subBalances: unknown },
-    b: { balances: unknown; pending: unknown; subBalances: unknown },
+    a: ActivityState,
+    b: ActivityState,
 ): boolean {
     const key = (w: typeof a) =>
-        JSON.stringify([w.balances, w.pending, w.subBalances]);
+        JSON.stringify([w.balances, w.pending, w.heldForMe, w.holding]);
     return key(a) !== key(b);
 }

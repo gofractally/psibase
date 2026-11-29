@@ -32,14 +32,17 @@ pub struct State {
     pub pending: BTreeMap<(Account, Account, Tid), Amount>,
     pub user_flags: BTreeMap<Account, u8>,
     pub bal_flags: BTreeMap<(Account, Tid), u8>,
-    pub subs: BTreeSet<(Account, String)>,
-    pub sub_balances: BTreeMap<(Account, String, Tid), Amount>,
+    /// (custodian, account, token)
+    pub held: BTreeMap<(Account, Account, Tid), Amount>,
     pub nfts: BTreeMap<Nid, Account>,
     pub links: BTreeMap<Tid, (IconType, Hash)>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct MemLedger {
+    /// The token service's own account: what `push` runs actions as the
+    /// service of. `SERVICE` unless a test plays against a real chain.
+    pub service: Account,
     pub state: State,
     pub accounts: BTreeSet<Account>,
     pub files: BTreeMap<Hash, u32>,
@@ -48,13 +51,27 @@ pub struct MemLedger {
     pub events: Vec<(Audience, Event)>,
 }
 
+impl Default for MemLedger {
+    fn default() -> Self {
+        MemLedger {
+            service: SERVICE,
+            state: State::default(),
+            accounts: BTreeSet::new(),
+            files: BTreeMap::new(),
+            policies: BTreeMap::new(),
+            events: Vec::new(),
+        }
+    }
+}
+
 impl MemLedger {
     /// One action as one transaction: if it fails, nothing it did or
     /// emitted is kept.
     pub fn push(&mut self, sender: Account, action: &Action) -> Result<Option<Tid>> {
         let before = self.state.clone();
         let emitted = self.events.len();
-        let result = execute(self, SERVICE, sender, action);
+        let service = self.service;
+        let result = execute(self, service, sender, action);
         if result.is_err() {
             self.state = before;
             self.events.truncate(emitted);
@@ -77,7 +94,7 @@ impl MemLedger {
             .filter(|(key, _)| key.1 == token)
             .map(|(_, amount)| *amount)
             .chain(self.state.pending.iter().filter(|(key, _)| key.2 == token).map(|(_, a)| *a))
-            .chain(self.state.sub_balances.iter().filter(|(key, _)| key.2 == token).map(|(_, a)| *a))
+            .chain(self.state.held.iter().filter(|(key, _)| key.2 == token).map(|(_, a)| *a))
             .sum();
         (t.issued - t.burned, held)
     }
@@ -143,29 +160,15 @@ impl Ledger for MemLedger {
             None => self.state.bal_flags.remove(&(account, token)),
         };
     }
-    fn sub_created(&self, account: Account, sub: &str) -> bool {
-        self.state.subs.contains(&(account, sub.to_string()))
+    fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount {
+        self.state.held.get(&(custodian, account, token)).copied().unwrap_or(0)
     }
-    fn set_sub_created(&mut self, account: Account, sub: &str, created: bool) {
-        if created {
-            self.state.subs.insert((account, sub.to_string()));
-        } else {
-            self.state.subs.remove(&(account, sub.to_string()));
-        }
-    }
-    fn sub_balance(&self, account: Account, sub: &str, token: Tid) -> Amount {
-        self.state.sub_balances.get(&(account, sub.to_string(), token)).copied().unwrap_or(0)
-    }
-    fn set_sub_balance(&mut self, account: Account, sub: &str, token: Tid, amount: Amount) {
-        let key = (account, sub.to_string(), token);
+    fn set_held(&mut self, custodian: Account, account: Account, token: Tid, amount: Amount) {
         if amount == 0 {
-            self.state.sub_balances.remove(&key);
+            self.state.held.remove(&(custodian, account, token));
         } else {
-            self.state.sub_balances.insert(key, amount);
+            self.state.held.insert((custodian, account, token), amount);
         }
-    }
-    fn sub_holds_any(&self, account: Account, sub: &str) -> bool {
-        self.state.sub_balances.keys().any(|key| key.0 == account && key.1 == sub)
     }
 
     fn account_exists(&self, account: Account) -> bool {
@@ -176,7 +179,7 @@ impl Ledger for MemLedger {
     }
     fn nft_mint(&mut self) -> Nid {
         let id = self.state.nfts.keys().next_back().copied().unwrap_or(0) + 1;
-        self.state.nfts.insert(id, SERVICE);
+        self.state.nfts.insert(id, self.service);
         id
     }
     fn nft_credit(&mut self, nft: Nid, to: Account, _token: Tid) {
@@ -228,7 +231,7 @@ impl Ledger for MemLedger {
                         amount,
                         memo: call.text.clone(),
                     };
-                    if execute(self, SERVICE, policy, &action).is_err() {
+                    if execute(self, self.service, policy, &action).is_err() {
                         return HookResult::Abort;
                     }
                 }
@@ -267,15 +270,12 @@ impl LedgerRead for MemLedger {
             .map(|(key, flags)| (key.1, *flags))
             .collect()
     }
-    fn subs_created_of(&self, account: Account) -> Vec<String> {
-        self.state.subs.iter().filter(|key| key.0 == account).map(|key| key.1.clone()).collect()
-    }
-    fn sub_balances_of(&self, account: Account) -> Vec<(String, Tid, Amount)> {
+    fn held_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)> {
         self.state
-            .sub_balances
+            .held
             .iter()
-            .filter(|(key, _)| key.0 == account)
-            .map(|(key, amount)| (key.1.clone(), key.2, *amount))
+            .filter(|(key, _)| key.0 == account || key.1 == account)
+            .map(|(key, amount)| (key.0, key.1, key.2, *amount))
             .collect()
     }
 }
@@ -324,7 +324,6 @@ pub mod fuzz {
         let other = r.pick(&[alice, bob, carol, dave, c.treasury, c.nobody]);
         let token = if r.below(20) == 0 { 99 } else { r.pick(tokens) };
         let amount = r.pick(&[0, 1, 1, 2, 3, 5, 8, 13, 40, 1000]);
-        let sub = r.pick(&["a", "b", ""]).to_string();
         let memo = r.pick(&["", "rent", "thanks"]).to_string();
         let index = r.below(4) as u8;
         let third = r.pick(&c.users);
@@ -339,14 +338,12 @@ pub mod fuzz {
             21..=23 => Action::Recall {
                 token,
                 from: other,
-                source: r.pick(&[Source::Balance, Source::Sub(sub), Source::Pending(third)]),
+                source: r.pick(&[Source::Balance, Source::Held(third), Source::Pending(third)]),
                 amount,
                 memo,
             },
-            24..=25 => Action::ToSub { token, sub, amount },
-            26..=27 => Action::FromSub { token, sub, amount },
-            28 => Action::CreateSub { sub },
-            29 => Action::DeleteSub { sub },
+            24..=26 => Action::Hold { token, account: other, amount },
+            27..=29 => Action::Release { token, account: other, amount },
             30..=31 => Action::SetUserConf { index, enabled },
             32 => Action::SetBalConf { token, index, enabled },
             33 => Action::DelBalConf { token },
@@ -390,17 +387,17 @@ pub mod fuzz {
                 })
             }
             2 | 3 => {
-                let rows: Vec<_> = l.state.sub_balances.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                let rows: Vec<_> = l.state.held.iter().map(|(k, v)| (*k, *v)).collect();
                 if rows.is_empty() {
                     return None;
                 }
-                let ((account, sub, token), amount) = r.pick(&rows);
+                let ((custodian, account, token), amount) = r.pick(&rows);
                 let amount = small(r, amount);
                 Some(if r.below(3) > 0 {
-                    (account, Action::FromSub { token, sub, amount })
+                    (custodian, Action::Release { token, account, amount })
                 } else {
                     let owner = l.nft_owner(l.token(token)?.nft)?;
-                    (owner, Action::Recall { token, from: account, source: Source::Sub(sub), amount, memo })
+                    (owner, Action::Recall { token, from: custodian, source: Source::Held(account), amount, memo })
                 })
             }
             _ => {
@@ -417,7 +414,7 @@ pub mod fuzz {
             let policy = if t.policy != 0 { t.policy } else { c.fee };
                 Some(match r.below(6) {
                     0 | 1 => (account, Action::Credit { token, to, amount, memo }),
-                    2 => (account, Action::ToSub { token, sub: r.pick(&["a", "b"]).into(), amount }),
+                    2 => (account, Action::Hold { token, account: to, amount }),
                     3 => (l.nft_owner(t.nft)?, Action::Recall { token, from: account, source: Source::Balance, amount, memo }),
                     4 => (policy, Action::PolicyMove { token, from: account, to, amount, memo }),
                     _ => (policy, r.pick(&[

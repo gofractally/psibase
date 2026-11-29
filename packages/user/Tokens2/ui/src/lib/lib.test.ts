@@ -102,7 +102,7 @@ describe("describeActivity", () => {
         kind,
         account,
         counterparty,
-        sub: "savings",
+        amount: "5.0000",
     });
 
     it("says who and which way", () => {
@@ -131,15 +131,39 @@ describe("describeActivity", () => {
         expect(say("rejected", "bob", "alice").effect).toBe("none");
         expect(say("minted", "alice").title).toBe("Minted");
         expect(say("burned", "alice").title).toBe("Burned");
-        expect(say("recalled", "alice").title).toBe("Recalled by issuer");
+        expect(say("recalled", "alice")).toEqual({
+            title: "Recalled by issuer",
+            effect: "out",
+        });
+        // From what alice held for bob, or had sent bob: not her balance.
+        expect(say("recalled", "alice", "bob").effect).toBe("none");
         expect(say("recalled", "bob")).toEqual({
             title: "Recalled from bob",
             effect: "none",
         });
-        expect(say("to-sub", "alice").title).toBe(
-            "Moved to sub-account savings",
-        );
-        expect(say("from-sub", "alice").effect).toBe("in");
+    });
+
+    it("tells holding and releasing from each side", () => {
+        const say = (kind: string, a: string, b = "") =>
+            describeActivity(entry(kind, a, b), "alice");
+        // The custodian: its own balance moves.
+        expect(say("held", "alice", "bob")).toEqual({
+            title: "You set aside 5.0000 as held for bob",
+            effect: "out",
+        });
+        expect(say("released", "alice", "bob")).toEqual({
+            title: "You released 5.0000 you held for bob",
+            effect: "in",
+        });
+        // The depositor: told, and their balance does not move.
+        expect(say("held", "exchange", "alice")).toEqual({
+            title: "exchange now holds 5.0000 for you",
+            effect: "none",
+        });
+        expect(say("released", "exchange", "alice")).toEqual({
+            title: "exchange released 5.0000 it held for you",
+            effect: "none",
+        });
     });
 });
 
@@ -193,12 +217,23 @@ describe("activityChanged", () => {
     const wallet = (amount: string, autoAccept = false) => ({
         balances: [{ tokenId: 1, amount }],
         pending: [],
-        subBalances: [],
+        heldForMe: [] as unknown[],
+        holding: [],
         autoAccept,
     });
 
     it("sees a balance change and ignores a setting", () => {
         expect(activityChanged(wallet("1"), wallet("2"))).toBe(true);
         expect(activityChanged(wallet("1"), wallet("1", true))).toBe(false);
+    });
+
+    it("sees a change in what is held for the user", () => {
+        const held = {
+            ...wallet("1"),
+            heldForMe: [
+                { custodian: "exchange", account: "alice", tokenId: 1, amount: "5" },
+            ],
+        };
+        expect(activityChanged(wallet("1"), held)).toBe(true);
     });
 });

@@ -12,6 +12,7 @@
 //             second page (default 24; 0 skips the pagination check)
 //   CHROME    the browser to run (default: Chrome for Testing 1255)
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -58,6 +59,38 @@ const askService = async (query, cookies = []) => {
     });
     return { status: r.status(), body: (await r.text()).replace(/\s+/g, " ").slice(0, 200) };
 };
+
+/**
+ * The command-line client, pointed at the node behind `port`, for what no
+ * page does (a service acting on its own account). `null` if the client
+ * or the node's socket cannot be found.
+ *   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
+ *   CHAIN_DIR  the node's directory, which holds its `socket` (default:
+ *              the /tmp/tokens2-chain* whose psinode listens on the port)
+ */
+function findCli() {
+    const bin = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
+    let dir = process.env.CHAIN_DIR;
+    if (!dir) {
+        for (const name of fs.readdirSync("/tmp").filter((n) => n.startsWith("tokens2-chain"))) {
+            try {
+                const pid = fs.readFileSync(`/tmp/${name}/psinode.pid`, "utf8").trim();
+                const command = execFileSync("ps", ["-p", pid, "-o", "command="], { encoding: "utf8" });
+                if (command.includes(`:${port} `) || command.trim().endsWith(`:${port}`)) dir = `/tmp/${name}`;
+            } catch {
+                // Not a running node's directory.
+            }
+        }
+    }
+    if (!dir || !fs.existsSync(bin) || !fs.existsSync(`${dir}/socket`)) return null;
+    const run = (args, input) =>
+        execFileSync(bin, [...args, "-a", "http://psibase.localhost/", "--proxy", `unix:${dir}/socket`], {
+            input,
+            encoding: "utf8",
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+    return { run, push: (actions) => run(["push", "-"], JSON.stringify(actions)) };
+}
 
 // ---------------------------------------------------------------------
 // People
@@ -595,37 +628,68 @@ await liveStep("3e.3", "what A paid from the link arrives in B's balance, live",
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
 });
 
-await step("3f", "B moves 5 into a sub-account and back", b, async (page) => {
-    const held = async () => (await card(page, "Your tokens").locator(".tabular-nums").first().innerText()).trim();
+await step("3f.1", "there is no Sub-accounts page: holding tokens for others is not something a person does in a wallet", b, async (page) => {
+    for (const p of [a, b]) {
+        const links = p.page.locator('[data-sidebar="sidebar"]').getByRole("link");
+        const names = (await links.allInnerTexts()).map((t) => t.trim());
+        if (!names.includes("Balances")) throw new Error(`${p.label}: the menu was not found: ${names.join(", ")}`);
+        const extra = names.filter((n) => /sub-?account|custod|held|hold/i.test(n));
+        if (extra.length) throw new Error(`${p.label}: the menu has ${extra.join(", ")}`);
+    }
     await nav(page, "Balances");
-    const start = await held();
-    await nav(page, "Sub-accounts");
-    await page.fill("#sub-name", "savings");
-    await main(page).getByRole("button", { name: "Create", exact: true }).click();
-    await toast(page, "Created");
-    const sub = card(page, "savings");
-    await sub.getByText("Empty.").waitFor({ timeout: T });
-    await chooseToken(page, sub.getByRole("combobox"), token);
-    await sub.getByRole("button", { name: "Move in" }).click();
-    await page.getByRole("dialog").locator("#amount-dialog-amount").fill("5");
-    await page.getByRole("dialog").getByRole("button", { name: "Move", exact: true }).click();
-    await toast(page, "Moved");
-    await sub.getByText("5.0000").waitFor({ timeout: T });
-    const file = await snap(b, "sub-account");
-    await nav(page, "Balances");
-    const less = await held();
-    const diff = Number(start.replace(/,/g, "")) - Number(less.replace(/,/g, ""));
-    if (Math.abs(diff - 5) > 1e-9) throw new Error(`balance went from ${start} to ${less}`);
-    await nav(page, "Sub-accounts");
-    await card(page, "savings").getByRole("button", { name: "Move back" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Max" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Move", exact: true }).click();
-    await card(page, "savings").getByText("Empty.").waitFor({ timeout: T });
-    await nav(page, "Balances");
-    await card(page, "Your tokens").getByText(start).waitFor({ timeout: T });
-    if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
-    return `balance ${start} -> ${less} -> ${start}; ${file}`;
+    if (await main(page).getByText("Held for you").count()) throw new Error("Held for you is shown with nothing held");
+    if (await main(page).getByText("You hold for others").count()) throw new Error("You hold for others is shown with nothing held");
 });
+
+// A custodian is a service. Here it is an account nobody signs for,
+// which the command-line client acts as: it is sent tokens by A and sets
+// them aside as held for B.
+const custodian = `tkc${rand()}`;
+/** What A sent the custodian, in the token's smallest unit. */
+let deposited = 0;
+const cli = findCli();
+if (!cli) {
+    console.log("SKIP 3f.2-3f.4 a custodian holds tokens for B: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
+} else {
+    const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
+    const before = {};
+    await step("3f.2", `a custodian, ${custodian}, is sent 7 by A`, a, async (page) => {
+        cli.run(["create", "-i", custodian]);
+        asCustodian("setUserConf", { index: 0, enabled: true });
+        await nav(b.page, "Balances");
+        before.b = (await card(b.page, "Your tokens").locator(".tabular-nums").first().innerText()).trim();
+        await send(a, custodian, "7", "deposit");
+        deposited = 70000;
+        await nav(page, "Balances");
+    });
+    await liveStep("3f.3", "the custodian holds 5 for B; Held for you appears on B's open page, with no button, and B's balance does not move", b, async (page, { reloaded } = {}) => {
+        if (!reloaded) asCustodian("hold", { token_id: token, account: B, amount: 50000 });
+        const held = page.locator('[data-testid="held-for-you"]');
+        await held.getByText("5.0000").waitFor({ timeout: T });
+        await held.getByText(`by ${custodian}`).waitFor({ timeout: T });
+        await held.getByText(`${custodian} holds these for you. To get them back, ask ${custodian}.`).waitFor({ timeout: T });
+        if (await held.getByRole("button").count()) throw new Error("there is a button in Held for you");
+        const now = (await card(page, "Your tokens").locator(".tabular-nums").first().innerText()).trim();
+        if (now !== before.b) throw new Error(`B's balance went from ${before.b} to ${now}`);
+        if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        const file = await snap(b, "held-for-you");
+        // The same on the token's page, and in History.
+        await card(page, "Your tokens").getByRole("link", { name: new RegExp(`Token #${token}\\b`) }).click();
+        await page.locator('[data-testid="held-for-you"]').getByText(`by ${custodian}`).waitFor({ timeout: T });
+        await nav(page, "History");
+        await card(page, "History").getByText(`${custodian} now holds 5.0000 for you`).waitFor({ timeout: T });
+        await nav(page, "Balances");
+        return file;
+    });
+    await liveStep("3f.4", "the custodian releases it; Held for you goes from B's open page", b, async (page, { reloaded } = {}) => {
+        if (!reloaded) asCustodian("release", { token_id: token, account: B, amount: 50000 });
+        await page.locator('[data-testid="held-for-you"]').waitFor({ state: "detached", timeout: T });
+        if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        await nav(page, "History");
+        await card(page, "History").getByText(`${custodian} released 5.0000 it held for you`).waitFor({ timeout: T });
+        await nav(page, "Balances");
+    });
+}
 
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
@@ -665,7 +729,7 @@ await step("3g.3", "after B signed out, B's page is sent no more events while A'
     const before = a.relayed.filter((r) => r.kind === "events" && r.bodies).length;
     // B accepts automatically, so this changes B's balance: an event of B's.
     await send(a, B, "1", "after sign-out");
-    await see(page, amount(9645000 - extra - 32500 - 10000));
+    await see(page, amount(9645000 - extra - 32500 - deposited - 10000));
     if (a.loads) throw new Error(`A's page was loaded again ${a.loads} time(s)`);
     await b.page.waitForTimeout(3000);
     const got = a.relayed.filter((r) => r.kind === "events" && r.bodies).length - before;

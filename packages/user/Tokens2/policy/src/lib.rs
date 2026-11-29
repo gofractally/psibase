@@ -18,8 +18,8 @@ pub mod policy {
     /// An action is about to happen. Answer 0 to let it, 1 to refuse it,
     /// 2 to have the token service do nothing more (which needs the
     /// override bit). `hook` is the action's bit; `other` is the other
-    /// account of the action, or the empty account; `text` is the memo,
-    /// or the sub-account's name.
+    /// account of the action, or the empty account; `text` is the memo
+    /// (empty for holding and releasing).
     #[action]
     fn tokHook(
         hook: u32,

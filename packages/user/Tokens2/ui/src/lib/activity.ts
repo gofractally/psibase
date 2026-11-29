@@ -3,13 +3,17 @@
 // `account` is the first account of the event and `counterparty` the
 // second, as the service names them: (from, to) for a transfer,
 // (creditor, debitor) for everything about a transfer that waits to be
-// accepted, and the one account, with no counterparty, for the rest.
+// accepted, (custodian, account held for) for tokens held and released,
+// and the one account, with no counterparty, for the rest.
+
+import { formatAmount } from "./decimal";
 
 export type ActivityLike = {
     kind: string;
     account: string;
     counterparty: string;
-    sub: string;
+    /** The wording of held and released names the amount. */
+    amount: string;
 };
 
 export type ActivityText = {
@@ -23,6 +27,7 @@ export function describeActivity(a: ActivityLike, me: string): ActivityText {
     const iAmFirst = a.account === me;
     const other = iAmFirst ? a.counterparty : a.account;
     const them = other || "someone";
+    const amount = formatAmount(a.amount);
 
     switch (a.kind) {
         case "minted":
@@ -30,8 +35,14 @@ export function describeActivity(a: ActivityLike, me: string): ActivityText {
         case "burned":
             return { title: "Burned", effect: "out" };
         case "recalled":
+            // With a second account the tokens were not in a balance:
+            // the first held them for the second, or had sent them and
+            // they were waiting. Nobody's balance moves.
             return iAmFirst
-                ? { title: "Recalled by issuer", effect: "out" }
+                ? {
+                      title: "Recalled by issuer",
+                      effect: a.counterparty ? "none" : "out",
+                  }
                 : { title: `Recalled from ${a.account}`, effect: "none" };
         case "transferred":
             return iAmFirst
@@ -59,16 +70,28 @@ export function describeActivity(a: ActivityLike, me: string): ActivityText {
             return iAmFirst
                 ? { title: `${them} declined your transfer`, effect: "in" }
                 : { title: `Declined transfer from ${them}`, effect: "none" };
-        case "to-sub":
-            return {
-                title: `Moved to sub-account ${a.sub}`,
-                effect: "out",
-            };
-        case "from-sub":
-            return {
-                title: `Moved from sub-account ${a.sub}`,
-                effect: "in",
-            };
+        // Held and released: the first account is the custodian. Only
+        // the custodian's own balance moves; the depositor is told.
+        case "held":
+            return iAmFirst
+                ? {
+                      title: `You set aside ${amount} as held for ${them}`,
+                      effect: "out",
+                  }
+                : {
+                      title: `${them} now holds ${amount} for you`,
+                      effect: "none",
+                  };
+        case "released":
+            return iAmFirst
+                ? {
+                      title: `You released ${amount} you held for ${them}`,
+                      effect: "in",
+                  }
+                : {
+                      title: `${them} released ${amount} it held for you`,
+                      effect: "none",
+                  };
         default:
             return { title: a.kind, effect: "none" };
     }

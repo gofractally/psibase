@@ -6,7 +6,6 @@ import { Issuer } from "@/pages/issuer";
 import { Receive } from "@/pages/receive";
 import { Send } from "@/pages/send";
 import { SettingsPage } from "@/pages/settings";
-import { SubAccounts } from "@/pages/sub-accounts";
 import { TokenPage } from "@/pages/token";
 
 import { Layout } from "@/components/layout";
@@ -23,7 +22,6 @@ export const router = createBrowserRouter([
             { path: "receive", element: <Receive /> },
             { path: "history", element: <History /> },
             { path: "token/:id", element: <TokenPage /> },
-            { path: "subs", element: <SubAccounts /> },
             { path: "settings", element: <SettingsPage /> },
             { path: "issuer", element: <Issuer /> },
             { path: "*", element: <Balances /> },

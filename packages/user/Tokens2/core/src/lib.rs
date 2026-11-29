@@ -31,9 +31,8 @@ pub type Nid = u32;
 /// The sha-256 of a stored file.
 pub type Hash = [u8; 32];
 
-/// The longest memo and the longest sub-account name, in bytes.
+/// The longest memo, in bytes.
 pub const MAX_MEMO: usize = 80;
-pub const MAX_SUB_NAME: usize = 80;
 /// The most decimal places a token may have. An amount is a u64, which
 /// holds a little over 19 digits.
 pub const MAX_PRECISION: u8 = 18;
@@ -73,8 +72,8 @@ pub mod hook {
     pub const DEBIT: u32 = 1 << 4;
     pub const UNCREDIT: u32 = 1 << 5;
     pub const REJECT: u32 = 1 << 6;
-    pub const TO_SUB: u32 = 1 << 7;
-    pub const FROM_SUB: u32 = 1 << 8;
+    pub const HOLD: u32 = 1 << 7;
+    pub const RELEASE: u32 = 1 << 8;
     pub const ACTIONS: u32 = (1 << 9) - 1;
     /// The policy may answer "skip" and may use the policy-only actions
     /// that move, mint and burn balances of its token. A policy with this
@@ -102,10 +101,6 @@ pub enum Error {
     BadFlag,
     OneWayFlag,
     MemoTooLong,
-    BadSubName,
-    SubExists,
-    NoSuchSub,
-    SubNotEmpty,
     NoBalConf,
     IconMissing,
     IconTooLarge,
@@ -140,10 +135,6 @@ impl Error {
             Error::BadFlag => "no such setting",
             Error::OneWayFlag => "this setting cannot be turned off",
             Error::MemoTooLong => "memo too long",
-            Error::BadSubName => "sub-account name must be 1 to 80 bytes",
-            Error::SubExists => "sub-account already exists",
-            Error::NoSuchSub => "no such sub-account",
-            Error::SubNotEmpty => "sub-account is not empty",
             Error::NoBalConf => "no setting for this token",
             Error::IconMissing => "icon file not found",
             Error::IconTooLarge => "icon too large",

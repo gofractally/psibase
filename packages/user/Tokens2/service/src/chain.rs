@@ -141,36 +141,20 @@ impl Ledger for Chain {
             None => table.erase(&(acct(account), token)),
         }
     }
-    fn sub_created(&self, account: Account, sub: &str) -> bool {
-        table!(self, SubTable).get_index_pk().get(&(acct(account), sub.to_string())).is_some()
-    }
-    fn set_sub_created(&mut self, account: Account, sub: &str, created: bool) {
-        let table = table!(self, SubTable);
-        if created {
-            table.put(&SubRow { account: acct(account), sub: sub.to_string() }).unwrap();
-        } else {
-            table.erase(&(acct(account), sub.to_string()));
-        }
-    }
-    fn sub_balance(&self, account: Account, sub: &str, token: Tid) -> Amount {
-        table!(self, SubBalanceTable)
+    fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount {
+        table!(self, HeldTable)
             .get_index_pk()
-            .get(&(acct(account), sub.to_string(), token))
+            .get(&(acct(custodian), acct(account), token))
             .map_or(0, |r| r.amount)
     }
-    fn set_sub_balance(&mut self, account: Account, sub: &str, token: Tid, amount: Amount) {
-        let table = table!(self, SubBalanceTable);
+    fn set_held(&mut self, custodian: Account, account: Account, token: Tid, amount: Amount) {
+        let table = table!(self, HeldTable);
         if amount == 0 {
-            table.erase(&(acct(account), sub.to_string(), token));
+            table.erase(&(acct(custodian), acct(account), token));
         } else {
-            let row = SubBalanceRow { account: acct(account), sub: sub.to_string(), token, amount };
+            let row = HeldRow { custodian: acct(custodian), account: acct(account), token, amount };
             table.put(&row).unwrap();
         }
-    }
-    fn sub_holds_any(&self, account: Account, sub: &str) -> bool {
-        let from = (acct(account), sub.to_string(), 0u32);
-        let to = (acct(account), sub.to_string(), u32::MAX);
-        table!(self, SubBalanceTable).get_index_pk().range(from..=to).next().is_some()
     }
 
     fn account_exists(&self, account: Account) -> bool {
@@ -257,22 +241,15 @@ impl LedgerRead for Chain {
             .map(|r| (r.token, r.flags))
             .collect()
     }
-    fn subs_created_of(&self, account: Account) -> Vec<String> {
+    fn held_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)> {
         let a = acct(account);
-        table!(self, SubTable)
-            .get_index_pk()
-            .range((a, String::new())..)
-            .take_while(|r| r.account == a)
-            .map(|r| r.sub)
-            .collect()
-    }
-    fn sub_balances_of(&self, account: Account) -> Vec<(String, Tid, Amount)> {
-        let a = acct(account);
-        table!(self, SubBalanceTable)
-            .get_index_pk()
-            .range((a, String::new(), 0)..)
-            .take_while(|r| r.account == a)
-            .map(|r| (r.sub, r.token, r.amount))
-            .collect()
+        let lo = AccountNumber::new(0);
+        let hi = AccountNumber::new(u64::MAX);
+        let table = table!(self, HeldTable);
+        let row = |r: HeldRow| (r.custodian.value, r.account.value, r.token, r.amount);
+        let mut rows: Vec<_> =
+            table.get_index_pk().range((a, lo, 0)..=(a, hi, u32::MAX)).map(row).collect();
+        rows.extend(table.get_index_by_account().range((a, lo, 0)..=(a, hi, u32::MAX)).map(row));
+        rows
     }
 }

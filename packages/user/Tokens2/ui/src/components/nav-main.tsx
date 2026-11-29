@@ -2,7 +2,6 @@ import {
     ArrowDownLeft,
     ArrowUpRight,
     Coins,
-    FolderTree,
     History,
     Settings,
     Wallet,
@@ -25,7 +24,6 @@ const WALLET = [
     { to: "/send", label: "Send", Icon: ArrowUpRight },
     { to: "/receive", label: "Receive", Icon: ArrowDownLeft },
     { to: "/history", label: "History", Icon: History },
-    { to: "/subs", label: "Sub-accounts", Icon: FolderTree },
     { to: "/settings", label: "Settings", Icon: Settings },
 ];
 

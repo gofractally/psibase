@@ -52,8 +52,8 @@ impl Audience {
 pub enum Source {
     /// The account's balance.
     Balance,
-    /// One of the account's sub-accounts.
-    Sub(String),
+    /// What the account, as a custodian, holds for this account.
+    Held(Account),
     /// What the account had credited to `debitor` and was still pending.
     Pending(Account),
 }
@@ -73,8 +73,8 @@ pub enum Event {
     Debited { token: Tid, creditor: Account, debitor: Account, amount: Amount, memo: String },
     Uncredited { token: Tid, creditor: Account, debitor: Account, amount: Amount, memo: String },
     Rejected { token: Tid, creditor: Account, debitor: Account, amount: Amount, memo: String },
-    ToSub { token: Tid, account: Account, sub: String, amount: Amount },
-    FromSub { token: Tid, account: Account, sub: String, amount: Amount },
+    Held { token: Tid, custodian: Account, account: Account, amount: Amount },
+    Released { token: Tid, custodian: Account, account: Account, amount: Amount },
     // UI, public
     Supply { token: Tid, issued: Amount, burned: Amount },
     IconSet { token: Tid, hash: Hash },
@@ -84,12 +84,10 @@ pub enum Event {
     UserConfSet { account: Account, flags: u8 },
     BalConfSet { account: Account, token: Tid, flags: u8 },
     BalConfDeleted { account: Account, token: Tid },
-    SubCreated { account: Account, sub: String },
-    SubDeleted { account: Account, sub: String },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 22;
+pub const EVENT_COUNT: u8 = 20;
 
 impl Event {
     /// Which of the service's events this is: the bit a subscription
@@ -107,8 +105,8 @@ impl Event {
             Event::Debited { .. } => 8,
             Event::Uncredited { .. } => 9,
             Event::Rejected { .. } => 10,
-            Event::ToSub { .. } => 11,
-            Event::FromSub { .. } => 12,
+            Event::Held { .. } => 11,
+            Event::Released { .. } => 12,
             Event::Supply { .. } => 13,
             Event::IconSet { .. } => 14,
             Event::IconRemoved { .. } => 15,
@@ -116,8 +114,6 @@ impl Event {
             Event::UserConfSet { .. } => 17,
             Event::BalConfSet { .. } => 18,
             Event::BalConfDeleted { .. } => 19,
-            Event::SubCreated { .. } => 20,
-            Event::SubDeleted { .. } => 21,
         }
     }
 
@@ -152,8 +148,8 @@ impl Event {
                     Source::Balance => {
                         w.u8(0);
                     }
-                    Source::Sub(name) => {
-                        w.u8(1).str(name);
+                    Source::Held(account) => {
+                        w.u8(1).u64(*account);
                     }
                     Source::Pending(debitor) => {
                         w.u8(2).u64(*debitor);
@@ -168,9 +164,9 @@ impl Event {
             | Event::Rejected { token, creditor: a, debitor: b, amount, memo } => {
                 w.u32(*token).u64(*a).u64(*b).u64(*amount).str(memo);
             }
-            Event::ToSub { token, account, sub, amount }
-            | Event::FromSub { token, account, sub, amount } => {
-                w.u32(*token).u64(*account).str(sub).u64(*amount);
+            Event::Held { token, custodian, account, amount }
+            | Event::Released { token, custodian, account, amount } => {
+                w.u32(*token).u64(*custodian).u64(*account).u64(*amount);
             }
             Event::Supply { token, issued, burned } => {
                 w.u32(*token).u64(*issued).u64(*burned);
@@ -189,9 +185,6 @@ impl Event {
             }
             Event::BalConfDeleted { account, token } => {
                 w.u64(*account).u32(*token);
-            }
-            Event::SubCreated { account, sub } | Event::SubDeleted { account, sub } => {
-                w.u64(*account).str(sub);
             }
         }
         w.0
@@ -222,7 +215,7 @@ impl Event {
                 let from = r.u64()?;
                 let source = match r.u8()? {
                     0 => Source::Balance,
-                    1 => Source::Sub(r.str()?),
+                    1 => Source::Held(r.u64()?),
                     2 => Source::Pending(r.u64()?),
                     _ => return None,
                 };
@@ -239,11 +232,11 @@ impl Event {
                 }
             }
             11 | 12 => {
-                let (token, account, sub, amount) = (r.u32()?, r.u64()?, r.str()?, r.u64()?);
+                let (token, custodian, account, amount) = (r.u32()?, r.u64()?, r.u64()?, r.u64()?);
                 if index == 11 {
-                    Event::ToSub { token, account, sub, amount }
+                    Event::Held { token, custodian, account, amount }
                 } else {
-                    Event::FromSub { token, account, sub, amount }
+                    Event::Released { token, custodian, account, amount }
                 }
             }
             13 => Event::Supply { token: r.u32()?, issued: r.u64()?, burned: r.u64()? },
@@ -253,8 +246,6 @@ impl Event {
             17 => Event::UserConfSet { account: r.u64()?, flags: r.u8()? },
             18 => Event::BalConfSet { account: r.u64()?, token: r.u32()?, flags: r.u8()? },
             19 => Event::BalConfDeleted { account: r.u64()?, token: r.u32()? },
-            20 => Event::SubCreated { account: r.u64()?, sub: r.str()? },
-            21 => Event::SubDeleted { account: r.u64()?, sub: r.str()? },
             _ => return None,
         };
         r.end()?;
@@ -267,16 +258,15 @@ impl Event {
         match self {
             Event::Minted { to: a, .. }
             | Event::Burned { account: a, .. }
-            | Event::ToSub { account: a, .. }
-            | Event::FromSub { account: a, .. }
             | Event::UserConfSet { account: a, .. }
             | Event::BalConfSet { account: a, .. }
-            | Event::BalConfDeleted { account: a, .. }
-            | Event::SubCreated { account: a, .. }
-            | Event::SubDeleted { account: a, .. } => vec![*a],
-            Event::Recalled { from, source: Source::Pending(debitor), .. } => vec![*from, *debitor],
+            | Event::BalConfDeleted { account: a, .. } => vec![*a],
+            Event::Recalled { from, source: Source::Pending(other), .. }
+            | Event::Recalled { from, source: Source::Held(other), .. } => vec![*from, *other],
             Event::Recalled { from, .. } => vec![*from],
             Event::Transferred { from: a, to: b, .. }
+            | Event::Held { custodian: a, account: b, .. }
+            | Event::Released { custodian: a, account: b, .. }
             | Event::Credited { creditor: a, debitor: b, .. }
             | Event::Debited { creditor: a, debitor: b, .. }
             | Event::Uncredited { creditor: a, debitor: b, .. }

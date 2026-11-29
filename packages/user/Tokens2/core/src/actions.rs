@@ -9,7 +9,7 @@
 use crate::events::{Audience, Event, Source};
 use crate::ledger::{HookCall, HookResult, IconType, Ledger, Token};
 use crate::{hook, token_flag, user_flag, Account, Amount, Error, Hash, Result, Tid};
-use crate::{MAX_ICON_SIZE, MAX_MEMO, MAX_PRECISION, MAX_SUB_NAME};
+use crate::{MAX_ICON_SIZE, MAX_MEMO, MAX_PRECISION};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -33,13 +33,13 @@ pub enum Action {
     /// Sends back everything `from` credited to the sender and is still
     /// waiting.
     Reject { token: Tid, from: Account, memo: String },
-    /// Moves tokens between the sender's balance and a sub-account of
-    /// the sender's.
-    ToSub { token: Tid, sub: String, amount: Amount },
-    FromSub { token: Tid, sub: String, amount: Amount },
-    /// A sub-account that stays when it is empty, until deleted.
-    CreateSub { sub: String },
-    DeleteSub { sub: String },
+    /// The sender, as a custodian, sets `amount` of its own balance aside
+    /// as held for `account`: a deposit that the token service, not the
+    /// custodian's own tables, records as owed to that account.
+    Hold { token: Tid, account: Account, amount: Amount },
+    /// The sender takes `amount` of what it holds for `account` back into
+    /// its own balance, to send it on or because it was spent.
+    Release { token: Tid, account: Account, amount: Amount },
     /// One of the sender's `user_flag` settings, by bit number: for every
     /// token, or for one token (which then replaces the general ones).
     SetUserConf { index: u8, enabled: bool },
@@ -86,10 +86,8 @@ pub fn execute<L: Ledger>(
         }
         Action::Debit { token, from, amount, memo } => debit(l, sender, *token, *from, *amount, memo),
         Action::Reject { token, from, memo } => reject(l, sender, *token, *from, memo),
-        Action::ToSub { token, sub, amount } => to_sub(l, sender, *token, sub, *amount),
-        Action::FromSub { token, sub, amount } => from_sub(l, sender, *token, sub, *amount),
-        Action::CreateSub { sub } => create_sub(l, sender, sub),
-        Action::DeleteSub { sub } => delete_sub(l, sender, sub),
+        Action::Hold { token, account, amount } => hold(l, sender, *token, *account, *amount),
+        Action::Release { token, account, amount } => release(l, sender, *token, *account, *amount),
         Action::SetUserConf { index, enabled } => set_user_conf(l, sender, *index, *enabled),
         Action::SetBalConf { token, index, enabled } => {
             set_bal_conf(l, sender, *token, *index, *enabled)
@@ -130,10 +128,6 @@ fn require(ok: bool, error: Error) -> Result<()> {
 
 fn check_memo(memo: &str) -> Result<()> {
     require(memo.len() <= MAX_MEMO, Error::MemoTooLong)
-}
-
-fn check_sub(sub: &str) -> Result<()> {
-    require(!sub.is_empty() && sub.len() <= MAX_SUB_NAME, Error::BadSubName)
 }
 
 fn is_owner<L: Ledger>(l: &L, token: &Token, account: Account) -> bool {
@@ -296,18 +290,16 @@ fn recall<L: Ledger>(
     require(t.flags & token_flag::UNRECALLABLE == 0, Error::Unrecallable)?;
     require(amount > 0, Error::ZeroAmount)?;
     check_memo(memo)?;
-    if let Source::Sub(sub) = source {
-        check_sub(sub)?;
-    }
     if !ask(l, &t, hook::RECALL, sender, from, amount, memo)? {
         return Ok(None);
     }
     let mut readers = vec![from, sender];
     match source {
         Source::Balance => sub_balance(l, from, token, amount)?,
-        Source::Sub(sub) => {
-            let now = l.sub_balance(from, sub, token).checked_sub(amount).ok_or(Error::Insufficient)?;
-            l.set_sub_balance(from, sub, token, now);
+        Source::Held(account) => {
+            let now = l.held(from, *account, token).checked_sub(amount).ok_or(Error::Insufficient)?;
+            l.set_held(from, *account, token, now);
+            readers.push(*account);
         }
         Source::Pending(debitor) => {
             let now =
@@ -446,56 +438,42 @@ fn reject<L: Ledger>(l: &mut L, sender: Account, token: Tid, from: Account, memo
     Ok(None)
 }
 
-// ---- sub-accounts ----
+// ---- custody ----
 
-fn to_sub<L: Ledger>(l: &mut L, sender: Account, token: Tid, sub: &str, amount: Amount) -> Result<Option<Tid>> {
+fn hold<L: Ledger>(l: &mut L, sender: Account, token: Tid, account: Account, amount: Amount) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
-    check_sub(sub)?;
+    require(sender != account, Error::SelfTransfer)?;
     require(amount > 0, Error::ZeroAmount)?;
-    if !ask(l, &t, hook::TO_SUB, sender, 0, amount, sub)? {
+    if !ask(l, &t, hook::HOLD, sender, account, amount, "")? {
         return Ok(None);
+    }
+    // Nothing is held for an account that does not exist.
+    if l.held(sender, account, token) == 0 && l.balance(account, token).is_none() {
+        require(l.account_exists(account), Error::NoSuchAccount)?;
     }
     sub_balance(l, sender, token, amount)?;
-    let now = l.sub_balance(sender, sub, token).checked_add(amount).ok_or(Error::Overflow)?;
-    l.set_sub_balance(sender, sub, token, now);
+    let now = l.held(sender, account, token).checked_add(amount).ok_or(Error::Overflow)?;
+    l.set_held(sender, account, token, now);
     l.emit(
-        Audience::of(&[sender]),
-        Event::ToSub { token, account: sender, sub: sub.into(), amount },
+        Audience::of(&[sender, account]),
+        Event::Held { token, custodian: sender, account, amount },
     );
     Ok(None)
 }
 
-fn from_sub<L: Ledger>(l: &mut L, sender: Account, token: Tid, sub: &str, amount: Amount) -> Result<Option<Tid>> {
+fn release<L: Ledger>(l: &mut L, sender: Account, token: Tid, account: Account, amount: Amount) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
-    check_sub(sub)?;
     require(amount > 0, Error::ZeroAmount)?;
-    if !ask(l, &t, hook::FROM_SUB, sender, 0, amount, sub)? {
+    if !ask(l, &t, hook::RELEASE, sender, account, amount, "")? {
         return Ok(None);
     }
-    let now = l.sub_balance(sender, sub, token).checked_sub(amount).ok_or(Error::Insufficient)?;
-    l.set_sub_balance(sender, sub, token, now);
+    let now = l.held(sender, account, token).checked_sub(amount).ok_or(Error::Insufficient)?;
+    l.set_held(sender, account, token, now);
     add_balance(l, sender, token, amount)?;
     l.emit(
-        Audience::of(&[sender]),
-        Event::FromSub { token, account: sender, sub: sub.into(), amount },
+        Audience::of(&[sender, account]),
+        Event::Released { token, custodian: sender, account, amount },
     );
-    Ok(None)
-}
-
-fn create_sub<L: Ledger>(l: &mut L, sender: Account, sub: &str) -> Result<Option<Tid>> {
-    check_sub(sub)?;
-    require(!l.sub_created(sender, sub), Error::SubExists)?;
-    l.set_sub_created(sender, sub, true);
-    l.emit(Audience::of(&[sender]), Event::SubCreated { account: sender, sub: sub.into() });
-    Ok(None)
-}
-
-fn delete_sub<L: Ledger>(l: &mut L, sender: Account, sub: &str) -> Result<Option<Tid>> {
-    check_sub(sub)?;
-    require(l.sub_created(sender, sub), Error::NoSuchSub)?;
-    require(!l.sub_holds_any(sender, sub), Error::SubNotEmpty)?;
-    l.set_sub_created(sender, sub, false);
-    l.emit(Audience::of(&[sender]), Event::SubDeleted { account: sender, sub: sub.into() });
     Ok(None)
 }
 

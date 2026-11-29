@@ -33,12 +33,10 @@ impl TrustConfig for Tokens2Plugin {
                 "Creating a new token that you own",
                 "Accepting ownership of a token offered to you",
                 "Setting and removing the icons of tokens you own",
-                "Creating and deleting your sub-accounts",
             ],
             high: &[
-                "Seeing your token balances, pending transfers, settings and history",
+                "Seeing your token balances, pending transfers, tokens held for you, settings and history",
                 "Sending, accepting, declining, cancelling and burning your tokens",
-                "Moving your tokens to and from your sub-accounts",
                 "Choosing whether tokens sent to you arrive without your acceptance",
                 "Minting and recalling tokens you own, and changing their settings and policy",
             ],
@@ -84,11 +82,6 @@ fn memo(text: String) -> Result<String, Error> {
     Ok(text)
 }
 
-fn sub(name: String) -> Result<String, Error> {
-    logic::check_sub(&name)?;
-    Ok(name)
-}
-
 /// Reads the tokens the view has come to mention and does not hold.
 fn supply_missing(view: &mut View) -> Result<(), Error> {
     let missing = view.missing_tokens();
@@ -116,6 +109,15 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
         policy: details.policy,
         policy_overrides: details.policy_overrides,
         icon_hash: details.icon_hash,
+    }
+}
+
+fn held(line: logic::HeldLine) -> types::Held {
+    types::Held {
+        custodian: line.custodian,
+        account: line.account,
+        token_id: line.token_id,
+        amount: line.amount,
     }
 }
 
@@ -152,16 +154,8 @@ fn wallet(view: &View) -> types::Wallet {
                 keep_zero: line.keep_zero,
             })
             .collect(),
-        subs: data.subs,
-        sub_balances: data
-            .sub_balances
-            .into_iter()
-            .map(|line| types::SubBalance {
-                sub: line.sub,
-                token_id: line.token_id,
-                amount: line.amount,
-            })
-            .collect(),
+        held_for_me: data.held_for_me.into_iter().map(held).collect(),
+        holding: data.holding.into_iter().map(held).collect(),
     }
 }
 
@@ -256,34 +250,6 @@ impl Transfer for Tokens2Plugin {
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
         Tokens2::add_to_tx().burn(token_id, amount, memo_text);
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(High)]
-    fn to_sub(token_id: u32, sub_name: String, amount: String) -> Result<(), Error> {
-        let sub_name = sub(sub_name)?;
-        let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().toSub(token_id, sub_name, amount);
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(High)]
-    fn from_sub(token_id: u32, sub_name: String, amount: String) -> Result<(), Error> {
-        let sub_name = sub(sub_name)?;
-        let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().fromSub(token_id, sub_name, amount);
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(Medium)]
-    fn create_sub(sub_name: String) -> Result<(), Error> {
-        Tokens2::add_to_tx().createSub(sub(sub_name)?);
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(Medium)]
-    fn delete_sub(sub_name: String) -> Result<(), Error> {
-        Tokens2::add_to_tx().deleteSub(sub(sub_name)?);
         Ok(())
     }
 }
@@ -440,7 +406,6 @@ impl Queries for Tokens2Plugin {
                     counterparty: line.counterparty,
                     amount: line.amount,
                     memo: line.memo,
-                    sub: line.sub,
                     time: line.time,
                 })
                 .collect(),

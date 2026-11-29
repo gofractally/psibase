@@ -1,5 +1,5 @@
 //! The service's rows. Absent means zero: a balance, a pending amount or
-//! a sub-account balance that is not stored is 0. Index numbers and key
+//! an amount held that is not stored is 0. Index numbers and key
 //! orders are final.
 
 #[psibase::service_tables]
@@ -113,34 +113,24 @@ pub mod tables {
         }
     }
 
-    /// A sub-account its owner created by hand. One that only holds
-    /// balances has no row here.
-    #[table(name = "SubTable", index = 7)]
+    /// What `custodian` holds for `account`: tokens the custodian controls
+    /// and has set aside as owed to that account. Read by those two only.
+    #[table(name = "HeldTable", index = 7)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct SubRow {
+    pub struct HeldRow {
+        pub custodian: AccountNumber,
         pub account: AccountNumber,
-        pub sub: String,
-    }
-    impl SubRow {
-        #[primary_key]
-        fn pk(&self) -> (AccountNumber, String) {
-            (self.account, self.sub.clone())
-        }
-    }
-
-    /// What a sub-account holds of a token.
-    #[table(name = "SubBalanceTable", index = 8)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct SubBalanceRow {
-        pub account: AccountNumber,
-        pub sub: String,
         pub token: u32,
         pub amount: u64,
     }
-    impl SubBalanceRow {
+    impl HeldRow {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, String, u32) {
-            (self.account, self.sub.clone(), self.token)
+        fn pk(&self) -> (AccountNumber, AccountNumber, u32) {
+            (self.custodian, self.account, self.token)
+        }
+        #[secondary_key(1)]
+        fn by_account(&self) -> (AccountNumber, AccountNumber, u32) {
+            (self.account, self.custodian, self.token)
         }
     }
 }
