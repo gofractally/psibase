@@ -64,17 +64,19 @@ def request(**members):
     return psio.to_pssz(Request(**members))
 
 def parse(message):
-    '''(kind, block, [(service, type, data)]) of a packed EventSocketMessage.
-    Kinds 0 subscribed [u32 block], 1 events [u32 block][u32 sub][u32 where
-    the list is][list of bodies], 2 reset [u32 block]; 3 and 4 are read
-    where they are expected.'''
+    '''(kind, block, [(service, type, data)]) of a packed EventSocketMessage:
+    which alternative, then that record. Every record starts with the size of
+    its fixed part (it can gain members), which these readers step over.
+    0 subscribed [u8 4][u32 block]; 1 events [u32 12][u32 block][u32 sub]
+    [u32 where the list is][list of bodies]; 2 reset [u8 4][u32 block];
+    3 and 4 are read where they are expected.'''
     assert isinstance(message, bytes), message
-    kind, block = struct.unpack_from('<BI', message, 0)
+    kind = message[0]
     events = []
     if kind == EVENTS:
-        (sub, at) = struct.unpack_from('<II', message, 5)
-        assert at == 12
-        items = message[1 + at:]
+        (fixed, block, sub, at) = struct.unpack_from('<IIII', message, 1)
+        assert (fixed, at) == (12, 12)
+        items = message[5 + at:]
         if items:
             # A list of variable-size items: where each begins, then the items
             (first,) = struct.unpack_from('<I', items, 0)
@@ -82,12 +84,15 @@ def parse(message):
             starts = list(struct.unpack_from('<%dI' % n, items, 0)) + [len(items)]
             for k in range(n):
                 body = items[starts[k]:starts[k + 1]]
-                # A packed UiEventBody: service, type, where the data starts
-                # (2 bytes, from the start of the body), then the data
-                service, type_, offset = struct.unpack_from('<QQH', body, 0)
-                events.append((service, type_, bytes(body[offset:])))
+                # A packed UiEventBody: [u16 18], service, type, where the
+                # data starts (from the end of that first field), the data
+                fixed, service, type_, offset = struct.unpack_from('<HQQH', body, 0)
+                assert fixed == 18
+                events.append((service, type_, bytes(body[2 + offset:])))
     else:
-        assert kind in (SUBSCRIBED, RESET) and len(message) == 5, message
+        assert kind in (SUBSCRIBED, RESET) and len(message) == 6, message
+        (fixed, block) = struct.unpack_from('<BI', message, 1)
+        assert fixed == 4
     return kind, block, events
 
 class Listener:
@@ -287,14 +292,14 @@ class TestUiEvents(unittest.TestCase):
             await ws.send(request(query=Query(sub, account_to_number(EMITTER),
                                               target='/common/tapos/head', method='GET')))
             message = await recv(ws)
-            # A packed QueryResult: sub, block, status, where the body is
-            kind, got, block, status, at = struct.unpack_from('<BIIHI', message, 0)
-            self.assertEqual((kind, got, status, at), (RESULT, sub, 200, 14))
-            self.assertIn('refBlockSuffix', json.loads(bytes(message[1 + at:])))
+            # A packed QueryResult: [u32 14], sub, block, status, where the body is
+            kind, fixed, got, block, status, at = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, fixed, got, status, at), (RESULT, 14, sub, 200, 14))
+            self.assertIn('refBlockSuffix', json.loads(bytes(message[5 + at:])))
             return block
         async def events(ws):
             message = await recv(ws)
-            kind, block, sub = struct.unpack_from('<BII', message, 0)
+            kind, _, block, sub = struct.unpack_from('<BIII', message, 0)
             self.assertEqual(kind, EVENTS)
             _, _, parsed = parse(message)
             return block, sub, [data.decode() for _, _, data in parsed]
@@ -344,10 +349,10 @@ class TestUiEvents(unittest.TestCase):
                 service, type_, data = parsed[0]
                 self.assertEqual(service, account_to_number('transact'))
                 self.assertEqual(split(type_), (UI, 1 << 55))
-                # blockNum, time (microseconds), producer, commitNum, id, previous
-                num, micros, producer, commit = struct.unpack_from('<IqQI', data, 0)
-                self.assertEqual(num, block)
-                self.assertEqual(len(data), 4 + 8 + 8 + 4 + 32 + 32)
+                # [u8 88], blockNum, time (microseconds), producer, commitNum, id, previous
+                fixed, num, micros, producer, commit = struct.unpack_from('<BIqQI', data, 0)
+                self.assertEqual((fixed, num), (88, block))
+                self.assertEqual(len(data), 1 + 4 + 8 + 8 + 4 + 32 + 32)
                 self.assertLessEqual(commit, num)
                 seen.append(num)
             self.assertEqual(seen, [after + 1, after + 2, after + 3])

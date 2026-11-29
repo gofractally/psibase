@@ -65,13 +65,21 @@ namespace psibase
    /// The most services one subscription may name
    inline constexpr std::size_t maxUiEventFilters = 64;
 
-   /// The largest packed body (service, type, one offset, the data) and the
-   /// largest packed UiEvent those bounds allow. An emit of more than the
-   /// latter fails, on every node. (UiEventsTests checks both against what
-   /// the encoder writes.)
-   inline constexpr std::size_t maxUiEventBodySize = 8 + 8 + 2 + maxUiEventData;
+   /// The largest packed body (its header, service, type, one offset, the
+   /// data) and the largest packed UiEvent those bounds allow (its header,
+   /// two offsets, which audience, the reader list's header and offset, the
+   /// accounts, the body). An emit of more than the latter fails, on every
+   /// node. (UiEventsTests checks both against what the encoder writes.)
+   ///
+   /// The records of an event and of the socket's messages are extensible:
+   /// an optional member can be added at the end of any of them; an older
+   /// reader skips it and a newer one reads an older record as not having
+   /// it. That is what the header in front of each costs. (A new kind of
+   /// message is a new alternative, which an older reader does not know:
+   /// it has to be asked for before it is sent.)
+   inline constexpr std::size_t maxUiEventBodySize = 2 + 8 + 8 + 2 + maxUiEventData;
    inline constexpr std::size_t maxUiEventSize =
-       2 + 2 + 1 + 2 + maxUiEventAudience * 8 + maxUiEventBodySize;
+       2 + 2 + 2 + 1 + 2 + 2 + maxUiEventAudience * 8 + maxUiEventBodySize;
 
    /// What a subscriber receives.
    struct UiEventBody
@@ -86,9 +94,7 @@ namespace psibase
       std::uint64_t type = 0;
       /// The packed arguments of the event. The node does not look at them.
       std::vector<char> data;
-      PSIO_REFLECT(UiEventBody,
-                   definitionWillNotChange(),
-                   service,
+      PSIO_REFLECT(UiEventBody, service,
                    type,
                    attr(data, max<maxUiEventData>))
    };
@@ -100,7 +106,7 @@ namespace psibase
    struct EventReaders
    {
       std::vector<AccountNumber> accounts;
-      PSIO_REFLECT(EventReaders, definitionWillNotChange(), attr(accounts, max<maxUiEventAudience>))
+      PSIO_REFLECT(EventReaders, attr(accounts, max<maxUiEventAudience>))
    };
 
    /// Who may read an event: whoever holds this key. The key of all zeros
@@ -131,9 +137,7 @@ namespace psibase
    {
       EventAudience             audience;
       psio::nested<UiEventBody> body;
-      PSIO_REFLECT(UiEvent,
-                   definitionWillNotChange(),
-                   audience,
+      PSIO_REFLECT(UiEvent, audience,
                    attr(body, max<maxUiEventBodySize>))
    };
 
@@ -155,9 +159,7 @@ namespace psibase
       std::uint32_t commitNum = 0;
       Checksum256   blockId   = {};
       Checksum256   previous  = {};
-      PSIO_REFLECT(BlockEvent,
-                   definitionWillNotChange(),
-                   blockNum,
+      PSIO_REFLECT(BlockEvent, blockNum,
                    time,
                    producer,
                    commitNum,
@@ -207,7 +209,7 @@ namespace psibase
       /// longer has them the client is told (`gap`) and asks again. 0: from
       /// the next block on.
       std::uint32_t from = 0;
-      PSIO_REFLECT(UiEventFilter, definitionWillNotChange(), service, mask, user, sub, from)
+      PSIO_REFLECT(UiEventFilter, service, mask, user, sub, from)
    };
 
    /// The argument of the socketSubscribe host function.
@@ -215,9 +217,7 @@ namespace psibase
    {
       /// Empty: the connection is sent no more events.
       std::vector<UiEventFilter> filters;
-      PSIO_REFLECT(UiSubscription,
-                   definitionWillNotChange(),
-                   attr(filters, max<maxUiEventFilters>))
+      PSIO_REFLECT(UiSubscription, attr(filters, max<maxUiEventFilters>))
    };
 
    // What is written to a subscribed WebSocket: binary messages, each the
@@ -229,7 +229,7 @@ namespace psibase
    struct EventsSubscribed
    {
       std::uint32_t block = 0;
-      PSIO_REFLECT(EventsSubscribed, definitionWillNotChange(), block)
+      PSIO_REFLECT(EventsSubscribed, block)
    };
    /// The events of one block for one subscription of the connection, in
    /// the order they were emitted. An event that two subscriptions of a
@@ -241,7 +241,7 @@ namespace psibase
       std::uint32_t                          block = 0;
       std::uint32_t                          sub   = 0;
       std::vector<psio::nested<UiEventBody>> events;
-      PSIO_REFLECT(EventsOfBlock, definitionWillNotChange(), block, sub, events)
+      PSIO_REFLECT(EventsOfBlock, block, sub, events)
    };
    /// Events were lost: the chain switched forks. What the client holds
    /// is to be read again; its subscriptions continue with the blocks
@@ -249,19 +249,24 @@ namespace psibase
    struct EventsReset
    {
       std::uint32_t block = 0;
-      PSIO_REFLECT(EventsReset, definitionWillNotChange(), block)
+      PSIO_REFLECT(EventsReset, block)
    };
    /// The answer to a query sent on the connection (written by the
    /// x-events service, not by the node): the reply's HTTP status and
    /// body, and the block it was read at. The subscription the query
    /// started is sent the events of the blocks after that one.
+   ///
+   /// TODO (gofractally/psibase#2311): the body is what the service's
+   /// server returned, which for GraphQL is JSON text. It is to become
+   /// pjson (psio's packed form of a JSON value), so that this path
+   /// carries no text either.
    struct QueryResult
    {
       std::uint32_t     sub    = 0;
       std::uint32_t     block  = 0;
       std::uint16_t     status = 0;
       std::vector<char> body;
-      PSIO_REFLECT(QueryResult, definitionWillNotChange(), sub, block, status, body)
+      PSIO_REFLECT(QueryResult, sub, block, status, body)
    };
    /// The subscription asked for events from a block the node no longer
    /// keeps (it keeps a few): nothing is sent for it. The client asks
@@ -270,7 +275,7 @@ namespace psibase
    {
       std::uint32_t sub    = 0;
       std::uint32_t oldest = 0;
-      PSIO_REFLECT(EventsGap, definitionWillNotChange(), sub, oldest)
+      PSIO_REFLECT(EventsGap, sub, oldest)
    };
    /// A connection that falls too far behind is closed. Whatever the
    /// reason a connection ends, the client connects again, reads its state
