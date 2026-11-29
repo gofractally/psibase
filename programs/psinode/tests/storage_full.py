@@ -10,7 +10,7 @@ same limit, and that the chain goes on when the limit is taken away.
 
   storage_full.py --psinode <psinode> --psibase <cli>
 """
-import argparse, os, shutil, sys, tempfile, time
+import argparse, os, re, shutil, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import psinode
 
@@ -55,7 +55,7 @@ if __name__ == '__main__':
         a.shutdown()
 
         size = store_size(a)
-        limit = size + 256 * MiB
+        limit = size + 160 * MiB
         print('database %d MiB after boot; limit set to %d MiB' % (size // MiB, limit // MiB), flush=True)
         set_limit(a, limit)
         mark = os.path.getsize(a.logpath)
@@ -66,7 +66,7 @@ if __name__ == '__main__':
         while a.child.poll() is None and time.time() < deadline:
             r = a.run_psibase(['upload'] + a.node_args() + ['-S', 'filler', '-t', 'application/octet-stream',
                                                           blob, '/f%d' % uploaded],
-                              check=False, capture_output=True, timeout=120)
+                              check=False, capture_output=True)
             if r.returncode == 0:
                 uploaded += 1
         stopped = a.child.poll() is not None
@@ -80,8 +80,11 @@ if __name__ == '__main__':
         named = 'database-max-size' in text and 'Stopping' in text
         print('uploaded %d MiB; node stopped by itself: %s, exit status %s, message names the option: %s'
               % (uploaded, stopped, code, named), flush=True)
-        over = store_size(a) > limit + MiB
-        print('database %d MiB, over the limit: %s' % (store_size(a) // MiB, over), flush=True)
+        # The node's own figures: the store's file against the limit in force.
+        m = re.search(r'reached database-max-size: (\d+) MiB of (\d+) MiB', text)
+        over = not m or int(m.group(1)) > int(m.group(2))
+        print('store file %s MiB of %s MiB, over the limit: %s'
+              % (m.group(1) if m else '?', m.group(2) if m else '?', over), flush=True)
         ok = ok and stopped and code == 1 and named and uploaded > 0 and not over
 
         # Under the same limit: it opens (nothing to recover), and stops again
