@@ -43,17 +43,27 @@ fn a_policy_overrides_a_transfer_on_chain(chain: psibase::Chain) -> Result<(), p
     assert_eq!(t.hooks, tokens2_core::hook::CREDIT | tokens2_core::hook::OVERRIDE);
 
     // With it, the policy acts in place of the credit: a tenth to the
-    // policy's account, the rest straight to the receiver, nothing pending.
+    // policy's account, which accepts it itself, and the rest offered to
+    // the receiver, who has not said they accept this token directly.
     a.credit(token, bob, 100, "with fee".into()).get()?;
     assert_eq!(read.getBalance(token, alice).get()?, 900);
-    assert_eq!(read.getBalance(token, bob).get()?, 90);
     assert_eq!(read.getBalance(token, fee).get()?, 10);
+    assert_eq!(read.getBalance(token, bob).get()?, 0);
+    assert_eq!(read.getPending(token, alice, bob).get()?, 90);
+    Tokens::push_from(&chain, bob).debit(token, alice, 90, "".into()).get()?;
+    assert_eq!(read.getBalance(token, bob).get()?, 90);
+    // Once bob accepts this token directly, it arrives directly.
+    Tokens::push_from(&chain, bob).setBalConf(token, 0, true).get()?;
+    a.credit(token, bob, 100, "again".into()).get()?;
+    assert_eq!(read.getBalance(token, alice).get()?, 800);
+    assert_eq!(read.getBalance(token, bob).get()?, 180);
+    assert_eq!(read.getBalance(token, fee).get()?, 20);
     assert_eq!(read.getPending(token, alice, bob).get()?, 0);
 
     // If the policy's own moves fail, the whole action fails.
     let too_much = a.credit(token, bob, 5000, "".into());
     assert!(text(too_much).contains("insufficient balance"));
-    assert_eq!(read.getBalance(token, alice).get()?, 900);
+    assert_eq!(read.getBalance(token, alice).get()?, 800);
 
     // Still only the policy, and only for its token.
     let by_owner = a.polMove(token, bob, alice, 1, "".into());
@@ -75,7 +85,7 @@ fn a_policy_overrides_a_transfer_on_chain(chain: psibase::Chain) -> Result<(), p
     Wrapper::push_from(&chain, carol)
         .tokHook(tokens2_core::hook::CREDIT, token, alice, carol, 500, "".into())
         .get()?;
-    assert_eq!(read.getBalance(token, alice).get()?, 900);
+    assert_eq!(read.getBalance(token, alice).get()?, 800);
     assert_eq!(read.getBalance(token, carol).get()?, 0);
     Ok(())
 }

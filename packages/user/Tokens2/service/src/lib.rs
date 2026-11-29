@@ -157,13 +157,17 @@ pub mod service {
     }
 
     /// One of the sender's settings for every token, by bit number:
-    /// 0 credits arrive directly, 1 emptied balances keep their row.
+    /// 1 emptied balances keep their row. (0, credits arrive directly,
+    /// can only be set for one token: see `setBalConf`.)
     #[action]
     fn setUserConf(index: u8, enabled: bool) {
         run(Action::SetUserConf { index, enabled });
     }
 
-    /// The same settings for one token, replacing the general ones.
+    /// The sender's settings for one token, by bit number: 0 credits of
+    /// this token arrive directly instead of waiting to be accepted;
+    /// 1 an emptied balance keeps its row. Accepting a token is agreeing
+    /// to its terms, so accepting automatically is said token by token.
     #[action]
     fn setBalConf(token_id: u32, index: u8, enabled: bool) {
         run(Action::SetBalConf { token: token_id, index, enabled });
