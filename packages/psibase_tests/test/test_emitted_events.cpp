@@ -1,4 +1,6 @@
+#include <services/system/SetCode.hpp>
 #include <services/test/UiEmitter.hpp>
+#include <services/user/Sites.hpp>
 
 #include <psibase/DefaultTestChain.hpp>
 
@@ -25,6 +27,9 @@ namespace
       std::vector<Seen> result;
       for (const auto& e : events)
       {
+         // The transaction service's own notices are another test's
+         if (e.service == blockEventService)
+            continue;
          REQUIRE(psio::validate_strict<UiEvent>(psio::pssz{}, e.event).ok());
          auto event = psio::from_pssz<UiEvent>(e.event);
          auto body  = event.body.decode();
@@ -100,4 +105,82 @@ TEST_CASE("takeEvents: what blocks emitted, in order, by block")
    CHECK(later[0].blockNum == later[3].blockNum);
    CHECK(later[4].blockNum == later[0].blockNum + 1);
    CHECK(later[0].blockNum > first[0].blockNum);
+}
+
+// What a client that keeps copies of code and of site files (the supervisor
+// keeps plugins) listens for instead of asking whether each is current.
+TEST_CASE("code and site files announce their changes")
+{
+   DefaultTestChain t;
+   auto             alice = t.from(t.addAccount("alice"_a));
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   t.takeEvents();
+
+   t.addService(UiEmitter::service, "UiEmitter.wasm");
+   std::vector<char> page{'h', 'i'};
+   REQUIRE(alice.to<SystemService::Sites>()
+               .storeSys(std::string{"/index.html"}, std::string{"text/html"},
+                         std::optional<std::string>{}, page)
+               .succeeded());
+   REQUIRE(alice.to<SystemService::Sites>().remove(std::string{"/index.html"}).succeeded());
+   t.startBlock();
+
+   std::vector<SystemService::CodeChanged>     code;
+   std::vector<SystemService::SiteFileChanged> files;
+   for (const auto& e : t.takeEvents())
+   {
+      auto event = psio::from_pssz<UiEvent>(e.event);
+      auto body  = event.body.decode();
+      if (e.service == blockEventService)
+         continue;
+      // Both are public UI events
+      CHECK(body.type == (eventKindBit(EventKind::ui) | 1));
+      CHECK(std::get<EventKey>(event.audience).isPublic());
+      if (e.service == SystemService::SetCode::service)
+         code.push_back(psio::from_pssz<SystemService::CodeChanged>(body.data));
+      else if (e.service == SystemService::Sites::service)
+         files.push_back(psio::from_pssz<SystemService::SiteFileChanged>(body.data));
+   }
+   REQUIRE(code.size() == 1);
+   CHECK(code[0].service == UiEmitter::service);
+   CHECK(code[0].codeHash != Checksum256{});
+   REQUIRE(files.size() == 2);
+   CHECK(files[0].site == "alice"_a);
+   CHECK(files[0].path == "/index.html");
+   CHECK(files[0].contentHash == sha256(page.data(), page.size()));
+   CHECK(files[1].site == "alice"_a);
+   CHECK(files[1].path == "/index.html");
+   CHECK(files[1].contentHash == Checksum256{});
+}
+
+TEST_CASE("an applied transaction is announced to the accounts it was applied as")
+{
+   DefaultTestChain t;
+   t.addService(UiEmitter::service, "UiEmitter.wasm");
+   auto alice = t.from(t.addAccount("alice"_a));
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   t.takeEvents();
+
+   auto ok = alice.to<UiEmitter>().pub(0, "hello");
+   REQUIRE(ok.succeeded());
+   // A transaction that fails is in no block: nothing is said about it
+   REQUIRE(alice.to<UiEmitter>().fail("never").failed("as asked"));
+   t.startBlock();
+
+   std::vector<UiEvent> applied;
+   for (const auto& e : t.takeEvents())
+      if (e.service == blockEventService)
+      {
+         CHECK(e.kind == static_cast<std::uint32_t>(EventKind::history));
+         applied.push_back(psio::from_pssz<UiEvent>(e.event));
+      }
+   REQUIRE(applied.size() == 1);
+   auto body = applied[0].body.decode();
+   CHECK(body.type == (eventKindBit(EventKind::history) | transactionAppliedBit));
+   // Private to the sender
+   CHECK(std::get<EventReaders>(applied[0].audience).accounts ==
+         std::vector<AccountNumber>{"alice"_a});
+   CHECK(psio::from_pssz<TransactionApplied>(body.data).id != Checksum256{});
 }
