@@ -294,11 +294,85 @@ pub mod tables {
             Tokens::call().getToken(self.tokenId)
         }
     }
+
+    /// A symbol in use by a token of the `tokens2` service. While it is,
+    /// this service holds the symbol's NFT; taking the symbol off the
+    /// token offers the NFT back. One symbol per token, one token per
+    /// symbol.
+    #[table(name = "AssignedTable", index = 4)]
+    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Assigned {
+        #[primary_key]
+        pub tokenId: u32,
+        pub symbolId: AccountNumber,
+    }
+
+    impl Assigned {
+        #[secondary_key(1)]
+        fn by_symbol(&self) -> AccountNumber {
+            self.symbolId
+        }
+
+        pub fn of_token(token_id: u32) -> Option<Self> {
+            AssignedTable::read().get_index_pk().get(&token_id)
+        }
+
+        pub fn of_symbol(symbol: AccountNumber) -> Option<Self> {
+            AssignedTable::read().get_index_by_symbol().get(&symbol)
+        }
+
+        /// Puts `symbol` on `token_id`, for `owner`, who must own the
+        /// token and must have offered the symbol's NFT to this service.
+        pub fn assign(token_id: u32, symbol: AccountNumber, owner: AccountNumber) {
+            let sym = Symbol::get_assert(symbol);
+            let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            assert_eq!(
+                Nft::call().getNft(token.nft).map(|n| n.owner),
+                Some(owner),
+                "only the token's owner may give it a symbol",
+            );
+            assert!(Self::of_token(token_id).is_none(), "token already has a symbol");
+            assert!(Self::of_symbol(symbol).is_none(), "symbol is already in use");
+            // The NFT has to have been offered by this owner: an offer
+            // somebody else left open is not theirs to use.
+            let offer = Nft::call()
+                .getCredRecord(sym.ownerNft)
+                .expect("offer the symbol's NFT to the symbol service first");
+            assert!(
+                offer.creditor == owner && offer.debitor == get_service(),
+                "the symbol's NFT is not on offer from the token's owner",
+            );
+            Nft::call().debit(sym.ownerNft, "symbol in use".into());
+            AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
+            crate::events::emit(&crate::events::Event::Assigned { symbol: symbol.value, token: token_id });
+            crate::Wrapper::emit().history().symEvent(symbol, owner, crate::service::ASSIGNED);
+        }
+
+        /// Takes the symbol off `token_id` and offers its NFT to `owner`,
+        /// who must own the token.
+        pub fn unassign(token_id: u32, owner: AccountNumber) {
+            let row = Self::of_token(token_id).expect("token has no symbol");
+            let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            assert_eq!(
+                Nft::call().getNft(token.nft).map(|n| n.owner),
+                Some(owner),
+                "only the token's owner may take its symbol off",
+            );
+            AssignedTable::read_write().erase(&token_id);
+            let sym = Symbol::get_assert(row.symbolId);
+            Nft::call().credit(sym.ownerNft, owner, "symbol no longer in use".into());
+            crate::events::emit(&crate::events::Event::Unassigned {
+                symbol: row.symbolId.value,
+                token: token_id,
+            });
+            crate::Wrapper::emit().history().symEvent(row.symbolId, owner, crate::service::UNASSIGNED);
+        }
+    }
 }
 
 #[psibase::service(name = "symbol", tables = "tables")]
 pub mod service {
-    use crate::tables::{InitRow, InitTable, Mapping, Symbol, SymbolLength};
+    use crate::tables::{Assigned, InitRow, InitTable, Mapping, Symbol, SymbolLength};
     use psibase::services::symbol::SID;
     use psibase::services::tokens::{BalanceFlags, Quantity, TID};
     use psibase::*;
@@ -414,6 +488,63 @@ pub mod service {
         Symbol::get_assert(symbol).map_symbol(token_id);
     }
 
+    /// Puts a symbol the sender owns on a `tokens2` token the sender
+    /// owns. The sender first offers the symbol's NFT to this service
+    /// (`nft.credit`), in the same transaction; this service accepts it
+    /// and holds it while the symbol is in use. A token has at most one
+    /// symbol and a symbol at most one token. Without a symbol a token is
+    /// known by its number; a symbol is never all digits, so the two
+    /// cannot be confused.
+    #[action]
+    fn assign(token_id: u32, symbol: AccountNumber) {
+        Assigned::assign(token_id, symbol, get_sender());
+    }
+
+    /// Takes the symbol off a token the sender owns, and offers the
+    /// symbol's NFT back to the sender, who accepts it (`nft.debit`) to
+    /// have the symbol again.
+    #[action]
+    fn unassign(token_id: u32) {
+        Assigned::unassign(token_id, get_sender());
+    }
+
+    /// Creates a `tokens2` token for the sender with a symbol the sender
+    /// owns, in one action, and gives the token's number.
+    ///
+    /// The steps that are the sender's own (creating the token, accepting
+    /// its ownership, offering the symbol's NFT) are done as the sender,
+    /// which needs the sender to have allowed it for this call: send this
+    /// action through `transact.runAs` with `tokens2.create`, `nft.debit`
+    /// and `nft.credit` allowed. The numbers involved never have to
+    /// travel to the sender and back.
+    #[action]
+    fn newToken(symbol: AccountNumber, precision: u8, max_issued: u64) -> u32 {
+        let sender = get_sender();
+        let token_id = tokens2::Wrapper::call_as(sender).create(precision, max_issued);
+        let token = tokens2::Wrapper::call().getToken(token_id).unwrap();
+        // Ownership is offered to the sender; if their own setting did
+        // not already accept it, accept it for them.
+        if Nft::call().getNft(token.nft).map(|n| n.owner) != Some(sender) {
+            Nft::call_as(sender).debit(token.nft, "token ownership".into());
+        }
+        let sym = Symbol::get_assert(symbol);
+        Nft::call_as(sender).credit(sym.ownerNft, get_service(), "symbol for a token".into());
+        Assigned::assign(token_id, symbol, sender);
+        token_id
+    }
+
+    /// The symbol of a `tokens2` token, if it has one.
+    #[action]
+    fn getAssigned(token_id: u32) -> Option<AccountNumber> {
+        Assigned::of_token(token_id).map(|row| row.symbolId)
+    }
+
+    /// The `tokens2` token a symbol is on, if it is in use.
+    #[action]
+    fn getTokenOf(symbol: AccountNumber) -> Option<u32> {
+        Assigned::of_symbol(symbol).map(|row| row.tokenId)
+    }
+
     #[pre_action(exclude(init, getByToken))]
     fn check_init() {
         InitTable::read()
@@ -424,6 +555,8 @@ pub mod service {
 
     pub const CREATED: u8 = 0;
     pub const MAPPED: u8 = 1;
+    pub const ASSIGNED: u8 = 2;
+    pub const UNASSIGNED: u8 = 3;
     #[event(history)]
     fn symEvent(symbol: SID, actor: AccountNumber, action: u8) {}
 }
