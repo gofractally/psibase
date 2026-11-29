@@ -464,9 +464,10 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
 }
 
 // What a client parses (programs/psinode/tests/test_ui_events.py does):
-// a packed UiEventBody is the service, the type, the 2-byte position of the
-// data from the start of the body, and the data. Two bytes because the data
-// is bounded (maxUiEventData).
+// a packed UiEventBody is a 2-byte header (the size of what follows before
+// the data), the service, the type, the 2-byte position of the data from
+// the end of the header, and the data. Two bytes because the data is
+// bounded (maxUiEventData).
 TEST_CASE("the bytes of a UiEventBody", "[uievents]")
 {
    static_assert(psio::auto_pssz_width_v<UiEventBody> == 2);
@@ -474,23 +475,25 @@ TEST_CASE("the bytes of a UiEventBody", "[uievents]")
    std::string_view text  = "hello";
    auto             bytes = psio::encode(
        psio::pssz{}, UiEventBody{account("tokens"), 4, std::vector<char>(text.begin(), text.end())});
-   REQUIRE(bytes.size() == 8 + 8 + 2 + text.size());
+   REQUIRE(bytes.size() == 2 + 8 + 8 + 2 + text.size());
    std::uint64_t service, type;
-   std::uint16_t offset;
-   std::memcpy(&service, bytes.data(), 8);
-   std::memcpy(&type, bytes.data() + 8, 8);
-   std::memcpy(&offset, bytes.data() + 16, 2);
+   std::uint16_t header, offset;
+   std::memcpy(&header, bytes.data(), 2);
+   std::memcpy(&service, bytes.data() + 2, 8);
+   std::memcpy(&type, bytes.data() + 10, 8);
+   std::memcpy(&offset, bytes.data() + 18, 2);
+   CHECK(header == 18);
    CHECK(service == account("tokens").value);
    CHECK(type == 4);
    CHECK(offset == 18);
-   CHECK(std::string_view{bytes.data() + offset, bytes.size() - offset} == text);
+   CHECK(std::string_view{bytes.data() + 2 + offset, bytes.size() - 2 - offset} == text);
 
    // The whole event: two 2-byte offsets, the audience (which form, one
    // offset, the accounts), the body
    auto event = packed({}, 4, text, false, {account("alice"), account("bob")});
-   CHECK(event.size() == 2 + 2 + 1 + 2 + 2 * 8 + bytes.size());
+   CHECK(event.size() == 2 + 2 + 2 + 1 + 2 + 2 + 2 * 8 + bytes.size());
    // To a key: the 32 bytes of the key in place of the list
-   CHECK(packed({}, 4, text, true).size() == 2 + 2 + 1 + 32 + bytes.size());
+   CHECK(packed({}, 4, text, true).size() == 2 + 2 + 2 + 1 + 32 + bytes.size());
    // The largest there is
    auto largest = psio::encode(
        psio::pssz{},
@@ -509,25 +512,29 @@ TEST_CASE("dispatch: an event over the bounds is sent to nobody", "[uievents]")
    // Built by hand: the encoder refuses to write these
    auto raw = [](std::size_t accounts, std::size_t dataSize)
    {
-      std::vector<char> body(18 + dataSize, 'd');
+      // [u16 18][service][type][u16 where the data is][data]
+      std::vector<char> body(20 + dataSize, 'd');
       std::uint64_t     type   = 1;
-      std::uint16_t     offset = 18;
-      std::memset(body.data(), 0, 8);
-      std::memcpy(body.data() + 8, &type, 8);
-      std::memcpy(body.data() + 16, &offset, 2);
-      // [u16 audience at][u16 body at][u8 readers][u16 accounts at][accounts]
-      std::vector<char> event(7 + accounts * 8);
-      std::uint16_t     audienceAt = 4;
-      std::uint16_t     bodyAt     = static_cast<std::uint16_t>(event.size());
-      std::uint16_t     accountsAt = 2;
-      std::memcpy(event.data(), &audienceAt, 2);
-      std::memcpy(event.data() + 2, &bodyAt, 2);
-      event[4] = 0;
-      std::memcpy(event.data() + 5, &accountsAt, 2);
+      std::uint16_t     fixed  = 18;
+      std::memcpy(body.data(), &fixed, 2);
+      std::memset(body.data() + 2, 0, 8);
+      std::memcpy(body.data() + 10, &type, 8);
+      std::memcpy(body.data() + 18, &fixed, 2);
+      // [u16 4][u16 audience at][u16 body at][u8 readers][u16 2][u16 accounts at][accounts]
+      std::vector<char> event(11 + accounts * 8);
+      std::uint16_t     four       = 4;
+      std::uint16_t     two        = 2;
+      std::uint16_t     bodyAt     = static_cast<std::uint16_t>(event.size() - 2);
+      std::memcpy(event.data(), &four, 2);
+      std::memcpy(event.data() + 2, &four, 2);
+      std::memcpy(event.data() + 4, &bodyAt, 2);
+      event[6] = 0;
+      std::memcpy(event.data() + 7, &two, 2);
+      std::memcpy(event.data() + 9, &two, 2);
       for (std::size_t i = 0; i < accounts; ++i)
       {
          auto value = AccountNumber{"alice"}.value;
-         std::memcpy(event.data() + 7 + i * 8, &value, 8);
+         std::memcpy(event.data() + 11 + i * 8, &value, 8);
       }
       event.insert(event.end(), body.begin(), body.end());
       return event;
@@ -813,6 +820,16 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
    hub->stop();
 }
 
+// EventsGap as a later version might declare it: one more member, optional,
+// at the end
+struct NewerGap
+{
+   std::uint32_t                sub    = 0;
+   std::uint32_t                oldest = 0;
+   std::optional<std::uint32_t> newest;
+   PSIO_REFLECT(NewerGap, sub, oldest, newest)
+};
+
 TEST_CASE("the events message is the packed EventsOfBlock, written without building it", "[uievents]")
 {
    struct Capture : UiEventSink
@@ -873,7 +890,19 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
 
    // The small ones are what they look like
    auto subscribed = psio::to_pssz(EventSocketMessage{EventsSubscribed{7}});
-   CHECK(subscribed == std::vector<char>{0, 7, 0, 0, 0});
+   // (which message, the size of its fixed part, the fields)
+   CHECK(subscribed == std::vector<char>{0, 4, 7, 0, 0, 0});
    auto gap = psio::to_pssz(EventSocketMessage{EventsGap{3, 9}});
-   CHECK(gap == std::vector<char>{4, 3, 0, 0, 0, 9, 0, 0, 0});
+   CHECK(gap == std::vector<char>{4, 8, 3, 0, 0, 0, 9, 0, 0, 0});
+
+   // Extensible: a later version adds an optional member at the end, and
+   // this version reads what it knows of that; and reads its own as before
+   auto newer = psio::to_pssz(NewerGap{3, 9, 40});
+   REQUIRE(psio::validate_pssz<EventsGap>(newer).ok());
+   auto read = psio::from_pssz<EventsGap>(newer);
+   CHECK(read.sub == 3);
+   CHECK(read.oldest == 9);
+   auto record = std::span<const char>{gap}.subspan(1);
+   REQUIRE(psio::validate_pssz<NewerGap>(record).ok());
+   CHECK(!psio::from_pssz<NewerGap>(record).newest.has_value());
 }
