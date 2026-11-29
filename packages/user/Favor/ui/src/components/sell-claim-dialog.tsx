@@ -7,6 +7,7 @@ import {
     profilesContactsGet,
     profilesReadPermission,
 } from "@/hooks/use-favor-contacts";
+import { useCreditLines, useObligations } from "@/hooks/use-favor-data";
 import { useBuyClaim, useSellClaim } from "@/hooks/use-favor-mutations";
 import {
     amountPlaceholder,
@@ -317,13 +318,28 @@ export function SellClaimDialog({
     const [manualBuyer, setManualBuyer] = useState("");
     const nowSec = Math.floor(Date.now() / 1000);
 
+    // Everyone you already have a line or a balance with. Contacts need the
+    // profiles permission, so this keeps the list useful without it.
+    const { data: connectedLines = [] } = useCreditLines();
+    const { data: connectedObligations = [] } = useObligations();
+
     const contactAccounts = useMemo(() => {
         const set = new Set<string>();
         for (const c of contacts as LocalContact[]) {
             if (c.account && c.account !== user) set.add(c.account);
         }
+        for (const l of connectedLines) {
+            for (const a of [l.creditor, l.debtor]) {
+                if (a && a !== user) set.add(a);
+            }
+        }
+        for (const o of connectedObligations) {
+            for (const a of [o.creditor, o.debtor]) {
+                if (a && a !== user) set.add(a);
+            }
+        }
         return [...set];
-    }, [contacts, user]);
+    }, [contacts, connectedLines, connectedObligations, user]);
 
     const manual = manualBuyer.trim();
     const loadAccounts = useMemo(() => {
@@ -595,27 +611,6 @@ export function SellClaimDialog({
                         }}
                     >
                         <div className="grid gap-2">
-                            <Label htmlFor="sell-buyer-manual">
-                                {takingAsk
-                                    ? "Seller account"
-                                    : "Buyer account"}
-                            </Label>
-                            <Input
-                                id="sell-buyer-manual"
-                                placeholder="peter"
-                                value={manualBuyer}
-                                onChange={(e) =>
-                                    setManualBuyer(e.target.value)
-                                }
-                            />
-                            <p className="text-muted-foreground text-xs">
-                                Type an account to check their{" "}
-                                {takingAsk ? "asks" : "bids"}, or pick from
-                                contacts below.
-                            </p>
-                        </div>
-
-                        <div className="grid gap-2">
                             <Label>
                                 {takingAsk
                                     ? "Sellers with a live ask"
@@ -629,8 +624,8 @@ export function SellClaimDialog({
                             ) : options.length === 0 ? (
                                 <p className="text-muted-foreground text-sm">
                                     {takingAsk
-                                        ? `No contacts (or typed account) currently have a live sell-claim offer on ${target.debtor} in ${target.symbol} you can take. A new draw needs ${target.debtor} to know you; unwinding what you already owe them does not. The cost needs the seller's credit line to you, unless it only pays down what they already owe you.`
-                                        : `No contacts (or typed account) currently have a live buy-claim offer on ${target.debtor} in ${target.symbol} you can fill. A new draw needs ${target.debtor} to know the buyer; unwinding what the buyer already owes does not.`}
+                                        ? `None of your contacts or connections (or the typed account) currently have a live sell-claim offer on ${target.debtor} in ${target.symbol} you can take. A new draw needs ${target.debtor} to know you; unwinding what you already owe them does not. The cost needs the seller's credit line to you, unless it only pays down what they already owe you.`
+                                        : `None of your contacts or connections (or the typed account) currently have a live buy-claim offer on ${target.debtor} in ${target.symbol} you can fill. A new draw needs ${target.debtor} to know the buyer; unwinding what the buyer already owes does not.`}
                                 </p>
                             ) : (
                                 <ul className="max-h-48 space-y-1.5 overflow-y-auto">
@@ -714,6 +709,28 @@ export function SellClaimDialog({
                                     })}
                                 </ul>
                             )}
+                        </div>
+
+                        <div className="grid gap-2">
+                            <Label htmlFor="sell-buyer-manual">
+                                {takingAsk
+                                    ? "Someone else? Seller account"
+                                    : "Someone else? Buyer account"}
+                            </Label>
+                            <Input
+                                id="sell-buyer-manual"
+                                placeholder="peter"
+                                value={manualBuyer}
+                                onChange={(e) =>
+                                    setManualBuyer(e.target.value)
+                                }
+                            />
+                            <p className="text-muted-foreground text-xs">
+                                Your contacts and anyone you have a credit
+                                line or balance with are checked for{" "}
+                                {takingAsk ? "asks" : "bids"} automatically.
+                                Type an account here to check someone else.
+                            </p>
                         </div>
 
                         <form.AppField

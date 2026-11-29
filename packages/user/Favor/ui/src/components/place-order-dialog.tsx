@@ -13,6 +13,7 @@ import {
     SettleDebtPicker,
     type Debt,
 } from "@/components/order-forms/settle-debt-picker";
+
 import { TokenOrderForm } from "@/components/order-forms/token-order-form";
 import { TwoWayRateForm } from "@/components/order-forms/two-way-rate-form";
 import { useAssetMap } from "@/hooks/use-assets";
@@ -38,11 +39,12 @@ const CHOICES: {
 }[] = [
     {
         step: "two-way",
-        title: "Offer a two-way rate",
+        title: "Offer a rate",
         description:
-            "Swap between two IOUs in both directions at a rate you set, like AUD and USD.",
+            "Swap between two IOUs at a rate you set, like AUD and USD. Both ways, or one way only.",
         icon: ArrowLeftRight,
     },
+
     {
         step: "settle",
         title: "Settle a debt in another asset",
@@ -67,7 +69,8 @@ const CHOICES: {
 
 const TITLES: Record<Step, string> = {
     choose: "Place an order",
-    "two-way": "Two-way rate",
+    "two-way": "Offer a rate",
+
     settle: "Settle a debt",
     token: "IOU for tokens",
     claims: "Buy claims",
@@ -162,6 +165,7 @@ export function PlaceOrderDialog({
                             onDone={done}
                         />
                     ) : null}
+
 
                     {step === "settle" ? (
                         <SettleDebtPicker
