@@ -670,6 +670,29 @@ void XHttp::log(LogMessage::Severity severity, std::string msg)
                   .message = std::move(msg), .severity = severity, .service = getSender()}));
 }
 
+std::optional<HttpReply> XHttp::query(HttpRequest request)
+{
+   check(getSender() == AccountNumber{"x-events"}, "Wrong sender");
+   // Nothing a client sent stands in for this service's own word
+   std::erase_if(request.headers,
+                 [](const auto& header)
+                 {
+                    return header.matches(XHttp::gateHeader) ||
+                           header.matches(XHttp::localBypassHeader);
+                 });
+   bool requireIdentity = false;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      requireIdentity =
+          XHttp{}.open<IdentityGateTable>().get({}).value_or(IdentityGateRow{}).required;
+   }
+   if (requireIdentity)
+      request.headers.push_back({XHttp::gateHeader, "1"});
+   // The chain's HTTP service asks this one for the root host while it
+   // answers
+   return recurse().to<HttpServer>().query(std::move(request));
+}
+
 std::string XHttp::rootHost(psio::pssz_view<std::string> host)
 {
    return std::string(getRootHost(host));
