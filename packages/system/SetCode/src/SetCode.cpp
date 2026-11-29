@@ -1,3 +1,5 @@
+#include <psibase/UiEvent.hpp>
+#include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
@@ -106,6 +108,18 @@ namespace SystemService
       }
    }
 
+   namespace
+   {
+      void codeChanged(const CodeRow& row)
+      {
+         auto data = psio::to_pssz(CodeChanged{.service   = row.codeNum,
+                                                       .codeHash  = row.codeHash,
+                                                       .vmType    = row.vmType,
+                                                       .vmVersion = row.vmVersion});
+         emitPublicUiEvent(CodeChanged::eventBit, data);
+      }
+   }  // namespace
+
    void SetCode::setCode(AccountNumber     service,
                          uint8_t           vmType,
                          uint8_t           vmVersion,
@@ -148,6 +162,7 @@ namespace SystemService
          codeTable.put(*account);
       else
          codeTable.remove(*account);
+      codeChanged(*account);
 
       if (!code.empty())
       {
@@ -269,6 +284,7 @@ namespace SystemService
       account->vmType    = vmType;
       account->vmVersion = vmVersion;
       codeTable.put(*account);
+      codeChanged(*account);
    }
 
    void SetCode::setFlags(psibase::AccountNumber service, uint64_t flags)
