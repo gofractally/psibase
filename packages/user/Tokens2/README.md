@@ -164,7 +164,7 @@ A token's owner can name a **policy**: a service that is asked before the token'
 **Rules.**
 
 - The policy is asked before any balance is read or changed.
-- An action the policy itself sends is never asked about. That ends recursion, and it is what lets a policy act from inside its own answer.
+- An action the policy itself sends is never asked about. That ends recursion, and it is what lets a policy act from inside its own answer. (The token service is declared recursive for this: a service otherwise refuses to be entered while it is running.)
 - Only this service writes balances and emits token events. A policy acts through this service's actions, so live views stay correct whatever the policy does.
 - A direct transfer is a credit and a debit, and the policy is asked about both.
 
@@ -173,6 +173,8 @@ A token's owner can name a **policy**: a service that is asked before the token'
 - "Skip" from a policy that did not declare the bit fails the action.
 - A token cannot both be unrecallable and have an overriding policy, in either order.
 - The policy, its hooks and the override bit are public fields of the token, so a wallet can tell a plain token from an extended one and say so.
+
+**An example.** `packages/user/TokFee` is a complete policy in about forty lines: it asks to be told of credits, takes a tenth of each for its own account, sends the rest straight to the receiver, and answers "skip".
 
 **Locking.** The owner can lock the policy (a token flag that cannot be turned off). After that the policy, its hooks and the override bit cannot change. Whether the policy's own code can change is a matter for the policy's account: a policy whose account can no longer be changed, on a token whose policy is locked, is final.
 
@@ -206,20 +208,29 @@ Not built: a request page that shows the requesting app's own description of wha
 | Rules | `core/src/tests.rs`, natively | Each rule and each refusal |
 | The invariant | `query_plus_events_is_the_next_query`, natively | Over about 60,000 blocks of random actions (half chosen from the ledger's state so that they succeed), for each account twice and for two readers who are not signed in: the events are packed, checked against their readers as a node checks them, unpacked, applied, and the result compared with a fresh query. Also: every reader of a private event is someone the event is about, everyone it is about is a reader, no UI event is to nobody, supply equals what is held, and every kind of action succeeded. |
 | The bytes | `packed_events_match_the_node_layout`, `malformed_bodies_are_refused` | The layout against the example in `psibase/UiEvent.hpp`; truncated and over-long bodies |
-| On chain | `service/src/tests.rs` | The same rules through the real tables and services |
+| On chain | `service/src/tests.rs` (`cargo psibase test`) | One random sequence of 800 actions is played to the chain and to the model. The outcome of every action agrees (success, or the same refusal), and the stored rows of every table agree throughout. |
+| A policy on chain | `packages/user/TokFee` (`cargo psibase test`) | The example policy overrides a transfer on a chain; a failing override fails the whole action; the policy-only actions are refused to everyone else; the lock holds |
 | Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown |
+| On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; each party of a transfer is sent it; an account's sub-accounts and settings are its alone. It records, for each connection, the query before, every block of events, and the query after. |
+| The recording, through the plugin | `plugin/tests/replay.rs` | For every recorded connection, the first query with the recorded events applied by the plugin's own code is the last query |
+
+Together the last two cover the path from the service to what the page would show, without a browser: service, `emitEvent`, the node's filter by reader, the socket, the plugin's decoding and reducer, and the query.
 
 Run the native tests from `packages/user` with the host target, since the workspace builds for wasm by default:
 
 ```sh
-cargo test --release --target "$(rustc -vV | sed -n 's/host: //p')" -p tokens2-core
+cargo test --release --target "$(rustc -vV | sed -n 's/host: //p')" -p tokens2-core -p tokens2-plugin
 ```
+
+The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2_RECORDING`), and the replay test reads it from there; without a recording the replay test passes and says that it checked nothing.
 
 The invariant test was checked against four deliberate faults (a reader left out, a supply event left out, a settings event left out, a party left out of a credit); it failed on each.
 
 ## The one-page target
 
-The service is meant to run in one 64 KiB page of memory. The rules allocate only the action's own arguments and one event at a time; every string is at most 80 bytes; no table is collected into a list; error messages are short and fixed. It has not yet been built with a one-page layout or measured.
+The service is meant to run in one 64 KiB page of memory. The rules allocate only the action's own arguments and one event at a time; every string is at most 80 bytes; no table is collected into a list; error messages are short and fixed.
+
+Measured once, outside the normal build: with an 8 KiB stack and memory fixed at one page the service links, with 15 KiB of constants and about 42 KiB left for the heap. It has not been run that way, and the build has no setting for it yet. The service's wasm is about 200 KiB; most of that is the table and action machinery, not the rules.
 
 ## Not built yet
 

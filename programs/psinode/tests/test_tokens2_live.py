@@ -14,6 +14,7 @@
 import asyncio
 import json
 import os
+import shutil
 import struct
 import testutil
 import unittest
@@ -24,7 +25,6 @@ from services import Transact
 
 SUBSCRIBED, EVENTS, RESET = 0, 1, 2
 SERVICE = 'tokens2'
-PACKAGES = os.environ.get('TOKENS2_PACKAGES', '/tmp/tokens2-pkgs')
 RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 
 # The numbers of the service's events (tokens2-core, events.rs)
@@ -121,7 +121,10 @@ class TestTokens2Live(unittest.TestCase):
     async def test_live_view(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-        a.install(sources=[PACKAGES], packages=['Tokens2'])
+        # The packages built beside psinode, unless told otherwise.
+        packages = os.environ.get('TOKENS2_PACKAGES') or os.path.join(
+            os.path.dirname(shutil.which(testutil.args.psinode)), 'share', 'psibase', 'packages')
+        a.install(sources=[packages], packages=['Tokens2'])
         a.install_local(['XEvents'])
         a.wait(new_block())
 
