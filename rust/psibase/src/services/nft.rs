@@ -59,9 +59,9 @@ pub struct NftHolderRecord {
 )]
 #[graphql(input_name = "CreditRecordInput")]
 pub struct CreditRecord {
-    nftId: NID,
-    creditor: AccountNumber,
-    debitor: AccountNumber,
+    pub nftId: NID,
+    pub creditor: AccountNumber,
+    pub debitor: AccountNumber,
 }
 
 #[crate::service(name = "nft", dispatch = false, psibase_mod = "crate")]

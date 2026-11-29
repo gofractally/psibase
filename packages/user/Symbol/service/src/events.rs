@@ -21,6 +21,10 @@ pub enum Event {
     Created { symbol: Account, nft: u32, recipient: Account },
     /// The symbol was attached to a token of the `tokens` service.
     Mapped { symbol: Account, token: u32 },
+    /// The symbol was put on a token of the `tokens2` service.
+    Assigned { symbol: Account, token: u32 },
+    /// The symbol was taken off that token and can be used again.
+    Unassigned { symbol: Account, token: u32 },
     /// Symbols of this many letters can now be bought. `nft` is the NFT
     /// whose owner controls how their price moves.
     LengthListed { length: u8, nft: u32 },
@@ -37,12 +41,17 @@ impl Event {
             Event::Mapped { .. } => 1,
             Event::LengthListed { .. } => 2,
             Event::LengthDelisted { .. } => 3,
+            Event::Assigned { .. } => 4,
+            Event::Unassigned { .. } => 5,
         }
     }
 
     pub fn kind(&self) -> Kind {
         match self {
-            Event::Created { .. } | Event::Mapped { .. } => Kind::History,
+            Event::Created { .. }
+            | Event::Mapped { .. }
+            | Event::Assigned { .. }
+            | Event::Unassigned { .. } => Kind::History,
             Event::LengthListed { .. } | Event::LengthDelisted { .. } => Kind::Ui,
         }
     }
@@ -57,7 +66,9 @@ impl Event {
             Event::Created { symbol, nft, recipient } => {
                 w.u64(*symbol).u32(*nft).u64(*recipient);
             }
-            Event::Mapped { symbol, token } => {
+            Event::Mapped { symbol, token }
+            | Event::Assigned { symbol, token }
+            | Event::Unassigned { symbol, token } => {
                 w.u64(*symbol).u32(*token);
             }
             Event::LengthListed { length, nft } => {
@@ -77,6 +88,8 @@ impl Event {
             1 => Event::Mapped { symbol: r.u64()?, token: r.u32()? },
             2 => Event::LengthListed { length: r.u8()?, nft: r.u32()? },
             3 => Event::LengthDelisted { length: r.u8()? },
+            4 => Event::Assigned { symbol: r.u64()?, token: r.u32()? },
+            5 => Event::Unassigned { symbol: r.u64()?, token: r.u32()? },
             _ => return None,
         };
         r.end()?;

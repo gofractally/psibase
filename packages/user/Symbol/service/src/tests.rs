@@ -66,3 +66,127 @@ fn a_new_symbol_is_public_and_its_nft_is_offered(chain: psibase::Chain) -> Resul
     assert_eq!(owner, alice);
     Ok(())
 }
+
+/// The symbol's NFT, accepted by `owner`.
+fn own_symbol(chain: &Chain, name: AccountNumber, owner: AccountNumber) -> Result<u32, psibase::Error> {
+    Wrapper::push_from(chain, Wrapper::SERVICE).admin_create(name, owner).get()?;
+    let nft_id = Wrapper::push(chain).getSymbol(name).get()?.ownerNft;
+    nft::Wrapper::push_from(chain, owner).debit(nft_id, "".into()).get()?;
+    Ok(nft_id)
+}
+
+fn owner_of(chain: &Chain, nft_id: u32) -> AccountNumber {
+    nft::Wrapper::push(chain).getNft(nft_id).get().unwrap().unwrap().owner
+}
+
+fn refusal(result: ChainEmptyResult) -> String {
+    result.trace.error_text().unwrap_or_default()
+}
+
+#[psibase::test_case(packages("Symbol"))]
+fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    chain.new_account(alice)?;
+    chain.new_account(bob)?;
+    let cfe = account!("cfe");
+    let tea = account!("tea");
+    let cfe_nft = own_symbol(&chain, cfe, alice)?;
+    let tea_nft = own_symbol(&chain, tea, bob)?;
+
+    let tokens = ::tokens2::Wrapper::push_from(&chain, alice);
+    let token = tokens.create(4, 1_000_000).get()?;
+    let read = Wrapper::push(&chain);
+    assert_eq!(read.getAssigned(token).get()?, None);
+
+    let a = Wrapper::push_from(&chain, alice);
+    // Not before the symbol's NFT is on offer to the symbol service.
+    assert!(refusal(a.assign(token, cfe)).contains("offer the symbol's NFT"));
+    // Not with a symbol somebody else has put on offer.
+    nft::Wrapper::push_from(&chain, bob).credit(tea_nft, Wrapper::SERVICE, "".into()).get()?;
+    assert!(refusal(a.assign(token, tea)).contains("not on offer from the token's owner"));
+    // Not on a token somebody else owns.
+    assert!(refusal(Wrapper::push_from(&chain, bob).assign(token, tea)).contains("only the token's owner"));
+
+    chain.finish_block();
+    chain.take_events();
+    nft::Wrapper::push_from(&chain, alice).credit(cfe_nft, Wrapper::SERVICE, "".into()).get()?;
+    a.assign(token, cfe).get()?;
+    assert_eq!(read.getAssigned(token).get()?, Some(cfe));
+    assert_eq!(read.getTokenOf(cfe).get()?, Some(token));
+    // The symbol service holds the NFT while the symbol is in use.
+    assert_eq!(owner_of(&chain, cfe_nft), Wrapper::SERVICE);
+    // Everybody is told.
+    chain.finish_block();
+    let ours: Vec<_> = chain
+        .take_events()
+        .into_iter()
+        .filter(|e| e.service == Wrapper::SERVICE)
+        .map(|e| {
+            let (audience, body) = event_wire::unpack(&e.event).unwrap();
+            (audience, events::unpack_body(body).unwrap().1)
+        })
+        .collect();
+    assert_eq!(ours, vec![(Audience::Public, Event::Assigned { symbol: cfe.value, token })]);
+
+    // One symbol per token, one token per symbol.
+    let second = tokens.create(0, 10).get()?;
+    assert!(refusal(a.assign(second, cfe)).contains("symbol is already in use"));
+
+    // Off again: the NFT is offered back, and is alice's once she accepts.
+    assert!(refusal(Wrapper::push_from(&chain, bob).unassign(token)).contains("only the token's owner"));
+    a.unassign(token).get()?;
+    assert_eq!(read.getAssigned(token).get()?, None);
+    assert_eq!(owner_of(&chain, cfe_nft), Wrapper::SERVICE);
+    nft::Wrapper::push_from(&chain, alice).debit(cfe_nft, "".into()).get()?;
+    assert_eq!(owner_of(&chain, cfe_nft), alice);
+
+    // And it can go on another token.
+    nft::Wrapper::push_from(&chain, alice).credit(cfe_nft, Wrapper::SERVICE, "".into()).get()?;
+    a.assign(second, cfe).get()?;
+    assert_eq!(read.getTokenOf(cfe).get()?, Some(second));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Symbol"))]
+fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    chain.new_account(alice)?;
+    let cfe = account!("cfe");
+    let cfe_nft = own_symbol(&chain, cfe, alice)?;
+
+    // One action: the token is created for alice, its ownership accepted,
+    // the symbol's NFT offered and taken, and the symbol put on the token.
+    // Without alice's say-so the symbol service may not act as her.
+    let refused = Wrapper::push_from(&chain, alice).newToken(cfe, 2, 5000);
+    assert!(refused.trace.error_text().unwrap_or_default().contains("not authorized"));
+
+    // With it: alice sends the action through transact.runAs and lists
+    // what the symbol service may do as her while it runs.
+    use psibase::services::transact::{ServiceMethod, Wrapper as Transact};
+    let method = |service: AccountNumber, method: &str| ServiceMethod {
+        service,
+        method: MethodNumber::from(method),
+    };
+    let action = Wrapper::pack_from_to(alice, Wrapper::SERVICE).newToken(cfe, 2, 5000);
+    Transact::push_from(&chain, alice)
+        .runAs(
+            action,
+            vec![
+                method(::tokens2::Wrapper::SERVICE, "create"),
+                method(nft::SERVICE, "debit"),
+                method(nft::SERVICE, "credit"),
+            ],
+        )
+        .get()?;
+    let token = Wrapper::push(&chain).getTokenOf(cfe).get()?.expect("the symbol is on a token");
+    let row = ::tokens2::Wrapper::push(&chain).getToken(token).get()?.unwrap();
+    assert_eq!(row.precision, 2);
+    assert_eq!(owner_of(&chain, row.nft), alice);
+    assert_eq!(Wrapper::push(&chain).getAssigned(token).get()?, Some(cfe));
+    assert_eq!(owner_of(&chain, cfe_nft), Wrapper::SERVICE);
+    // Alice can use the token at once.
+    ::tokens2::Wrapper::push_from(&chain, alice).mint(token, 100, "".into()).get()?;
+    Ok(())
+}
+
