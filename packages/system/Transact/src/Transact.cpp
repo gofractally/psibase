@@ -204,6 +204,17 @@ namespace SystemService
       table.put(config);
    }
 
+   void Transact::setMaxUiEvents(uint32_t count)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _             = recurse();
+      auto table         = Native::tables(KvMode::readWrite).open<ConfigTable>();
+      auto config        = table.get({}).value_or(ConfigRow{});
+      config.maxUiEvents = count;
+      // The node checks the range when the row is written.
+      table.put(config);
+   }
+
    void Transact::setSnapTime(uint32_t seconds)
    {
       check(getSender() == getReceiver(), "Wrong sender");

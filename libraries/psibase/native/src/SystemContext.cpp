@@ -2,6 +2,7 @@
 #include <psibase/FileStore.hpp>
 #include <psibase/Mount.hpp>
 #include <psibase/Socket.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
 #include <psibase/Watchdog.hpp>
 
@@ -21,6 +22,7 @@ namespace psibase
       std::shared_ptr<Mount>                      mountpoints;
       std::shared_ptr<UsageMeter>                 usage;
       std::shared_ptr<FileStore>                  files;
+      std::shared_ptr<UiEventHub>                 uiEvents;
 
       // TODO: This assumes that systemContexts are always returned to the cache
       std::vector<SystemContext*> allSystemContexts;
@@ -32,7 +34,8 @@ namespace psibase
             sockets(std::make_shared<Sockets>(this->db)),
             mountpoints(std::make_shared<Mount>()),
             usage(std::make_shared<UsageMeter>()),
-            files(std::make_shared<FileStore>(this->db.directory() / "files"))
+            files(std::make_shared<FileStore>(this->db.directory() / "files")),
+            uiEvents(std::make_shared<UiEventHub>())
       {
       }
    };
@@ -88,6 +91,11 @@ namespace psibase
       return impl->files;
    }
 
+   std::shared_ptr<UiEventHub> SharedState::uiEvents()
+   {
+      return impl->uiEvents;
+   }
+
    bool SharedState::needGenesis() const
    {
       auto sharedDb = [&]
@@ -120,7 +128,8 @@ namespace psibase
                                                                      impl->sockets,
                                                                      impl->mountpoints,
                                                                      impl->usage,
-                                                                     impl->files});
+                                                                     impl->files,
+                                                                     impl->uiEvents});
          impl->allSystemContexts.push_back(result.get());
          return result;
       }

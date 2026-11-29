@@ -13,6 +13,7 @@
 namespace psibase
 {
    struct UsageRecord;
+   class UiEventBlock;
    // A block producer is not ready to apply a transaction from its queue in
    // the block it has open: the transaction needs service code this node has
    // not compiled (WasmCache::mustDefer). Nothing about the transaction: it
@@ -25,6 +26,7 @@ namespace psibase
 
    struct BlockContext
    {
+      ~BlockContext();
       SystemContext&    systemContext;
       Database          db;
       WriterPtr         writer;
@@ -68,6 +70,31 @@ namespace psibase
       // most maxBlockSize, unless it holds a single transaction or is the
       // genesis block. Throws otherwise.
       void checkBlockSize() const;
+      // UI events (gofractally/psibase#2311). The chain's limit as of the
+      // start of this block and how many the block has emitted so far.
+      // Counted on every node and in every kind of run, so that all nodes
+      // agree on what fits; the events themselves are kept only in
+      // `uiEvents`.
+      std::uint32_t maxUiEvents = 0;
+      using UiEventMark         = std::uint32_t;
+      UiEventMark uiEventCount  = 0;
+      // Set before start() by whoever executes a block that may become the
+      // head (ForkDb): start() then asks the node's hub for a buffer.
+      // Otherwise, and on a node that does not serve UI events, there is no
+      // buffer and an emit copies nothing.
+      bool                          keepUiEvents = false;
+      std::unique_ptr<UiEventBlock> uiEvents;
+      // One event of the transaction that began at `transactionStart`.
+      // Throws if the block cannot take it.
+      void emitUiEvent(AccountNumber         service,
+                       std::span<const char> event,
+                       const UiEventMark&    transactionStart);
+      // Forgets what was emitted since the mark: the transaction failed.
+      void rollbackUiEvents(const UiEventMark& mark);
+      // The block is the head: its events, for UiEventHub::publish. Null if
+      // none were kept.
+      std::unique_ptr<UiEventBlock> takeUiEvents(const Checksum256& blockId);
+
       // Both of these are supersets of the actual values,
       // as they are not reverted when a transaction fails.
       std::set<AccountNumber>     modifiedAuthAccounts;

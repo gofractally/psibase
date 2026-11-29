@@ -52,7 +52,8 @@
    X(socketOpen)                         \
    X(socketSend)                         \
    X(socketSetFlags)                     \
-   X(readFile)
+   X(readFile)                           \
+   X(emitEvent)
 
 // Host functions that only a node-local service may import. They are not
 // part of the chain's rules: a chain service that imports one is refused
@@ -64,7 +65,8 @@
    X(fileCommit)                        \
    X(fileRemove)                        \
    X(fileSize)                          \
-   X(fileRead)
+   X(fileRead)                          \
+   X(socketSubscribe)
 
 // Everything an engine registers
 #define PSIBASE_ALL_HOST_FUNCTIONS(X) \

@@ -350,6 +350,34 @@ namespace psibase
       PSIBASE_NATIVE(readFile)
       std::uint32_t readFile(const char* name, std::uint32_t len);
 
+      /// Emits an event (gofractally/psibase#2311). `kind` is an
+      /// [EventKind]; for `EventKind::ui`, `event` is a packed [UiEvent].
+      ///
+      /// Nothing is returned and nothing a service can observe depends on
+      /// what the node does with the event: a node that serves no UI drops
+      /// it. An event that is malformed is dropped as well, by the nodes
+      /// that would have delivered it. Only a transaction may emit; what a
+      /// transaction that fails emitted is forgotten. An event is at most
+      /// `maxUiEventSize` bytes, and a block may emit
+      /// `ConfigRow::maxUiEvents` of them; a transaction that would take it
+      /// over does not fit.
+      PSIBASE_NATIVE(emitEvent)
+      void emitEvent(std::uint32_t kind, const char* event, std::uint32_t size);
+
+      /// For node-local services: sets which UI events a WebSocket is sent
+      /// (gofractally/psibase#2311). `subscription` is a packed
+      /// [UiSubscription]; it replaces the socket's previous one, and with
+      /// no filters it ends it. The caller has verified the account in it.
+      /// The node then writes to the socket itself (see UiEvent.hpp for
+      /// the messages).
+      ///
+      /// Returns 0, or an error:
+      /// - `ENOSYS`: this node does not serve UI events
+      /// - `EBADF`: fd is not a valid file descriptor
+      /// - `ENOTSUP`: the socket is not a WebSocket
+      PSIBASE_NATIVE(socketSubscribe)
+      std::int32_t socketSubscribe(std::int32_t fd, const char* subscription, std::uint32_t size);
+
       /// Plain files of the calling node-local service
       /// (gofractally/psibase#2312). A name is 1 to 128 characters of a-z
       /// and 0-9. A file is written front to back under one name and then
@@ -805,6 +833,26 @@ namespace psibase
       if (auto err = raw::socketSetFlags(fd, mask, value))
       {
          errno = err;
+         return -1;
+      }
+      return 0;
+   }
+
+   /// Emits a UI event of the calling service: `type` is the one bit that
+   /// says which of its events this is, `data` its packed arguments.
+   /// `audience` are the accounts that may see it; see also
+   /// [emitPublicUiEvent]. (gofractally/psibase#2311)
+   void emitUiEvent(std::uint64_t                  type,
+                    std::span<const AccountNumber> audience,
+                    std::span<const char>          data);
+   /// Emits a UI event that anybody who can reach the node's API may see.
+   void emitPublicUiEvent(std::uint64_t type, std::span<const char> data);
+
+   inline std::int32_t socketSubscribe(std::int32_t fd, std::span<const char> subscription)
+   {
+      if (auto err = raw::socketSubscribe(fd, subscription.data(), subscription.size()))
+      {
+         errno = -err;
          return -1;
       }
       return 0;
