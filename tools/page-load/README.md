@@ -42,6 +42,9 @@ of the first baseline are committed in `results/`.
 | `--out DIR`, `--tag T` | `results/` | where the files go; a suffix for their names |
 | `--timeout S` | 90 | how long to wait for a page's content before recording a failure |
 | `--force` | off | run although the machine is busy |
+| `--prepared` | `seeded` | what a cold context holds of the supervisor's prepared-plugin cache (IndexedDB `psibase-plugin-cache` on the supervisor's origin): `seeded` = what sign-in left (as always before), `empty` = nothing, as on a device that never ran a plugin |
+| `--max-load N` | 3 | a profile's loads start only when the 1-minute load average is under N (waits up to 5 minutes; the value seen is written with the results) |
+| `--shots DIR` | — | a screenshot of each page's first cold load, to check the content marker by eye |
 
 ### Against a real deployment
 
@@ -191,3 +194,38 @@ has none), name the profile and cold or warm, and take before and after on the
 same machine in the same session. A page meets the target when its **cold**
 number is ≤ 2 s. Post the full table as a comment on the issue, with the
 commit that was measured.
+
+## Wallet comparison (old `tokens` wallet, tokens2, home) on an account with data
+
+A new account's wallet is empty, so its load time says little. Three more
+scripts measure the wallets on an account that holds something:
+
+```sh
+# 1. data: one account with 5 tokens (0, 2, 4, 6, 8 decimals), 1000 transfers
+#    (500 sent, 500 received, 5 counterparties) and 3 + 3 waiting transfers, in
+#    `tokens2` AND in the old `tokens` service. Its header says exactly what it
+#    creates. It writes the account's key to /tmp/page-load-seed-<port>/.
+node seed-wallet.mjs --build ~/psibase-tokens2-build --chain /tmp/tokens2-chain --target https://psibase.localhost:8563
+
+# 2. timed loads (four runs: +150 ms, +40 ms, no delay, +40 ms with an empty
+#    prepared-plugin cache), signed in as that account by importing its key
+./run-wallet-comparison.sh <commit> /tmp/page-load-seed-8563/seed.json
+
+# 3. after load: the data set as queried, requests per minute while idle,
+#    requests for one transfer, and what an open History page asks when a
+#    transfer arrives
+node wallet-activity.mjs --seed /tmp/page-load-seed-8563/seed.json --commit <commit>
+```
+
+Pages added to `PAGES` for this: `tokens2`, `tokens2-history` (first page of 25
+and one "Load more"), `wallet-activity` (the old wallet's Activity table; it has
+no history page and no paging) and `tokens-root` (what `tokens.<root>/` serves:
+the service publishes no page). The old wallet itself is `wallet`
+(`<home>.<root>/tokens`), as in the baseline.
+
+Besides the baseline's columns each run now reports, per page: the requests
+before the content **by purpose** (the page's own files; supervisor and plugin
+loading; queries; the preflights of each), how many waves held a query, every
+query before the content with its start, duration and answer size, the
+WebSockets opened before the content, and the state of the prepared-plugin
+cache before and after each load.
