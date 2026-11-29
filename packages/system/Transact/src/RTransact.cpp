@@ -1497,6 +1497,9 @@ namespace
       std::optional<LoginTokenData> session;
       bool                          bearer = false;
       std::optional<LoginTokenData> visitor;
+      // The account of a token that is good except that it was issued
+      // for another app
+      std::optional<AccountNumber> payer;
    };
 
    FoundSession findSessionToken(const HttpRequest& request)
@@ -1515,8 +1518,15 @@ namespace
 
       auto isValidJwt = [&](const LoginTokenData& decoded)
       {
-         return decoded.aud == rootHost && checkExp(decoded.exp) &&
-                (decoded.sub == AccountNumber{} || decoded.app == app);
+         if (decoded.aud != rootHost || !checkExp(decoded.exp))
+            return false;
+         if (decoded.sub == AccountNumber{} || decoded.app == app)
+            return true;
+         // An account's token for another app. Tokens issued before
+         // tokens named an app (none) are no good for anything.
+         if (decoded.app != AccountNumber{} && !result.payer)
+            result.payer = decoded.sub;
+         return false;
       };
 
       for (const auto& token : request.getCookie("__Secure-VISITOR"))
@@ -1588,6 +1598,8 @@ SessionInfo RTransact::getSession(HttpRequest request)
       else if (token->sub != AccountNumber{})
          result.user = token->sub;
    }
+   else
+      result.payer = found.payer;
    if (found.visitor)
       result.visitor = subjectOf(*found.visitor);
    return result;

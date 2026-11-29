@@ -201,7 +201,9 @@ namespace
                               .target      = req.target,
                               .contentType = req.contentType,
                               .headers     = req.headers};
-      if (auto user = to<RTransact>().getUser(std::move(credentials)))
+      // Whoever the token names pays, whichever app it was issued for
+      auto session = to<RTransact>().getSession(std::move(credentials));
+      if (auto user = session.user ? session.user : session.payer)
       {
          Native::sessionDirect(KvMode::readWrite)
              .open<SocketIdentityTable>()
