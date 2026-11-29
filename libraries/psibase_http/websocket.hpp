@@ -157,7 +157,7 @@ namespace psibase::http
                     std::shared_ptr<const void>                keep) override
       {
          uiSubscribedOnce.store(true, std::memory_order_relaxed);
-         std::size_t bytes = 13 + std::size_t{selection.count} * 4;
+         std::size_t bytes = 17 + std::size_t{selection.count} * 4;
          selection.forEach([&](std::uint32_t i) { bytes += block->bodies[i].size; });
          if (uiPendingBytes.load(std::memory_order_relaxed) + bytes > maxUiPendingBytes)
             return false;
