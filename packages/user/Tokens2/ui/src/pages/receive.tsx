@@ -94,12 +94,11 @@ export const Receive = () => {
                             ariaLabel="Copy your account name"
                         />
                     </div>
-                    {!wallet.autoAccept && (
-                        <p className="text-muted-foreground mt-3 text-sm">
-                            What you are sent waits on your Balances page until
-                            you accept it. You can change that in Settings.
-                        </p>
-                    )}
+                    <p className="text-muted-foreground mt-3 text-sm">
+                        What you are sent waits on your Balances page until you
+                        accept it, unless you have chosen, on that token's
+                        page, to accept the token automatically.
+                    </p>
                 </CardContent>
             </Card>
 

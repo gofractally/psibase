@@ -1,14 +1,16 @@
 // The live view's messages as the wallet uses them: what they mean and in
 // what order they are applied. Nothing here touches the network, the plugin
 // or React, so all of it can be tested directly. (The socket itself is the
-// supervisor's: see `subscribeOwnEvents` in common-lib.)
+// supervisor's: see `queryOwnService` in common-lib.)
 
 /** What the node said, as the supervisor passes it on. */
 export type LiveMessage =
-    | { type: "subscribed"; block: number }
+    /** The answer to the wallet query, read at `block`. */
+    | { type: "result"; block: number; status: number; body: string }
     /** The events of one block: `bodies` in the order they were emitted. */
     | { type: "events"; block: number; bodies: Uint8Array[] }
-    | { type: "reset"; block: number };
+    /** Events were lost, or could not be sent from the answer's block on. */
+    | { type: "reset" | "gap"; block: number };
 
 /** How long to wait before the nth new attempt (0 is the first retry). */
 export function retryDelayMs(attempt: number): number {
@@ -23,8 +25,8 @@ export type LiveViewLike<W> = {
 };
 
 export type LiveSessionDeps<W> = {
-    /** `live.start`: the wallet as of now. */
-    start: () => Promise<LiveViewLike<W>>;
+    /** `live.open`: the wallet the query's answer describes, as of `block`. */
+    open: (answer: string, block: number) => Promise<LiveViewLike<W>>;
     /** `live.apply`: the wallet after the events of `block`. */
     apply: (
         state: Uint8Array,
@@ -38,12 +40,16 @@ export type LiveSessionDeps<W> = {
 };
 
 /**
- * One life of the view, from "subscribed" until it fails: asks once, then
- * applies each later block's events, in order, one call at a time.
- * Messages that arrive while a call is in flight wait their turn.
+ * One life of the view, from the query's answer until it fails: opens the
+ * view from the answer, then applies each later block's events, in order,
+ * one call at a time. Messages that arrive while a call is in flight wait
+ * their turn. The node sends only the events of blocks after the answer's,
+ * so nothing has to be skipped; an event of a block the view already
+ * covers is passed over all the same.
  *
- * It ends itself on a reset, on `restart`, on a failed call; the caller
- * ends it (`stop`) when the subscription closes. After either, it does nothing.
+ * It ends itself on a reset, on a gap, on an answer that is not a 200, on
+ * `restart`, on a failed call; the caller ends it (`stop`) when the
+ * socket closes. After either, it does nothing.
  */
 export class LiveSession<W extends { block: number }> {
     private state: Uint8Array | null = null;
@@ -58,12 +64,15 @@ export class LiveSession<W extends { block: number }> {
     receive(message: LiveMessage): void {
         if (this.stopped) return;
         switch (message.type) {
-            case "subscribed":
-                // Only the first one starts the view.
-                if (!this.started) {
-                    this.started = true;
-                    void this.run(() => this.deps.start());
-                }
+            case "result":
+                // One query, one answer: only the first one opens the view.
+                if (this.started) return;
+                this.started = true;
+                if (message.status !== 200) this.fail();
+                else
+                    void this.run(() =>
+                        this.deps.open(message.body, message.block),
+                    );
                 return;
             case "events":
                 this.queue.push({
@@ -73,6 +82,7 @@ export class LiveSession<W extends { block: number }> {
                 void this.drain();
                 return;
             case "reset":
+            case "gap":
                 this.fail();
                 return;
         }
@@ -113,8 +123,8 @@ export class LiveSession<W extends { block: number }> {
     }
 
     private async drain(): Promise<void> {
-        // Nothing is applied before `start` has answered: until then there
-        // is no state to apply it to, and no block to compare with.
+        // Nothing is applied before `open` has answered: until then there
+        // is no state to apply it to.
         if (this.busy || this.stopped || this.state === null) return;
         for (;;) {
             const next = this.queue.shift();

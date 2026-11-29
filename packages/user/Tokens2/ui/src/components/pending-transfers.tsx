@@ -1,11 +1,16 @@
 import type { PendingTransfer, Wallet } from "@/lib/schemas";
 
+import { useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { formatAmount } from "@/lib/decimal";
-import { tokenName, tokenOf } from "@/lib/wallet";
+import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 
-import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
+import {
+    callPluginFunction,
+    tokens2,
+    usePluginFunctionMutation,
+} from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
 import {
     Card,
@@ -14,6 +19,7 @@ import {
     CardHeader,
     CardTitle,
 } from "@shared/shadcn/ui/card";
+import { toast } from "@shared/shadcn/ui/sonner";
 
 import { TokenIcon } from "./token-icon";
 
@@ -49,6 +55,35 @@ const Row = ({
     </li>
 );
 
+/**
+ * Offered once, right after the user accepts a token for the first time:
+ * to accept that token, and no other, automatically from now on. The same
+ * switch is on the token's page.
+ */
+const offerAlways = (tokenId: number) => {
+    const name = tokenName(tokenId);
+    toast(`Always accept ${name} from now on?`, {
+        description:
+            "What you are sent of it would go straight into your balance. You can change this on the token's page.",
+        duration: 30000,
+        action: {
+            label: `Always accept ${name}`,
+            onClick: () =>
+                void toast.promise(
+                    callPluginFunction(tokens2.settings.setTokenAutoAccept, [
+                        tokenId,
+                        true,
+                    ]),
+                    {
+                        loading: "Saving",
+                        success: `${name} is accepted automatically from now on`,
+                        error: "Could not save",
+                    },
+                ),
+        },
+    });
+};
+
 /** Transfers others sent that wait for the user: accept or decline. */
 export const WaitingForYou = ({
     wallet,
@@ -57,12 +92,24 @@ export const WaitingForYou = ({
     wallet: Wallet;
     user: string;
 }) => {
+    // The tokens being accepted that the user holds none of and does not
+    // accept automatically: as far as the wallet shows, accepted for the
+    // first time.
+    const firstOf = useRef(new Set<number>());
+    const isFirst = (tokenId: number) =>
+        balanceOf(wallet, tokenId) === undefined &&
+        !wallet.tokenSettings.some(
+            (s) => s.tokenId === tokenId && s.autoAccept,
+        );
     // The wallet is not refetched after these: the events update it.
     const accept = usePluginFunctionMutation(tokens2.transfer.accept, {
         toast: {
             loading: "Accepting",
             success: "Accepted",
             error: "Could not accept",
+        },
+        onSuccess: (_, [tokenId]) => {
+            if (firstOf.current.delete(tokenId)) offerAlways(tokenId);
         },
     });
     const decline = usePluginFunctionMutation(tokens2.transfer.decline, {
@@ -97,14 +144,16 @@ export const WaitingForYou = ({
                             <Button
                                 size="sm"
                                 disabled={busy}
-                                onClick={() =>
+                                onClick={() => {
+                                    if (isFirst(p.tokenId))
+                                        firstOf.current.add(p.tokenId);
                                     accept.mutate([
                                         p.tokenId,
                                         p.creditor,
                                         p.amount,
                                         "",
-                                    ])
-                                }
+                                    ]);
+                                }}
                             >
                                 Accept
                             </Button>

@@ -37,6 +37,13 @@ const view = (block: number, applied: number[], restart = false): View => ({
     restart,
 });
 
+const result = (block: number, status = 200): LiveMessage => ({
+    type: "result",
+    block,
+    status,
+    body: `answer at ${block}`,
+});
+
 const events = (block: number): LiveMessage => ({
     type: "events",
     block,
@@ -46,17 +53,18 @@ const events = (block: number): LiveMessage => ({
 /** A session whose plugin calls the test answers one at a time. */
 const harness = () => {
     const calls: {
-        kind: "start" | "apply";
+        kind: "open" | "apply";
         block?: number;
+        answer?: string;
         state?: Uint8Array;
         done: ReturnType<typeof deferred<View>>;
     }[] = [];
     const wallets: W[] = [];
     let failures = 0;
     const session = new LiveSession<W>({
-        start: () => {
+        open: (answer, block) => {
             const done = deferred<View>();
-            calls.push({ kind: "start", done });
+            calls.push({ kind: "open", answer, block, done });
             return done.promise;
         },
         apply: (state, block) => {
@@ -71,14 +79,16 @@ const harness = () => {
 };
 
 describe("LiveSession", () => {
-    it("asks once after subscribed, then applies later blocks in order", async () => {
+    it("opens the view from the answer and its block, then applies later blocks in order", async () => {
         const h = harness();
-        h.session.receive(events(9)); // before subscribed: waits
+        h.session.receive(events(9)); // before the answer: waits
         expect(h.calls).toHaveLength(0);
-        h.session.receive({ type: "subscribed", block: 10 });
-        expect(h.calls.map((c) => c.kind)).toEqual(["start"]);
+        h.session.receive(result(10));
+        expect(h.calls.map((c) => [c.kind, c.answer, c.block])).toEqual([
+            ["open", "answer at 10", 10],
+        ]);
 
-        // These arrive while `start` is in flight.
+        // These arrive while `open` is in flight.
         h.session.receive(events(10));
         h.session.receive(events(11));
         h.session.receive(events(12));
@@ -87,7 +97,8 @@ describe("LiveSession", () => {
 
         h.calls[0].done.resolve(view(10, []));
         await tick();
-        // 9 and 10 are skipped; 11 is applied to start's state, alone.
+        // The node sends nothing of block 10 or before; if it did, 9 and
+        // 10 are passed over. 11 is applied to the opened state, alone.
         expect(h.wallets).toEqual([{ block: 10, applied: [] }]);
         expect(h.calls).toHaveLength(2);
         expect(h.calls[1].block).toBe(11);
@@ -114,7 +125,7 @@ describe("LiveSession", () => {
 
     it("applies a block that arrives when nothing is in flight", async () => {
         const h = harness();
-        h.session.receive({ type: "subscribed", block: 1 });
+        h.session.receive(result(1));
         h.calls[0].done.resolve(view(1, []));
         await tick();
         h.session.receive(events(1));
@@ -126,16 +137,43 @@ describe("LiveSession", () => {
         expect(h.calls[1].block).toBe(2);
     });
 
-    it("ignores a second subscribed", async () => {
+    it("ignores a second answer", async () => {
         const h = harness();
-        h.session.receive({ type: "subscribed", block: 1 });
-        h.session.receive({ type: "subscribed", block: 2 });
+        h.session.receive(result(1));
+        h.session.receive(result(2));
         expect(h.calls).toHaveLength(1);
+    });
+
+    it("fails on an answer that is not a 200, without opening a view", async () => {
+        const h = harness();
+        h.session.receive(result(1, 404));
+        h.session.receive(events(2));
+        await tick();
+        expect(h.failures()).toBe(1);
+        expect(h.calls).toHaveLength(0);
+    });
+
+    it("fails once on a gap, before or after the answer", async () => {
+        const before = harness();
+        before.session.receive({ type: "gap", block: 5 });
+        before.session.receive(result(6));
+        expect(before.failures()).toBe(1);
+        expect(before.calls).toHaveLength(0);
+
+        const after = harness();
+        after.session.receive(result(1));
+        after.calls[0].done.resolve(view(1, []));
+        await tick();
+        after.session.receive({ type: "gap", block: 5 });
+        after.session.receive(events(6));
+        await tick();
+        expect(after.failures()).toBe(1);
+        expect(after.calls).toHaveLength(1);
     });
 
     it("fails once on reset, and then does nothing", async () => {
         const h = harness();
-        h.session.receive({ type: "subscribed", block: 1 });
+        h.session.receive(result(1));
         h.calls[0].done.resolve(view(1, []));
         await tick();
         h.session.receive({ type: "reset", block: 2 });
@@ -148,7 +186,7 @@ describe("LiveSession", () => {
 
     it("fails when the plugin asks to restart, without showing that wallet", async () => {
         const h = harness();
-        h.session.receive({ type: "subscribed", block: 1 });
+        h.session.receive(result(1));
         h.calls[0].done.resolve(view(1, []));
         await tick();
         h.session.receive(events(2));
@@ -163,7 +201,7 @@ describe("LiveSession", () => {
 
     it("fails when a call fails", async () => {
         const h = harness();
-        h.session.receive({ type: "subscribed", block: 1 });
+        h.session.receive(result(1));
         h.calls[0].done.reject(new Error("no"));
         await tick();
         expect(h.failures()).toBe(1);
@@ -172,7 +210,7 @@ describe("LiveSession", () => {
 
     it("drops the answer of a call that was in flight when stopped", async () => {
         const h = harness();
-        h.session.receive({ type: "subscribed", block: 1 });
+        h.session.receive(result(1));
         h.session.stop();
         h.calls[0].done.resolve(view(1, []));
         await tick();
