@@ -130,6 +130,11 @@ export function OfferRepayDialog({
     const post = useSetFxOffer();
     const remove = useRemoveFxOffer();
     const owedHuman = formatRawAmount(owedRaw, fromPrecision);
+    // A public order can open new trades, so it is not about one debt. Editing
+    // from the Trade page has no debt at hand either.
+    const isPublicEdit =
+        !!editPolicy && editPolicy.posterIsCreditor && !editPolicy.rebookOnly;
+    const showDebtNote = BigInt(owedRaw || "0") > 0n && !isPublicEdit;
     const otherAssets = assets.filter((a) => a.id !== fromAsset);
     // useAppForm keeps the first onSubmit. The open offer changes after that.
     const submitRef = useRef({
@@ -160,7 +165,11 @@ export function OfferRepayDialog({
                         remaining: value.remaining.trim(),
                         expiresAtSeconds: current.editPolicy?.expiresAt ?? 0,
                         // Settling a debt never opens a trade or prices a path.
-                        rebookOnly: current.posterIsCreditor,
+                        // Editing keeps what the order already was: a public
+                        // order must not turn into a settle-only one.
+                        rebookOnly: current.editPolicy
+                            ? current.editPolicy.rebookOnly
+                            : current.posterIsCreditor,
                     },
                     {
                         onSuccess: () => {
@@ -210,14 +219,18 @@ export function OfferRepayDialog({
                 <DialogHeader>
                     <DialogTitle>
                         {editPolicy
-                            ? "Edit convert offer"
+                            ? isPublicEdit
+                                ? "Edit order"
+                                : "Edit convert offer"
                             : posterIsCreditor
                               ? "Offer to convert"
                               : "Offer to repay in another asset"}
                     </DialogTitle>
                     <DialogDescription>
                         {editPolicy
-                            ? posterIsCreditor
+                            ? isPublicEdit
+                              ? `Change the rate or budget of this public order. It can still open new trades and price payments you forward. The budget is shared by everyone who takes it.`
+                              : posterIsCreditor
                                 ? `Change the rate or budget for this pair. The budget is still the cap for everyone who owes you ${fromSymbol}.`
                                 : `Change the rate or budget for this pair. The budget is still the cap for everyone who holds ${fromSymbol} on you.`
                             : posterIsCreditor
@@ -233,24 +246,33 @@ export function OfferRepayDialog({
                         void form.handleSubmit();
                     }}
                 >
-                    <p className="text-muted-foreground text-sm">
-                        {posterIsCreditor ? "They owe you " : "You owe "}
-                        <span className="text-foreground font-mono tabular-nums">
-                            {owedHuman} {fromSymbol}
-                        </span>
-                    </p>
-                    <p className="text-muted-foreground text-xs">
-                        Settling rebooks the debt that already exists, so nobody
-                        needs a credit line in the new asset to take this.
-                    </p>
+                    {showDebtNote ? (
+                        <>
+                            <p className="text-muted-foreground text-sm">
+                                {posterIsCreditor
+                                    ? "They owe you "
+                                    : "You owe "}
+                                <span className="text-foreground font-mono tabular-nums">
+                                    {owedHuman} {fromSymbol}
+                                </span>
+                            </p>
+                            <p className="text-muted-foreground text-xs">
+                                Settling rebooks the debt that already exists,
+                                so nobody needs a credit line in the new asset
+                                to take this.
+                            </p>
+                        </>
+                    ) : null}
                     <form.Field
                         name="toAsset"
                         children={(field) => (
                             <AssetField
                                 label={
-                                    posterIsCreditor
-                                        ? "They will owe"
-                                        : "They receive"
+                                    isPublicEdit
+                                        ? "You owe"
+                                        : posterIsCreditor
+                                          ? "They will owe"
+                                          : "They receive"
                                 }
                                 assets={otherAssets}
                                 value={field.state.value}
@@ -333,6 +355,7 @@ export function OfferRepayDialog({
                                         </p>
                                     ) : null}
                                     {existing &&
+                                    !editPolicy &&
                                     posterIsCreditor &&
                                     !existing.rebookOnly ? (
                                         <p className="text-amber-800 text-xs dark:text-amber-300">

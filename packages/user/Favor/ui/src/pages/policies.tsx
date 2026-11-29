@@ -8,6 +8,7 @@ import {
 } from "@/components/buy-claim-offer-dialog";
 import { formatExpiresAt } from "@/components/expires-at-picker";
 import { PageHeader } from "@/components/page-header";
+import { OfferRepayDialog } from "@/components/currency-deal-dialog";
 import { PlaceOrderDialog } from "@/components/place-order-dialog";
 import {
     TradeNetworkDialog,
@@ -30,7 +31,7 @@ import {
     useRemoveSellClaimOffer,
 } from "@/hooks/use-favor-mutations";
 import { ppmToPercentInput } from "@/lib/form";
-import type { ClaimOffer } from "@/lib/graphql";
+import type { ClaimOffer, FxOffer } from "@/lib/graphql";
 import { displayAmount, formatFxToRate } from "@/lib/amount";
 import { groupFxOffers } from "@/lib/orders";
 
@@ -64,6 +65,7 @@ export function PoliciesPage() {
     const removeCash = useRemoveCashQuote();
     const [orderOpen, setOrderOpen] = useState(false);
     const [network, setNetwork] = useState<TradePair | null>(null);
+    const [editingOffer, setEditingOffer] = useState<FxOffer | null>(null);
 
     const orders = useMemo(() => groupFxOffers(currency), [currency]);
     const tokenPrecisions = useTokenPrecisionMap(
@@ -325,6 +327,16 @@ export function PoliciesPage() {
                                                     type="button"
                                                     variant="outline"
                                                     size="sm"
+                                                    onClick={() =>
+                                                        setEditingOffer(p)
+                                                    }
+                                                >
+                                                    Edit
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
                                                     disabled={removing}
                                                     onClick={() =>
                                                         removeOffer.mutate({
@@ -519,6 +531,24 @@ export function PoliciesPage() {
                 }}
                 assets={assets}
                 prefill={claimPrefill}
+            />
+            <OfferRepayDialog
+                open={editingOffer !== null}
+                onOpenChange={(open) => {
+                    if (!open) setEditingOffer(null);
+                }}
+                counterparty=""
+                fromAsset={editingOffer?.fromAsset ?? 0}
+                fromSymbol={editingOffer ? symbolOf(editingOffer.fromAsset) : ""}
+                fromPrecision={
+                    editingOffer ? precisionOf(editingOffer.fromAsset) : 0
+                }
+                owedRaw="0"
+                assets={assets}
+                precisionOf={precisionOf}
+                policies={currency}
+                editPolicy={editingOffer}
+                posterIsCreditor={editingOffer?.posterIsCreditor ?? false}
             />
             <TradeNetworkDialog
                 pair={network}

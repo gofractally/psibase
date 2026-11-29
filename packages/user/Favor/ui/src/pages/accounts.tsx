@@ -20,6 +20,10 @@ import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
 import { ForwardBanner } from "@/components/forward-banner";
 import { CreditLineDialog } from "@/components/credit-line-dialog";
 import { InviteShareDialog } from "@/components/invite-share-dialog";
+import {
+    LinesToReturn,
+    type ReturnableLine,
+} from "@/components/lines-to-return";
 
 import { TransferDialog } from "@/components/transfer-dialog";
 import { transferPrefillFromSearch } from "@/lib/transfer-url";
@@ -46,6 +50,7 @@ import {
     mergeCounterparties,
     otherCurrenciesWithBalance,
     positionTotals,
+    returnLineLimit,
     type CounterpartyRow,
 } from "@/lib/account-groups";
 import {
@@ -199,6 +204,28 @@ export function AccountsPage() {
                 ? rowsInCurrency
                 : rowsInCurrency.filter((r) => r.hasBalance),
         [rowsInCurrency, showEmpty],
+    );
+    // Lines other people extended to you that you have not returned, in any
+    // currency. "Not now" is remembered on this device.
+    const [dismissedReturns, setDismissedReturns] = useLocalStorage<string[]>(
+        "favor.accounts.dismissedReturns",
+        [],
+    );
+    const [returning, setReturning] = useState<ReturnableLine | null>(null);
+    const linesToReturn = useMemo<ReturnableLine[]>(
+        () =>
+            mergeCounterparties(savingsAll, loansAll)
+                .filter((r) => r.lineFromThem && !r.lineToThem)
+                .map((r) => ({
+                    key: `${r.counterparty}:${r.assetId}`,
+                    counterparty: r.counterparty,
+                    title: label(r.counterparty),
+                    symbol: symbolOf(r.assetId),
+                    precision: precisionOf(r.assetId),
+                    line: r.lineFromThem!,
+                }))
+                .filter((item) => !dismissedReturns.includes(item.key)),
+        [savingsAll, loansAll, dismissedReturns, label, symbolOf, precisionOf],
     );
     const { data: invites = [] } = useInvites();
     // Claimed invites are already real credit lines. They show as account
@@ -362,6 +389,25 @@ export function AccountsPage() {
                 onSaved={() => setShowEmpty(true)}
             />
 
+            <CreditLineDialog
+                open={returning !== null}
+                onOpenChange={(open) => {
+                    if (!open) setReturning(null);
+                }}
+                assets={assets}
+                precisionOf={precisionOf}
+                editing={null}
+                prefillDebtor={returning?.counterparty}
+                assetId={returning?.line.assetId}
+                prefillLimit={
+                    returning
+                        ? returnLineLimit(returning.line, returning.precision)
+                        : undefined
+                }
+                prefillDeplete={returning?.line.depleteOnDebit}
+                onSaved={() => setShowEmpty(true)}
+            />
+
             <InviteShareDialog
                 inviteId={shareInviteId}
                 onClose={() => setShareInviteId(null)}
@@ -374,6 +420,20 @@ export function AccountsPage() {
                 precisionOf={precisionOf}
                 assetId={selectedAssetId}
             />
+
+            {!isLoading && !isError ? (
+                <LinesToReturn
+                    items={linesToReturn}
+                    onReturn={setReturning}
+                    onDismiss={(item) =>
+                        setDismissedReturns((prev) =>
+                            prev.includes(item.key)
+                                ? prev
+                                : [...prev, item.key],
+                        )
+                    }
+                />
+            ) : null}
 
             <section className="space-y-4">
                 <div className="flex items-center justify-between gap-3">

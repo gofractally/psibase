@@ -79,10 +79,11 @@ import {
 import {
     liveBookAuth,
     mergeCounterparties,
+    returnLineLimit,
     spendableBookAuth,
     type CounterpartyRow,
 } from "@/lib/account-groups";
-import { formatRawAmount } from "@/lib/amount";
+
 import {
     REQUEST_INVOICE,
     REQUEST_PLEASE_BOOK,
@@ -761,10 +762,10 @@ export function AccountDetailPage() {
                 assetId={returnFrom?.assetId}
                 prefillLimit={
                     returnFrom
-                        ? formatRawAmount(
-                              returnFrom.limit,
+                        ? returnLineLimit(
+                              returnFrom,
                               precisionOf(returnFrom.assetId),
-                          ).replace(/,/g, "")
+                          )
                         : undefined
                 }
                 prefillDeplete={returnFrom?.depleteOnDebit}
