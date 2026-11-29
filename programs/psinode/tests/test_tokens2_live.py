@@ -18,10 +18,15 @@ import json
 import os
 import shutil
 import struct
+from dataclasses import dataclass
+from typing import Optional
+import psio
+from psio import u8, u32, u64
 import testutil
 import unittest
 import urllib3
 import websockets
+from name import account_to_number
 from predicates import *
 from services import Transact
 
@@ -44,17 +49,60 @@ def websocket_url(node, path='/', service=None):
     host = service + '.' + url.host if service is not None else url.host
     return urllib3.util.Url('ws', url.auth, host, url.port, path).url
 
+# What a client sends: binary messages, the packed (pssz) EventSocketRequest
+# of services/local/XEvents.hpp, as in test_ui_events.py. Nothing on this
+# socket is JSON.
+@dataclass
+class Filter:
+    service: u64
+    mask: Optional[u64] = None
+    kinds: Optional[u8] = None
+
+@dataclass
+class Query:
+    sub: u32
+    service: u64
+    target: str = '/graphql'
+    method: Optional[str] = None
+    contentType: Optional[str] = None
+    body: Optional[str] = None
+    mask: Optional[u64] = None
+    kinds: Optional[u8] = None
+
+@dataclass
+class Request:
+    token: Optional[str] = None
+    unsubscribe: Optional[list[u64]] = None
+    subscribe: Optional[list[Filter]] = None
+    query: Optional[Query] = None
+
+def request(**members):
+    return psio.to_pssz(Request(**members))
+
+def query(sub, body):
+    return request(query=Query(sub, account_to_number(SERVICE), body=body))
+
+# What the node sends: the packed EventSocketMessage of psibase/UiEvent.hpp,
+# the alternative's number and then its record.
+def parse_result(message):
+    '''A packed QueryResult -> (sub, block, status, body)'''
+    (kind, sub, block, status, at) = struct.unpack_from('<BIIHI', message, 0)
+    assert (kind, at) == (RESULT, 14), (kind, at)
+    return sub, block, status, bytes(message[1 + at:])
+
 def parse_events(message):
-    '''[u8 1][u32 block][u32 sub][u32 n][u32 size]*n [body]*n -> (block, sub, [body])'''
-    (kind, block, sub, n) = struct.unpack_from('<BIII', message, 0)
-    assert kind == EVENTS
-    sizes = struct.unpack_from('<%dI' % n, message, 13)
-    pos = 13 + 4 * n
+    '''A packed EventsOfBlock -> (block, sub, [body]), each body a packed UiEventBody'''
+    (kind, block, sub, at) = struct.unpack_from('<BIII', message, 0)
+    assert (kind, at) == (EVENTS, 12), (kind, at)
+    items = message[1 + at:]
     bodies = []
-    for size in sizes:
-        bodies.append(bytes(message[pos:pos + size]))
-        pos += size
-    assert pos == len(message)
+    if items:
+        # A list of variable-size items: where each begins, then the items
+        (first,) = struct.unpack_from('<I', items, 0)
+        n = first // 4
+        starts = list(struct.unpack_from('<%dI' % n, items, 0)) + [len(items)]
+        assert starts == sorted(starts), starts
+        bodies = [bytes(items[starts[k]:starts[k + 1]]) for k in range(n)]
     return block, sub, bodies
 
 def event_index(body):
@@ -91,10 +139,8 @@ class Reader:
         # and nothing waits for a block.
         self.websocket = await connect()
         if self.token is not None:
-            await self.websocket.send(json.dumps({'token': self.token}))
-        await self.websocket.send(json.dumps({'query': {
-            'sub': self.sub, 'service': SERVICE, 'target': '/graphql',
-            'body': self.query_text()}}))
+            await self.websocket.send(request(token=self.token))
+        await self.websocket.send(query(self.sub, self.query_text()))
         answered = asyncio.get_running_loop().create_future()
         self.task = asyncio.create_task(self.listen(answered))
         await asyncio.wait_for(answered, 15)
@@ -103,11 +149,11 @@ class Reader:
             assert isinstance(message, bytes), message
             kind = message[0]
             if kind == RESULT:
-                (sub, block, status) = struct.unpack_from('<IIH', message, 1)
+                sub, block, status, body = parse_result(message)
                 assert self.first is None, 'one query, one answer'
-                assert (sub, status) == (self.sub, 200), (sub, status, message[11:200])
+                assert (sub, status) == (self.sub, 200), (sub, status, body[:200])
                 # The body as it came, and the block the node read it at
-                self.first = bytes(message[11:]).decode()
+                self.first = body.decode()
                 self.first_block = block
                 assert 'errors' not in json.loads(self.first), self.first
                 answered.set_result(None)
@@ -201,13 +247,11 @@ class TestTokens2Live(unittest.TestCase):
         async def refused_on_socket(token):
             async with connect() as ws:
                 if token is not None:
-                    await ws.send(json.dumps({'token': token}))
-                await ws.send(json.dumps({'query': {
-                    'sub': 7, 'service': SERVICE, 'target': '/graphql',
-                    'body': '{ wallet(user: "alice") { sysToken } }'}}))
-                message = await asyncio.wait_for(ws.recv(), 15)
-                self.assertEqual(message[0], RESULT)
-                self.assertIn('permission denied', bytes(message[11:]).decode())
+                    await ws.send(request(token=token))
+                await ws.send(query(7, '{ wallet(user: "alice") { sysToken } }'))
+                sub, _, _, body = parse_result(await asyncio.wait_for(ws.recv(), 15))
+                self.assertEqual(sub, 7)
+                self.assertIn('permission denied', body.decode())
         await refused_on_socket(tokens['bob'])
         await refused_on_socket(None)
 

@@ -337,17 +337,62 @@ const signUp = async (p, name) => {
 };
 
 const eventsSocket = (p) => [...p.sockets].reverse().find((s) => s.url.includes("x-events."));
+// What the supervisor sends is binary: the packed (pssz) EventSocketRequest
+// of services/local/XEvents.hpp, a record of four optional members (token,
+// unsubscribe, subscribe, query). The two it sends here, as they lie:
+//   the token alone   [u32 4][u32 4][01][the token]
+//   the query alone   [u32 16][u32 16, 17, 18, 19][00 00 00][the query]
+// and the query, with no method, content type, mask or kinds:
+//   [u32 28][u32 sub][u64 service][u32 x4: where target, method, content
+//   type and body are, from the sub][target][00][00][01][body]
+const TOKEN_ALONE = Buffer.from("040000000400000001", "hex");
+const QUERY_ALONE = Buffer.from("1000000010000000110000001200000013000000000000", "hex");
+/** The account number of tokens2 (name.py: account_to_number). */
+const TOKENS2 = 0x0da407fa8c792b00n;
+const isBinary = (f) => typeof f.data !== "string";
+/** The token of a message that is the token alone; `null` if it is not one. */
+const readToken = (f) => {
+    const b = isBinary(f) ? Buffer.from(f.data) : Buffer.alloc(0);
+    return b.subarray(0, TOKEN_ALONE.length).equals(TOKEN_ALONE) ? b.subarray(TOKEN_ALONE.length).toString() : null;
+};
+/** The query of a message that is one query and nothing else; `null` if it is not one. */
+const readQuery = (f) => {
+    const b = isBinary(f) ? Buffer.from(f.data) : Buffer.alloc(0);
+    const at = QUERY_ALONE.length;
+    if (!b.subarray(0, at).equals(QUERY_ALONE) || b.length < at + 32 || b.readUInt32LE(at) !== 28) return null;
+    const base = at + 4;
+    const [target, method, contentType, body] = [12, 16, 20, 24].map((slot) => base + b.readUInt32LE(base + slot));
+    if (target !== base + 28 || method < target || contentType !== method + 1 || body !== contentType + 1 || body >= b.length) return null;
+    // No method, no content type; a body.
+    if (b[method] !== 0 || b[contentType] !== 0 || b[body] !== 1) return null;
+    return {
+        sub: b.readUInt32LE(base),
+        service: b.readBigUInt64LE(base + 4),
+        target: b.subarray(target, method).toString(),
+        body: b.subarray(body + 1).toString(),
+    };
+};
 const describeFrames = (sock) =>
     sock.frames
         .map((f) => {
-            if (f.dir === "out") return `out ${String(f.data).replace(/("token":")[^"]*/, "$1…").slice(0, 80)}`;
-            // subscribed/reset [u32 block]; events [u32 block][u32 sub][u32 n];
-            // result [u32 sub][u32 block][u16 status]; gap [u32 sub][u32 block]
+            if (!isBinary(f)) return `${f.dir} TEXT (${f.data.length} chars)`;
             const b = Buffer.from(f.data);
+            if (f.dir === "out") {
+                // The token is never printed.
+                const token = readToken(f);
+                if (token !== null) return `out token … (${token.length} bytes)`;
+                const q = readQuery(f);
+                if (q) return `out query sub=${q.sub} service=0x${q.service.toString(16)} ${q.target} ${JSON.stringify(q.body.slice(0, 50))}`;
+                return `out ${b.length} bytes ${b.subarray(0, 24).toString("hex")}`;
+            }
+            // The packed EventSocketMessage (psibase/UiEvent.hpp): which, then
+            // subscribed/reset [u32 block]; events [u32 block][u32 sub][the
+            // list: where each body is, the bodies]; result [u32 sub]
+            // [u32 block][u16 status][the body]; gap [u32 sub][u32 oldest]
             const kind = ["subscribed", "events", "reset", "result", "gap"][b[0]] ?? `kind ${b[0]}`;
             const u32 = (at) => (b.length >= at + 4 ? b.readUInt32LE(at) : -1);
-            if (b[0] === 1) return `in events block=${u32(1)} sub=${u32(5)} n=${u32(9)}`;
-            if (b[0] === 3) return `in result sub=${u32(1)} block=${u32(5)} status=${b.length >= 11 ? b.readUInt16LE(9) : -1} (${b.length - 11} bytes)`;
+            if (b[0] === 1) return `in events block=${u32(1)} sub=${u32(5)} n=${b.length > 13 ? u32(13) / 4 : 0}`;
+            if (b[0] === 3) return `in result sub=${u32(1)} block=${u32(5)} status=${b.length >= 11 ? b.readUInt16LE(9) : -1} (${b.length - 15} bytes)`;
             if (b[0] === 4) return `in gap sub=${u32(1)} oldest=${u32(5)}`;
             return `in ${kind} block=${u32(1)}`;
         })
@@ -387,17 +432,22 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
     if (csp.length) throw new Error("CSP violation: " + csp[0]);
     const sock = eventsSocket(a);
     if (!sock) throw new Error("the browser reports no socket to x-events");
-    const out = sock.frames.filter((f) => f.dir === "out").map((f) => JSON.parse(String(f.data)));
-    if (out.length !== 2 || typeof out[0].token !== "string" || !out[0].token || Object.keys(out[0]).length !== 1)
+    // Nothing on the socket is text, in either direction.
+    const text = sock.frames.find((f) => !isBinary(f));
+    if (text) throw new Error(`a text frame was ${text.dir === "out" ? "sent" : "received"}: ` + describeFrames(sock));
+    const out = sock.frames.filter((f) => f.dir === "out");
+    if (out.length !== 2 || !readToken(out[0]))
         throw new Error("the first message is not the token alone: " + describeFrames(sock));
-    const q = out[1].query ?? {};
-    if (Object.keys(out[1]).join() !== "query" || Object.keys(q).sort().join() !== "body,service,sub,target" || q.service !== "tokens2" || q.target !== "/graphql")
-        throw new Error("the second message is not one query to tokens2: " + JSON.stringify(out[1]).slice(0, 200));
+    const q = readQuery(out[1]);
+    if (!q || q.service !== TOKENS2 || q.target !== "/graphql")
+        throw new Error("the second message is not one query to tokens2: " + describeFrames(sock));
     if (!q.body.includes(`wallet(user: "${A}"`)) throw new Error("the query is not A's wallet: " + q.body.slice(0, 120));
-    // The node's answer, then the page is told it, with the same block.
+    if (q.body.includes(readToken(out[0]))) throw new Error("the query carries the token");
+    // The node's answer (a packed QueryResult: its body begins 14 bytes
+    // in), then the page is told it, with the same block.
     const answer = sock.frames.filter((f) => f.dir === "in").map((f) => Buffer.from(f.data)).find((d) => d[0] === 3);
     if (!answer) throw new Error("the socket was sent no result: " + describeFrames(sock));
-    if (answer.readUInt32LE(1) !== q.sub || answer.readUInt16LE(9) !== 200)
+    if (answer.readUInt32LE(1) !== q.sub || answer.readUInt16LE(9) !== 200 || answer.readUInt32LE(11) !== 14)
         throw new Error("the result is not a 200 for the query's number: " + describeFrames(sock));
     const told = a.relayed.filter((r) => r.main);
     const first = told[0];
