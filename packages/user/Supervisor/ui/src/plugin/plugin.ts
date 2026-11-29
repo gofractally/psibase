@@ -66,7 +66,7 @@ export class Plugin {
     private async doFetchPlugin(): Promise<Uint8Array> {
         const url = pluginUrl(this.id);
         try {
-            this.bytes = (await takeBytes(url)) ?? (await wasmFromUrl(url));
+            this.bytes = (await takeBytes(url)) ?? (await wasmFromUrl(url, true));
             return this.bytes;
         } catch (e) {
             if (e instanceof DownloadFailed) {
