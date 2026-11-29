@@ -1,0 +1,79 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>C. Two panes, for a desk</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+ .win { background: #fff; border-radius: 14px; box-shadow: 0 18px 40px rgba(20,22,30,.16); overflow: hidden; }
+ .bar { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid #eceef2; }
+ .bar .brand { font-weight: 800; } .bar .sp { flex: 1; }
+ .bar .live { font-size: 12px; color: #0a9d6a; font-weight: 600; }
+ .bar .me { background: #f1f2f5; border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
+ .alert { background: #fff8e1; border-bottom: 1px solid #f1e3b0; padding: 10px 20px; display: flex; gap: 14px; align-items: center; font-size: 14px; }
+ .alert .btn { padding: 6px 14px; border-radius: 8px; font-size: 13px; }
+ .ok { background: #14161a; color: #fff; } .no { background: #fff; color: #14161a; border: 1px solid #d5d8de; }
+ .cols { display: grid; grid-template-columns: 300px 1fr; min-height: 640px; }
+ .left { border-right: 1px solid #eceef2; background: #fafbfc; padding: 14px 10px; }
+ .left h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: #7a8090; margin: 14px 10px 6px; }
+ .search { margin: 0 6px 6px; background: #fff; border: 1px solid #e3e6ec; border-radius: 9px; padding: 8px 12px; font-size: 13px; color: #9aa0ad; }
+ .tok { padding: 9px 10px; border-radius: 10px; } .tok.on { background: #fff; box-shadow: 0 1px 4px rgba(20,22,30,.08); }
+ .tok .name { font-weight: 600; font-size: 14px; } .tok .amt { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+ .badge { background: #ffd66b; color: #5a4300; border-radius: 999px; font-size: 10px; font-weight: 700; padding: 1px 6px; margin-left: 6px; }
+ .right-pane { padding: 22px 28px; }
+ .head { display: flex; gap: 16px; align-items: center; }
+ .head .n { font-size: 34px; font-weight: 800; letter-spacing: -.02em; }
+ .head .acts { margin-left: auto; display: flex; gap: 8px; }
+ .acts .btn { padding: 9px 16px; border-radius: 9px; font-size: 14px; } .pri { background: #3b5bfd; color: #fff; } .sec { background: #f1f2f5; color: #14161a; }
+ .facts { display: flex; gap: 26px; margin: 16px 0 6px; font-size: 13px; color: #5b6170; }
+ .facts b { display: block; color: #14161a; font-size: 14px; }
+ .tabs { display: flex; gap: 22px; border-bottom: 1px solid #eceef2; margin-top: 18px; font-size: 14px; font-weight: 600; color: #7a8090; }
+ .tabs span { padding: 10px 0; } .tabs span.on { color: #14161a; border-bottom: 2px solid #14161a; }
+ .filters { display: flex; gap: 8px; margin: 14px 0 6px; }
+ .filters span { border: 1px solid #e3e6ec; border-radius: 8px; padding: 6px 11px; font-size: 13px; color: #5b6170; }
+ table { width: 100%; border-collapse: collapse; font-size: 14px; }
+ th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #7a8090; padding: 10px 8px; border-bottom: 1px solid #eceef2; }
+ td { padding: 11px 8px; border-bottom: 1px solid #f3f4f7; vertical-align: top; }
+ td.amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+ th.amt { text-align: right; }
+ .state { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #f1f2f5; color: #5b6170; white-space: nowrap; }
+ .state.wait { background: #fff3cd; color: #6b5200; }
+ .more { text-align: center; padding: 14px; color: #3b5bfd; font-weight: 600; font-size: 14px; }
+</style>
+<div class="page">
+<h1>C. Two panes, for a desk</h1>
+<p class="lede">After Coinbase, Kraken and online banking. Everything about the chosen token is visible at once, with room for filters, dates and paging. On a phone the left pane becomes layout A's list. <a href="index.html">All layouts</a></p>
+<div class="win">
+ <div class="bar"><span class="brand">Wallet</span><span class="muted small">network</span><span class="sp"></span><span class="live">● Live</span><span class="me">alice ▾</span></div>
+ <div class="alert"><span><b>bob</b> sent you <b>25.5000 CFE</b> · "lunch on friday"</span><a class="btn ok">Accept</a><a class="btn no">Decline</a><span class="sp" style="flex:1"></span><span class="muted small">1 more waiting</span></div>
+ <div class="cols">
+  <div class="left">
+   <div class="search">Search tokens</div>
+   <h3>Your tokens</h3>
+   <div class="tok on row"><div class="mark sm c1">C</div><div class="grow"><div class="name">Coffee Points<span class="badge">1</span></div><div class="small muted">CFE</div></div><div class="amt">1,204.5000</div></div>
+   <div class="tok row"><div class="mark sm c3">R</div><div class="grow"><div class="name">Ride Credit</div><div class="small muted">RIDE</div></div><div class="amt">312.40</div></div>
+   <div class="tok row"><div class="mark sm c2">G</div><div class="grow"><div class="name">Garden Share</div><div class="small muted">GRDN</div></div><div class="amt">88</div></div>
+   <div class="tok row"><div class="mark sm c4">V</div><div class="grow"><div class="name">Voter Badge<span class="badge">1</span></div><div class="small muted">VOTE</div></div><div class="amt">1</div></div>
+   <div class="tok row"><div class="mark sm c5">N</div><div class="grow"><div class="name">Network Token</div><div class="small muted">NET</div></div><div class="amt">0.0420</div></div>
+   <h3>Tokens you issue</h3>
+   <div class="tok row"><div class="mark sm c1">C</div><div class="grow"><div class="name">Coffee Points</div><div class="small muted">6,400 of 1,000,000 issued</div></div></div>
+   <div class="tok row muted"><div class="mark sm c6">+</div><div class="grow"><div class="name">Create a token</div></div></div>
+  </div>
+  <div class="right-pane">
+   <div class="head"><div class="mark lg c1">C</div><div><div class="muted small">Coffee Points · CFE</div><div class="n">1,204.5000</div></div>
+    <div class="acts"><a class="btn pri">Send</a><a class="btn sec">Receive</a><a class="btn sec">Request</a></div></div>
+   <div class="facts"><div><b>25.5000</b>waiting for you</div><div><b>4.0000</b>waiting for others</div><div><b>0</b>held for you elsewhere</div><div><b>Arrives after you accept</b><u>Change</u></div></div>
+   <div class="tabs"><span class="on">History</span><span>Waiting (2)</span><span>About this token</span></div>
+   <div class="filters"><span>All ▾</span><span>Anyone ▾</span><span>Any date ▾</span><span>Search memo</span></div>
+   <table>
+    <tr><th>When</th><th>What</th><th>Memo</th><th></th><th class="amt">Amount</th></tr>
+    <tr><td>Today 09:12</td><td>From <b>carol</b></td><td class="muted">thanks for the beans</td><td></td><td class="amt pos">+10.0000</td></tr>
+    <tr><td>Today 08:40</td><td>To <b>dave</b></td><td class="muted">invoice 114</td><td><span class="state wait">waiting for dave</span></td><td class="amt muted">−4.0000</td></tr>
+    <tr><td>Yesterday</td><td>To <b>bob</b></td><td class="muted">two flat whites</td><td></td><td class="amt">−7.5000</td></tr>
+    <tr><td>Yesterday</td><td>From <b>the issuer</b></td><td class="muted">monthly points</td><td><span class="state">minted</span></td><td class="amt pos">+100.0000</td></tr>
+    <tr><td>12 Nov</td><td>To <b>erin</b></td><td class="muted">birthday</td><td></td><td class="amt">−20.0000</td></tr>
+    <tr><td>9 Nov</td><td>From <b>frank</b></td><td class="muted">—</td><td><span class="state">you declined</span></td><td class="amt muted">15.0000</td></tr>
+    <tr><td>2 Nov</td><td>From <b>bob</b></td><td class="muted">october split</td><td></td><td class="amt pos">+42.0000</td></tr>
+   </table>
+   <div class="more">Show 25 more · 1,000 in all</div>
+  </div>
+ </div>
+</div>
+<p class="caption" style="max-width:820px"><b>One window.</b> The banner is the thing that needs a decision now. The left pane is what you hold and what you issue; the right pane is the selected token: balance, the three actions, what is waiting in each direction, and its history as a table with filters. "About this token" holds supply, the issuer, whether it can be recalled, and whether a policy governs it, in plain words.</p>
+</div></html>
