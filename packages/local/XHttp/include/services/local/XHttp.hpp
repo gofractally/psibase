@@ -195,6 +195,12 @@ namespace LocalService
       /// to the chain's HTTP service.
       std::optional<psibase::HttpReply> query(psibase::HttpRequest request);
 
+      /// Whether this node answers only requests it can bill to somebody
+      /// (gofractally/psibase#2285). Called by x-events, whose socket is
+      /// not a request the chain's HTTP service sees and has to be held to
+      /// the same rule.
+      bool identityRequired();
+
       /// Called by the host at the beginning of a session
       void startSession();
 
@@ -217,6 +223,7 @@ namespace LocalService
                 method(rootHost, attr(host, utf8)),
                 method(serveSys, request, socket),
                 method(query, request),
+                method(identityRequired),
                 method(startSession),
                 method(isSecure, socket))
 

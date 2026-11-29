@@ -105,25 +105,46 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    // so whether it is any good depends on the service asked of.
    if (request.token)
       row->token = *request.token;
-   // Who `service` is read as: nobody without a token; with one, the
-   // account it was issued to if it was issued for `service`, checked as
-   // on a request to that service's host. Any other token is refused
-   // (false), not read as nobody: the client believes it is reading as an
+   // Who `service` is read as, and whether the socket may read it at all
+   // (false: it is closed).
+   //
+   // Without a token: nobody. With an account's token: that account, if
+   // the token was issued for `service` (it is checked as on a request to
+   // that service's host). With a guest's token: nobody. Any other token is
+   // refused, not read as nobody: the client believes it is reading as an
    // account, and would wait for events that never come.
-   auto readAs = [&](AccountNumber service, AccountNumber& user) -> bool
+   //
+   // On a node that answers only whom it can bill (the identity gate,
+   // gofractally/psibase#2285) the socket is held to what a request would
+   // be: nobody without a token is refused, so "public" means public to
+   // those the node serves, as it does for a query. A guest, who is on the
+   // way to an account and nowhere else, is told of blocks and nothing
+   // more (`mask` is narrowed to that).
+   const bool gated  = to<XHttp>().identityRequired();
+   auto       readAs = [&](AccountNumber service, AccountNumber& user, std::uint64_t& mask) -> bool
    {
       user = {};
       if (row->token.empty())
-         return true;
-      auto found = to<RTransact>().getUser(HttpRequest{
+         return !gated;
+      auto session = to<RTransact>().getSession(HttpRequest{
           .host    = service.str() + "." + to<XHttp>().rootHost(row->host),
           .method  = "GET",
           .target  = "/",
           .headers = {{"authorization", "Bearer " + row->token}},
       });
-      if (!found)
+      if (session.user)
+      {
+         user = *session.user;
+         return true;
+      }
+      if (session.guest.empty())
          return false;
-      user = *found;
+      if (gated)
+      {
+         if (service != blockEventService)
+            return false;
+         mask &= eventKindBit(EventKind::ui) | blockEventBit;
+      }
       return true;
    };
    if (request.unsubscribe)
@@ -136,24 +157,24 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       for (const auto& filter : *request.subscribe)
       {
          AccountNumber user;
-         if (!readAs(filter.service, user))
+         std::uint64_t mask = (std::uint64_t{filter.kinds.value_or(0xff)} << eventKindShift) |
+                              (filter.mask.value_or(eventTypeBits) & eventTypeBits);
+         if (!readAs(filter.service, user, mask))
          {
             to<XHttp>().asyncClose(socket);
             return;
          }
          std::erase_if(row->filters, [&](const auto& f) { return f.service == filter.service; });
-         row->filters.push_back(
-             {filter.service,
-              (std::uint64_t{filter.kinds.value_or(0xff)} << eventKindShift) |
-                  (filter.mask.value_or(eventTypeBits) & eventTypeBits),
-              user, 0, 0});
+         row->filters.push_back({filter.service, mask, user, 0, 0});
       }
    }
    if (request.query)
    {
       const auto&   q = *request.query;
       AccountNumber user;
-      if (!readAs(q.service, user))
+      std::uint64_t mask = (std::uint64_t{q.kinds.value_or(0xff)} << eventKindShift) |
+                           (q.mask.value_or(eventTypeBits) & eventTypeBits);
+      if (!readAs(q.service, user, mask))
       {
          to<XHttp>().asyncClose(socket);
          return;
@@ -194,10 +215,7 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
                        WebSocketFlags::binary);
 
       std::erase_if(row->filters, [&](const auto& f) { return f.service == q.service; });
-      row->filters.push_back({q.service,
-                              (std::uint64_t{q.kinds.value_or(0xff)} << eventKindShift) |
-                                  (q.mask.value_or(eventTypeBits) & eventTypeBits),
-                              user, q.sub, block + 1});
+      row->filters.push_back({q.service, mask, user, q.sub, block + 1});
    }
    check(row->filters.size() <= maxUiEventFilters, "Too many subscriptions");
    PSIBASE_SUBJECTIVE_TX
