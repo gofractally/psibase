@@ -138,32 +138,38 @@ class TestUiEvents(unittest.TestCase):
         a.wait(new_block())
 
         transact = Transact(a)
-        alice_token = transact.login('alice')
-        bob_token = transact.login('bob')
+        alice_token = transact.login('alice', app=EMITTER)
+        bob_token = transact.login('bob', app=EMITTER)
         url = websocket_url(a, '/subscribe', service='x-events')
-        def connect(token=None):
-            headers = {'Authorization': 'Bearer ' + token} if token else {}
-            return websockets.unix_connect(a.socketpath, url, additional_headers=headers)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
         def push(method, data, sender='alice'):
             return asyncio.to_thread(transact.push_action, sender, EMITTER, method, data)
 
-        async with connect() as ws_anon, connect(alice_token) as ws_alice, \
-                   connect(bob_token) as ws_bob, connect() as ws_other:
+        async with connect() as ws_anon, connect() as ws_alice, \
+                   connect() as ws_bob, connect() as ws_other:
             anon, alice, bob, other = (Listener(w) for w in (ws_anon, ws_alice, ws_bob, ws_other))
+            # A socket is opened with no credential (a browser cannot send
+            # one); who it reads as is the token in its first message
+            await alice.sign_in(alice_token)
+            await bob.sign_in(bob_token)
             await anon.subscribe([{'service': EMITTER}])
             await alice.subscribe([{'service': EMITTER}])
             # Only the events of type bit 1
             await bob.subscribe([{'service': EMITTER, 'mask': 2}])
             # Another service's events
             await other.subscribe([{'service': 'tokens'}])
-            # What the supervisor does: a socket opened with no credential
-            # (a browser cannot send one), the token as the first message,
-            # then a subscribe message as each app is queried
+            # A token is for one app. Used for the service it was issued
+            # for it reads as its account; used for another service it
+            # closes the socket, as a token that is no good does
             ws_tok = await connect()
             tok = Listener(ws_tok)
             await tok.sign_in(alice_token)
-            await tok.subscribe([{'service': 'tokens'}])
             await tok.subscribe([{'service': EMITTER}])
+            async with connect() as ws_wrong:
+                await ws_wrong.send(request(token=alice_token, subscribe=filters([{'service': 'tokens'}])))
+                with self.assertRaises(websockets.exceptions.ConnectionClosed):
+                    await asyncio.wait_for(ws_wrong.recv(), 10)
             head = a.get_block_header()['blockNum']
             self.assertLessEqual(anon.after, head)
 
@@ -236,7 +242,7 @@ class TestUiEvents(unittest.TestCase):
             # A token that is no good ends the connection: it is not read
             # as nobody
             async with connect() as ws_bad:
-                await ws_bad.send(request(token='not-a-token'))
+                await ws_bad.send(request(token='not-a-token', subscribe=filters([{'service': EMITTER}])))
                 with self.assertRaises(websockets.exceptions.ConnectionClosed):
                     await asyncio.wait_for(ws_bad.recv(), 10)
 
@@ -281,8 +287,8 @@ class TestUiEvents(unittest.TestCase):
         a.install_local(['XEvents'])
         a.wait(new_block())
         transact = Transact(a)
-        alice_token = transact.login('alice')
-        bob_token = transact.login('bob')
+        alice_token = transact.login('alice', app=EMITTER)
+        bob_token = transact.login('bob', app=EMITTER)
         url = websocket_url(a, '/subscribe', service='x-events')
         def push(method, data):
             return asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
