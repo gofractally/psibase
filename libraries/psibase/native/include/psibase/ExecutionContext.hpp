@@ -83,7 +83,10 @@ namespace psibase
       void finishCompiles();
 
       /// Whether the compiled module is in memory, ready to execute. Reported
-      /// by engines that share compiled modules (wasmtime); false otherwise.
+      /// by engines that compile before the first execution (wasmtime, LLVM
+      /// AOT). The JITs compile where the code is first executed and answer
+      /// true for any code: there is never a compile to wait for. On them
+      /// this says nothing about what the cache holds.
       bool           contains(const Checksum256& hash,
                               const VMOptions&   options,
                               std::uint8_t       vmVersion) const;
