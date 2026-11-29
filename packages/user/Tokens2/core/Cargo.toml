@@ -9,6 +9,9 @@ description = "The token ledger's rules, events and live view, with no dependenc
 [lib]
 crate-type = ["rlib"]
 
+[dependencies]
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+
 [features]
 # The in-memory ledger the tests run against, for other crates' tests.
 model = []
