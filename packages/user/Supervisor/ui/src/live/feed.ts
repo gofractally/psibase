@@ -65,6 +65,8 @@ const tell = (mine: Feed, at?: { block: number; time: number }) => {
         feed: {
             connection: mine.connection,
             signedIn: mine.user !== undefined,
+            // The account's name, and nothing else about it.
+            ...(mine.user !== undefined && { user: mine.user }),
             ...at,
             apps: mine.apps?.list() ?? [],
             // Notices go with a block, whose time they are given.
@@ -103,7 +105,10 @@ const begin = async (to: Asked, asGranted: AsPage) => {
     end();
     const mine: Feed = { ...to, connection: "idle" };
     feed = mine;
-    const user = await asGranted(to.origin, undefined, (turn) => turn.user);
+    const { user, userKeys } = await asGranted(to.origin, undefined, (turn) => ({
+        user: turn.user,
+        userKeys: turn.userKeys,
+    }));
     // Nobody is signed in: there is nothing to show and nothing to connect.
     if (!user) return tell(mine);
     // Loaded only when a feed is asked for: psio, and the key code that
@@ -128,6 +133,7 @@ const begin = async (to: Asked, asGranted: AsPage) => {
         asPage: asGranted,
         pageOrigin: to.origin,
         user,
+        userKeys,
         socket,
         codec,
         account: accountNumber,
@@ -193,6 +199,7 @@ export const registerLiveApps = (handlers: CallHandler[], asPage: AsPage) => {
             if (feed?.user !== user) return;
             if (action === "install") feed.apps?.add(request.app);
             if (action === "remove") feed.apps?.remove(request.app);
+            if (action === "retry") feed.apps?.retry(request.app);
         } catch (e) {
             failed(to)(e);
         }

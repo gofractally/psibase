@@ -85,6 +85,7 @@ export {
 // A home page's feed of the user's installed apps (gofractally/psibase#2311).
 export {
     type LiveApp,
+    type LiveAppError,
     type LiveAppState,
     type LiveCard,
     type LiveNotice,

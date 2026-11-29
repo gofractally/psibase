@@ -186,6 +186,44 @@ describe("Supervisor.asPage", () => {
         expect(t.instances()).toBe(0);
     });
 
+    it("reports the storage entries the user was read from, and refuses a turn that is not synchronous", async () => {
+        localStorage.setItem("who", "alice");
+        sessionStorage.setItem("elsewhere", "x");
+        const t = setUp((call) => {
+            if (call.method !== "get-current-user") return host(call);
+            // As host:accounts does: from the supervisor's storage. (Read
+            // through the prototype, which is how a browser finds
+            // `getItem`; the test environment's storage hands out a method
+            // it looked up once, so a call written plainly here would not
+            // pass through what `asPage` watches.)
+            const read = (storage: Storage, key: string) =>
+                Object.getPrototypeOf(storage).getItem.call(storage, key);
+            read(sessionStorage, "elsewhere");
+            read(localStorage, "absent");
+            return read(localStorage, "who");
+        });
+        // Read outside the question: not part of the mark.
+        localStorage.getItem("other");
+        const turn = await t.supervisor.asPage(HOME, undefined, (found) => ({
+            user: found.user,
+            userKeys: found.userKeys,
+        }));
+        expect(turn).toEqual({
+            user: "alice",
+            userKeys: [
+                { key: "absent", value: null },
+                { key: "who", value: "alice" },
+            ],
+        });
+        // Reading is as it was afterwards.
+        expect(localStorage.getItem("who")).toBe("alice");
+
+        await expect(
+            t.supervisor.asPage(HOME, undefined, async (found) => found.user),
+        ).rejects.toThrow("A turn with the plugins must be synchronous");
+        expect(t.instances()).toBe(0);
+    });
+
     it("gives no token without an app, and none the user does not have", async () => {
         const t = setUp((call) => (call.plugin === "mail:plugin" ? "ok" : host(call)));
         expect(

@@ -15,10 +15,20 @@
 //     held for it; bodies of another service never reach an app's plugin.
 //   - What a plugin returns is checked before it is used or shown
 //     (plugin-output.ts).
+//   - Why an app failed is told to the page as one of a fixed set of
+//     causes in fixed words (`problem`). What a plugin said when it failed
+//     is another app's text, perhaps from before that plugin checked who
+//     was asking: it goes to the console and nowhere else.
+//   - On every block the node announces, before the page is told of it,
+//     whether the signed-in user is still the one the views were read as
+//     is looked at (the storage entries that answer was read from; no
+//     plugin turn). If not, the socket is closed FIRST, so that nothing
+//     of the user before is applied or shown, and the feed starts over.
 //   - One thing at a time: every plugin call and every "block is complete"
 //     goes through one queue, in the order the node sent them.
 import type {
     LiveApp,
+    LiveAppError,
     LiveAppState,
     LiveCard,
     LiveNotice,
@@ -26,7 +36,13 @@ import type {
 
 import { getRecoverableError } from "../plugin/errors";
 import { NotGranted } from "./grants";
-import { type AsPage, type PageTurn, NotAllowed } from "./home-page";
+import {
+    type AsPage,
+    NotAllowed,
+    type PageTurn,
+    type StorageMark,
+    unchanged,
+} from "./home-page";
 import { isAppName } from "./installed";
 import {
     checkApplied,
@@ -40,11 +56,25 @@ import { BLOCK_EVENT_SERVICE, type LiveSocket, backoffMs } from "./socket";
 /** Queries in a row that may fail before an app is given up on. */
 const MAX_ATTEMPTS = 5;
 
+/** The causes the page is told, each in its fixed words. */
+const WORDS: Record<LiveAppError["code"], string> = {
+    "not-allowed": "This app does not share anything with this page.",
+    "sign-in-first": "You have not signed in to this app on this device.",
+    "query-failed": "The app's service did not answer its query.",
+    "plugin-error": "The app's plugin could not be used.",
+    connection: "The connection to the node kept failing for this app.",
+};
+const problem = (code: LiveAppError["code"], status?: number): LiveAppError => ({
+    code,
+    text: WORDS[code],
+    ...(status !== undefined && { status }),
+});
+
 type App = {
     name: string;
     service: bigint;
     state: LiveAppState;
-    error?: string;
+    error?: LiveAppError;
     card?: LiveCard;
     /** The number its query was sent under; 0: it has no subscription. */
     sub: number;
@@ -65,7 +95,11 @@ class UserChanged extends Error {}
 /** The feed cannot go on as it is: another user, or access taken away. */
 const over = (e: unknown) => e instanceof UserChanged || e instanceof NotGranted;
 
-const reason = (e: unknown): string =>
+/** The user has no session for the app on this device: no token for it. */
+class NoSession extends Error {}
+
+/** A plugin's own words, for the console only: never for a page. */
+const said = (e: unknown): string =>
     (typeof e === "object" && e !== null
         ? getRecoverableError(e)?.message
         : undefined) ?? (e instanceof Error ? e.message : String(e));
@@ -82,6 +116,8 @@ export const createLiveApps = (env: {
     pageOrigin: string;
     /** Whose apps these are. A turn that finds another user ends them. */
     user: string;
+    /** The storage entries `user` was read from, as they were then. */
+    userKeys: StorageMark;
     socket: LiveSocket;
     codec: Codec;
     account: (name: string) => bigint;
@@ -101,6 +137,17 @@ export const createLiveApps = (env: {
     // all, and never 0, which is the block event's.
     let lastSub = 0;
     let stopped = false;
+    /** As of the latest turn with the plugins. */
+    let userKeys = env.userKeys;
+
+    /** Everything stops and the feed starts over (as whoever it is now). */
+    const startOver = () => {
+        if (stopped) return;
+        stopped = true;
+        // First: nothing more arrives, and nothing in flight is applied.
+        env.socket.close();
+        env.startOver();
+    };
 
     // One thing at a time, in order.
     const jobs: (() => Promise<void> | void)[] = [];
@@ -112,10 +159,8 @@ export const createLiveApps = (env: {
             try {
                 await jobs.shift()!();
             } catch (e) {
-                if (over(e)) {
-                    stopped = true;
-                    env.startOver();
-                } else console.error("Supervisor: live apps:", e);
+                if (over(e)) startOver();
+                else console.error("Supervisor: live apps:", e);
             }
         }
         working = false;
@@ -125,7 +170,7 @@ export const createLiveApps = (env: {
         void work();
     };
 
-    const set = (app: App, state: LiveAppState, error?: string) => {
+    const set = (app: App, state: LiveAppState, error?: LiveAppError) => {
         app.state = state;
         app.error = error;
         env.changed();
@@ -141,14 +186,25 @@ export const createLiveApps = (env: {
         return had;
     };
 
-    const fail = (app: App, why: string) => {
+    /**
+     * The app cannot be shown. `detail` (a plugin's own words, or the
+     * like) is for the console; the page is told `why` in fixed words.
+     */
+    const fail = (app: App, why: LiveAppError, detail?: unknown) => {
+        if (detail !== undefined)
+            console.error(`Supervisor: live apps: ${app.name}: ${why.code}:`, detail);
         if (drop(app)) env.socket.unsubscribe(app.name);
         set(app, "failed", why);
     };
 
-    /** Query again under a new number, after a wait that grows. */
-    const again = (app: App, why: string) => {
-        if (++app.attempts > MAX_ATTEMPTS) return fail(app, why);
+    /**
+     * Query again under a new number, after a wait that grows; after too
+     * many in a row the app is failed, for the last cause.
+     */
+    const again = (app: App, why: LiveAppError, detail?: unknown) => {
+        if (++app.attempts > MAX_ATTEMPTS) return fail(app, why, detail);
+        if (detail !== undefined)
+            console.warn(`Supervisor: live apps: ${app.name}: ${why.code}:`, detail);
         drop(app);
         app.retry = setTimeout(
             () => enqueue(() => start(app)),
@@ -169,7 +225,8 @@ export const createLiveApps = (env: {
         ) => T,
     ): Promise<T> =>
         env.asPage(env.pageOrigin, app.name, (found) => {
-            if (found.user !== env.user) throw new UserChanged();
+            if (stopped || found.user !== env.user) throw new UserChanged();
+            userKeys = found.userKeys;
             app.loadMs ??= Math.round(found.loadMs);
             const call = (method: string, ...params: unknown[]) => {
                 const began = performance.now();
@@ -183,11 +240,16 @@ export const createLiveApps = (env: {
             return run(call, found);
         });
 
-    /** A turn failed. True: the app is `failed` and nothing more is to be done. */
+    /**
+     * A turn failed. True: the app is `failed` and nothing more is to be
+     * done (its plugin refused the page, or the user has no session for
+     * it). False: its plugin failed, and `e` is the plugin's affair.
+     */
     const refused = (app: App, e: unknown): boolean => {
         if (over(e)) throw e;
-        if (!(e instanceof NotAllowed)) return false;
-        fail(app, "not allowed");
+        if (e instanceof NotAllowed) fail(app, problem("not-allowed"));
+        else if (e instanceof NoSession) fail(app, problem("sign-in-first"));
+        else return false;
         return true;
     };
 
@@ -202,8 +264,7 @@ export const createLiveApps = (env: {
         set(app, "loading plugin");
         try {
             const sent = await turn(app, (call, { token }) => {
-                if (!token)
-                    throw new Error(`sign in to ${app.name} on this device first`);
+                if (!token) throw new NoSession();
                 const request = checkRequest(call("query"));
                 app.sub = ++lastSub;
                 // The token for this app, with this app's query, and no
@@ -215,7 +276,7 @@ export const createLiveApps = (env: {
             drop(app);
             set(app, "installing");
         } catch (e) {
-            if (!refused(app, e)) fail(app, reason(e));
+            if (!refused(app, e)) fail(app, problem("plugin-error"), said(e));
         }
     };
 
@@ -226,17 +287,20 @@ export const createLiveApps = (env: {
     ) => {
         if (sub !== app.sub) return;
         if (status !== 200)
-            return again(app, `its query was answered with status ${status}`);
+            return again(app, problem("query-failed", status));
         try {
             await turn(app, (call) => {
+                // Replaced while this waited for the plugins: not opened.
+                if (sub !== app.sub) return;
                 const view = viewBytes(call("open", body, block));
                 app.card = checkCard(call("summary", view));
                 app.view = view;
             });
         } catch (e) {
-            if (!refused(app, e)) again(app, reason(e));
+            if (!refused(app, e)) again(app, problem("plugin-error"), said(e));
             return;
         }
+        if (sub !== app.sub) return;
         app.attempts = 0;
         // What came before the answer is applied next, before anything
         // that came after it.
@@ -261,6 +325,8 @@ export const createLiveApps = (env: {
         if (!app.view) return void app.held.push({ block, bodies });
         try {
             const restart = await turn(app, (call) => {
+                // Replaced while this waited for the plugins: not applied.
+                if (sub !== app.sub || !app.view) return false;
                 const applied = checkApplied(call("apply", app.view, block, bodies));
                 for (const notice of applied.notices)
                     notices.push({ app: app.name, ...notice, block });
@@ -269,9 +335,9 @@ export const createLiveApps = (env: {
                 app.view = applied.state;
                 return false;
             });
-            if (restart) again(app, "its plugin asked to start over");
+            if (restart) again(app, problem("plugin-error"), "asked to start over");
         } catch (e) {
-            if (!refused(app, e)) again(app, reason(e));
+            if (!refused(app, e)) again(app, problem("plugin-error"), said(e));
         }
     };
 
@@ -294,7 +360,7 @@ export const createLiveApps = (env: {
                 callMs: 0,
             };
             apps.push(app);
-            if (app.service === 0n) return set(app, "failed", "not an account");
+            if (app.service === 0n) return fail(app, problem("plugin-error"), "not an account");
             env.changed();
             enqueue(() => start(app));
         },
@@ -308,6 +374,21 @@ export const createLiveApps = (env: {
             env.changed();
         },
 
+        /**
+         * Starts one app again, at the page's word: a new query for it
+         * alone. The other apps and the socket are not touched.
+         */
+        retry: (name: string) => {
+            const app = apps.find((one) => one.name === name);
+            if (!app || app.service === 0n) return;
+            // A query for the same service replaces the one before at the
+            // node, so there is nothing to unsubscribe.
+            drop(app);
+            app.attempts = 0;
+            set(app, "installing");
+            enqueue(() => start(app));
+        },
+
         /** The socket is open: every app that has not failed is started. */
         connected: () => {
             for (const app of apps)
@@ -318,6 +399,12 @@ export const createLiveApps = (env: {
          * The socket is lost, and every subscription with it. An app whose
          * query was unanswered may be why (a token the node refuses closes
          * the socket), so that counts against it.
+         *
+         * ACCEPTED FOR NOW: it counts against EVERY app whose query was
+         * unanswered, since the node does not say which one it closed the
+         * socket for. One app with a bad token can therefore fail the
+         * others that were being queried in the same rounds, after
+         * MAX_ATTEMPTS of them; each can be started again with `retry`.
          */
         disconnected: () => {
             for (const app of apps) {
@@ -325,7 +412,7 @@ export const createLiveApps = (env: {
                 const unanswered = app.sub !== 0 && !app.view;
                 drop(app);
                 if (unanswered && ++app.attempts > MAX_ATTEMPTS)
-                    app.error = "the node closed the connection on its query";
+                    app.error = problem("connection");
                 app.state = app.error ? "failed" : "installing";
             }
         },
@@ -338,11 +425,11 @@ export const createLiveApps = (env: {
                 case "reset":
                     // The chain switched forks: every view is read again.
                     for (const app of apps)
-                        if (app.sub) again(app, "the chain switched forks");
+                        if (app.sub) again(app, problem("connection"));
                     return;
                 case "gap": {
                     const app = subscribed(message.sub);
-                    if (app) again(app, "the node no longer had its events");
+                    if (app) again(app, problem("connection"));
                     return;
                 }
                 case "result": {
@@ -359,6 +446,10 @@ export const createLiveApps = (env: {
                         for (const body of message.bodies) {
                             const at = env.codec.blockEvent(body, blockService);
                             if (!at) continue;
+                            // Still the same user? Looked at on every
+                            // block, at once, before anything of this
+                            // block is told. If not: the socket first.
+                            if (!unchanged(userKeys)) return startOver();
                             ++counters.blocks;
                             blockTimes.set(at.block, at.time);
                             blockTimes.delete(at.block - 256);

@@ -29,6 +29,7 @@ import {
     UNAUTHORIZED_CODE,
     VIEW_INTERFACE,
     VIEW_PLUGIN,
+    withStorageMark,
 } from "./live/home-page";
 import { type OwnEventsIdentity, ownEventsTokenIs } from "./own-events";
 import { getRecoverableError } from "./plugin/errors";
@@ -555,10 +556,14 @@ export class Supervisor implements AppInterface {
                     // question must be left as it is.
                     let asking = false;
                     try {
-                        const user: string | undefined =
+                        // Who is signed in, and the storage entries that
+                        // was read from: live/ watches those between turns.
+                        const [current, userKeys] = withStorageMark(() =>
                             this.supervisorCall(
                                 getCallArgs("host", "accounts", "api", "get-current-user", []),
-                            ) ?? undefined;
+                            ),
+                        );
+                        const user: string | undefined = current ?? undefined;
                         // The token for `app`, the app named to this turn.
                         const token: string | undefined =
                             (user &&
@@ -610,7 +615,14 @@ export class Supervisor implements AppInterface {
                                 throw new NeedsUser();
                             }
                         };
-                        return run({ caller, user, token, loadMs, view, askUser });
+                        const result = run({ caller, user, userKeys, token, loadMs, view, askUser });
+                        // The instances are disposed below: nothing may
+                        // be left to run after this returns.
+                        assert(
+                            typeof (result as any)?.then !== "function",
+                            "A turn with the plugins must be synchronous",
+                        );
+                        return result;
                     } finally {
                         // A view only reads. There is no finish-tx here:
                         // whatever a plugin added to the transaction is

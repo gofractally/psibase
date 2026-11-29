@@ -23,6 +23,11 @@ vi.mock("../utils", () => ({
 }));
 
 const HOME = "https://www.psibase.localhost";
+const NOT_ALLOWED = {
+    code: "not-allowed",
+    text: "This app does not share anything with this page.",
+};
+const PLUGIN_ERROR = { code: "plugin-error", text: "The app's plugin could not be used." };
 const TOKENS2 = accountNumber("tokens2");
 const CHAT = accountNumber("chat");
 const TRANSACT = accountNumber("transact");
@@ -220,6 +225,8 @@ const setUp = () => {
         const caller = first === "net" ? "homepage" : first;
         return run({
             caller,
+            // Where the fake keeps who is signed in.
+            userKeys: [{ key: "fake.current-user", value: localStorage.getItem("fake.current-user") }],
             askUser: (words) => {
                 world.asked.push({ caller, words });
                 if (!world.approved.has(caller)) throw new NeedsUser();
@@ -496,7 +503,7 @@ describe("who may use it", () => {
         expect(await once(t, MAIL, "access")).toEqual({ kind: "access" });
         const socket = await subscribed(t, "mail-feed", MAIL);
         expect(t.feeds().at(-1).apps).toEqual([
-            { app: "tokens2", state: "failed", error: "not allowed" },
+            { app: "tokens2", state: "failed", error: NOT_ALLOWED },
             { app: "chat", state: "querying" },
         ]);
         // Nothing of tokens2 was asked of the node for mail.
@@ -580,6 +587,8 @@ describe("each installed app", () => {
         expect(t.feeds().at(-1)).toMatchObject({
             connection: "connecting",
             signedIn: true,
+            // The account's name, for the page to show.
+            user: "alice",
             apps: [
                 { app: "tokens2", state: "installing" },
                 { app: "chat", state: "installing" },
@@ -704,6 +713,7 @@ describe("each installed app", () => {
             {
                 connection: "open",
                 signedIn: true,
+                user: "alice",
                 block: 41,
                 time: T,
                 apps: [
@@ -828,7 +838,15 @@ describe("each installed app", () => {
                 .find((r) => r.query?.service === TOKENS2)!.query!.sub;
         }
         expect(t.feeds().at(-1).apps).toMatchObject([
-            { app: "tokens2", state: "failed", error: "its query was answered with status 403" },
+            {
+                app: "tokens2",
+                state: "failed",
+                error: {
+                    code: "query-failed",
+                    text: "The app's service did not answer its query.",
+                    status: 403,
+                },
+            },
             { app: "chat", state: "ready" },
         ]);
         // The node is told to send no more of it.
@@ -847,8 +865,8 @@ describe("each installed app", () => {
         const socket = await subscribed(t);
         expect(t.feeds().at(-1).apps).toEqual([
             { app: "tokens2", state: "querying" },
-            { app: "chat", state: "failed", error: "not allowed" },
-            { app: "nowhere", state: "failed", error: "Plugin download failed." },
+            { app: "chat", state: "failed", error: NOT_ALLOWED },
+            { app: "nowhere", state: "failed", error: PLUGIN_ERROR },
         ]);
         // Nothing was sent for the refused app: no token, no query.
         expect(socket.read(1).map((r) => r.query?.service)).toEqual([TOKENS2]);
@@ -863,7 +881,7 @@ describe("each installed app", () => {
         expect(t.feeds().at(-1).apps[0]).toEqual({
             app: "tokens2",
             state: "failed",
-            error: "not allowed",
+            error: NOT_ALLOWED,
         });
     });
 
@@ -878,7 +896,14 @@ describe("each installed app", () => {
         t.world.plugins.mail = plugin("{ mail }");
         const socket = await subscribed(t);
         expect(t.feeds().at(-1).apps).toEqual([
-            { app: "mail", state: "failed", error: "sign in to mail on this device first" },
+            {
+                app: "mail",
+                state: "failed",
+                error: {
+                    code: "sign-in-first",
+                    text: "You have not signed in to this app on this device.",
+                },
+            },
         ]);
         expect(socket.sent.map(toHex)).toEqual([PYTHON.first]);
         expect(t.world.calls).toEqual([]);
@@ -901,6 +926,256 @@ describe("each installed app", () => {
         const app = t.feeds().at(-1).apps[0];
         expect(app.state).not.toBe("ready");
         expect(app.card).toBeUndefined();
+    });
+});
+
+describe("what a plugin cannot do", () => {
+    it("tells the page fixed words for a failure, never the plugin's own", async () => {
+        const t = setUp();
+        const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        t.world.plugins.tokens2.query = () => {
+            throw new Error("PLUGIN-TEXT from before any check");
+        };
+        const socket = await subscribed(t);
+        expect(t.feeds().at(-1).apps).toEqual([
+            { app: "tokens2", state: "failed", error: PLUGIN_ERROR },
+        ]);
+        // The plugin's words are in the console, for whoever debugs it.
+        expect(quiet.mock.calls.flat().join(" ")).toContain("PLUGIN-TEXT");
+
+        // The same when it fails on events, again and again.
+        t.world.plugins.tokens2 = plugin("{ wallet }");
+        t.world.plugins.tokens2.apply = () => {
+            throw { name: "ComponentError", message: "PLUGIN-TEXT", payload: { code: 7, message: "PLUGIN-TEXT in a payload", producer: { service: "tokens2", plugin: "plugin" } } };
+        };
+        t.ask(HOME, "r", "retry", "tokens2");
+        for (let round = 0; round < 7; ++round) {
+            await run(60_000);
+            const sub = socket.read().reverse().find((r) => r.query)!.query!.sub;
+            say(socket, result(sub, 40, 200, "{}"));
+            say(socket, events(41 + round, sub, body(TOKENS2, UI | 2n, 1)));
+            await run();
+        }
+        for (const { data } of t.posted) expect(JSON.stringify(data)).not.toContain("PLUGIN-TEXT");
+        // Every error the page was sent is a known code with its fixed text.
+        const errors = t.feeds().flatMap((f) => f.apps.map((a: any) => a.error).filter(Boolean));
+        expect(errors.length).toBeGreaterThan(0);
+        for (const error of errors) expect(error).toEqual(PLUGIN_ERROR);
+    });
+
+    it("send the node a query it would refuse: the app fails alone and the socket is not risked", async () => {
+        const wallet = { target: "/graphql", body: "{ wallet }" };
+        const refusedQueries = [
+            { ...wallet, kinds: 4 },
+            { ...wallet, kinds: 0 },
+            { ...wallet, kinds: 1.5 },
+            { ...wallet, kinds: 259 },
+            { ...wallet, kinds: "1" },
+            { ...wallet, mask: 1n << 56n },
+            { ...wallet, mask: -1n },
+            { ...wallet, mask: 5 },
+            { ...wallet, target: "/" + "a".repeat(2048) },
+            { ...wallet, body: "q".repeat(64 * 1024 + 1) },
+            { ...wallet, target: "graphql" },
+            { ...wallet, target: "/gra phql" },
+            { ...wallet, target: "/\t/evil.example" },
+        ];
+        for (const [n, query] of refusedQueries.entries()) {
+            vi.useRealTimers();
+            const t = setUp();
+            vi.spyOn(console, "error").mockImplementation(() => {});
+            localStorage.setItem(
+                "psibase.live-apps.installed.v1:alice",
+                JSON.stringify(["tokens2", "chat"]),
+            );
+            t.world.plugins.tokens2.query = () => query;
+            const socket = await subscribed(t, `feed${n}`);
+            expect(t.feeds().at(-1).apps, JSON.stringify(query, (_k, v) => (typeof v === "bigint" ? `${v}n` : v)).slice(0, 80)).toEqual([
+                { app: "tokens2", state: "failed", error: PLUGIN_ERROR },
+                { app: "chat", state: "querying" },
+            ]);
+            // Only chat's query went out; the socket is as it was.
+            expect(socket.read(1).map((r) => r.query?.service)).toEqual([CHAT]);
+            expect(socket.closed).toBe(false);
+        }
+        // What is within bounds is sent as it is.
+        vi.useRealTimers();
+        const t = setUp();
+        t.world.plugins.tokens2.query = () => ({ ...wallet, kinds: 3, mask: (1n << 56n) - 1n });
+        const socket = await subscribed(t, "ok");
+        expect(socket.read(1)).toMatchObject([
+            { query: { service: TOKENS2, kinds: 3, mask: (1n << 56n) - 1n } },
+        ]);
+    });
+
+    it("give a link that a browser would read as another site", async () => {
+        for (const link of ["/\t/evil.example", "/\n/evil.example", "/a b", "/\r", "/x\u007f", "/\\evil", "//evil.example", "https://evil.example/", " /", ""]) {
+            vi.useRealTimers();
+            const t = setUp();
+            vi.spyOn(console, "error").mockImplementation(() => {});
+            vi.spyOn(console, "warn").mockImplementation(() => {});
+            t.world.plugins.tokens2.summary = () => ({ title: "x", lines: [], link });
+            const socket = await subscribed(t, "feed" + link.length + link.charCodeAt(1));
+            say(socket, result(socket.read(1)[0].query!.sub, 40, 200, "{}"));
+            await run();
+            const app = t.feeds().at(-1).apps[0];
+            expect(app.state, JSON.stringify(link)).not.toBe("ready");
+            expect(app.card).toBeUndefined();
+        }
+    });
+});
+
+describe("one app at a time", () => {
+    it("drops what waited in the queue under a number that was replaced, without a turn", async () => {
+        const t = setUp();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const socket = await subscribed(t);
+        say(socket, result(1, 40, 200, "{}"));
+        await run();
+        const calls = t.world.calls.length;
+        const turns = t.world.turns.length;
+        // Two blocks of events: the first is given a turn (which waits for
+        // the plugins), the second waits in the queue behind it. Then the
+        // node says events were lost: the subscription is replaced.
+        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 1)));
+        say(socket, events(42, 1, body(TOKENS2, UI | 2n, 2)));
+        say(socket, gap(1, 30));
+        await run();
+        // Neither was applied, and the one in the queue cost no turn.
+        expect(t.world.calls).toHaveLength(calls);
+        expect(t.world.turns).toHaveLength(turns + 1);
+        // The app is asked again and starts from a clean view.
+        await run(1000);
+        expect(socket.read().at(-1)).toMatchObject({ query: { sub: 2, service: TOKENS2 } });
+        say(socket, events(43, 2, body(TOKENS2, UI | 2n, 3)));
+        await run();
+        expect(t.world.calls.filter((c) => c.method === "apply")).toEqual([]);
+        say(socket, result(2, 42, 200, "{}"));
+        await run();
+        expect(t.world.calls.slice(calls).map((c) => c.method)).toEqual([
+            "query",
+            "open",
+            "summary",
+            "apply",
+            "summary",
+        ]);
+    });
+
+    it("starts one app again at the page's word, and leaves the others and the socket alone", async () => {
+        const t = setUp();
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["mail", "chat"]),
+        );
+        // No session for mail yet.
+        t.world.plugins.mail = plugin("{ mail }");
+        const socket = await subscribed(t);
+        say(socket, result(1, 40, 200, "{}"));
+        await run();
+        expect(states(t.feeds().at(-1))).toEqual({ mail: "failed", chat: "ready" });
+        const sent = socket.sent.length;
+        const chatCalls = () => t.world.calls.filter((c) => c.app === "chat").length;
+        const before = chatCalls();
+
+        // The user signs in to mail elsewhere; the page asks for it again.
+        TOKENS["mail:alice"] = "SECRET-alice-mail";
+        t.ask(HOME, "again", "retry", "mail");
+        await run();
+        expect(t.posted.find((p) => p.data.id === "again")!.data.payload).toEqual({
+            kind: "apps",
+            apps: ["mail", "chat"],
+        });
+        // One new message on the same socket: mail's query, under a new number.
+        expect(socket.read(sent)).toMatchObject([
+            { token: "SECRET-alice-mail", query: { sub: 2, body: "{ mail }" } },
+        ]);
+        expect(FakeSocket.all).toHaveLength(1);
+        expect(chatCalls()).toBe(before);
+        expect(states(t.feeds().at(-1))).toEqual({ mail: "querying", chat: "ready" });
+        say(socket, result(2, 41, 200, "{}"));
+        await run();
+        expect(states(t.feeds().at(-1))).toEqual({ mail: "ready", chat: "ready" });
+        delete TOKENS["mail:alice"];
+
+        // Not for a page that has no access, and not an app that is not installed.
+        t.ask("https://tokens2.psibase.localhost", "no", "retry", "chat");
+        t.ask(HOME, "none", "retry", "nowhere");
+        await run();
+        expect(t.posted.find((p) => p.data.id === "no")!.data.payload).toEqual({ kind: "not-granted" });
+        expect(socket.sent).toHaveLength(sent + 1);
+    });
+});
+
+describe("the signed-in user", () => {
+    it("is looked at on every block, without a plugin turn: another user closes the socket before anything is applied or told", async () => {
+        const t = setUp();
+        localStorage.setItem("fake.current-user", "alice");
+        const socket = await subscribed(t);
+        say(socket, result(1, 40, 200, "{}"));
+        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 7)));
+        say(socket, blockDone(41, 1000));
+        await run();
+        expect(t.feeds().at(-1)).toMatchObject({ user: "alice", block: 41 });
+        expect(t.feeds().at(-1).notices).toHaveLength(1);
+
+        // Idle blocks: no plugin turn is spent on looking.
+        const turns = t.world.turns.length;
+        say(socket, blockDone(42, 2000));
+        say(socket, blockDone(43, 3000));
+        await run();
+        expect(t.world.turns).toHaveLength(turns);
+        expect(t.feeds().at(-1)).toMatchObject({ user: "alice", block: 43 });
+
+        // Bob signs in in another tab. Events of alice's are on their way,
+        // and then the next block is announced.
+        t.world.user = "bob";
+        localStorage.setItem("fake.current-user", "bob");
+        const told = t.posted.length;
+        const calls = t.world.calls.length;
+        say(socket, blockDone(44, 4000));
+        // At once: the socket is closed first.
+        expect(socket.closed).toBe(true);
+        expect(socket.onmessage).toBeNull();
+        await run();
+        // Block 44 was not told as alice's, and nothing of hers was applied.
+        expect(t.feeds(0).filter((f) => f.block === 44)).toEqual([]);
+        expect(t.world.calls.slice(calls).filter((c) => c.method === "apply")).toEqual([]);
+        // What the page is told from here on is bob's, from the start:
+        // no card, no notice of alice's.
+        vi.useRealTimers();
+        const second = await t.socketNo(2);
+        const after = t.posted.slice(told).map((p) => p.data.payload.feed);
+        expect(after.length).toBeGreaterThan(0);
+        for (const feed of after) {
+            expect(feed.user).toBe("bob");
+            expect(feed.notices).toEqual([]);
+            expect(feed.apps.every((a: any) => a.card === undefined)).toBe(true);
+        }
+        second.onopen!();
+        await vi.waitFor(() =>
+            expect(second.read(1)).toMatchObject([{ token: "SECRET-bob-tokens2" }]),
+        );
+    });
+
+    it("signing out is noticed the same way", async () => {
+        const t = setUp();
+        localStorage.setItem("fake.current-user", "alice");
+        const socket = await subscribed(t);
+        say(socket, result(1, 40, 200, "{}"));
+        await run();
+        t.world.user = undefined;
+        localStorage.removeItem("fake.current-user");
+        say(socket, blockDone(41, 1000));
+        expect(socket.closed).toBe(true);
+        vi.useRealTimers();
+        await vi.waitFor(() =>
+            expect(t.feeds().at(-1)).toEqual(
+                expect.objectContaining({ signedIn: false, apps: [], connection: "idle" }),
+            ),
+        );
+        expect(t.feeds().at(-1).user).toBeUndefined();
+        expect(FakeSocket.all).toHaveLength(1);
     });
 });
 

@@ -22,6 +22,8 @@ export const LIVE_APPS_MESSAGE = "LIVE_APPS_MESSAGE" as const;
  * - `subscribe`: send the feed until `stop` with the same `id` (a new
  *   `subscribe` ends the one before);
  * - `list`, `install`, `remove`: answered once, with the installed apps;
+ * - `retry`: starts one installed app again (a new query for it alone);
+ *   answered with the installed apps;
  * - `access`: asks that this page's app be granted all of the above;
  * - `granted`, `revoke`: for the home page only: the apps that have been
  *   granted, and taking one's access away.
@@ -31,7 +33,7 @@ export type LiveAppsRequest = {
     id: string;
 } & (
     | { action: "subscribe" | "stop" | "list" | "access" | "granted" }
-    | { action: "install" | "remove" | "revoke"; app: string }
+    | { action: "install" | "remove" | "retry" | "revoke"; app: string }
 );
 
 /**
@@ -41,7 +43,7 @@ export type LiveAppsRequest = {
  * - `querying`: the query was sent to the node (or is about to be again);
  * - `ready`: its card is current as of the feed's block;
  * - `failed`: it cannot be shown; `error` says why. It is not tried again
- *   until the feed is subscribed to again or the app is installed again.
+ *   until the page asks (`retry`) or subscribes to the feed again.
  */
 export type LiveAppState =
     | "installing"
@@ -49,6 +51,30 @@ export type LiveAppState =
     | "querying"
     | "ready"
     | "failed";
+
+/**
+ * Why an app cannot be shown: one of a fixed set of causes, each with fixed
+ * words. Nothing in it is an app's own text: what a plugin said when it
+ * failed stays in the supervisor's console.
+ * - `not-allowed`: the app's plugin does not let this page read;
+ * - `sign-in-first`: the user has no session for that app on this device;
+ * - `query-failed`: the app's service refused or failed its query;
+ *   `status` is the HTTP status, and nothing else of the answer;
+ * - `plugin-error`: the app's plugin could not be loaded, failed, or
+ *   returned what cannot be used;
+ * - `connection`: the node closed the connection or lost the app's events,
+ *   again and again.
+ */
+export type LiveAppError = {
+    code:
+        | "not-allowed"
+        | "sign-in-first"
+        | "query-failed"
+        | "plugin-error"
+        | "connection";
+    text: string;
+    status?: number;
+};
 
 /** What an app's plugin said to show for it. */
 export type LiveCard = {
@@ -63,7 +89,7 @@ export type LiveApp = {
     state: LiveAppState;
     /** The last card the plugin gave; it stays while the app is queried again. */
     card?: LiveCard;
-    error?: string;
+    error?: LiveAppError;
 };
 
 /** Something that happened, in the words of the app's plugin. */
@@ -107,8 +133,10 @@ export type LiveCounters = {
 export type LiveFeed = {
     /** The supervisor's socket to the node. `idle`: not needed (signed out). */
     connection: "idle" | "connecting" | "open" | "lost";
-    /** Whether anybody is signed in at the home page. If not, `apps` is empty. */
+    /** Whether anybody is signed in at this page's app. If not, `apps` is empty. */
     signedIn: boolean;
+    /** The signed-in account's name, and nothing else about it. */
+    user?: string;
     block?: number;
     /** The block's time, ms since the epoch. */
     time?: number;
@@ -154,7 +182,7 @@ export const isLiveAppsRequest = (data: any): data is LiveAppsRequest =>
     data.type === LIVE_APPS_REQUEST &&
     typeof data.id === "string" &&
     (["subscribe", "stop", "list", "access", "granted"].includes(data.action) ||
-        (["install", "remove", "revoke"].includes(data.action) &&
+        (["install", "remove", "retry", "revoke"].includes(data.action) &&
             typeof data.app === "string"));
 
 export const isLiveAppsMessage = (data: any): data is LiveAppsMessage =>
@@ -168,7 +196,10 @@ export const buildLiveAppsRequest = (
     action: LiveAppsRequest["action"],
     app?: string,
 ): LiveAppsRequest =>
-    action === "install" || action === "remove" || action === "revoke"
+    action === "install" ||
+    action === "remove" ||
+    action === "retry" ||
+    action === "revoke"
         ? { type: LIVE_APPS_REQUEST, id, action, app: app ?? "" }
         : { type: LIVE_APPS_REQUEST, id, action };
 

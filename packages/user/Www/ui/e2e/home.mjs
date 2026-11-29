@@ -306,8 +306,20 @@ await step("0d", "B opens the wallet once in another tab (the account is chosen,
     bWallet = await b.newPage();
     await enter(bWallet, `${WALLET}/`, B);
     await see(bWallet, "Your tokens", 60000);
+    // Retry is for this one app: the feed is not asked for again, so the
+    // strip never leaves Live.
+    await page.evaluate(() => {
+        window.__left = [];
+        new MutationObserver(() => {
+            const now = document.getElementById("status").dataset.connection;
+            if (now !== "live") window.__left.push(now);
+        }).observe(document.getElementById("status"), { attributes: true });
+    });
+    check((await page.locator("#status").getAttribute("data-connection")) === "live", "the strip is not Live before Retry");
     await tokensCard(page).getByRole("button", { name: "Retry" }).click();
     await tokensCard(page).and(page.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
+    const left = await page.evaluate(() => window.__left);
+    check(left.length === 0, `the strip left Live during Retry: ${left}`);
     await page.close();
 });
 
@@ -354,7 +366,8 @@ await step("a", "the shell is painted BEFORE the supervisor's frame has loaded: 
     check(seen.paintedAt !== null, "the browser reports no first contentful paint");
     check(seen.paintedAt <= held[0].at, `the first paint (${seen.paintMs} ms) came after the supervisor's frame was asked for`);
     check(/^Connecting/.test(seen.status) && seen.connection === "connecting", `the status strip says "${seen.status}"`);
-    check(seen.network === `psibase.localhost`, `the header says "${seen.network}"`);
+    // "Home", not the root domain: the page is not served from it.
+    check(seen.network === "Home", `the header says "${seen.network}"`);
     check(JSON.stringify(seen.headings) === '["Your apps","Featured apps","Activity"]', `sections: ${seen.headings}`);
     check(seen.appsBusy && seen.placeholders >= 4 && seen.cards === 0, `Your apps: ${seen.placeholders} placeholders, ${seen.cards} cards`);
     check(seen.activityPlaceholders === 3, `Activity: ${seen.activityPlaceholders} placeholders`);
@@ -377,7 +390,8 @@ await step("b1", "Tokens is installed by default: its card goes through a loadin
     const block = await page.locator("#status-block").innerText();
     check((await page.locator("#status-conn").innerText()) === "Live", "the strip does not say Live");
     check((await tokensCard(page).locator("h3").innerText()) === "Tokens", "the card's title is not the plugin's");
-    check(await page.locator("#account").getByText("Signed in").isVisible(), "the account area does not say Signed in");
+    check((await page.locator("#account .who").innerText()) === B, `the account area says "${await page.locator("#account").innerText()}", not ${B}`);
+    check((await page.locator("#network").innerText()) === "Home", "the header does not say Home");
     return `card states: ${states.map(String).join(" -> ")}; the strip said ${[...new Set(doing)].map((d) => `"${d}"`).join(", ")}, then "Live … ${block}"; ${await shot(page, "02-live-tokens-card")}`;
 });
 

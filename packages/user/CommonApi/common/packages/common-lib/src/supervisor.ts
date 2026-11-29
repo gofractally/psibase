@@ -454,7 +454,7 @@ export class Supervisor {
 
     /** A request that is answered once, with a list of apps. */
     private liveAppsOnce(
-        action: "list" | "install" | "remove" | "granted" | "revoke",
+        action: "list" | "install" | "remove" | "retry" | "granted" | "revoke",
         app?: string,
     ): Promise<string[]> {
         return new Promise((resolve, reject) => {
@@ -512,6 +512,15 @@ export class Supervisor {
     /** Removes an app from them; resolves with the list after it. */
     public removeApp(app: string) {
         return this.liveAppsOnce("remove", app);
+    }
+
+    /**
+     * Starts one installed app again: its plugin is asked for its query
+     * and the query is sent anew, for that app alone. For an app that
+     * failed or is stuck; the feed shows what comes of it.
+     */
+    public retryApp(app: string) {
+        return this.liveAppsOnce("retry", app);
     }
 
     /**

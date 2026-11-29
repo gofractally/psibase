@@ -20,20 +20,20 @@ type Supervisor = ReturnType<
 
 const ROOT = location.host.slice(location.host.indexOf(".") + 1);
 const SELF = location.hostname.split(".")[0];
-const NETWORK = ROOT.replace(/:\d+$/, "");
+/** The root domain without its port: where an app is served, for a card. */
+const DOMAIN = ROOT.replace(/:\d+$/, "");
 
 const originOf = (app: string) => `${location.protocol}//${app}.${ROOT}`;
 
-/** A page inside an app. A link that would lead elsewhere becomes its front page. */
-const linkInto = (app: string, path = "/") => {
-    const origin = originOf(app);
-    try {
-        const url = new URL(path, `${origin}/`);
-        return url.origin === origin ? url.href : `${origin}/`;
-    } catch {
-        return `${origin}/`;
-    }
-};
+/**
+ * A page inside an app: the app's origin followed by the path, put
+ * together as text. The path is never resolved as a relative reference (a
+ * browser would read "//host" or "/\t/host" as another site); one that is
+ * not a plain path becomes the app's front page.
+ */
+const linkInto = (app: string, path = "/") =>
+    // eslint-disable-next-line no-control-regex
+    originOf(app) + (/^\/(?!\/)[^\x00-\x20\x7f\\]*$/.test(path) ? path : "/");
 
 /** The network's standard sign-in, which returns the visitor here. */
 const signInUrl = () =>
@@ -119,6 +119,8 @@ let stopFeed: (() => void) | undefined;
 let feed: LiveFeed | undefined;
 /** The feed ended: refused (this app was not granted) or failed. */
 let ended: { refused: boolean; text: string } | undefined;
+/** What the supervisor says, word for word, to a page that was not granted. */
+let notGranted = "";
 /** The last block the feed named, and its time. */
 let latest: { block: number; time: number } | undefined;
 /** Apps being installed or removed at the user's word, not yet answered. */
@@ -224,7 +226,7 @@ const renderClock = () => {
 };
 
 // ---------------------------------------------------------------------
-// Account area. The feed says whether somebody is signed in, not who.
+// Account area: the signed-in account's name, which the feed gives.
 
 let accountShown = "";
 
@@ -234,14 +236,18 @@ const signInButton = () =>
 const renderAccount = () => {
     const state = connection();
     const show =
-        state === "signed-out" ? "out" : feed?.signedIn ? "in" : "unknown";
+        state === "signed-out"
+            ? "out"
+            : feed?.signedIn
+              ? `in ${feed.user ?? ""}`
+              : "unknown";
     if (show === accountShown || show === "unknown") return;
     accountShown = show;
     $("account").replaceChildren(
         ...(show === "out"
             ? [signInButton()]
             : [
-                  h("span", {}, "Signed in"),
+                  h("span", { class: "who" }, feed?.user || "Signed in"),
                   h("a", { class: "btn", href: signInUrl() }, "Account"),
               ]),
     );
@@ -250,17 +256,26 @@ const renderAccount = () => {
 // ---------------------------------------------------------------------
 // Your apps
 
-/** Why an app cannot be shown, in plain words. */
+/**
+ * Why an app cannot be shown, in plain words, by the supervisor's code for
+ * the cause. The supervisor's own text is not shown and no text is matched.
+ */
 const plain = (app: LiveApp) => {
     const name = nameOf(app.app);
-    const error = app.error ?? "";
-    if (/^sign in to /i.test(error))
-        return `You have not used ${name} on this device yet. Open it once to sign in there, then retry.`;
-    if (error === "not allowed")
-        return `${name} does not share anything with the home page.`;
-    if (error === "not an account")
-        return `There is no app called “${app.app}” on this network.`;
-    return `${name} cannot be shown right now${error ? `: ${error}` : ""}.`;
+    switch (app.error?.code) {
+        case "sign-in-first":
+            return `You have not used ${name} on this device yet. Open it once to sign in there, then retry.`;
+        case "not-allowed":
+            return `${name} does not share anything with the home page.`;
+        case "query-failed":
+            return `${name} did not answer${app.error.status ? ` (status ${app.error.status})` : ""}. Retry in a moment.`;
+        case "connection":
+            return `The connection to the network kept failing for ${name}. Retry in a moment.`;
+        case "plugin-error":
+            return `${name} has nothing that can be shown here.`;
+        default:
+            return `${name} cannot be shown right now.`;
+    }
 };
 
 const buildCard = (app: LiveApp) => {
@@ -286,7 +301,7 @@ const buildCard = (app: LiveApp) => {
                 "div",
                 { class: "grow" },
                 h("h3", {}, name),
-                h("p", { class: "sub" }, `${app.app}.${NETWORK}`),
+                h("p", { class: "sub" }, `${app.app}.${DOMAIN}`),
             ),
             failed
                 ? h("span", { class: "chip bad" }, "Not available")
@@ -563,6 +578,12 @@ const subscribe = () => {
     render();
     stopFeed = supervisor.subscribeLiveApps(
         (next) => {
+            // Somebody else signed in (or nobody is): what the page holds
+            // of the account before is not theirs to see.
+            if (feed && feed.user !== next.user) {
+                $("activity").replaceChildren();
+                latest = undefined;
+            }
             feed = next;
             reached.answered ??= performance.now();
             if (next.connection === "open") reached.live ??= performance.now();
@@ -571,11 +592,21 @@ const subscribe = () => {
             render(next.notices);
         },
         (message) => {
-            ended = { refused: /not been granted/.test(message), text: message };
+            ended = { refused: message === notGranted, text: message };
             render();
         },
     );
 };
+
+/** Starts one failed app again; the others, and the feed, are not touched. */
+const retry = (app: string) =>
+    supervisor
+        ?.retryApp(app)
+        .catch((e) =>
+            flash(
+                `${nameOf(app)} could not be tried again: ${e instanceof Error ? e.message : String(e)}`,
+            ),
+        );
 
 /** Installs or removes an app at the user's word; the feed then shows it. */
 const change = async (what: "install" | "remove", app: string) => {
@@ -608,8 +639,9 @@ document.addEventListener("click", (event) => {
         case "remove":
             return void (app && change(target.dataset.act, app));
         case "retry":
+            // The one app, by itself.
+            return void (app && retry(app));
         case "resubscribe":
-            // A failed app is tried again when the feed is asked for again.
             return subscribe();
     }
 });
@@ -617,9 +649,10 @@ document.addEventListener("click", (event) => {
 $("stats").addEventListener("toggle", renderStats);
 setInterval(renderClock, 1000);
 
-// What needs no supervisor: the network's name, from the origin.
-$("network").textContent = NETWORK;
-document.title = `${NETWORK} · Home`;
+// The header says "Home" (index.html), with the account's name at the
+// right. It does not show the root domain: this page is not served from
+// it. The network's real name will come from the branding service, through
+// the supervisor; the page fetches nothing for it.
 
 /** Runs `go` once the shell has been painted (or cannot be: a hidden tab). */
 const afterFirstPaint = (go: () => void) => {
@@ -649,7 +682,8 @@ afterFirstPaint(() => {
         renderStatus();
     }, 10000);
     import("@psibase/common-lib")
-        .then(({ getSupervisor }) => {
+        .then(({ getSupervisor, LIVE_APPS_NOT_GRANTED }) => {
+            notGranted = LIVE_APPS_NOT_GRANTED;
             supervisor = getSupervisor();
             subscribe();
         })
