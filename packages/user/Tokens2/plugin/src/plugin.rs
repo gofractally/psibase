@@ -174,7 +174,7 @@ fn live_view(view: &View, restart: bool) -> types::LiveView {
 impl Live for Tokens2Plugin {
     #[psibase_plugin::authorized(None)]
     fn subscription() -> String {
-        format!(r#"{{"filters":[{{"service":"{}"}}]}}"#, logic::SERVICE)
+        format!(r#"{{"subscribe":[{{"service":"{}"}}]}}"#, logic::SERVICE)
     }
 
     #[psibase_plugin::authorized(High)]
