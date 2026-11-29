@@ -20,12 +20,17 @@ namespace LocalService
 
    /// What a client sends to say which events it wants. It replaces what
    /// the socket asked for before; an empty list ends the subscription.
-   /// A filter without a mask asks for every event of the service.
+   /// A filter that names only the service asks for every event of it.
    struct EventFilterRequest
    {
-      psibase::AccountNumber       service;
+      psibase::AccountNumber service;
+      /// Which of the service's events, one bit each (the low 56 bits).
+      /// Absent: all of them.
       std::optional<std::uint64_t> mask;
-      PSIO_REFLECT(EventFilterRequest, service, mask)
+      /// Which kinds, one bit each: 1 UI events, 2 history events. Absent:
+      /// every kind.
+      std::optional<std::uint8_t> kinds;
+      PSIO_REFLECT(EventFilterRequest, service, mask, kinds)
    };
    struct EventSubscribeRequest
    {
@@ -40,7 +45,7 @@ namespace LocalService
    /// decided here, once, and cannot be changed by the client. The client
    /// then sends a text message, an EventSubscribeRequest as JSON:
    ///
-   ///     {"filters": [{"service": "tokens", "mask": 3}]}
+   ///     {"filters": [{"service": "tokens", "mask": 3, "kinds": 2}]}
    ///
    /// From then on the node itself writes to the socket: the public events
    /// of those services and the ones whose audience names the account. The

@@ -45,7 +45,7 @@ namespace psibase
       // UI events (gofractally/psibase#2311): what the block had emitted
       // when this context began. If the context ends by an exception, what
       // it emitted is forgotten, like its writes.
-      BlockContext::UiEventMark uiEventStart    = 0;
+      BlockContext::EventMark eventStart      = {};
       int                       uncaughtAtStart = 0;
 
       // Whether this context keeps a trace (SystemContext::trace)

@@ -62,14 +62,15 @@ namespace psibase
       // on how fast its producer executes, and a block too large to send to
       // peers could be produced.
       uint32_t maxBlockSize = 4 << 20;
-      // UI events (gofractally/psibase#2311): the most a block may emit. A
-      // transaction that would take a block over it does not fit in the
-      // block. This is a consensus rule although the events are not: every
-      // node counts, whether or not it keeps them, so that all agree on
-      // which transactions a block may hold. There is no limit in bytes to
-      // set: one event is at most maxUiEventSize (UiEvent.hpp), so a block's
-      // events are at most that times this.
-      uint32_t maxUiEvents = 8192;
+      // Events (gofractally/psibase#2311): the most a block may emit of
+      // each kind. A transaction that would take a block over one of them
+      // does not fit in the block. These are consensus rules although the
+      // events are not: every node counts, whether or not it keeps them, so
+      // that all agree on which transactions a block may hold. There is no
+      // limit in bytes to set: one event is at most maxUiEventSize
+      // (UiEvent.hpp), so a block's events are at most that times these.
+      uint32_t maxUiEvents      = 8192;
+      uint32_t maxHistoryEvents = 8192;
 
       static constexpr auto db = psibase::DbId::native;
 
@@ -78,7 +79,8 @@ namespace psibase
                    maxKeySize,
                    maxValueSize,
                    maxBlockSize,
-                   maxUiEvents)
+                   maxUiEvents,
+                   maxHistoryEvents)
    };
    using ConfigTable = Table<ConfigRow, SingletonKey{}>;
 

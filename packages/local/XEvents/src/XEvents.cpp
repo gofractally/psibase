@@ -89,7 +89,10 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    check(request.filters.size() <= maxUiEventFilters, "Too many filters");
    std::vector<UiEventFilter> filters;
    for (const auto& filter : request.filters)
-      filters.push_back({filter.service, filter.mask.value_or(~std::uint64_t{0})});
+      filters.push_back(
+          {filter.service,
+           (std::uint64_t{filter.kinds.value_or(0xff)} << eventKindShift) |
+               (filter.mask.value_or(eventTypeBits) & eventTypeBits)});
    if (!subscribe(socket, row->user, std::move(filters)))
       to<XHttp>().asyncClose(socket);
 }
