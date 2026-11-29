@@ -659,8 +659,19 @@ namespace psibase
 
    void NativeFunctions::abortMessage(std::span<const char> str)
    {
-      throw std::runtime_error("service '" + code.codeNum.str() +
-                               "' aborted with message: " + std::string(str.data(), str.size()));
+      auto& tc      = transactionContext;
+      auto  message = "service '" + code.codeNum.str() +
+                      "' aborted with message: " + std::string(str.data(), str.size());
+      // For the call that reached this service (NativeFunctions::call)
+      tc.serviceAbort = true;
+      tc.abortError.assign(str.begin(), str.end());
+      if (!tc.firstAbort)
+         tc.firstAbort = message;
+      // A caller replacing the error of a service below it: a developer
+      // (a trace is kept) still sees where it began.
+      if (tc.aborting && tc.tracing)
+         throw std::runtime_error(*tc.firstAbort);
+      throw std::runtime_error(std::move(message));
    }
 
    int32_t NativeFunctions::clockTimeGet(uint32_t                                  id,
@@ -743,12 +754,63 @@ namespace psibase
          callerFlags |= ExecutionContext::callerSudo;
       }
 
-      if (!transactionContext.tracing)
+      auto& tc = transactionContext;
+      // Once a service has aborted, its callers can read and can replace
+      // the error. They cannot call anything.
+      tc.failIfAborting();
+
+      // Runs the call. True if the called service aborted, or returned
+      // after something below it had: the caller is then told, with what
+      // the service passed to abortMessage (nothing, if it only returned).
+      auto run = [&](ActionTrace& trace)
+      {
+         if (!tc.returnAborts)
+         {
+            tc.execCalledAction(callerFlags, act, trace, flags);
+            return false;
+         }
+         try
+         {
+            tc.serviceAbort = false;
+            tc.execCalledAction(callerFlags, act, trace, flags);
+         }
+         catch (const TimeoutException&)
+         {
+            throw;
+         }
+         catch (...)
+         {
+            // Only a service's own abort is given to its caller. A limit,
+            // a trap or anything else the node decided ends the
+            // transaction as it always did.
+            if (!tc.serviceAbort || tc.blockContext.deferral)
+               throw;
+            tc.serviceAbort = false;
+            tc.aborting     = true;
+            return true;
+         }
+         if (tc.aborting)
+         {
+            tc.abortError.clear();
+            return true;
+         }
+         return false;
+      };
+      auto aborted = [&]
+      {
+         // -size(error) - 1: negative says this is the error and not the
+         // result, and an empty error (-1) is not an empty result (0).
+         setResult(*this, std::vector<char>(tc.abortError));
+         return static_cast<std::uint32_t>(-static_cast<std::int32_t>(result_value.size()) - 1);
+      };
+
+      if (!tc.tracing)
       {
          // No trace: the call leaves nothing behind but its result, which
          // is handed on, not copied.
          ActionTrace untraced;
-         currentActContext->transactionContext.execCalledAction(callerFlags, act, untraced, flags);
+         if (run(untraced))
+            return aborted();
          setResult(*this, std::move(untraced.rawRetval));
          return result_value.size();
       }
@@ -756,8 +818,8 @@ namespace psibase
       auto& inner_action_trace =
           std::get<ActionTrace>(currentActContext->actionTrace.innerTraces.back().inner);
       // TODO: avoid reserialization
-      currentActContext->transactionContext.execCalledAction(callerFlags, act, inner_action_trace,
-                                                             flags);
+      if (run(inner_action_trace))
+         return aborted();
       setResult(*this, inner_action_trace.rawRetval);
 
       return result_value.size();
@@ -879,6 +941,8 @@ namespace psibase
                                std::span<const char> key,
                                std::span<const char> value)
    {
+      // Nothing a caller does after an abort can last
+      transactionContext.failIfAborting();
       timeDbVoid(
           *this,
           [&]
@@ -943,6 +1007,7 @@ namespace psibase
 
    void NativeFunctions::kvRemove(uint32_t handle, std::span<const char> key)
    {
+      transactionContext.failIfAborting();
       timeDbVoid(*this,
                  [&]
                  {
@@ -1120,6 +1185,7 @@ namespace psibase
    {
       // Everything a service can observe here is the same on every node:
       // the event is not looked at, and whether it is kept is not visible.
+      transactionContext.failIfAborting();
       check(kind == static_cast<std::uint32_t>(EventKind::ui), "unknown kind of event");
       check(!dbMode.isSubjective && dbMode.isSync, "events can only be emitted by a transaction");
       // By size alone: no well-formed event is larger

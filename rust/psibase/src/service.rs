@@ -188,7 +188,7 @@ impl Caller for ServiceCaller {
 
     fn call_returns_nothing<Args: Method>(&self, method: MethodNumber, args: Args) {
         let act = self.action(method, &args);
-        unsafe { native_raw::call(act.as_ptr(), act.len() as u32, self.flags) };
+        crate::call_or_abort(&act, self.flags);
     }
 
     fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: Method<Result = Ret>>(
@@ -197,9 +197,7 @@ impl Caller for ServiceCaller {
         args: Args,
     ) -> Ret {
         let act = self.action(method, &args);
-        let ret = get_result_bytes(unsafe {
-            native_raw::call(act.as_ptr(), act.len() as u32, self.flags)
-        });
+        let ret = get_result_bytes(crate::call_or_abort(&act, self.flags));
         // The result of another service: validated as the method declares it.
         Args::result_from_pssz(&ret).unwrap_or_else(|e| {
             crate::abort_message(&format!(

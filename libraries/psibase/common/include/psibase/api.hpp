@@ -858,6 +858,23 @@ namespace psibase
       return 0;
    }
 
+   /// Calls a service and returns the size of its result, for [getResult].
+   ///
+   /// Where the node gives an abort to the caller, `raw::call` returns
+   /// `-size(error) - 1` for a call that aborted (gofractally/psibase#2311):
+   /// the transaction is failed, and all the caller can still do is abort
+   /// with an error of its own. This does that, with no error: nothing of
+   /// what happened below is passed up by a service that did not choose to.
+   /// Every call in the SDK goes through here. A service that wants to say
+   /// something about the failure uses `raw::call` and reads the error.
+   inline std::uint32_t callOrAbort(const char* action, std::uint32_t len, CallFlags flags)
+   {
+      auto size = raw::call(action, len, flags);
+      if (static_cast<std::int32_t>(size) < 0) [[unlikely]]
+         raw::abortMessage(nullptr, 0);
+      return size;
+   }
+
    inline std::optional<std::vector<char>> readFile(std::string_view path)
    {
       auto sz = raw::readFile(path.data(), path.size());

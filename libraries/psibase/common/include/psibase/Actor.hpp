@@ -139,7 +139,7 @@ namespace psibase
    template <typename R>
    auto callPacked(std::span<const char> packed_action, CallFlags flags = CallFlags::none)
    {
-      auto result_size = raw::call(packed_action.data(), packed_action.size(), flags);
+      auto result_size = callOrAbort(packed_action.data(), packed_action.size(), flags);
       if constexpr (not std::is_same_v<void, R>)
       {
          auto bytes = getResult(result_size);
@@ -164,7 +164,7 @@ namespace psibase
    auto callPacked(std::span<const char> packed_action, CallFlags flags = CallFlags::none)
    {
       using R          = psio::method_result_t<T, I>;
-      auto result_size = raw::call(packed_action.data(), packed_action.size(), flags);
+      auto result_size = callOrAbort(packed_action.data(), packed_action.size(), flags);
       if constexpr (not std::is_void_v<R>)
       {
          auto bytes = getResult(result_size);
@@ -202,7 +202,7 @@ namespace psibase
       using R = psio::method_result_t<T, I>;
       if constexpr (std::is_void_v<R>)
       {
-         raw::call(packed_action.data(), packed_action.size(), flags);
+         callOrAbort(packed_action.data(), packed_action.size(), flags);
       }
       else if constexpr (hasExport<R>)
       {
@@ -210,7 +210,7 @@ namespace psibase
       }
       else
       {
-         auto bytes = getResult(raw::call(packed_action.data(), packed_action.size(), flags));
+         auto bytes = getResult(callOrAbort(packed_action.data(), packed_action.size(), flags));
          R    result{};
          if (!psio::decode_method_result<T, I>(bytes, result).ok())
             detail::badResult(packed_action);

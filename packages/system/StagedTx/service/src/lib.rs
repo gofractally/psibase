@@ -219,7 +219,7 @@ pub mod service {
                     abort_message(&format!("Authorization for {} failed", action.sender));
                 }
                 let act = psio::to_pssz(&action);
-                unsafe { native_raw::call(act.as_ptr(), act.len() as u32, 0) };
+                psibase::call_or_abort(&act, 0);
             });
 
         emit_update(staged_tx.txid.clone(), StagedTxEvent::EXECUTED);
