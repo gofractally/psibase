@@ -347,17 +347,23 @@ export class Supervisor {
 
     /**
      * STOPGAP for gofractally/psibase#2311 phase 4 (see
-     * messaging/own-events.ts): the live events of this page's own service,
-     * as the signed-in user may see them. The supervisor holds the socket
-     * and the credential; this page names neither a service nor a token.
+     * messaging/own-events.ts): runs `query` (GraphQL text) against this
+     * page's own service as the signed-in user, and keeps the page
+     * subscribed to that service's events from the block after the answer.
+     * The supervisor holds the socket and the credential; this page names
+     * neither a service nor a token.
      *
-     * `onEvents` is called in order until `{ kind: "closed" }`, after which
-     * nothing more comes: call this again to go on. The supervisor learns
-     * of a sign-out or a change of account only at this page's next plugin
-     * call, so also stop (the function returned) and subscribe again
-     * whenever the page's own current user changes.
+     * `onMessage` is called in order: `result` first, then `events`. After
+     * `reset` or `gap` what the page holds is no longer current, and after
+     * `closed` nothing more comes: stop (the function returned) and call
+     * this again to go on. The supervisor learns of a sign-out or a change
+     * of account only at this page's next plugin call, so also stop and ask
+     * again whenever the page's own current user changes.
      */
-    public subscribeOwnEvents(onEvents: (events: OwnEvents) => void) {
+    public queryOwnService(
+        query: string,
+        onMessage: (message: OwnEvents) => void,
+    ) {
         const id = window.crypto.randomUUID?.() ?? Math.random().toString();
         let done = false;
         const finish = () => {
@@ -372,25 +378,25 @@ export class Supervisor {
             )
                 return;
             if (event.data.payload.kind === "closed") finish();
-            onEvents(event.data.payload);
+            onMessage(event.data.payload);
         };
-        const post = async (action: "subscribe" | "unsubscribe") => {
+        const post = async (text?: string) => {
             await this.onLoaded();
             this.getSupervisorIframe().contentWindow!.postMessage(
-                buildOwnEventsRequest(id, action),
+                buildOwnEventsRequest(id, text),
                 this.supervisorSrc,
             );
         };
         window.addEventListener("message", listener);
-        post("subscribe").catch(() => {
+        post(query).catch(() => {
             if (done) return;
             finish();
-            onEvents({ kind: "closed" });
+            onMessage({ kind: "closed" });
         });
         return () => {
             if (done) return;
             finish();
-            post("unsubscribe").catch(() => {});
+            post().catch(() => {});
         };
     }
 }
