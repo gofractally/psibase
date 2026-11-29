@@ -1,0 +1,86 @@
+package host:home@0.1.0;
+
+/// What an app's plugin provides so that a home page can show the app:
+/// a card, and notices of what happened, in the app's own words.
+///
+/// The supervisor calls these, never a page. It runs one socket to the
+/// node for the browser tab; for each app the user has installed it sends
+/// that app's `query` as the user, hands the answer to `open`, and from
+/// then on hands each block's events to `apply`. The view is opaque bytes
+/// that the supervisor keeps between calls and gives back unchanged,
+/// because a plugin holds nothing in memory from one call to the next.
+///
+/// Whether a home page may have any of it is the app's decision: each
+/// function carries the plugin's usual authorization, and an app lists
+/// the home page it trusts for reading. Nothing here acts for the user.
+///
+/// (gofractally/psibase#2311, sections 8 and 10.)
+interface view {
+    use host:types/types.{error};
+
+    /// A query to the app's own service, and which of the service's
+    /// events the view needs afterwards.
+    record request {
+        /// Where on the app's service to send it; "/graphql" for GraphQL.
+        target: string,
+        /// The body of the request.
+        body: string,
+        /// Which of the service's events to send afterwards, one bit per
+        /// event; none for all of them.
+        mask: option<u64>,
+        /// Which kinds: 1 UI, 2 history; none for both.
+        kinds: option<u8>,
+    }
+
+    /// Something a person should be told happened. The supervisor adds
+    /// the block and the time.
+    record notice {
+        title: string,
+        text: string,
+        /// A path inside the app that shows it.
+        link: string,
+    }
+
+    /// The result of applying one block's events.
+    record applied {
+        state: list<u8>,
+        notices: list<notice>,
+        /// The view cannot be continued from here (an event did not fit
+        /// what it held): ask `query` again and start over.
+        restart: bool,
+    }
+
+    record card-line {
+        label: string,
+        value: string,
+    }
+
+    /// What to show for the app on a home page.
+    record card {
+        title: string,
+        lines: list<card-line>,
+        /// A path inside the app to open from the card.
+        link: string,
+    }
+
+    /// The query that establishes the app's view for the signed-in user.
+    query: func() -> result<request, error>;
+
+    /// The view from that query's answer, as of the end of `block`.
+    /// `answer` is the body of the service's reply, as bytes.
+    open: func(answer: list<u8>, block: u32) -> result<list<u8>, error>;
+
+    /// The view after one block. `events` are the packed event bodies the
+    /// node sent for this app's service in that block, all of them, in the
+    /// order they were emitted. Called once for each block that has any,
+    /// not once per event, with blocks in order.
+    apply: func(state: list<u8>, block: u32, events: list<list<u8>>) -> result<applied, error>;
+
+    /// What to show on the app's card, from the view alone. It asks the
+    /// host for nothing.
+    summary: func(state: list<u8>) -> result<card, error>;
+}
+
+world imports {
+    import view;
+}
