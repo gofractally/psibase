@@ -1289,7 +1289,10 @@ namespace psibase
          if (auto& hub = systemContext->uiEvents)
          {
             if (events && events->blockId == state->blockId())
+            {
+               BlockContext::addBlockEvent(*events, state->info.header);
                hub->publish(std::move(events));
+            }
             else
                hub->headChanged(state->blockNum(), state->blockId());
          }
@@ -1985,7 +1988,10 @@ namespace psibase
             if (auto events = blockContext->takeUiEvents(id))
             {
                if (auto& hub = systemContext->uiEvents)
+               {
+                  BlockContext::addBlockEvent(*events, blockContext->current.header);
                   hub->publish(std::move(events));
+               }
             }
             BlockInfo info;
             info.header  = blockContext->current.header;

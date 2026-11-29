@@ -122,7 +122,8 @@ namespace psibase
          eventCount      = {};
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
-            uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1]);
+            // And one more, the node's own (addBlockEvent)
+            uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1] + 1);
       }
       transactionBytes = 0;
       startBytes       = 0;
@@ -1097,6 +1098,26 @@ namespace psibase
       if (uiEvents && uiEvents->count() > kept)
          uiEvents->rollbackTo(kept);
       eventCount = mark;
+   }
+
+   void BlockContext::addBlockEvent(UiEventBlock& events, const BlockHeader& header)
+   {
+      BlockEvent block{
+          .blockNum  = header.blockNum,
+          .time      = std::chrono::duration_cast<std::chrono::microseconds>(
+                           header.time.time_since_epoch())
+                           .count(),
+          .producer  = header.producer,
+          .commitNum = header.commitNum,
+          .blockId   = events.blockId,
+          .previous  = header.previous,
+      };
+      UiEvent event{
+          .audience = EventKey{},  // public
+          .body     = psio::nested<UiEventBody>::from(
+              UiEventBody{blockEventService, blockEventBit, psio::to_pssz(block)}),
+      };
+      events.append(blockEventService, EventKind::ui, psio::to_pssz(event));
    }
 
    std::unique_ptr<UiEventBlock> BlockContext::takeUiEvents(const Checksum256& blockId)
