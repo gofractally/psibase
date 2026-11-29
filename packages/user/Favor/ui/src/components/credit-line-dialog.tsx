@@ -35,6 +35,8 @@ export function CreditLineDialog({
     precisionOf,
     editing,
     prefillDebtor,
+    prefillLimit,
+    prefillDeplete,
     assetId: lockedAssetId,
     onInviteCreated,
     onSaved,
@@ -47,6 +49,10 @@ export function CreditLineDialog({
     editing: CreditLine | null;
     /** Prefill debtor when creating a new line. */
     prefillDebtor?: string;
+    /** Prefill the limit (human decimal) when creating a new line. */
+    prefillLimit?: string;
+    /** Prefill "shrink the limit with each draw" when creating a new line. */
+    prefillDeplete?: boolean;
     /** Page currency. Hides the picker on a new line. */
     assetId?: number;
     /**
@@ -139,13 +145,21 @@ export function CreditLineDialog({
             form.reset({
                 debtor: prefillDebtor ?? "",
                 assetId: lockedAssetId,
-                limit: "100",
-                deplete: false,
+                limit: prefillLimit ?? "100",
+                deplete: prefillDeplete ?? false,
                 allowForward: true,
             });
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, editing, precisionOf, prefillDebtor, lockedAssetId]);
+    }, [
+        open,
+        editing,
+        precisionOf,
+        prefillDebtor,
+        prefillLimit,
+        prefillDeplete,
+        lockedAssetId,
+    ]);
 
     const lockedSymbol =
         lockedAssetId === undefined
@@ -273,7 +287,7 @@ export function CreditLineDialog({
                                 allowInvite && !s.values.debtor.trim(),
                         })}
                         children={({ assetId, inviting }) => {
-                            // Paying through you needs an account. An invite has none yet.
+                            // Forwarding needs an account. An invite has none yet.
                             if (inviting) return null;
                             const already = liveGlobalForward(
                                 forwardOffers,
@@ -283,8 +297,8 @@ export function CreditLineDialog({
                             if (already) {
                                 return (
                                     <p className="text-muted-foreground text-xs">
-                                        Path-forward is already on for this
-                                        asset — friends can pay through you.
+                                        Forwarding is already on for this
+                                        asset.
                                     </p>
                                 );
                             }
@@ -292,7 +306,7 @@ export function CreditLineDialog({
                                 <form.AppField
                                     name="allowForward"
                                     children={(field) => (
-                                        <field.CheckboxField label="Let friends pay through you" />
+                                        <field.CheckboxField label="Forward friends' payments" />
                                     )}
                                 />
                             );

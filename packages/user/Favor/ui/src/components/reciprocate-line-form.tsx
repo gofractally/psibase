@@ -232,14 +232,13 @@ export function ReciprocateLineForm({
                     />
                     {forwardAlreadyOn ? (
                         <p className="text-muted-foreground text-xs">
-                            Path-forward is already on for {symbol} — friends
-                            can pay through you.
+                            Forwarding is already on for {symbol}.
                         </p>
                     ) : (
                         <form.AppField
                             name="allowForward"
                             children={(field) => (
-                                <field.CheckboxField label="Let friends pay through you" />
+                                <field.CheckboxField label="Forward friends' payments" />
                             )}
                         />
                     )}

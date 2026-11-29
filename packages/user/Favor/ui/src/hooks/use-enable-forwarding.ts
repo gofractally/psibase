@@ -31,7 +31,7 @@ export function useEnableForwarding(onCustomize: (assetId: number) => void) {
                 {
                     onSuccess: () => {
                         toast.success(
-                            `Forwarding is on for ${symbol}. Friends can pay through you.`,
+                            `Forwarding is on for ${symbol}.`,
                             {
                                 id: FORWARD_TOAST_ID,
                                 action: {

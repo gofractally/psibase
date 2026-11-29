@@ -124,8 +124,8 @@ export function PathForwardTrail({
                 </p>
             </div>
             <figcaption className="text-muted-foreground text-xs leading-relaxed">
-                {payerName} draws on {youName}, who draws on {nextName}. The
-                payment moves forward. The debts stay behind.
+                {payerName} pays {youName}, who forwards it to {nextName}. The
+                payment moves on. The debts stay behind.
             </figcaption>
         </figure>
     );

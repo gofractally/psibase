@@ -502,7 +502,7 @@ export function useSetForwardOffer() {
         },
         onSuccess: () => {
             invalidate();
-            toast.success("Path-forward offer saved");
+            toast.success("Forwarding saved");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -533,7 +533,7 @@ export function useSetGlobalForwardOffer({
         },
         onSuccess: () => {
             invalidate();
-            if (!quiet) toast.success("Global path-forward offer saved");
+            if (!quiet) toast.success("Forwarding saved");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -546,7 +546,7 @@ export function useRemoveForwardOffer() {
             favorCall("removeForwardOffer", [p.nextHop, p.assetId]),
         onSuccess: () => {
             invalidate();
-            toast.success("Path-forward offer removed");
+            toast.success("Forwarding removed");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -559,7 +559,7 @@ export function useRemoveGlobalForwardOffer() {
             favorCall("removeGlobalForwardOffer", [p.assetId]),
         onSuccess: () => {
             invalidate();
-            toast.success("Global path-forward offer removed");
+            toast.success("Forwarding removed");
         },
         onError: (e: Error) => toast.error(e.message),
     });

@@ -288,7 +288,7 @@ export function AccountsPage() {
                             </TooltipTrigger>
                             <TooltipContent side="bottom" className="max-w-xs">
                                 {globalForwardOn
-                                    ? "Forwarding is on. Friends can pay through you."
+                                    ? "Forwarding is on. You forward friends' payments."
                                     : canEnableInOneClick
                                       ? "Forwarding is off. Click to turn it on with no fee. You can change the terms afterwards."
                                       : "Forwarding is off. Click to set the terms and turn it on."}

@@ -1,4 +1,4 @@
-import { displayAmount, humanToRaw } from "@/lib/amount";
+import { displayAmount, humanToRaw, rawToFixed } from "@/lib/amount";
 import type { ActivityEvent } from "@/lib/graphql";
 
 export type ActivityFilter =
@@ -16,6 +16,7 @@ const PAYMENT_KINDS = new Set([
     "net",
     "forgive",
     "disown",
+    "forwarded",
     "convert",
     "cash_out",
     "cash_in",
@@ -58,42 +59,43 @@ export function activityMatches(
 
 export function kindLabel(kind: string): string {
     switch (kind) {
+        case "forwarded":
+            return "Forwarded";
         case "path_draw":
-            return "Path hop";
+            return "Credit used";
         case "path_pay":
             return "Payment";
         case "deposit":
             return "Deposit";
         case "net":
-            return "Net";
+            return "Cancelled out";
         case "forgive":
             return "Write-off";
         case "disown":
             return "Disowned";
         case "convert":
-            return "Convert";
+            return "Currency switch";
         case "take":
             return "Trade";
         case "cash_out":
-            return "Cash out";
         case "cash_in":
-            return "Cash in";
+            return "Token swap";
         case "relay":
-            return "Pool";
+            return "Swap";
         case "credit_line":
             return "Credit line";
         case "book":
-            return "Booked";
+            return "Charge";
         case "book_auth":
-            return "Book-auth";
+            return "Permission";
         case "rm_book_auth":
-            return "Revoke book-auth";
+            return "Permission removed";
         case "rm_credit_line":
-            return "Remove line";
+            return "Line removed";
         case "buy_claim":
-            return "Buy claim";
+            return "Debt bought";
         case "sell_claim":
-            return "Sell claim";
+            return "Debt sold";
         case "invoice":
             return "Invoice";
         case "please_book":
@@ -173,18 +175,52 @@ export function describeEvent(
             // Actor is the path payer on every hop, so a middleman is not you.
             // Memo is the hop debtor. Creditor and debtor do not share a sentence.
             const debtor = pathHopDebtor(e);
-            const title = viewerDrewHop(e, viewer)
-                ? `You drew ${qty(e.amount, sym)} on ${other}`
+            const youPaid = viewerDrewHop(e, viewer);
+            const title = youPaid
+                ? `You paid ${other} ${qty(e.amount, sym)}`
                 : debtor === viewer
-                  ? `${actor}'s path drew ${qty(e.amount, sym)} on your line`
+                  ? `You forwarded ${actor}'s payment of ${qty(e.amount, sym)} to ${other}`
                   : debtor
-                    ? `${nameOf(debtor)} drew ${qty(e.amount, sym)} on you`
-                    : `Hop draw of ${qty(e.amount, sym)} between you and ${other}`;
+                    ? `${nameOf(debtor)} paid you ${qty(e.amount, sym)}`
+                    : `${qty(e.amount, sym)} moved between you and ${other}`;
+            const cancelled = qty(e.netted, sym);
             const detail =
                 nettedRaw > 0n
-                    ? `Path hop · auto-netted ${qty(e.netted, sym)}`
-                    : "Path hop";
+                    ? youPaid
+                        ? `${cancelled} of what ${other} owed you was cancelled out`
+                        : `${cancelled} of what you owed was cancelled out`
+                    : "";
             return { title, detail };
+        }
+        case "forwarded": {
+            // Two hops of one payment, merged. The fee is the point, so it leads.
+            const f = e.forwarded;
+            if (!f) {
+                return {
+                    title: `You forwarded ${actor}'s payment`,
+                    detail: "",
+                };
+            }
+            const inQ = qty(f.inAmount, symbolOf(f.inAssetId));
+            const outQ = qty(f.outAmount, symbolOf(f.outAssetId));
+            const next = nameOf(f.next);
+            const flow = `${inQ} in, ${outQ} forwarded to ${next}`;
+            if (f.fee === undefined) {
+                return {
+                    title: `You forwarded ${actor}'s payment`,
+                    detail: `${flow}. The currency changed, so the fee isn't shown.`,
+                };
+            }
+            if (Number(f.fee) === 0) {
+                return {
+                    title: `You forwarded ${actor}'s payment`,
+                    detail: `No fee · ${flow}`,
+                };
+            }
+            return {
+                title: `You earned ${qty(f.fee, sym)} forwarding ${actor}'s payment`,
+                detail: flow,
+            };
         }
         case "path_pay": {
             const same = e.otherAssetId === e.assetId;
@@ -196,7 +232,7 @@ export function describeEvent(
                     ? `Your ${qty(e.amount, sym)} came back to you`
                     : `Your ${qty(e.amount, sym)} came back as ${qty(e.netted, gotSym)} owed to you`;
                 const bits = [
-                    "Claim from the path",
+                    "Returned from your payment",
                     memo?.startsWith("pay-auth ") ? "Repeating payment" : req,
                 ].filter(Boolean);
                 return { title, detail: bits.join(" · ") };
@@ -214,24 +250,28 @@ export function describeEvent(
         }
         case "deposit": {
             const title = you
-                ? `You booked a deposit of ${qty(e.amount, sym)}`
-                : `${actor} booked a deposit of ${qty(e.amount, sym)}`;
+                ? `You recorded receiving ${qty(e.amount, sym)} from ${other}`
+                : `${actor} recorded receiving ${qty(e.amount, sym)} from you`;
             const detail =
                 nettedRaw > 0n
-                    ? `Auto-netted ${qty(e.netted, sym)} · ${other}`
-                    : `Liability booked · ${other}`;
+                    ? you
+                        ? `${qty(e.netted, sym)} of what ${other} owed you was cancelled out`
+                        : `${qty(e.netted, sym)} of what you owed ${actor} was cancelled out`
+                    : you
+                      ? `You owe ${other} ${qty(e.amount, sym)}`
+                      : `${actor} owes you ${qty(e.amount, sym)}`;
             return { title, detail };
         }
         case "net":
             return {
-                title: `Netted ${qty(e.amount, sym)}`,
-                detail: `Mutual claims cancelled · ${other}`,
+                title: `${qty(e.amount, sym)} cancelled out`,
+                detail: `You and ${other} owed each other`,
             };
         case "forgive": {
             const title = you
-                ? `You wrote off ${qty(e.amount, sym)}`
-                : `${actor} wrote off ${qty(e.amount, sym)}`;
-            return { title, detail: `Claim on ${other}` };
+                ? `You wrote off ${qty(e.amount, sym)} that ${other} owed you`
+                : `${actor} wrote off ${qty(e.amount, sym)} you owed them`;
+            return { title, detail: "Debt cleared" };
         }
         case "disown": {
             const title = you
@@ -251,45 +291,49 @@ export function describeEvent(
             // amount is the from-asset that was rebooked. netted is the new
             // to-asset debt. actor is the debtor of that new claim.
             const title = you
-                ? `You owe ${other} ${qty(e.netted, otherSym)}`
-                : `${other} owes you ${qty(e.netted, otherSym)}`;
+                ? `You now owe ${other} ${qty(e.netted, otherSym)}`
+                : `${other} now owes you ${qty(e.netted, otherSym)}`;
             const detail = you
-                ? `Rebooked from ${qty(e.amount, sym)} you owed`
-                : `Rebooked from ${qty(e.amount, sym)} they owed you`;
+                ? `Switched from ${qty(e.amount, sym)} you owed`
+                : `Switched from ${qty(e.amount, sym)} they owed you`;
             return { title, detail };
         }
         case "take": {
             // amount is from-asset the taker owes the poster. netted is
             // to-asset the poster owes the taker. actor is the taker.
             const title = you
-                ? `You owe ${other} ${qty(e.amount, sym)}`
-                : `${other} owes you ${qty(e.amount, sym)}`;
+                ? `You traded with ${other}`
+                : `${other} took your offer`;
             const detail = you
-                ? `${other} owes you ${qty(e.netted, otherSym)}`
-                : `You owe ${other} ${qty(e.netted, otherSym)}`;
+                ? `You owe them ${qty(e.amount, sym)}. They owe you ${qty(e.netted, otherSym)}.`
+                : `They owe you ${qty(e.amount, sym)}. You owe them ${qty(e.netted, otherSym)}.`;
             return { title, detail };
         }
         case "cash_out":
             return {
                 title: you
-                    ? `You cashed out ${qty(e.amount, sym)}`
-                    : `${actor} cashed out ${qty(e.amount, sym)}`,
-                detail: `Tokens from vault · ${other}`,
+                    ? `You swapped ${qty(e.amount, sym)} for tokens`
+                    : `${actor} swapped ${qty(e.amount, sym)} for your tokens`,
+                detail: you
+                    ? `Tokens from ${other}, and you owe them ${qty(e.amount, sym)}`
+                    : `Paid from your tokens. They owe you ${qty(e.amount, sym)}`,
             };
         case "cash_in":
             return {
                 title: you
-                    ? `You cashed in ${qty(e.amount, sym)}`
-                    : `${actor} cashed in ${qty(e.amount, sym)}`,
-                detail: `Tokens into vault · ${other}`,
+                    ? `You swapped tokens for ${qty(e.amount, sym)}`
+                    : `${actor} swapped tokens for ${qty(e.amount, sym)}`,
+                detail: you
+                    ? `Tokens sent to ${other}, who now owes you ${qty(e.amount, sym)}`
+                    : `Tokens added to yours. You owe them ${qty(e.amount, sym)}`,
             };
         case "relay": {
             const title = you
-                ? `You swapped ${qty(e.amount, sym)} on the pool`
-                : `${actor} swapped ${qty(e.amount, sym)} on the pool`;
+                ? `You swapped ${qty(e.amount, sym)} with ${other}`
+                : `${actor} swapped ${qty(e.amount, sym)} with you`;
             const detail =
                 nettedRaw > 0n
-                    ? `Auto-netted ${qty(e.netted, sym)} · ${other}`
+                    ? `${qty(e.netted, sym)} of what was owed was cancelled out`
                     : `With ${other}`;
             return { title, detail };
         }
@@ -308,8 +352,8 @@ export function describeEvent(
         }
         case "please_book": {
             const title = you
-                ? `You asked ${other} to book ${qty(e.amount, sym)}`
-                : `${actor} asked you to book ${qty(e.amount, sym)}`;
+                ? `You asked ${other} to record a deposit of ${qty(e.amount, sym)}`
+                : `${actor} asked you to record a deposit of ${qty(e.amount, sym)}`;
             return {
                 title,
                 detail: [req, memo].filter(Boolean).join(" · ") || other,
@@ -329,24 +373,36 @@ export function describeEvent(
         }
         case "credit_line": {
             const title = you
-                ? `You lined ${other} for ${qty(e.amount, sym)}`
-                : `${actor} lined you for ${qty(e.amount, sym)}`;
-            return { title, detail: `Credit line · ${other}` };
+                ? `You gave ${other} a ${qty(e.amount, sym)} credit line`
+                : `${actor} gave you a ${qty(e.amount, sym)} credit line`;
+            return {
+                title,
+                detail: you
+                    ? `${other} can owe you up to that much`
+                    : `You can owe ${actor} up to that much`,
+            };
         }
         case "rm_credit_line": {
             const title = you
-                ? `You removed your line to ${other}`
-                : `${actor} removed their line to you`;
-            return { title, detail: `Credit line erased` };
+                ? `You removed ${other}'s credit line`
+                : `${actor} removed your credit line`;
+            return {
+                title,
+                detail: you
+                    ? `${other} can't owe you more`
+                    : `You can't owe ${actor} more`,
+            };
         }
         case "book": {
             const title = you
-                ? `You booked ${qty(e.amount, sym)} onto ${other}`
-                : `${actor} booked ${qty(e.amount, sym)} onto you`;
+                ? `You charged ${other} ${qty(e.amount, sym)}`
+                : `${actor} charged you ${qty(e.amount, sym)}`;
             const detail =
                 nettedRaw > 0n
-                    ? `Auto-netted ${qty(e.netted, sym)}`
-                    : "Authorized expense";
+                    ? `${qty(e.netted, sym)} of what was owed was cancelled out`
+                    : you
+                      ? "Using the permission they gave you"
+                      : "Using the permission you gave";
             return {
                 title,
                 detail: memo ? `${detail} · ${memo}` : detail,
@@ -354,19 +410,22 @@ export function describeEvent(
         }
         case "book_auth": {
             const title = you
-                ? `You allowed ${other} to book up to ${qty(e.amount, sym)}`
-                : `${actor} allowed you to book up to ${qty(e.amount, sym)}`;
-            return { title, detail: "Standing book-auth" };
+                ? `You let ${other} charge expenses to you, up to ${qty(e.amount, sym)}`
+                : `${actor} let you charge expenses to them, up to ${qty(e.amount, sym)}`;
+            return {
+                title,
+                detail: "Lasts until it's used up or removed",
+            };
         }
         case "rm_book_auth": {
             const title = you
-                ? `You revoked book-auth for ${other}`
-                : `${actor} revoked your book-auth`;
-            return { title, detail: "Standing book-auth removed" };
+                ? `You removed ${other}'s permission to charge you`
+                : `${actor} removed your permission to charge them`;
+            return { title, detail: "" };
         }
         case "sell_claim":
         case "buy_claim": {
-            const on = debtor ? `${nameOf(debtor)}'s debt` : "a claim";
+            const on = debtor ? `${nameOf(debtor)}'s debt` : "a debt";
             const proceeds = qty(e.netted, sym);
             if (e.kind === "sell_claim") {
                 const title = you
@@ -391,6 +450,89 @@ export function describeEvent(
                 detail: other,
             };
     }
+}
+
+/** The hop where the viewer drew on the next account, on someone else's payment. */
+const isForwardedOut = (e: ActivityEvent, viewer: string) =>
+    e.kind === "path_draw" &&
+    e.actor !== viewer &&
+    pathHopDebtor(e) === viewer;
+
+/** The hop where someone else's payment drew on the viewer. */
+const isForwardedIn = (e: ActivityEvent, viewer: string) => {
+    const debtor = pathHopDebtor(e);
+    return (
+        e.kind === "path_draw" &&
+        e.actor !== viewer &&
+        debtor !== undefined &&
+        debtor !== viewer &&
+        e.counterparty === debtor
+    );
+};
+
+/**
+ * A payment you forwarded is two rows in your history: the hop where someone
+ * drew on you, then the hop where you drew on the next account. They are
+ * written back to back in one transaction, so they sit side by side with the
+ * same time and the same payer. Fold each such pair into one row.
+ *
+ * `events` is newest first. Rows have no transaction id, so only an adjacent
+ * pair that matches counts. This only sees your whole history. A feed filtered
+ * to one person holds just one of the two rows, and is left alone.
+ */
+export function mergeForwarded(
+    events: ActivityEvent[],
+    viewer: string,
+    precisionOf: (assetId: number) => number,
+): ActivityEvent[] {
+    const merged: ActivityEvent[] = [];
+    for (let i = 0; i < events.length; i++) {
+        const sent = events[i];
+        const got = events[i + 1];
+        const pair =
+            got !== undefined &&
+            sent.blockTime !== undefined &&
+            sent.blockTime === got.blockTime &&
+            sent.actor === got.actor &&
+            isForwardedOut(sent, viewer) &&
+            isForwardedIn(got, viewer);
+        if (!pair) {
+            merged.push(sent);
+            continue;
+        }
+        // Same currency: what came in less what went out is what you kept.
+        let fee: string | undefined;
+        if (got.assetId === sent.assetId) {
+            const prec = precisionOf(got.assetId);
+            const inRaw = humanToRaw(got.amount || "0", prec);
+            const outRaw = humanToRaw(sent.amount || "0", prec);
+            fee = rawToFixed(inRaw > outRaw ? inRaw - outRaw : 0n, prec);
+        }
+        merged.push({
+            id: sent.id,
+            account: sent.account,
+            counterparty: sent.actor,
+            assetId: got.assetId,
+            kind: "forwarded",
+            amount: fee ?? got.amount,
+            netted: "0",
+            otherAssetId: sent.assetId,
+            actor: sent.actor,
+            requestId: 0,
+            memo: "",
+            blockTime: sent.blockTime,
+            forwarded: {
+                inAmount: got.amount,
+                inAssetId: got.assetId,
+                outAmount: sent.amount,
+                outAssetId: sent.assetId,
+                next: sent.counterparty,
+                fee,
+            },
+        });
+        i++;
+    }
+    return merged;
 }
 
 export function formatWhen(blockTime?: string): string {

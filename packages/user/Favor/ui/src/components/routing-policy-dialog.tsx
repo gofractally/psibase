@@ -299,9 +299,9 @@ export function RoutingPolicyDialog({
             <Dialog open={open} onOpenChange={onOpenChange}>
                 <DialogContent className="sm:max-w-lg">
                     <DialogHeader>
-                        <DialogTitle>Path-forward offer</DialogTitle>
+                        <DialogTitle>Forwarding</DialogTitle>
                         <DialogDescription>
-                            Let others path-pay through you to{" "}
+                            Forward payments to{" "}
                             <strong>{nextHop}</strong>
                             {prefill?.assetId !== undefined ? (
                                 <>
@@ -318,8 +318,9 @@ export function RoutingPolicyDialog({
                                     </strong>
                                 </>
                             ) : null}
-                            . You can post before they line you; a pay still
-                            needs a line or live claim. Hop fees apply.
+                            . You can set this up before they give you a credit
+                            line, but a forwarded payment still needs one, or a
+                            debt they owe you. Your forwarding fee applies.
                         </DialogDescription>
                     </DialogHeader>
                     <form
@@ -416,7 +417,7 @@ export function RoutingPolicyDialog({
                                                     <field.TextField
                                                         label="Fee %"
                                                         inputMode="decimal"
-                                                        description="Kept when a payment goes through you to this person."
+                                                        description="Kept when you forward a payment to this person."
                                                         min={0}
                                                         max={
                                                             MAX_HOP_FEE_PERCENT
@@ -563,9 +564,9 @@ export function RoutingPolicyDialog({
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-lg">
                 <DialogHeader>
-                    <DialogTitle>Path-forward offer</DialogTitle>
+                    <DialogTitle>Forwarding</DialogTitle>
                     <DialogDescription>
-                        Sit in the middle of a path pay
+                        Forward payments
                         {lockedSymbol ? (
                             <>
                                 {" "}
@@ -574,8 +575,9 @@ export function RoutingPolicyDialog({
                         ) : (
                             " for this asset"
                         )}
-                        . Post anytime; at pay time the next creditor still
-                        needs a line to you.
+                        . You can set this up anytime. When a payment is
+                        forwarded, the next person still needs a credit line
+                        to you.
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -694,7 +696,7 @@ export function RoutingPolicyDialog({
                                                 <field.TextField
                                                     label="Fee %"
                                                     inputMode="decimal"
-                                                    description="Kept when a payment goes through you, and on a direct swap with your token pool."
+                                                    description="Kept when you forward a payment, and on a direct swap with your token pool."
                                                     min={0}
                                                     max={MAX_HOP_FEE_PERCENT}
                                                     step={MIN_PERCENT_STEP}

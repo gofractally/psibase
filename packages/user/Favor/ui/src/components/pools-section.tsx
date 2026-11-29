@@ -742,7 +742,7 @@ function TokenPools({
             )}
             <p className="text-muted-foreground text-xs">
                 Removing a token pool returns the tokens still in it. A direct
-                swap pays your forward fee on that IOU.
+                swap pays your forwarding fee on that IOU.
             </p>
         </section>
     );
@@ -774,8 +774,8 @@ export function PoolsSection() {
                         Pools
                     </h2>
                     <p className="text-muted-foreground text-sm">
-                        Post a pool to price swaps through you. Pools have no
-                        fee of their own.
+                        Post a pool to price the swaps you forward. Pools have
+                        no fee of their own.
                     </p>
                 </div>
                 <Button
@@ -816,14 +816,14 @@ export function PoolsSection() {
                             <DialogDescription>
                                 Type a market price and the other reserve follows.
                                 You can also type both reserves. Posting creates
-                                no debt. A path through you pays your forward fee.
+                                no debt. A payment you forward pays your forwarding fee.
                             </DialogDescription>
                         ) : (
                             <DialogDescription>
                                 The IOU reserve is virtual. You deposit
                                 the token reserve into this pool. A direct swap
-                                with you pays your forward fee on that IOU. A
-                                path that only delivers the tokens does not pay
+                                with you pays your forwarding fee on that IOU. A
+                                payment that only delivers the tokens does not pay
                                 it again.
                             </DialogDescription>
                         )}

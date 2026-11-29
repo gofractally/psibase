@@ -20,7 +20,7 @@ const FOCUS_KEY = "favor.accounts.assetId";
 const TOAST_ID = FORWARD_TOAST_ID;
 
 /**
- * Payments through you need a global path-forward. Nudge for the currency
+ * Forwarding payments needs global forwarding on. Nudge for the currency
  * the accounts page is already showing, until that one is on or the user hides it.
  * The accounts page has its own banner, so the toast stays off that page.
  */
@@ -62,7 +62,7 @@ export function ForwardNudge() {
                 {
                     onSuccess: () => {
                         toast.success(
-                            `Forwarding is on for ${symbol}. Payments can go through you.`,
+                            `Forwarding is on for ${symbol}.`,
                             { id: TOAST_ID },
                         );
                     },
@@ -73,7 +73,7 @@ export function ForwardNudge() {
         toast(`Forwarding is off for ${symbol}`, {
             id: TOAST_ID,
             description:
-                "Friends cannot pay through you in this currency until it is on. Leave it on — a closed forward, no fee.",
+                "You can't forward friends' payments in this currency until it is on. It starts with no fee.",
             duration: Infinity,
             action: {
                 label: "Turn it on",

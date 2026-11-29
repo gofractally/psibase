@@ -168,6 +168,22 @@ const zActivity = z.object({
     requestId: z.number().optional(),
     memo: z.string().optional(),
     blockTime: z.string().optional(),
+    /**
+     * Set only on a row the UI builds by merging the two hops of a payment
+     * you forwarded. The chain never sends it.
+     */
+    forwarded: z
+        .object({
+            inAmount: z.string(),
+            inAssetId: z.number(),
+            outAmount: z.string(),
+            outAssetId: z.number(),
+            /** Who you forwarded it on to. */
+            next: z.string(),
+            /** What you kept. Unset when the currency changed, so it can't be told. */
+            fee: z.string().optional(),
+        })
+        .optional(),
 });
 
 export type Asset = z.infer<typeof zAsset>;

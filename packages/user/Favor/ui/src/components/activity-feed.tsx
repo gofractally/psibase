@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { TriangleAlert } from "lucide-react";
 
 import { useAssetMap } from "@/hooks/use-assets";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { useActivityFeed, useActivityWith } from "@/hooks/use-favor-data";
-import { useInvalidateLedger } from "@/hooks/use-favor-mutations";
+
 import { isNamedAccount } from "@/lib/contacts";
 import {
     activityMatches,
@@ -16,6 +16,7 @@ import {
     isAlertEvent,
     isIncomingActivity,
     kindLabel,
+    mergeForwarded,
     type ActivityFilter,
 } from "@/lib/activity";
 import { displayAmount } from "@/lib/amount";
@@ -24,7 +25,7 @@ import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { cn } from "@shared/lib/utils";
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
-import { toast } from "@shared/shadcn/ui/sonner";
+
 import {
     Table,
     TableBody,
@@ -37,10 +38,10 @@ import {
 const FILTERS: { id: ActivityFilter; label: string }[] = [
     { id: "all", label: "All" },
     { id: "payments", label: "Payments" },
-    { id: "claims", label: "Claims" },
-    { id: "books", label: "Books" },
+    { id: "claims", label: "Debt trades" },
+    { id: "books", label: "Charges" },
     { id: "requests", label: "Requests" },
-    { id: "lines", label: "Lines" },
+    { id: "lines", label: "Credit lines" },
 ];
 
 /** The sentence for a row. An alert row gets an icon and red text. */
@@ -102,13 +103,25 @@ export function ActivityFeed({
     const { label } = useFavorContacts("/accounts");
     const feed = useActivityFeed();
     const withParty = useActivityWith(counterparty);
-    const { data: events = [], isLoading, isError } = counterparty
+    const { data: fetched = [], isLoading, isError } = counterparty
         ? withParty
         : feed;
+    const { byId } = useAssetMap();
+    // Your whole history shows a forwarded payment once. A feed for one person
+    // only holds one of its two rows, so it is shown as it is.
+    const events = useMemo(
+        () =>
+            counterparty || !user
+                ? fetched
+                : mergeForwarded(
+                      fetched,
+                      user,
+                      (id) => byId.get(id)?.precision ?? 0,
+                  ),
+        [fetched, counterparty, user, byId],
+    );
     const [filter, setFilter] = useState<ActivityFilter>("all");
-    const refreshLedger = useInvalidateLedger();
-    const seenKey = useRef<string | null>(null);
-    const seenFor = useRef<string | null>(null);
+
 
     const rows = useMemo(
         () =>
@@ -128,49 +141,6 @@ export function ActivityFeed({
         events.length > 0 &&
         !events.some((e) => eventTouchesAsset(e, assetId));
 
-    useEffect(() => {
-        if (!user || events.length === 0) return;
-        const scope = counterparty ?? "";
-        const newest = eventKey(events[0]);
-        if (seenFor.current !== scope || seenKey.current === null) {
-            seenFor.current = scope;
-            seenKey.current = newest;
-            return;
-        }
-        if (newest === seenKey.current) return;
-        const incoming: typeof events = [];
-        let anyNew = false;
-        for (const e of events) {
-            if (eventKey(e) === seenKey.current) break;
-            anyNew = true;
-            if (!counterparty && isIncomingActivity(e, user)) incoming.push(e);
-        }
-        seenKey.current = newest;
-        if (anyNew) refreshLedger();
-        for (const e of incoming.reverse()) {
-            const { title, detail } = describeEvent(
-                e,
-                user,
-                symbolOf,
-                precisionOf,
-                label,
-            );
-            if (isAlertEvent(e)) {
-                // Someone cut your claim without you. Stay on screen longer.
-                toast.warning(title, { description: detail, duration: 15000 });
-            } else {
-                toast(title);
-            }
-        }
-    }, [
-        counterparty,
-        events,
-        user,
-        symbolOf,
-        precisionOf,
-        label,
-        refreshLedger,
-    ]);
 
     return (
         <div>

@@ -142,7 +142,7 @@ export function TwoWayRateForm({
             <p className="text-muted-foreground text-sm">
                 Offer to swap between two IOUs, in both directions, at a rate
                 you set. Anyone connected to you in both can take it. This is
-                also a public rate for payments that pass through you.
+                also a public rate for payments you forward.
             </p>
             <form.Subscribe
                 selector={(s) => s.values}

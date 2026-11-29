@@ -38,8 +38,8 @@ export function ForwardBanner({
             </AlertTitle>
             <AlertDescription variant="warning">
                 <p>
-                    Friends cannot pay through you until you turn it on. It
-                    starts with no fee, and you can change the terms any time.
+                    Turn it on to forward friends' payments. It starts with no
+                    fee, and you can change the terms any time.
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
                     <Button

@@ -2,6 +2,7 @@ import { Link, Outlet, useLocation } from "react-router-dom";
 
 import { AppSidebar } from "@/components/app-sidebar";
 import { ForwardNudge } from "@/components/forward-nudge";
+import { NotificationBell } from "@/components/notification-bell";
 import { RoutingKeyBanner } from "@/components/routing-key-banner";
 
 import {
@@ -61,6 +62,9 @@ export const Layout = () => {
                                 </Breadcrumb>
                             </>
                         ) : null}
+                    </div>
+                    <div className="ml-auto px-3 sm:px-4">
+                        <NotificationBell />
                     </div>
                 </header>
                 <div className="mx-auto flex w-full max-w-screen-xl flex-1 flex-col gap-4 p-3 sm:p-4">

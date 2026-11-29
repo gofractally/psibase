@@ -10,9 +10,8 @@ import { Button } from "@shared/shadcn/ui/button";
 import { toast } from "@shared/shadcn/ui/sonner";
 
 /**
- * A two-way rate is also a rate for payments that pass through you, and a
- * payment can only pass through you while forwarding is on for the asset it
- * leaves you in. Say so, and offer to turn it on with no fee.
+ * A two-way rate is also a rate for payments you forward, and you can only
+ * forward a payment while forwarding is on for the asset it leaves you in. Say so, and offer to turn it on with no fee.
  */
 export function ForwardingNote({
     assets,
@@ -41,7 +40,7 @@ export function ForwardingNote({
             });
         }
         toast.success(
-            `Forwarding is on for ${names(off)}. Payments can pass through you.`,
+            `Forwarding is on for ${names(off)}.`,
         );
     };
 
@@ -70,9 +69,9 @@ export function ForwardingNote({
                     className="mt-0.5 size-4 shrink-0"
                 />
                 <span>
-                    Forwarding is off for {names(off)}. Until it's on, payments
-                    can't pass through you in {off.length > 1 ? "them" : "it"},
-                    so only people directly connected to you can use this rate.
+                    Forwarding is off for {names(off)}. Until it's on, you can't
+                    forward payments in {off.length > 1 ? "them" : "it"}, so
+                    only people directly connected to you can use this rate.
                 </span>
             </p>
             <Button

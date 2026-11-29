@@ -19,6 +19,7 @@ import {
     ShoppingCart,
     Store,
     TriangleAlert,
+    Undo2,
 } from "lucide-react";
 
 import { AccountSummary } from "@/components/account-summary";
@@ -81,6 +82,7 @@ import {
     spendableBookAuth,
     type CounterpartyRow,
 } from "@/lib/account-groups";
+import { formatRawAmount } from "@/lib/amount";
 import {
     REQUEST_INVOICE,
     REQUEST_PLEASE_BOOK,
@@ -131,6 +133,8 @@ export function AccountDetailPage() {
     const [depositOpen, setDepositOpen] = useState(false);
     const [creditLineOpen, setCreditLineOpen] = useState(false);
     const [editingLine, setEditingLine] = useState<CreditLine | null>(null);
+    // Their line to you, being copied as your line back to them.
+    const [returnFrom, setReturnFrom] = useState<CreditLine | null>(null);
     const [routingOpen, setRoutingOpen] = useState(false);
     const [routingPrefill, setRoutingPrefill] =
         useState<RoutingPolicyPrefill | null>(null);
@@ -329,6 +333,21 @@ export function AccountDetailPage() {
                 onClick: () => openOffer(assetId, false, l.total),
             });
         }
+        // They lined you and you have not lined them back.
+        if (canDeal && row.lineFromThem && !row.lineToThem) {
+            const theirLine = row.lineFromThem;
+            primary.push({
+                key: "return-line",
+                label: "Return line",
+                description: `Offer ${display} a ${symbol} line like the one they gave you. You can change it before saving.`,
+                icon: Undo2,
+                onClick: () => {
+                    setEditingLine(null);
+                    setReturnFrom(theirLine);
+                    setCreditLineOpen(true);
+                },
+            });
+        }
         if (s?.creditLine) {
             const line = s.creditLine;
             primary.push({
@@ -345,8 +364,8 @@ export function AccountDetailPage() {
 
         credit.push({
             key: "routing",
-            label: "Allow payments through you",
-            description: "Let others pay through you to this person.",
+            label: "Forward payments to them",
+            description: "Forward other people's payments on to this person.",
             icon: Route,
             onClick: () => {
                 setRoutingPrefill({ creditor: account, assetId });
@@ -538,6 +557,7 @@ export function AccountDetailPage() {
 
     const openNewLine = () => {
         setEditingLine(null);
+        setReturnFrom(null);
         setCreditLineOpen(true);
     };
 
@@ -729,12 +749,25 @@ export function AccountDetailPage() {
                 open={creditLineOpen}
                 onOpenChange={(open) => {
                     setCreditLineOpen(open);
-                    if (!open) setEditingLine(null);
+                    if (!open) {
+                        setEditingLine(null);
+                        setReturnFrom(null);
+                    }
                 }}
                 assets={assets}
                 precisionOf={precisionOf}
                 editing={editingLine}
                 prefillDebtor={account}
+                assetId={returnFrom?.assetId}
+                prefillLimit={
+                    returnFrom
+                        ? formatRawAmount(
+                              returnFrom.limit,
+                              precisionOf(returnFrom.assetId),
+                          ).replace(/,/g, "")
+                        : undefined
+                }
+                prefillDeplete={returnFrom?.depleteOnDebit}
             />
             <RoutingPolicyDialog
                 open={routingOpen}

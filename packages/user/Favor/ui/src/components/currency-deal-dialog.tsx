@@ -221,7 +221,7 @@ export function OfferRepayDialog({
                                 ? `Change the rate or budget for this pair. The budget is still the cap for everyone who owes you ${fromSymbol}.`
                                 : `Change the rate or budget for this pair. The budget is still the cap for everyone who holds ${fromSymbol} on you.`
                             : posterIsCreditor
-                              ? `${counterparty} can turn the ${fromSymbol} they owe you into the asset you pick, at your rate. It only settles debt someone already owes you: it can't open a new trade, and payments through you don't use it. The budget starts at this claim and is shared by everyone who owes you ${fromSymbol}. Posting replaces the offer you already have for this pair. It does not expire unless you set one.`
+                              ? `${counterparty} can turn the ${fromSymbol} they owe you into the asset you pick, at your rate. It only settles debt someone already owes you: it can't open a new trade, and forwarding doesn't use it. The budget starts at this claim and is shared by everyone who owes you ${fromSymbol}. Posting replaces the offer you already have for this pair. It does not expire unless you set one.`
                               : `${counterparty} can turn what you owe them in ${fromSymbol} into the asset you pick, at your rate. The budget starts at this claim and is the cap for everyone who holds ${fromSymbol} on you. Posting replaces the rate you already have for debt you owe. It does not expire unless you set one.`}
                     </DialogDescription>
                 </DialogHeader>
@@ -337,7 +337,7 @@ export function OfferRepayDialog({
                                     !existing.rebookOnly ? (
                                         <p className="text-amber-800 text-xs dark:text-amber-300">
                                             That offer is public: it can open new
-                                            trades and price payments through you,
+                                            trades and price payments you forward,
                                             and it may be part of a two-way rate.
                                             Posting this replaces it with one that
                                             only settles debt.
