@@ -90,7 +90,14 @@ const setUp = (answer: (call: Call, supervisor: Supervisor) => unknown) => {
 
 /** The host's plugins: alice is signed in and has these tokens. */
 const host = (call: Call) => {
-    if (call.method === "get-current-user") return "alice";
+    if (call.method === "get-current-user") {
+        // As the real plugin does: who is signed in is read from
+        // localStorage, which is what the supervisor's check of a change of
+        // user watches. (Through the prototype: the test environment's
+        // storage hands out a cached `getItem`.)
+        Object.getPrototypeOf(localStorage).getItem.call(localStorage, "fake.current-user");
+        return "alice";
+    }
     if (call.method === "get-active-query-token")
         return { tokens2: "tok-tokens2", www: "tok-home" }[call.params[0] as string] ?? null;
     if (call.plugin === "transact:admin") return null;
@@ -274,5 +281,14 @@ describe("Supervisor.asPage", () => {
             expect(t.calls.at(-1)).toMatchObject({ plugin: "transact:admin", method: "start-tx" });
             expect(t.instances()).toBe(0);
         }
+    });
+
+    it("fails a turn in which finding the current user read nothing from localStorage", async () => {
+        // If who is signed in ever stops being read from localStorage, the
+        // check of a change of user could no longer notice one. That must
+        // break loudly, not pass for ever.
+        const { withStorageMark, unchanged } = await import("./home-page");
+        expect(() => withStorageMark(() => "alice")).toThrow(/read nothing from localStorage/);
+        expect(unchanged([])).toBe(false);
     });
 });
