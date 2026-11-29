@@ -1,6 +1,7 @@
 import { useId } from "react";
 
 import { CurrencyPicker, type TokenOption } from "@/components/currency-picker";
+import { displayAmount } from "@/lib/amount";
 import type { Asset } from "@/lib/graphql";
 
 import { Input } from "@shared/shadcn/ui/input";
@@ -30,6 +31,8 @@ export function AmountRow({
     tokenOptions,
     tokenId,
     onToken,
+    balance,
+    onUseBalance,
 }: {
     label: string;
     amount: string;
@@ -48,16 +51,38 @@ export function AmountRow({
     /** The chosen token. When set, no IOU is chosen. */
     tokenId?: number;
     onToken?: (id: number) => void;
+    /** Human decimal balance to show beside the label. Hidden when undefined. */
+    balance?: string;
+    /** Fills the amount with the balance. Without it the balance is plain text. */
+    onUseBalance?: () => void;
 }) {
     const inputId = useId();
     return (
         <div className="flex flex-col gap-1.5">
-            <Label
-                htmlFor={inputId}
-                className="text-muted-foreground text-[11px] font-medium tracking-wider uppercase"
-            >
-                {label}
-            </Label>
+            <div className="flex items-baseline justify-between gap-2">
+                <Label
+                    htmlFor={inputId}
+                    className="text-muted-foreground text-[11px] font-medium tracking-wider uppercase"
+                >
+                    {label}
+                </Label>
+                {balance === undefined ? null : onUseBalance &&
+                  /[1-9]/.test(balance) &&
+                  !disabled &&
+                  !readOnly ? (
+                    <button
+                        type="button"
+                        className="text-muted-foreground hover:text-foreground cursor-pointer text-xs hover:underline"
+                        onClick={onUseBalance}
+                    >
+                        Balance: {displayAmount(balance)}
+                    </button>
+                ) : (
+                    <span className="text-muted-foreground text-xs">
+                        Balance: {displayAmount(balance)}
+                    </span>
+                )}
+            </div>
             <div className="relative">
                 <Input
                     id={inputId}

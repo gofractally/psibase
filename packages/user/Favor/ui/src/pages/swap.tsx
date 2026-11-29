@@ -266,7 +266,7 @@ export function SwapPage() {
         shownTokenId != null ? tokenPrecisions.get(shownTokenId) : undefined;
 
     const payPrecision =
-        side === "sell"
+        side === "sell" || (payToken != null && receiveToken == null)
             ? tokenPrecision
             : payAsset != null && byId.has(payAsset)
               ? precisionOf(payAsset)
@@ -368,8 +368,10 @@ export function SwapPage() {
     // Tokens you sell come from your wallet: the swap credits them to Favor,
     // and the pool takes that credit. The cash vault is not involved.
     const { data: walletBalance, isSuccess: walletReady } = useWalletBalance(
-        side === "sell" && payToken != null ? payToken : undefined,
+        payToken ?? undefined,
     );
+    const { data: receiveBalance, isSuccess: receiveBalanceReady } =
+        useWalletBalance(receiveToken ?? undefined);
     const walletShort =
         side === "sell" &&
         walletReady &&
@@ -507,6 +509,12 @@ export function SwapPage() {
                         tokenOptions={tokenOptions}
                         tokenId={payToken ?? undefined}
                         onToken={choosePayToken}
+                        balance={
+                            payToken != null && walletReady
+                                ? (walletBalance ?? "0")
+                                : undefined
+                        }
+                        onUseBalance={() => setPayAmount(walletBalance ?? "")}
                     />
                     {amountError ? (
                         <p className="text-destructive -mt-2 text-xs">
@@ -554,6 +562,11 @@ export function SwapPage() {
                         tokenOptions={tokenOptions}
                         tokenId={receiveToken ?? undefined}
                         onToken={chooseReceiveToken}
+                        balance={
+                            receiveToken != null && receiveBalanceReady
+                                ? (receiveBalance ?? "0")
+                                : undefined
+                        }
                     />
                     {payAsset != null && payAsset === receiveAsset ? (
                         <p className="text-destructive text-sm">
