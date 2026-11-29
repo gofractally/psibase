@@ -9,7 +9,7 @@ use crate::Wrapper;
 use psibase::services::nft;
 use psibase::*;
 use tokens2_core::actions::Action;
-use tokens2_core::events::Source;
+use tokens2_core::events::{self, Audience, Event, Source};
 use tokens2_core::ledger::Ledger;
 use tokens2_core::model::fuzz::{likely_action, random_action, Cast, Rng};
 use tokens2_core::model::MemLedger;
@@ -72,6 +72,41 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         }
         Action::PolicyMint { token, to, amount, memo } => done(w.polMint(token, n(to), amount, memo)),
         Action::PolicyBurn { token, from, amount, memo } => done(w.polBurn(token, n(from), amount, memo)),
+    }
+}
+
+/// The NFT numbers differ between the model and a chain that has other
+/// NFTs, and nothing else may.
+fn without_nft(event: Event) -> Event {
+    match event {
+        Event::TokenCreated { token, precision, max_issued, .. } => {
+            Event::TokenCreated { token, precision, max_issued, nft: 0 }
+        }
+        other => other,
+    }
+}
+
+/// The events the chain emitted since the last call are the model's: the
+/// same events, in the same order, to the same readers, of the same kind.
+fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) {
+    chain.finish_block();
+    let emitted: Vec<(Audience, Event)> = chain
+        .take_events()
+        .into_iter()
+        .filter(|e| e.service == Wrapper::SERVICE)
+        .map(|e| {
+            let (audience, body) = events::unpack(&e.event).expect("a packed event");
+            let (service, event) = events::unpack_body(body).expect("one of this service's events");
+            assert_eq!(service, Wrapper::SERVICE.value);
+            assert_eq!(e.kind, event.kind() as u32, "{event:?}");
+            (audience, without_nft(event))
+        })
+        .collect();
+    let expected: Vec<(Audience, Event)> =
+        model.take_events().into_iter().map(|(a, e)| (a, without_nft(e))).collect();
+    assert_eq!(emitted.len(), expected.len(), "number of events at {at}");
+    for (i, (got, want)) in emitted.iter().zip(&expected).enumerate() {
+        assert_eq!(got, want, "event {i} at {at}");
     }
 }
 
@@ -160,6 +195,10 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     model.accounts.extend(cast.users);
     model.accounts.extend([cast.service, cast.fee, cast.treasury]);
 
+    // Whatever setting the chain up emitted is not this test's.
+    chain.finish_block();
+    chain.take_events();
+
     let mut r = Rng(0x2545_F491_4F6C_DD1D);
     let mut tokens: Vec<Tid> = Vec::new();
     let mut agreed_ok = 0;
@@ -204,9 +243,11 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
         }
         if step % 50 == 49 {
             assert_same_rows(&chain, &model, step);
+            assert_same_events(&chain, &mut model, step);
         }
     }
     assert_same_rows(&chain, &model, 800);
+    assert_same_events(&chain, &mut model, 800);
     assert!(agreed_ok > 300, "only {agreed_ok} actions succeeded");
     Ok(())
 }
