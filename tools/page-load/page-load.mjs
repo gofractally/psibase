@@ -208,6 +208,27 @@ const PAGES = [
         more: { button: "Load more", rows: "main ul.divide-y > li" },
     },
     {
+        id: "www",
+        title: "Home page (www.<root>)",
+        signedIn: true,
+        app: "www",
+        // The Tokens card is drawn from what the tokens2 plugin gives the
+        // supervisor, and the supervisor asks the node for it with the
+        // account's session for tokens2: the account must have entered
+        // tokens2 on this device too.
+        needs: ["tokens2"],
+        path: () => "/",
+        // The page paints a static shell and fills it in from the
+        // supervisor's live-apps feed (Www ui/src/main.ts). The card of an
+        // installed app carries data-filled once the app's plugin has given
+        // its card (for tokens2: a line per balance), and data-state="ready"
+        // when that card is current.
+        marker: { selector: '#apps [data-app="tokens2"][data-state="ready"][data-filled]' },
+        // Further moments of the same load, timed the same way (see inPage).
+        marks: { live: '#status[data-connection="live"]' },
+        what: "the Tokens card filled in by the tokens2 plugin (the account's balances)",
+    },
+    {
         id: "tokens-root",
         title: "tokens.<root>/ (the old service's own subdomain)",
         signedIn: true,
@@ -316,7 +337,13 @@ const NOT_MEASURED = [
 // Largest Contentful Paint candidate of the current document.
 const inPage = (m) => {
     if (window !== window.top) return;
-    const pl = (window.__pl = { marker: null, lcp: null });
+    const pl = (window.__pl = { marker: null, lcp: null, paint: {}, marks: {} });
+    try {
+        // First paint and first contentful paint of the current document.
+        new PerformanceObserver((list) => {
+            for (const e of list.getEntries()) pl.paint[e.name] = performance.timeOrigin + e.startTime;
+        }).observe({ type: "paint", buffered: true });
+    } catch {}
     try {
         new PerformanceObserver((list) => {
             for (const e of list.getEntries())
@@ -334,6 +361,8 @@ const inPage = (m) => {
     let obs, iv;
     const check = () => {
         if (pl.marker) return true;
+        // The row's further marks: a selector each, timed when it first matches.
+        for (const [name, selector] of Object.entries(m.marks ?? {})) if (pl.marks[name] == null && document.querySelector(selector)) pl.marks[name] = Date.now();
         if (url && !url.test(location.href)) return false;
         const root = m.selector ? document.querySelector(m.selector) : document.body;
         if (!root) return false;
@@ -583,7 +612,7 @@ const load = async (context, p, profile, credentials, proxy) => {
     const cdp = await context.newCDPSession(page);
     if (credentials) await addAuthenticator(cdp, credentials);
     if (profile.cpu > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: profile.cpu });
-    await page.addInitScript(inPage, p.marker);
+    await page.addInitScript(inPage, p.marker && { ...p.marker, marks: p.marks });
     let markerAt = null;
     context.__onMarker = (t) => (markerAt ??= t);
     // Requests are taken from the DevTools protocol rather than Playwright's
@@ -673,6 +702,21 @@ const load = async (context, p, profile, credentials, proxy) => {
     const network = counted.filter((x) => !x.cached);
     const content = markerAt != null ? markerAt - t0 : null;
     const before = network.filter((x) => content == null || x.start - t0 <= content);
+    // A page that paints a static shell first (a row with `marks`): when the
+    // shell was painted (first contentful paint), and what had been asked for
+    // by then: the page's own files (category app) or anything else (the
+    // supervisor's frame and scripts, plugins, queries, preflights).
+    const paintAt = probe?.paint?.["first-contentful-paint"] ?? null;
+    const firstPaint = paintAt != null ? Math.round(paintAt - t0) : null;
+    const beforePaint = firstPaint == null ? [] : network.filter((x) => x.start - t0 <= firstPaint);
+    let paintWaves = 0;
+    {
+        let last = -1e9;
+        for (const x of beforePaint) {
+            if (x.start - last > WAVE_GAP) paintWaves++;
+            last = x.start;
+        }
+    }
     const waves = [];
     let last = -1e9;
     for (const x of before) {
@@ -739,6 +783,18 @@ const load = async (context, p, profile, credentials, proxy) => {
         more,
         requestList,
         content,
+        ...(p.marks
+            ? {
+                  firstPaint,
+                  ...Object.fromEntries(Object.keys(p.marks).map((name) => [name, probe?.marks?.[name] != null ? probe.marks[name] - t0 : null])),
+                  paintRequests: beforePaint.length,
+                  paintWaves,
+                  paintOwn: beforePaint.filter((x) => categorize(x) === "app").length,
+                  paintOther: beforePaint.filter((x) => categorize(x) !== "app").length,
+                  paintBytes: beforePaint.reduce((a, x) => a + (x.bytes || 0), 0),
+                  paintList: beforePaint.map((x) => `${describeRequest(x.url, x.type, x.method)} ${x.bytes || 0} B`),
+              }
+            : {}),
         lcp: probe?.lcp ? Math.round(probe.lcp.at - t0) : null,
         lcpElement: probe?.lcp?.el,
         idle: idleAt != null ? idleAt - t0 : null,
@@ -803,7 +859,7 @@ let session = null;
 const needSignIn = pages.some((p) => p.signedIn);
 if (needSignIn && (LOCAL || (ACCOUNT && KEY_FILE))) {
     console.error(`signing in on ${target.origin} …`);
-    session = await signIn([...new Set(pages.filter((p) => p.signedIn).map((p) => p.app))]);
+    session = await signIn([...new Set(pages.filter((p) => p.signedIn).flatMap((p) => [p.app, ...(p.needs ?? [])]))]);
     meta.account = session.name;
     meta.browser = "Chromium " + session.version;
     console.error(`signed in as ${session.name}`);
@@ -868,9 +924,9 @@ for (const profileName of PROFILES) {
         }
         const sum = (loads) => {
             const flat = loads.map((l) => ({ ...l, catApp: l.categories.app ?? 0, catLoading: l.categories.loading ?? 0, catQuery: l.categories.query ?? 0, catPreflightLoading: l.categories["preflight-loading"] ?? 0, catPreflightQuery: l.categories["preflight-query"] ?? 0, queryWaves: l.categoryWaves.query ?? 0, moreMs: l.more?.ms, moreRequests: l.more?.requests }));
-            return Object.fromEntries(["content", "lcp", "idle", "requests", "preflights", "cached", "bytes", "waves", "requestsBeforeContent", "wasm", "catApp", "catLoading", "catQuery", "catPreflightLoading", "catPreflightQuery", "queryWaves", "preparedPluginsBefore", "preparedPluginsAfter", "moreMs", "moreRequests", "rows"].map((k) => [k, summary(flat, k)]));
+            return Object.fromEntries(["content", "lcp", "idle", "requests", "preflights", "cached", "bytes", "waves", "requestsBeforeContent", "wasm", "catApp", "catLoading", "catQuery", "catPreflightLoading", "catPreflightQuery", "queryWaves", "preparedPluginsBefore", "preparedPluginsAfter", "moreMs", "moreRequests", "rows", "firstPaint", "live", "paintRequests", "paintWaves", "paintOwn", "paintOther", "paintBytes"].map((k) => [k, summary(flat, k)]));
         };
-        rows.push({ id: p.id, title: p.title, url: pageUrl(p), signedIn: p.signedIn, primary: p.marker ? "content" : "lcp", marker: p.marker, what: p.what, cold: { summary: sum(cold), loads: cold }, warm: { summary: sum(warm), loads: warm } });
+        rows.push({ id: p.id, title: p.title, url: pageUrl(p), signedIn: p.signedIn, primary: p.marker ? "content" : "lcp", marker: p.marker, marks: p.marks, what: p.what, cold: { summary: sum(cold), loads: cold }, warm: { summary: sum(warm), loads: warm } });
     }
     await browser.close();
     if (proxy) await proxy.close();
@@ -908,6 +964,20 @@ for (const r of results) {
             return `${first} | ${row.primary === "lcp" ? `**${range(s.lcp)}**` : range(s.lcp)} | ${range(s.idle)} | ${int(s.requests.median)} / ${kb(s.bytes.median)} / ${int(s.waves.median)}`;
         };
         md += `| ${row.title} | ${cell(row.cold)} | ${cell(row.warm)} |\n`;
+    }
+    // pages that paint a static shell first: the shell, the further marks, and what was asked for before the shell
+    const shells = r.rows.filter((row) => !row.skipped && row.marks);
+    if (shells.length) {
+        const n = (s) => (s.median == null ? "—" : `${int(s.median)} (${int(s.min)}–${int(s.max)})`);
+        md += `\n### Pages that paint a static shell first\n\nSeconds, median (min–max). "First paint of the shell" is the document's first contentful paint. "Live" is when the status strip first said the supervisor's socket was open. "Before the first paint" counts the requests that had STARTED by then (not served from cache): "own files" are the page's own static files, "supervisor / plugins / queries" everything else. KB = bytes transferred for those requests.\n\n`;
+        md += `| Page | | First paint of the shell | Status strip live | First chain content | Before the first paint: requests / KB / waves | own files | supervisor / plugins / queries |\n|---|---|---|---|---|---|---|---|\n`;
+        for (const row of shells)
+            for (const [name, q] of [["cold", row.cold.summary], ["warm", row.warm.summary]])
+                md += `| ${row.title} | ${name} | **${range(q.firstPaint)}** | ${range(q.live)} | ${range(q.content)} | ${n(q.paintRequests)} / ${(q.paintBytes.median / 1024).toFixed(1)} / ${n(q.paintWaves)} | ${n(q.paintOwn)} | ${n(q.paintOther)} |\n`;
+        for (const row of shells) {
+            const pick = row.cold.loads.find((l) => l.firstPaint != null);
+            if (pick) md += `\n${row.title}, a cold load's requests before the first paint: ${pick.paintList.join("; ") || "none"}\n`;
+        }
     }
     // before the content: what the requests were for
     const m = (x) => (x.median == null ? "—" : x.min === x.max ? int(x.median) : `${int(x.median)} (${int(x.min)}–${int(x.max)})`);
