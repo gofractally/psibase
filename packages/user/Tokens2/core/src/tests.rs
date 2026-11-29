@@ -327,127 +327,16 @@ fn malformed_bodies_are_refused() {
 
 // ---- the invariant ----
 
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
-    }
-    fn pick<T: Clone>(&mut self, items: &[T]) -> T {
-        items[self.below(items.len() as u64) as usize].clone()
-    }
-}
+use crate::model::fuzz::{likely_action, random_action, Cast, Rng};
 
-fn random_action(r: &mut Rng, tokens: &[Tid]) -> (Account, Action) {
-    let sender = r.pick(&[ALICE, BOB, CAROL, DAVE, ALICE, BOB, SERVICE, FEE]);
-    let other = r.pick(&[ALICE, BOB, CAROL, DAVE, TREASURY, NOBODY]);
-    let token = if r.below(20) == 0 { 99 } else { r.pick(tokens) };
-    let amount = r.pick(&[0, 1, 1, 2, 3, 5, 8, 13, 40, 1000]);
-    let sub = r.pick(&["a", "b", ""]).to_string();
-    let memo = r.pick(&["", "rent", "thanks"]).to_string();
-    let index = r.below(4) as u8;
-    let third = r.pick(&USERS);
-    let enabled = r.below(2) == 0;
-    let action = match r.below(40) {
-        0..=9 => Action::Credit { token, to: other, amount, memo },
-        10..=13 => Action::Debit { token, from: other, amount, memo },
-        14..=15 => Action::Uncredit { token, to: other, amount, memo },
-        16..=17 => Action::Reject { token, from: other, memo },
-        18..=19 => Action::Mint { token, amount: amount * 10, memo },
-        20 => Action::Burn { token, amount, memo },
-        21..=23 => Action::Recall {
-            token,
-            from: other,
-            source: r.pick(&[Source::Balance, Source::Sub(sub), Source::Pending(third)]),
-            amount,
-            memo,
-        },
-        24..=25 => Action::ToSub { token, sub, amount },
-        26..=27 => Action::FromSub { token, sub, amount },
-        28 => Action::CreateSub { sub },
-        29 => Action::DeleteSub { sub },
-        30..=31 => Action::SetUserConf { index, enabled },
-        32 => Action::SetBalConf { token, index, enabled },
-        33 => Action::DelBalConf { token },
-        34 => Action::SetTokenConf { token, index, enabled: enabled || r.below(3) > 0 },
-        35 => Action::SetIcon { token, hash: [r.below(4) as u8; 32], kind: IconType::Webp },
-        36 => Action::RemoveIcon { token },
-        37 => Action::SetSysToken { token },
-        38 => Action::SetPolicy { token, policy: r.pick(&[0, VETO, FEE, BAD, NOBODY]) },
-        _ => r.pick(&[
-            Action::PolicyMove { token, from: sender, to: other, amount, memo: String::new() },
-            Action::PolicyMint { token, to: other, amount, memo: String::new() },
-            Action::PolicyBurn { token, from: other, amount, memo: String::new() },
-            Action::Create { precision: 2, max_issued: 500 },
-        ]),
-    };
-    (sender, action)
-}
-
-/// An action chosen by looking at the ledger, so that it usually
-/// succeeds: random arguments alone are refused too often to reach the
-/// deeper states.
-fn likely_action(r: &mut Rng, l: &MemLedger) -> Option<(Account, Action)> {
-    let memo = r.pick(&["", "ok"]).to_string();
-    let small = |r: &mut Rng, most: Amount| 1 + r.below(most.min(9));
-    match r.below(8) {
-        0 | 1 => {
-            let rows: Vec<_> = l.state.pending.iter().map(|(k, v)| (*k, *v)).collect();
-            if rows.is_empty() {
-                return None;
-            }
-            let ((creditor, debitor, token), amount) = r.pick(&rows);
-            let amount = small(r, amount);
-            Some(match r.below(4) {
-                0 | 1 => (debitor, Action::Debit { token, from: creditor, amount, memo }),
-                2 => (creditor, Action::Uncredit { token, to: debitor, amount, memo }),
-                _ => {
-                    let owner = l.nft_owner(l.token(token)?.nft)?;
-                    (owner, Action::Recall { token, from: creditor, source: Source::Pending(debitor), amount, memo })
-                }
-            })
-        }
-        2 | 3 => {
-            let rows: Vec<_> = l.state.sub_balances.iter().map(|(k, v)| (k.clone(), *v)).collect();
-            if rows.is_empty() {
-                return None;
-            }
-            let ((account, sub, token), amount) = r.pick(&rows);
-            let amount = small(r, amount);
-            Some(if r.below(3) > 0 {
-                (account, Action::FromSub { token, sub, amount })
-            } else {
-                let owner = l.nft_owner(l.token(token)?.nft)?;
-                (owner, Action::Recall { token, from: account, source: Source::Sub(sub), amount, memo })
-            })
-        }
-        _ => {
-            let rows: Vec<_> = l.state.balances.iter().filter(|(_, v)| **v > 0).map(|(k, v)| (*k, *v)).collect();
-            if rows.is_empty() {
-                return None;
-            }
-            let ((account, token), amount) = r.pick(&rows);
-            let amount = small(r, amount);
-            let t = l.token(token)?;
-            let to = r.pick(&[ALICE, BOB, CAROL, DAVE]);
-            Some(match r.below(6) {
-                0 | 1 => (account, Action::Credit { token, to, amount, memo }),
-                2 => (account, Action::ToSub { token, sub: r.pick(&["a", "b"]).into(), amount }),
-                3 => (l.nft_owner(t.nft)?, Action::Recall { token, from: account, source: Source::Balance, amount, memo }),
-                4 => (t.policy, Action::PolicyMove { token, from: account, to, amount, memo }),
-                _ => (t.policy, r.pick(&[
-                    Action::PolicyBurn { token, from: account, amount, memo: String::new() },
-                    Action::PolicyMint { token, to, amount, memo: String::new() },
-                ])),
-            })
-        }
-    }
-}
+const CAST: Cast = Cast {
+    users: USERS,
+    service: SERVICE,
+    policies: [0, VETO, FEE, BAD, NOBODY],
+    fee: FEE,
+    treasury: TREASURY,
+    nobody: NOBODY,
+};
 
 /// What a node does with a block's events for one connection, and what
 /// the page does with what it is sent.
@@ -499,9 +388,9 @@ fn run(seed: u64, blocks: u32, accepted_by_kind: &mut std::collections::BTreeMap
     let mut accepted = 0;
     for block in 1..=blocks {
         for _ in 0..=r.below(4) {
-            let (sender, action) = match (r.below(2) == 0).then(|| likely_action(&mut r, &l)).flatten() {
+            let (sender, action) = match (r.below(2) == 0).then(|| likely_action(&mut r, &CAST, &l)).flatten() {
                 Some(chosen) => chosen,
-                None => random_action(&mut r, &tokens),
+                None => random_action(&mut r, &CAST, &tokens),
             };
             if let Ok(done) = l.push(sender, &action) {
                 accepted += 1;
