@@ -190,7 +190,7 @@ pub fn tokens_query(ids: &[u32]) -> String {
 
 pub fn owned_tokens_query(user: &str) -> Result<String> {
     let user = account(user)?;
-    Ok(format!("query {{ ownedTokens(user: \"{user}\") {{ {TOKEN_FIELDS} }} }}"))
+    Ok(format!("query {{ ownedTokens(user: \"{user}\") {{ {TOKEN_FIELDS} ownershipPending }} }}"))
 }
 
 /// A page size as asked for: 0 is the usual page, and none is over 100.
@@ -391,14 +391,46 @@ pub fn token_from_json(json: &str) -> Result<Option<(u32, TokenInfo)>> {
 #[serde(rename_all = "camelCase")]
 struct TokensData {
     tokens: Option<Vec<Option<TokenJson>>>,
-    owned_tokens: Option<Vec<Option<TokenJson>>>,
 }
 
-/// The answer to `tokens_query` or `owned_tokens_query`: the tokens
-/// that exist.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnedJson {
+    #[serde(flatten)]
+    token: TokenJson,
+    ownership_pending: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnedData {
+    owned_tokens: Vec<OwnedJson>,
+}
+
+/// A token of the issuer's page: one the user owns, or one whose
+/// ownership was sent to the user and waits to be accepted.
+pub struct OwnedToken {
+    pub id: u32,
+    pub info: TokenInfo,
+    pub ownership_pending: bool,
+}
+
+/// The answer to `owned_tokens_query`.
+pub fn owned_from_json(json: &str) -> Result<Vec<OwnedToken>> {
+    let data: OwnedData = data(json)?;
+    data.owned_tokens
+        .iter()
+        .map(|owned| {
+            let (id, info) = owned.token.info()?;
+            Ok(OwnedToken { id, info, ownership_pending: owned.ownership_pending })
+        })
+        .collect()
+}
+
+/// The answer to `tokens_query`: the tokens that exist.
 pub fn tokens_from_json(json: &str) -> Result<Vec<(u32, TokenInfo)>> {
     let data: TokensData = data(json)?;
-    let list = data.tokens.or(data.owned_tokens).ok_or_else(|| query_error("no tokens"))?;
+    let list = data.tokens.ok_or_else(|| query_error("no tokens"))?;
     list.iter().flatten().map(|token| token.info()).collect()
 }
 
