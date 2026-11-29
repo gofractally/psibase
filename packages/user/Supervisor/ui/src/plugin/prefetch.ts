@@ -14,6 +14,7 @@
 import { QualifiedPluginId, siblingUrl } from "@psibase/common-lib";
 
 import { guestBearerFor } from "../guest-session";
+import { currentVersions, fileKey, keepFile, keepsAny, keptFile } from "./file-cache";
 import { networkName } from "../utils";
 
 const KEY = "psibase.plugin-graph.v1";
@@ -80,10 +81,28 @@ const quietBytes = async (url: string): Promise<Uint8Array | undefined> => {
             headers: token ? [["Authorization", `Bearer ${token}`]] : [],
         });
         if (!res.ok) return undefined;
-        return new Uint8Array(await res.arrayBuffer());
+        const got = new Uint8Array(await res.arrayBuffer());
+        void keepFile(url, res.headers.get("ETag"), got);
+        return got;
     } catch {
         return undefined;
     }
+};
+
+// The file from the device when `sites` says it is still the current one,
+// otherwise from the node. A file never kept is asked for at once, without
+// waiting to hear its version.
+const keptOrFetched = async (
+    url: string,
+    key: string,
+    versions: Promise<Map<string, string> | undefined>,
+): Promise<Uint8Array | undefined> => {
+    if (await keepsAny(url)) {
+        const version = (await versions)?.get(key);
+        const kept = version ? await keptFile(url, version) : undefined;
+        if (kept) return kept;
+    }
+    return quietBytes(url);
 };
 
 /**
@@ -97,16 +116,31 @@ export const warm = (
     if (app !== undefined) return;
     app = forApp;
     const services = new Set<string>();
+    const wanted: { service: string; plugin: string; key: string }[] = [];
     for (const key of read()[forApp] ?? []) {
         const [service, plugin] = key.split(":");
         if (!service || !plugin || isHost(service)) continue;
         // Its address is only known once the network's name is.
         if (service === "homepage" && !networkName) continue;
+        wanted.push({ service, plugin, key });
+    }
+    // One question for all of them. (The homepage's files are stored under
+    // the network's name, which `pluginUrl` knows; it is simply fetched.)
+    const versions = currentVersions(
+        wanted
+            .filter((w) => w.service !== "homepage")
+            .map((w) => ({ service: w.service, path: `/${w.plugin}.wasm` })),
+    );
+    for (const { service, plugin, key } of wanted) {
         const url = pluginUrl({ service, plugin });
         if (!bytes.has(url)) {
             bytes.set(
                 url,
-                quietBytes(url).then((b) => {
+                keptOrFetched(
+                    url,
+                    fileKey({ service, path: `/${plugin}.wasm` }),
+                    versions,
+                ).then((b) => {
                     if (!b) failed.add(key);
                     return b;
                 }),
