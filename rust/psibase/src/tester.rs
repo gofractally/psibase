@@ -1084,54 +1084,33 @@ impl<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> C
         self.get_with_debug(false)
     }
 
-    fn is_user_action(act: &Action) -> bool {
-        use crate::{
-            self as psibase, method,
-            services::{accounts, cpu_limit, db, events, transact, virtual_server},
-        };
-        !(act.service == db::SERVICE && act.method == method!("open")
-            || act.service == cpu_limit::SERVICE
-            || act.sender == transact::SERVICE && act.service == virtual_server::SERVICE
-            || act.sender == transact::SERVICE
-                && act.service == accounts::SERVICE
-                && act.method == method!("getAuthOf")
-            || act.service == events::SERVICE && act.method == method!("sync")
-            || act.sender == AccountNumber::default())
-    }
-
     #[track_caller]
     pub fn get_with_debug(&self, debug: bool) -> Result<T, anyhow::Error> {
         if let Some(e) = self.trace.error_text() {
             let loc = std::panic::Location::caller();
             return Err(anyhow!("{} (at {}:{})", e, loc.file(), loc.line()));
         }
+        // The transaction service returns what the transaction's actions
+        // returned, one entry per action, as the result of the root call
+        // (nothing at all when no action returned anything). This does not
+        // look at the nested traces, so it is the same whether or not the
+        // node keeps them (gofractally/psibase#2311).
         if let Some(transact) = self.trace.action_traces.last() {
-            let at = transact
-                .inner_traces
-                .iter()
-                .filter_map(|inner| {
-                    if let InnerTraceEnum::ActionTrace(at) = &inner.inner {
-                        if Self::is_user_action(&at.action) {
-                            return Some(at);
-                        }
-                    }
-                    return None;
-                })
-                .skip(1)
-                .next();
-
-            if let Some(at) = at {
-                let ret = &at.raw_retval;
-                if debug {
-                    println!(
-                        ">>> ChainResult::get - Inner action trace: {} (raw_retval={})",
-                        at.action.method, psio::to_hex(&at.raw_retval)
-                    );
-                    println!(">>> ChainResult::get - Unpacking ret: `{}`", psio::to_hex(&ret));
+            let ret: Vec<u8> = if transact.raw_retval.is_empty() {
+                Vec::new()
+            } else {
+                let mut results = psio::from_pssz::<Vec<Vec<u8>>>(&transact.raw_retval)?;
+                if results.is_empty() {
+                    Vec::new()
+                } else {
+                    results.swap_remove(0)
                 }
-                let unpacked_ret = (self.decode)(ret)?;
-                return Ok(unpacked_ret);
+            };
+            if debug {
+                println!(">>> ChainResult::get - Unpacking ret: `{}`", psio::to_hex(&ret));
             }
+            let unpacked_ret = (self.decode)(&ret)?;
+            return Ok(unpacked_ret);
         }
         let loc = std::panic::Location::caller();
         Err(anyhow!(

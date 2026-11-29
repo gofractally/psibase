@@ -23,48 +23,22 @@ namespace psibase
 
    std::string show(bool include, TransactionTrace t);
 
-   inline bool isUserAction(const Action& action)
-   {
-      if (action.service == "db"_a && action.method == "open"_m)
-         return false;
-      if (action.service == "cpu-limit"_a)
-         return false;
-      if (action.sender == SystemService::Transact::service &&
-          action.service == SystemService::VirtualServer::service)
-         return false;
-      if (action.sender == SystemService::Transact::service &&
-          action.service == SystemService::Accounts::service && action.method == "getAuthOf"_m)
-      {
-         return false;
-      }
-      if (action.service == "events"_a && action.method == "sync"_m)
-         return false;
-      if (action.service == "events"_a && action.method == "saveMerkle"_m)
-         return false;
-      if (action.sender == AccountNumber{})
-         return false;
-      return true;
-   }
-
-   inline const ActionTrace& getTopAction(TransactionTrace& t, size_t num)
+   /// What action `num` of the transaction returned: the transaction
+   /// service returns its actions' results, one entry per action, as the
+   /// result of the transaction's root call (empty when no action returned
+   /// anything). This does not look at the nested traces, so it is the
+   /// same whether or not the node keeps them (gofractally/psibase#2311).
+   inline std::vector<char> actionResult(const TransactionTrace& t, size_t num)
    {
       check(!t.actionTraces.empty(), "TransactionTrace has no actions");
-      auto&                           root = t.actionTraces.back();
-      std::vector<const ActionTrace*> top_traces;
-      for (auto& inner : root.innerTraces)
-         if (auto at = std::get_if<ActionTrace>(&inner.inner))
-            if (isUserAction(at->action))
-               top_traces.push_back(at);
-      if (top_traces.size() & 1)
-      {
-         for (const ActionTrace* trace : top_traces)
-         {
-            std::cout << trace->action.service.str() << "::" << trace->action.method.str() << "\n";
-         }
-      }
-      check(!(top_traces.size() & 1), "unexpected number of action traces");
-      check(2 * num + 1 < top_traces.size(), "trace not found");
-      return *top_traces[2 * num + 1];
+      const auto& packed = t.actionTraces.back().rawRetval;
+      if (packed.empty())
+         return {};
+      using Results = std::vector<std::vector<char>>;
+      check(psio::validate_pssz<Results>(packed).ok(), "malformed transaction result");
+      auto results = psio::from_pssz<Results>(psio::trusted{packed});
+      check(num < results.size(), "the transaction has no such action");
+      return std::move(results[num]);
    }
 
    /**
@@ -121,7 +95,7 @@ namespace psibase
             // bytes at all: the size says nothing about whether the action
             // returned.
             ReturnType value{};
-            if (auto status = decode(getTopAction(_t, 0).rawRetval, value); status.ok())
+            if (auto status = decode(actionResult(_t, 0), value); status.ok())
                _return = std::move(value);
             else
                _resultError = std::string("value returned was not serialized as expected: ") +
