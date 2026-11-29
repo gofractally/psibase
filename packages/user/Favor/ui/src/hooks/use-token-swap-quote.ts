@@ -15,8 +15,9 @@ export type TokenSwapSide = "buy" | "sell";
 
 /**
  * `buy`: you pay an IOU and receive tokens, through a route to the pool's
- * owner (`path_cash`). `sell`: you send tokens from your cash vault and the
- * owner owes you the IOU (`tok_relay_in`), which needs no route.
+ * owner (`path_cash`). `sell`: you send tokens from your wallet (credited to
+ * Favor first) and the owner owes you the IOU (`tok_relay_in`), which needs
+ * no route.
  */
 export type TokenSwapPlan =
     | {

@@ -1260,7 +1260,11 @@ export function useRemoveTokenRelay() {
     });
 }
 
-/** Send tokens from your cash vault into a pool for the IOU it owes you. */
+/**
+ * Sell tokens from your wallet into a pool for the IOU it owes you. The
+ * service takes them from your credit to Favor (memo `relay`), so credit
+ * first, and undo the credit if the swap fails.
+ */
 export function useTokenRelayIn() {
     const invalidate = useInvalidateFavor();
     return useMutation({
@@ -1272,14 +1276,27 @@ export function useTokenRelayIn() {
             amountTokens: string;
             /** Human decimal IOU you will take at least. */
             minFavor: string;
-        }) =>
-            favorCall("tokenRelayIn", [
-                p.owner,
-                p.assetId,
-                p.tokenId,
-                p.amountTokens,
-                p.minFavor,
-            ]),
+        }) => {
+            await tokensCredit(p.tokenId, p.amountTokens, "relay");
+            try {
+                await favorCall("tokenRelayIn", [
+                    p.owner,
+                    p.assetId,
+                    p.tokenId,
+                    p.amountTokens,
+                    p.minFavor,
+                ]);
+            } catch (e) {
+                try {
+                    await tokensUncredit(p.tokenId, p.amountTokens, "relay");
+                } catch {
+                    throw new Error(
+                        `The swap did not go through. Tokens are still credited to ${FAVOR_SERVICE} and the rollback failed.`,
+                    );
+                }
+                throw e;
+            }
+        },
         onSuccess: () => {
             invalidate();
             toast.success("Swap succeeded");

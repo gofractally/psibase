@@ -3,17 +3,15 @@
 mod service {
     use async_graphql::*;
     use favor::tables::{
-        Asset, AssetTable, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
-        BookAuth, BookAuthTab, CashQuote, CashQuoteTab, ClaimOffer, ClaimOfferTab, Connection,
+        Asset, AssetTable, BookAuth, BookAuthTab, CashQuote, CashQuoteTab, ClaimOffer,
+        ClaimOfferTab, Connection, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
         ForwardOffer, ForwardOfferTab, FxOffer, FxOfferTab, Line, Pair, PairTable, PayAuth,
-        PayAuthTab, PayRequest, RequestTab, TokenRelayTable, VaultTokenTab, PPM_SCALE,
-        RATE_SCALE,
+        PayAuthTab, PayRequest, RequestTab, TokenRelayTable, VaultTokenTab, PPM_SCALE, RATE_SCALE,
     };
     use psibase::services::tokens::{Decimal, Precision, Quantity, Wrapper as Tokens};
     use psibase::*;
     use serde::Deserialize;
     use serde_aux::field_attributes::deserialize_number_from_string;
-
 
     fn time_sec(t: TimePointSec) -> i64 {
         t.seconds as i64
@@ -280,7 +278,6 @@ mod service {
     fn token_precision(token_id: u32) -> Precision {
         Tokens::call().getToken(token_id).precision
     }
-
 
     #[derive(SimpleObject)]
     struct FavorRelayView {
@@ -951,6 +948,7 @@ mod service {
                 hopCount: hops.len() as u8,
             })
         }
+
         /// What `owner`'s token pool for `assetId` and `tokenId` pays or takes
         /// for `amount` (raw units), with the owner's global forward applied.
         /// `tokensIn` false: `amount` is Favor and tokens come out. True:
@@ -997,11 +995,8 @@ mod service {
             } else {
                 let out = favor::math::try_swap_out(relay.reserve_favor.value, tokens, amount, 0)
                     .ok_or_else(cannot)?;
-                let owed = favor::tables::TokenRelay::neighbor_owes(
-                    owner,
-                    assetId,
-                    Quantity::new(amount),
-                );
+                let owed =
+                    favor::tables::TokenRelay::neighbor_owes(owner, assetId, Quantity::new(amount));
                 Ok(TokenSwapQuoteView {
                     favor: amount.to_string(),
                     tokens: out.to_string(),
@@ -1029,11 +1024,8 @@ mod service {
                 .filter(|r| owner.map(|o| r.owner == o).unwrap_or(true))
                 .map(|r| {
                     // The Tokens tables are not ours to read, so ask Favor.
-                    let tokens = favor::Wrapper::call().tok_pair_bal(
-                        r.owner,
-                        r.asset_id,
-                        r.token_id,
-                    );
+                    let tokens =
+                        favor::Wrapper::call().tok_pair_bal(r.owner, r.asset_id, r.token_id);
                     TokenRelayView {
                         owner: r.owner,
                         assetId: r.asset_id,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
 import { ArrowDownUp, Route } from "lucide-react";
@@ -14,11 +14,11 @@ import { SwapReadinessNote } from "@/components/swap-readiness-note";
 
 import { useAssetMap } from "@/hooks/use-assets";
 import {
-    useCashVault,
     useCreditLines,
     useObligations,
     useTokenPrecisionMap,
     useTokenRelays,
+    useWalletBalance,
 } from "@/hooks/use-favor-data";
 
 import {
@@ -100,7 +100,6 @@ export function SwapPage() {
     const { data: lines, isSuccess: linesReady } = useCreditLines();
     const { data: obligations, isSuccess: obligationsReady } = useObligations();
     const { data: pools = [] } = useTokenRelays();
-    const { data: vault = [] } = useCashVault();
     const [offerLineOpen, setOfferLineOpen] = useState(false);
 
     const { mutate: quotePath, isPending: quoting } = useQuotePath();
@@ -366,17 +365,18 @@ export function SwapPage() {
             )
           : "";
 
-    // Tokens you sell leave your cash vault, not your wallet.
-    const vaultBalance =
-        payToken != null
-            ? vault.find((v) => v.tokenId === payToken)?.balance
-            : undefined;
-    const vaultShort =
+    // Tokens you sell come from your wallet: the swap credits them to Favor,
+    // and the pool takes that credit. The cash vault is not involved.
+    const { data: walletBalance, isSuccess: walletReady } = useWalletBalance(
+        side === "sell" && payToken != null ? payToken : undefined,
+    );
+    const walletShort =
         side === "sell" &&
+        walletReady &&
         tokenPrecision !== undefined &&
         !amountError &&
         payAmount.trim() !== "" &&
-        humanToRaw(vaultBalance ?? "0", tokenPrecision) <
+        humanToRaw(walletBalance ?? "0", tokenPrecision) <
             humanToRaw(payAmount, tokenPrecision);
 
     const searchingAny = searching || quoting || tokenSwap.searching;
@@ -388,7 +388,7 @@ export function SwapPage() {
         !amountError &&
         !tokenSwap.searching &&
         !paying &&
-        !vaultShort;
+        !walletShort;
     const canSwap = side ? tokenReady : iouReady;
     // Your own side of the credit a swap needs, checked as soon as both IOUs
     // are chosen. Once a route is found there is nothing to warn about.
@@ -415,7 +415,7 @@ export function SwapPage() {
     if (!distinct && side === null) action = "Select assets";
     else if (!payAmount.trim() || amountError) action = "Enter an amount";
     else if (searchingAny) action = "Searching…";
-    else if (vaultShort) action = "Add tokens first";
+    else if (walletShort) action = "Not enough tokens";
     else if (shownError) action = side === "sell" ? "Can't fill" : "No route";
 
     /** Clear the amount once a swap goes through, unless you have moved on. */
@@ -568,21 +568,13 @@ export function SwapPage() {
                             onOfferLine={() => setOfferLineOpen(true)}
                         />
                     ) : null}
-                    {vaultShort ? (
+                    {walletShort ? (
                         <p
                             className="text-sm text-amber-800 dark:text-amber-300"
                             role="status"
                         >
-                            Selling tokens sends them from your vault, which has{" "}
-                            {vaultBalance ?? "0"} of {paySymbol}. Add tokens on
-                            the{" "}
-                            <Link
-                                to="/tokens"
-                                className="underline underline-offset-4"
-                            >
-                                Tokens page
-                            </Link>{" "}
-                            first.
+                            Your wallet has {walletBalance ?? "0"} of{" "}
+                            {paySymbol}, which is less than you are selling.
                         </p>
                     ) : null}
                     {plan && user && side ? (

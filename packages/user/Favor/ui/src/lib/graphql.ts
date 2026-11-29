@@ -398,7 +398,7 @@ export async function fetchWalletBalance(
     tokenId: number,
 ): Promise<string> {
     const data = await gqlAuth<{ walletBalance: string }>(
-        `{ walletBalance(account: "${account}", tokenId: ${tokenId}) }`,
+        `{ walletBalance(account: ${JSON.stringify(account)}, tokenId: ${tokenId}) }`,
     );
     return z.string().parse(data.walletBalance);
 }
