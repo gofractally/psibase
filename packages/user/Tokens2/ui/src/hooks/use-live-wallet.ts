@@ -2,49 +2,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import { activityChanged } from "@/lib/history-merge";
-import {
-    LiveSession,
-    liveSocketUrl,
-    parseLiveMessage,
-    retryDelayMs,
-} from "@/lib/live-socket";
+import { LiveSession, retryDelayMs } from "@/lib/live-socket";
 import { type Wallet, zLiveView } from "@/lib/schemas";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
 import SharedQueryKey from "@shared/lib/query-keys";
+import { supervisor } from "@shared/lib/supervisor";
 
 import { refreshHistoryHead } from "./use-history";
 
 export type LiveStatus = "connecting" | "live" | "reconnecting";
-
-/**
- * FALLBACK, to be removed. The node takes the account of a socket from
- * the session of its upgrade request, and a page's session cookie
- * (`__Host-SESSION`) belongs to the app's own host, so the browser does
- * not send it to `x-events`: the socket is anonymous and is sent public
- * events only. The wallet's own changes (balances, pending transfers,
- * settings, sub-accounts) are private events and never arrive.
- *
- * Until the subscription carries the user's credential, the wallet is
- * asked for again (`live.start`) (a) when a block's events arrive, since
- * the private ones of that block were left out, and (b) after each write
- * the user makes from this page, at once and again a little later, since
- * nothing may arrive for it at all. What others do to the user's wallet
- * (a transfer sent to them, an acceptance) still does not show until one
- * of those happens: that needs the signed-in socket.
- *
- * It can be turned off in a browser, to see the wallet as it is meant to
- * work, with `localStorage["tokens2.liveFallback"] = "off"` (the e2e test
- * does, when it gives the socket a session itself).
- */
-const ANONYMOUS_SOCKET_FALLBACK = (() => {
-    try {
-        return window.localStorage.getItem("tokens2.liveFallback") !== "off";
-    } catch {
-        return true;
-    }
-})();
-const FALLBACK_AGAIN_MS = 1500;
 
 export type LiveWallet = {
     /** The last wallet the view held; `null` until the first one. */
@@ -55,13 +22,18 @@ export type LiveWallet = {
 /**
  * The signed-in user's wallet, kept current without asking again.
  *
- * It opens a socket to the node's `x-events` site, sends the plugin's
- * subscription, asks the plugin once for the wallet (`live.start`) and
- * from then on hands the plugin each later block's events (`live.apply`).
- * Nothing is polled and, but for the fallback above, nothing is refetched
- * after a write. On a reset, on
- * `restart`, and whenever the socket closes, it starts again from the
- * beginning, after 1s, 2s, 5s and then every 10s.
+ * It asks the supervisor for this service's events
+ * (`subscribeOwnEvents`: the supervisor holds the socket to the node and
+ * signs it in as the user; this page opens none), asks the plugin once for
+ * the wallet (`live.start`) and from then on hands the plugin each later
+ * block's events (`live.apply`). Nothing is polled and nothing is refetched
+ * after a write. On a reset, on `restart`, and whenever the subscription
+ * closes, it starts again from the beginning, after 1s, 2s, 5s and then
+ * every 10s.
+ *
+ * The subscription is the user's as of when it was made. The supervisor
+ * closes it when it sees another user or none, and this hook makes a new
+ * one whenever `user` changes: both are needed (see `subscribeOwnEvents`).
  *
  * Use it once (the layout does) and read the result from `useWallet`.
  */
@@ -82,25 +54,6 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
         let attempt = 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let endCurrent: (() => void) | undefined;
-        // FALLBACK: asks the current session for the wallet again.
-        let refreshCurrent: (() => void) | undefined;
-        const fallbackTimers = new Set<ReturnType<typeof setTimeout>>();
-        const unsubscribeWrites = ANONYMOUS_SOCKET_FALLBACK
-            ? queryClient.getMutationCache().subscribe((event) => {
-                  // Every mutation of this app is a write by the user.
-                  if (
-                      event.type !== "updated" ||
-                      event.action.type !== "success"
-                  )
-                      return;
-                  refreshCurrent?.();
-                  const again = setTimeout(() => {
-                      fallbackTimers.delete(again);
-                      refreshCurrent?.();
-                  }, FALLBACK_AGAIN_MS);
-                  fallbackTimers.add(again);
-              })
-            : undefined;
 
         const setStatus = (status: LiveStatus) =>
             setLive((old) => ({
@@ -137,21 +90,8 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
             return view;
         };
 
-        const connect = async () => {
+        const connect = () => {
             let ended = false;
-            let socket: WebSocket | undefined;
-
-            const end = () => {
-                ended = true;
-                session.stop();
-                socket?.close();
-            };
-            const fail = () => {
-                if (ended || disposed) return;
-                end();
-                setStatus("reconnecting");
-                timer = setTimeout(connect, retryDelayMs(attempt++));
-            };
 
             const session = new LiveSession<Wallet>({
                 start: async () =>
@@ -169,57 +109,43 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                     attempt = 0;
                     show(wallet);
                 },
-                onFail: fail,
+                onFail: () => fail(),
             });
-            endCurrent = end;
-            refreshCurrent = () => session.refresh();
 
-            let subscription: string;
-            try {
-                subscription = await callPluginFunction(
-                    tokens2.live.subscription,
-                    [],
-                );
-            } catch {
-                fail();
-                return;
-            }
-            if (ended || disposed) return;
-
-            try {
-                socket = new WebSocket(liveSocketUrl(window.location));
-            } catch {
-                fail();
-                return;
-            }
-            socket.binaryType = "arraybuffer";
-            socket.onopen = () => socket?.send(subscription);
-            socket.onmessage = (event) => {
+            // Never called before this function has returned.
+            const unsubscribe = supervisor.subscribeOwnEvents((events) => {
                 if (ended) return;
-                if (!(event.data instanceof ArrayBuffer)) return;
-                try {
-                    const message = parseLiveMessage(event.data);
-                    session.receive(message);
-                    // FALLBACK: the block's private events were left out.
-                    if (ANONYMOUS_SOCKET_FALLBACK && message.type === "events")
-                        session.refresh();
-                } catch {
-                    fail();
-                }
+                if (events.kind === "closed") fail();
+                else if (events.kind === "events")
+                    session.receive({
+                        type: "events",
+                        block: events.block,
+                        bodies: events.bodies,
+                    });
+                else session.receive({ type: events.kind, block: events.block });
+            });
+
+            const end = () => {
+                ended = true;
+                session.stop();
+                unsubscribe();
             };
-            socket.onclose = fail;
-            socket.onerror = fail;
+            const fail = () => {
+                if (ended || disposed) return;
+                end();
+                setStatus("reconnecting");
+                timer = setTimeout(connect, retryDelayMs(attempt++));
+            };
+            endCurrent = end;
         };
 
         setStatus("connecting");
-        void connect();
+        connect();
 
         return () => {
             disposed = true;
             clearTimeout(timer);
             endCurrent?.();
-            unsubscribeWrites?.();
-            fallbackTimers.forEach(clearTimeout);
         };
     }, [user, queryClient]);
 

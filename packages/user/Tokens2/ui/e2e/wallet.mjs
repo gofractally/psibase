@@ -11,11 +11,6 @@
 //   HISTORY_N how many extra transfers are made so that History has a
 //             second page (default 24; 0 skips the pagination check)
 //   CHROME    the browser to run (default: Chrome for Testing 1255)
-//   SIGNED_SOCKET=1  an experiment, not what a browser does by itself: each
-//             person's session cookie is copied to the x-events host, so
-//             the socket is signed in, and the wallet's fallback for an
-//             anonymous socket is turned off. It shows whether the live
-//             view works from a page once the socket knows the account.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -35,7 +30,6 @@ const rand = () =>
 const port = process.argv[2] ?? "8563";
 const A = process.argv[3] ?? `tka${rand()}`;
 const B = process.argv[4] ?? `tkb${rand()}`;
-const SIGNED_SOCKET = process.env.SIGNED_SOCKET === "1";
 const HISTORY_N = Number(process.env.HISTORY_N ?? "24");
 const root = `psibase.localhost:${port}`;
 const APP = `https://tokens2.${root}`;
@@ -86,8 +80,8 @@ const watchPage = (p, page) => {
     page.on("websocket", (ws) => {
         const sock = { url: ws.url(), frames: [], closed: false };
         p.sockets.push(sock);
-        ws.on("framesent", (f) => sock.frames.push({ dir: "out", data: f.payload }));
-        ws.on("framereceived", (f) => sock.frames.push({ dir: "in", data: f.payload }));
+        ws.on("framesent", (f) => sock.frames.push({ dir: "out", data: f.payload, t: Date.now() }));
+        ws.on("framereceived", (f) => sock.frames.push({ dir: "in", data: f.payload, t: Date.now() }));
         ws.on("close", () => (sock.closed = true));
     });
 };
@@ -97,8 +91,31 @@ const person = async (label) => {
         viewport: { width: 1280, height: 1000 },
         colorScheme: "dark",
     });
+    // Told by every document of every frame (the script below): each
+    // WebSocket it constructs, and each message of the supervisor's event
+    // relay it is sent. `main` says whether it was the page itself or a
+    // frame inside it (the supervisor).
+    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [] };
+    await context.exposeBinding("__e2eNote", ({ page, frame }, note) => {
+        const from = { main: frame === page.mainFrame(), host: new URL(frame.url()).host, t: Date.now() };
+        if (note.ws) p.opened.push({ ...from, url: note.ws });
+        else p.relayed.push({ ...from, ...note });
+    });
+    await context.addInitScript(() => {
+        window.WebSocket = new Proxy(window.WebSocket, {
+            construct(target, args) {
+                window.__e2eNote?.({ ws: String(args[0]) });
+                return new target(...args);
+            },
+        });
+        window.addEventListener("message", (e) => {
+            if (e.data?.type !== "OWN_EVENTS_MESSAGE") return;
+            const { kind, block, bodies } = e.data.payload;
+            window.__e2eNote?.({ kind, block, bodies: bodies?.length, origin: e.origin });
+        });
+    });
     const page = await context.newPage();
-    const p = { context, page, label, log: [], sockets: [], handshakes: [] };
+    p.page = page;
     watchPage(p, page);
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
@@ -280,16 +297,11 @@ const signUp = async (p, name) => {
     await see(page, "Your tokens", 60000);
 };
 
-const sessionCookies = async (p) =>
-    (await p.context.cookies())
-        .filter((c) => /session/i.test(c.name))
-        .map((c) => `${c.name} domain=${c.domain} path=${c.path} sameSite=${c.sameSite} httpOnly=${c.httpOnly}`);
-
 const eventsSocket = (p) => [...p.sockets].reverse().find((s) => s.url.includes("x-events."));
 const describeFrames = (sock) =>
     sock.frames
         .map((f) => {
-            if (f.dir === "out") return `out ${String(f.data).slice(0, 80)}`;
+            if (f.dir === "out") return `out ${String(f.data).replace(/("token":")[^"]*/, "$1…").slice(0, 80)}`;
             const b = Buffer.from(f.data);
             const kind = ["subscribed", "events", "reset"][b[0]] ?? `kind ${b[0]}`;
             const block = b.length >= 5 ? b.readUInt32LE(1) : -1;
@@ -317,41 +329,37 @@ if (results.some((r) => !r.ok)) {
     await browser.close();
     process.exit(1);
 }
-if (SIGNED_SOCKET) {
-    await step("0c", "EXPERIMENT: the session cookie is copied to the x-events host and the fallback is turned off", null, async () => {
-        for (const p of [a, b]) {
-            const session = (await p.context.cookies(`${APP}/`)).find((c) => c.name === "__Host-SESSION");
-            if (!session) throw new Error("no session cookie");
-            await p.context.addCookies([{ name: session.name, value: session.value, url: `https://x-events.${root}/`, httpOnly: true, secure: true, sameSite: "Strict" }]);
-            await p.context.addInitScript(() => {
-                if (location.host.startsWith("tokens2.")) localStorage.setItem("tokens2.liveFallback", "off");
-            });
-            p.handshakes.length = 0;
-            p.sockets.length = 0;
-            await p.page.reload();
-            await p.page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
-        }
-    });
-}
 countLoads(a);
 countLoads(b);
 
-await step("4a", "the page's socket to x-events opens (CSP lets it) and answers", a, async (page) => {
+const pageOpened = (p) => p.opened.filter((o) => o.main && o.url.includes("x-events."));
+await step("4a", "the supervisor's frame, not the page, opens the socket to x-events, signs it in and subscribes to tokens2 only", a, async (page) => {
     await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
-    const sock = eventsSocket(a);
-    if (!sock) throw new Error("no socket to x-events was opened");
+    if (pageOpened(a).length) throw new Error("the page itself opened " + pageOpened(a)[0].url);
+    const by = a.opened.filter((o) => o.url.includes("x-events."));
+    if (!by.length) throw new Error("no socket to x-events was opened");
+    const wrong = by.find((o) => o.host !== `supervisor.${root}` || o.url !== `wss://x-events.${root}/subscribe`);
+    if (wrong) throw new Error(`a socket to ${wrong.url} was opened by ${wrong.host}`);
     const csp = problems.filter((l) => /Content Security Policy|CSP/i.test(l));
     if (csp.length) throw new Error("CSP violation: " + csp[0]);
+    const sock = eventsSocket(a);
+    if (!sock) throw new Error("the browser reports no socket to x-events");
+    const out = sock.frames.filter((f) => f.dir === "out").map((f) => JSON.parse(String(f.data)));
+    if (out.length !== 2 || typeof out[0].token !== "string" || !out[0].token || Object.keys(out[0]).length !== 1)
+        throw new Error("the first message is not the token alone: " + describeFrames(sock));
+    if (JSON.stringify(out[1]) !== JSON.stringify({ subscribe: [{ service: "tokens2" }] }))
+        throw new Error("the second message is not the subscription to tokens2: " + JSON.stringify(out[1]));
+    const told = a.relayed.filter((r) => r.main);
+    if (!told.some((r) => r.kind === "subscribed")) throw new Error("the page was not told it is subscribed");
+    const stranger = a.relayed.find((r) => !r.main || r.origin !== `https://supervisor.${root}`);
+    if (stranger) throw new Error("a relayed message reached " + JSON.stringify(stranger));
     const hs = a.handshakes.find((h) => h.url?.includes("x-events."));
     const sent = hs?.sent ?? {};
-    const cookie = Object.entries(sent).find(([k]) => k.toLowerCase() === "cookie")?.[1];
-    const auth = Object.entries(sent).find(([k]) => k.toLowerCase() === "authorization")?.[1];
-    console.log(`     socket ${sock.url} status ${hs?.status}`);
-    console.log(`     upgrade request: Origin=${sent.Origin ?? sent.origin}; Cookie=${cookie ? cookie.replace(/=[^;]+/g, "=…") : "(none)"}; Authorization=${auth ? "present" : "(none)"}`);
-    console.log(`     session cookies in the browser: ${(await sessionCookies(a)).join(" | ") || "(none)"}`);
+    const has = (name) => Object.keys(sent).some((k) => k.toLowerCase() === name);
+    console.log(`     socket ${sock.url} status ${hs?.status}, opened by ${by.map((o) => o.host).join(", ")}`);
+    console.log(`     upgrade request: Cookie ${has("cookie") ? "present" : "(none)"}; Authorization ${has("authorization") ? "present" : "(none)"}`);
     console.log(`     frames: ${describeFrames(sock)}`);
-    a.socketHadCookie = !!cookie;
-    return `cookie on the upgrade request: ${cookie ? "yes" : "no"}`;
+    return `${by.length} socket(s), all from supervisor.${root}; the page opened none`;
 });
 
 await step("3a.1", "A creates a token with 4 decimal places and owns it at once", a, async (page) => {
@@ -484,9 +492,6 @@ await step("3c.1", "B turns on accepting automatically; the switch follows the e
     return file;
 });
 
-// B does nothing from here until the transfer shows: what B's own write
-// (the setting) made the page ask for has been asked by then.
-await b.page.waitForTimeout(3000);
 await step("3c.2a", "A sends 10 again", a, async () => {
     await send(a, B, "10", "second one");
     await see(a.page, "964.5000");
@@ -584,7 +589,6 @@ await step("3e.2", "A opens the link, the Send form is filled in, and A sends it
     return file;
 });
 
-await b.page.waitForTimeout(3000);
 await nav(b.page, "Balances");
 await liveStep("3e.3", "what A paid from the link arrives in B's balance, live", b, async (page, { reloaded } = {}) => {
     await card(page, "Your tokens").getByText(afterLink.b, { exact: true }).waitFor({ timeout: T });
@@ -654,6 +658,41 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
     if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
     const where = new URL(page.url());
     return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;
+});
+
+const signedOutAt = Date.now();
+await step("3g.3", "after B signed out, B's page is sent no more events while A's still is", a, async (page) => {
+    const before = a.relayed.filter((r) => r.kind === "events" && r.bodies).length;
+    // B accepts automatically, so this changes B's balance: an event of B's.
+    await send(a, B, "1", "after sign-out");
+    await see(page, amount(9645000 - extra - 32500 - 10000));
+    if (a.loads) throw new Error(`A's page was loaded again ${a.loads} time(s)`);
+    await b.page.waitForTimeout(3000);
+    const got = a.relayed.filter((r) => r.kind === "events" && r.bodies).length - before;
+    if (!got) throw new Error("A's page was sent no events for the transfer either: the check shows nothing");
+    const late = b.relayed.filter((r) => r.t > signedOutAt && r.kind !== "closed");
+    if (late.length) throw new Error(`B's page was sent ${late.length} message(s) after signing out, first: ${JSON.stringify(late[0])}`);
+    // Nor was anything sent to a socket of B's, whoever in B's tab held it.
+    const mine = b.sockets.filter((s) => s.url.includes("x-events."));
+    const wire = mine.flatMap((s) => s.frames).filter((f) => f.dir === "in" && f.t > signedOutAt);
+    if (wire.length) throw new Error(`a socket in B's tab was sent ${wire.length} message(s) after B signed out`);
+    const opened = b.opened.filter((o) => o.t > signedOutAt && o.url.includes("x-events."));
+    if (opened.length) throw new Error(`${opened.length} socket(s) to x-events were opened in B's tab after B signed out`);
+    return `A's page was sent ${got} block(s) with events; B's page none, and B's ${mine.length} socket(s) received nothing and none was opened since`;
+});
+
+await step("4e", "over the whole run no page opened a WebSocket to x-events itself; the supervisor's frame opened each one", null, async () => {
+    for (const p of [a, b]) {
+        if (pageOpened(p).length) throw new Error(`${p.label}'s page opened ${pageOpened(p)[0].url}`);
+        const wrong = p.opened.find((o) => o.url.includes("x-events.") && o.host !== `supervisor.${root}`);
+        if (wrong) throw new Error(`${p.label}: ${wrong.host} opened ${wrong.url}`);
+        const seen = p.sockets.filter((s) => s.url.includes("x-events.")).length;
+        const noted = p.opened.filter((o) => o.url.includes("x-events.")).length;
+        if (seen !== noted) throw new Error(`${p.label}: the browser saw ${seen} socket(s) to x-events but ${noted} were constructed where the test could see`);
+        const stranger = p.relayed.find((r) => !r.main || r.origin !== `https://supervisor.${root}`);
+        if (stranger) throw new Error(`${p.label}: a relayed message reached ${JSON.stringify(stranger)}`);
+    }
+    return `A: ${a.opened.length} socket(s), B: ${b.opened.length}, all constructed in supervisor.${root}`;
 });
 
 // ---------------------------------------------------------------------
