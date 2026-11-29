@@ -83,12 +83,26 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       row = table.get(socket);
    }
    check(row.has_value(), "Not a socket of this service");
-   auto bytes   = data.unpack();
-   auto request = psio::from_ijson<EventSocketRequest>(bytes);
+   // Typed at both ends: the packed request, in a binary message. A
+   // client that sends anything else is told at once, by the socket
+   // closing, and is not left waiting for an answer.
+   std::span<const char> packed = data;
+   if (flags != WebSocketFlags::binary || !psio::validate_pssz<EventSocketRequest>(packed).ok())
+   {
+      to<XHttp>().asyncClose(socket);
+      return;
+   }
+   auto request = psio::from_pssz<EventSocketRequest>(psio::trusted{packed});
    // To tell whether this message changed what the socket receives
    const auto before = psio::to_pssz(row->filters);
 
-   if (request.token)
+   if (request.token && request.token->empty())
+   {
+      // Signed out: what follows is read as nobody
+      row->user = {};
+      row->token.clear();
+   }
+   else if (request.token)
    {
       // Checked as the same token on a request to this host would be
       auto found = to<RTransact>().getUser(HttpRequest{
@@ -153,18 +167,16 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
          http.headers.push_back({"authorization", "Bearer " + row->token});
       auto reply = to<XHttp>().query(std::move(http));
 
-      // [u8 result][u32 sub][u32 block][u16 status][body]
-      std::vector<char> message(11);
-      message[0]           = static_cast<char>(UiEventMessage::result);
-      std::uint16_t status = reply ? static_cast<std::uint16_t>(reply->status) : 404;
-      std::memcpy(message.data() + 1, &q.sub, 4);
-      std::memcpy(message.data() + 5, &block, 4);
-      std::memcpy(message.data() + 9, &status, 2);
+      QueryResult result{.sub    = q.sub,
+                         .block  = block,
+                         .status = reply ? static_cast<std::uint16_t>(reply->status)
+                                         : std::uint16_t{404}};
       if (reply)
-         message.insert(message.end(), reply->body.begin(), reply->body.end());
+         result.body = std::move(reply->body);
       // Before the subscription below is made, so that the answer is on
       // the socket ahead of the events that follow it
-      to<XHttp>().send(socket, message, WebSocketFlags::binary);
+      to<XHttp>().send(socket, psio::to_pssz(EventSocketMessage{std::move(result)}),
+                       WebSocketFlags::binary);
 
       std::erase_if(row->filters, [&](const auto& f) { return f.service == q.service; });
       row->filters.push_back({q.service,

@@ -177,6 +177,16 @@ namespace psibase
       }
    };
 
+   /// The bytes that stand in front of the selected bodies of a block to
+   /// make, with them, the packed EventSocketMessage holding an
+   /// EventsOfBlock: which message it is, the block, the subscription, and
+   /// where each body begins. The bodies follow as they lie in the block.
+   /// Returns the size of the whole message.
+   std::size_t eventsOfBlockHeader(std::vector<char>&  header,
+                                   const UiEventBlock& block,
+                                   std::uint32_t       sub,
+                                   const UiSelection&  selection);
+
    /// What is sent events: a WebSocket. Called on the dispatch thread; an
    /// implementation passes what it is given to its own thread.
    struct UiEventSink

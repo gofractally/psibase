@@ -146,23 +146,17 @@ namespace psibase::http
          if (first)
             impl->startWrite(shared_from_this());
       }
-      static std::vector<char> uiMessage(UiEventMessage kind, BlockNum block)
-      {
-         std::vector<char> result(5);
-         result[0] = static_cast<char>(kind);
-         std::memcpy(result.data() + 1, &block, 4);
-         return result;
-      }
       void uiSubscribed(BlockNum after) override
       {
          uiSubscribedOnce.store(true, std::memory_order_relaxed);
-         enqueue({.data = uiMessage(UiEventMessage::subscribed, after)});
+         enqueue({.data = psio::to_pssz(EventSocketMessage{EventsSubscribed{after}})});
       }
       bool uiEvents(const std::shared_ptr<const UiEventBlock>& block,
                     UiSelection                                selection,
                     std::uint32_t                              sub,
                     std::shared_ptr<const void>                keep) override
       {
+         uiSubscribedOnce.store(true, std::memory_order_relaxed);
          std::size_t bytes = 13 + std::size_t{selection.count} * 4;
          selection.forEach([&](std::uint32_t i) { bytes += block->bodies[i].size; });
          if (uiPendingBytes.load(std::memory_order_relaxed) + bytes > maxUiPendingBytes)
@@ -177,17 +171,13 @@ namespace psibase::http
       }
       void uiGap(std::uint32_t sub, BlockNum oldest) override
       {
-         std::vector<char> message(9);
-         message[0] = static_cast<char>(UiEventMessage::gap);
-         std::memcpy(message.data() + 1, &sub, 4);
-         std::memcpy(message.data() + 5, &oldest, 4);
-         enqueue({.data = std::move(message)});
+         enqueue({.data = psio::to_pssz(EventSocketMessage{EventsGap{sub, oldest}})});
       }
       void uiReset(BlockNum after, bool unsubscribed) override
       {
          if (!unsubscribed)
          {
-            enqueue({.data = uiMessage(UiEventMessage::reset, after)});
+            enqueue({.data = psio::to_pssz(EventSocketMessage{EventsReset{after}})});
             return;
          }
          // Too far behind: the connection is closed, and what was waiting
@@ -207,32 +197,22 @@ namespace psibase::http
          PSIBASE_LOG(logger, info) << "Closing a connection that fell behind on UI events";
          close(close_code::error);
       }
-      // [u8 events][u32 block][u32 sub][u32 n][u32 size] * n, then the
-      // bodies. Only the socket's own executor calls this, for one write
-      // at a time.
+      // The packed EventsOfBlock: a header (eventsOfBlockHeader), then the
+      // bodies as they lie in the block. Only the socket's own executor
+      // calls this, for one write at a time.
       std::span<const boost::asio::const_buffer> uiBuffers(const QueueItem& item)
       {
          const auto& block = *item.uiBlock;
-         const auto  n     = item.uiSelection.count;
-         uiPrefix.resize(13 + std::size_t{n} * 4);
-         uiPrefix[0] = static_cast<char>(UiEventMessage::events);
-         std::memcpy(uiPrefix.data() + 1, &block.blockNum, 4);
-         std::memcpy(uiPrefix.data() + 5, &item.uiSub, 4);
-         std::memcpy(uiPrefix.data() + 9, &n, 4);
+         eventsOfBlockHeader(uiPrefix, block, item.uiSub, item.uiSelection);
          uiGather.clear();
-         uiGather.reserve(std::size_t{n} + 1);
-         uiGather.emplace_back();
-         std::size_t pos = 13;
+         uiGather.reserve(std::size_t{item.uiSelection.count} + 1);
+         uiGather.emplace_back(uiPrefix.data(), uiPrefix.size());
          item.uiSelection.forEach(
              [&](std::uint32_t i)
              {
                 auto body = block.body(i);
-                auto size = static_cast<std::uint32_t>(body.size());
-                std::memcpy(uiPrefix.data() + pos, &size, 4);
-                pos += 4;
                 uiGather.emplace_back(body.data(), body.size());
              });
-         uiGather[0] = boost::asio::const_buffer{uiPrefix.data(), uiPrefix.size()};
          return uiGather;
       }
       void uiClosed()

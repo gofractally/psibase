@@ -812,3 +812,68 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
    }
    hub->stop();
 }
+
+TEST_CASE("the events message is the packed EventsOfBlock, written without building it", "[uievents]")
+{
+   struct Capture : UiEventSink
+   {
+      std::vector<std::vector<char>> messages;
+      void uiSubscribed(BlockNum) override {}
+      void uiReset(BlockNum, bool) override {}
+      void uiGap(std::uint32_t, BlockNum) override {}
+      bool uiEvents(const std::shared_ptr<const UiEventBlock>& block,
+                    UiSelection                                selection,
+                    std::uint32_t                              sub,
+                    std::shared_ptr<const void>) override
+      {
+         // As a socket does: the header, then the bodies as they lie
+         std::vector<char> message;
+         auto              size = eventsOfBlockHeader(message, *block, sub, selection);
+         selection.forEach(
+             [&](std::uint32_t i)
+             {
+                auto body = block->body(i);
+                message.insert(message.end(), body.begin(), body.end());
+             });
+         REQUIRE(message.size() == size);
+         messages.push_back(std::move(message));
+         return true;
+      }
+   };
+   UiEventDispatcher dispatcher;
+   auto              sink = std::make_shared<Capture>();
+   dispatcher.subscribe(sink, UiSubscription{{{account("tokens"), ~0ull, AccountNumber{}, 17}}});
+
+   auto block = makeBlock(1234);
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "first", true));
+   block->append(account("symbol"), EventKind::ui, packed({}, 1, "not this service", true));
+   block->append(account("tokens"), EventKind::history, packed({}, 2, "", true));
+   block->append(account("tokens"), EventKind::ui, packed({}, 4, std::string(300, 'z'), true));
+   dispatcher.dispatch(block);
+   REQUIRE(sink->messages.size() == 1);
+
+   // The same thing built as a value and packed by psio
+   EventsOfBlock expected{1234, 17, {}};
+   for (auto [kind, bit, data] :
+        {std::tuple{EventKind::ui, 1ull, std::string("first")},
+         std::tuple{EventKind::history, 2ull, std::string()},
+         std::tuple{EventKind::ui, 4ull, std::string(300, 'z')}})
+      expected.events.push_back(psio::nested<UiEventBody>::from(UiEventBody{
+          account("tokens"), bit | eventKindBit(kind), std::vector<char>(data.begin(), data.end())}));
+   CHECK(sink->messages[0] == psio::to_pssz(EventSocketMessage{expected}));
+
+   // And it reads back as one
+   REQUIRE(psio::validate_strict<EventSocketMessage>(psio::pssz{}, sink->messages[0]).ok());
+   auto message = psio::from_pssz<EventSocketMessage>(sink->messages[0]);
+   auto events  = std::get<EventsOfBlock>(message);
+   CHECK(events.block == 1234);
+   CHECK(events.sub == 17);
+   REQUIRE(events.events.size() == 3);
+   CHECK(text(events.events[2].decode()).size() == 300);
+
+   // The small ones are what they look like
+   auto subscribed = psio::to_pssz(EventSocketMessage{EventsSubscribed{7}});
+   CHECK(subscribed == std::vector<char>{0, 7, 0, 0, 0});
+   auto gap = psio::to_pssz(EventSocketMessage{EventsGap{3, 9}});
+   CHECK(gap == std::vector<char>{4, 3, 0, 0, 0, 9, 0, 0, 0});
+}
