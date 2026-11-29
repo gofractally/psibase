@@ -1,4 +1,7 @@
 #![allow(non_snake_case)]
+
+pub mod events;
+
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::SimpleObject;
@@ -153,6 +156,7 @@ pub mod tables {
                 super::Wrapper::SERVICE,
                 "Minted".into(),
             );
+            crate::events::emit(&crate::events::Event::Minted { nft: nft.id, issuer: sender.value });
             nft
         }
 
@@ -168,6 +172,7 @@ pub mod tables {
                 super::Wrapper::SERVICE,
                 "Burned".into(),
             );
+            crate::events::emit(&crate::events::Event::Burned { nft: self.id, owner: self.owner.value });
             Burned::add(self.id);
             self.erase();
         }
@@ -248,6 +253,12 @@ pub mod tables {
             let new_instance = Self::new(nft_id, creditor, debitor);
             new_instance.save();
 
+            crate::events::emit(&crate::events::Event::Offered {
+                nft: nft_id,
+                creditor: creditor.value,
+                debitor: debitor.value,
+                memo: memo.to_string(),
+            });
             super::Wrapper::emit().history().ownerChange(
                 new_instance.nftId,
                 CREDITED,
@@ -264,6 +275,12 @@ pub mod tables {
         pub fn debit(&self, memo: Memo) {
             Nft::get_assert(self.nftId).set_owner(self.debitor);
 
+            crate::events::emit(&crate::events::Event::Accepted {
+                nft: self.nftId,
+                creditor: self.creditor.value,
+                debitor: self.debitor.value,
+                memo: memo.to_string(),
+            });
             super::Wrapper::emit().history().ownerChange(
                 self.nftId,
                 DEBITED,
@@ -282,6 +299,12 @@ pub mod tables {
                 "Only the creditor may perform this action",
             );
 
+            crate::events::emit(&crate::events::Event::TakenBack {
+                nft: self.nftId,
+                creditor: self.creditor.value,
+                debitor: self.debitor.value,
+                memo: memo.to_string(),
+            });
             super::Wrapper::emit().history().ownerChange(
                 self.nftId,
                 UNCREDITED,
@@ -519,6 +542,10 @@ pub mod service {
             Some(value) => NftHolder::set(account, value),
             None => NftHolder::remove(account),
         }
+        crate::events::emit(&crate::events::Event::AutoAcceptSet {
+            account: account.value,
+            setting: autodebit,
+        });
     }
 
     #[action]
@@ -541,3 +568,6 @@ pub mod service {
     ) {
     }
 }
+
+#[cfg(test)]
+mod tests;

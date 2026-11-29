@@ -122,3 +122,30 @@ A token's symbol and a token's owner are wanted on every wallet screen, so they 
 5. `diff-adjust`: only what `symbol`'s page needs.
 
 Each of these services is used by others that are not being changed (see the table above), so each keeps its existing actions and stored events working until its callers have moved.
+
+## How creating a token and choosing its symbol fit together
+
+Decided for this round:
+
+- **The symbol app owns buying and selling symbols.** The token wallet does not reimplement it. When creating a token the wallet offers the symbols the user already owns and has not assigned, and otherwise sends the user to the symbol app to get one, then back.
+- **A token needs no symbol.** Without one it is known by its number. A symbol cannot be all digits, so the two never clash. A symbol can be assigned after the token exists, and can be taken off again: the symbol service holds the symbol's NFT while it is assigned (it used to burn it) and offers it back when it is unassigned.
+- **Creating a token with a symbol the user owns is one signed transaction.** The numbers involved (the token's, the NFTs') are produced and used inside the call tree and never travel to the browser. Every acceptance is still the receiver's act: a service accepts in its own code; for the user, the service accepts under authority the user's signature gives it for named actions and for the length of that one call (`transact.runAs` with `allowedActions`):
+
+```
+user signs:
+  transact.runAs( tokens2.create(precision, max, "cfe") as user,
+                  allowed: [ nft.debit, nft.credit, symbol.mapSymbol ] )
+    tokens2.create
+      ├─ N = nft.mint()                              tokens2 owns N
+      ├─ T = the new token, owner NFT N
+      ├─ nft.credit(N, user)                         offer ownership
+      ├─ runAs( nft.debit(N) as user )               accepted for the caller
+      ├─ runAs( nft.credit(S, symbol) as user )      the user offers the symbol's NFT S
+      └─ runAs( symbol.mapSymbol(T, "cfe") as user )
+            └─ nft.debit(S)                          symbol accepts S and holds it
+```
+
+- A service that creates a token gets the numbers back as return values and accepts for itself. Creating for someone else stops at the offer: nobody can be made an owner without their act.
+
+Later, not this round: **one app showing another app's UI.** The symbol chooser could be the symbol app's own component shown inside the wallet, which would then put the purchase into the wallet's transaction. That needs a way for apps to share visible components safely: the host page could cover or imitate the guest's UI and mislead the user about what the guest is showing, so the user would have to allow that host to embed that guest, and the two must not be able to act as each other. Until that is designed, the wallet links to the symbol app.
+

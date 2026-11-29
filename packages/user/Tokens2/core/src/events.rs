@@ -13,39 +13,7 @@
 use crate::wire::{Reader, Writer};
 use crate::{Account, Amount, Hash, Nid, Tid};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Ui = 0,
-    History = 1,
-}
-
-/// Who may read an event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Audience {
-    /// Anybody who can reach the node.
-    Public,
-    /// These accounts, at most 64. Never empty for a UI event.
-    Accounts(Vec<Account>),
-}
-
-impl Audience {
-    /// The listed accounts, each once, without the empty account.
-    pub fn of(accounts: &[Account]) -> Audience {
-        let mut list: Vec<Account> = Vec::with_capacity(accounts.len());
-        for a in accounts {
-            if *a != 0 && !list.contains(a) {
-                list.push(*a);
-            }
-        }
-        Audience::Accounts(list)
-    }
-    pub fn includes(&self, reader: Option<Account>) -> bool {
-        match self {
-            Audience::Public => true,
-            Audience::Accounts(list) => reader.is_some_and(|r| list.contains(&r)),
-        }
-    }
-}
+pub use event_wire::{Audience, Kind};
 
 /// Where a recall took the tokens from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,96 +244,16 @@ impl Event {
     }
 }
 
-/// The largest `data` an event may carry.
-pub const MAX_EVENT_DATA: usize = 2048;
+pub use event_wire::{unpack, MAX_EVENT_DATA, TYPE_MASK};
 
-/// The packed record the node's `emitEvent` takes (psibase/UiEvent.hpp,
-/// gofractally/psibase#2311): the audience, then the body. The node
-/// writes the emitting service and the kind bits into the body itself.
-///
-/// ```text
-/// u16 4            where the audience starts
-/// u16              where the body starts
-/// audience         u8 0, u16 2, accounts (u64 each)     a list of readers
-///                  u8 1, 32 bytes                       a key; all zero is public
-/// body             u64 service, u64 type, u16 18, data
-/// ```
+/// The packed record the node's `emitEvent` takes for this event.
 pub fn pack(audience: &Audience, event: &Event) -> Vec<u8> {
-    let data = event.data();
-    debug_assert!(data.len() <= MAX_EVENT_DATA);
-    let mut w = Writer::new();
-    let audience_size = match audience {
-        Audience::Public => 1 + 32,
-        Audience::Accounts(list) => 1 + 2 + 8 * list.len(),
-    };
-    w.u16(4).u16((4 + audience_size) as u16);
-    match audience {
-        Audience::Public => {
-            w.u8(1).hash(&[0; 32]);
-        }
-        Audience::Accounts(list) => {
-            debug_assert!(list.len() <= 64);
-            w.u8(0).u16(2);
-            for a in list {
-                w.u64(*a);
-            }
-        }
-    }
-    w.u64(0).u64(1u64 << event.index()).u16(18);
-    w.0.extend_from_slice(&data);
-    w.0
+    event_wire::pack(audience, event.index(), &event.data())
 }
-
-/// The low 56 bits of a body's type say which event it is; the top 8 are
-/// the kind, written by the node.
-pub const TYPE_MASK: u64 = (1 << 56) - 1;
 
 /// What a subscriber is sent: a packed body. Gives the emitting service
 /// and the event, or `None` if this is not one of this service's events.
 pub fn unpack_body(body: &[u8]) -> Option<(Account, Event)> {
-    let mut r = Reader(body);
-    let service = r.u64()?;
-    let ty = r.u64()? & TYPE_MASK;
-    let offset = r.u16()? as usize;
-    if ty.count_ones() != 1 || offset < 18 || offset > body.len() {
-        return None;
-    }
-    let event = Event::from_data(ty.trailing_zeros() as u8, &body[offset..])?;
-    Some((service, event))
-}
-
-/// The other direction of [`pack`], for tests and for the tester's
-/// `takeEvents`: the audience and the body of a packed event.
-pub fn unpack(packed: &[u8]) -> Option<(Audience, &[u8])> {
-    let mut r = Reader(packed);
-    let audience_at = r.u16()? as usize;
-    let body_at = r.u16()? as usize;
-    if audience_at != 4 || body_at > packed.len() || body_at < 5 {
-        return None;
-    }
-    let mut a = Reader(&packed[4..body_at]);
-    let audience = match a.u8()? {
-        0 => {
-            if a.u16()? != 2 {
-                return None;
-            }
-            let mut list = Vec::new();
-            while !a.0.is_empty() {
-                list.push(a.u64()?);
-            }
-            Audience::Accounts(list)
-        }
-        1 => {
-            let key = a.hash()?;
-            a.end()?;
-            if key != [0; 32] {
-                // A group key: reserved, delivered to nobody for now.
-                Audience::Accounts(Vec::new())
-            } else {
-                Audience::Public
-            }
-        }
-        _ => return None,
-    };
-    Some((audience, &packed[body_at..]))
+    let (service, index, data) = event_wire::unpack_body(body)?;
+    Some((service, Event::from_data(index, data)?))
 }

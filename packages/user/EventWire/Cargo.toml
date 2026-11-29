@@ -1,0 +1,10 @@
+[package]
+name = "event-wire"
+description = "Packing an event with its readers for the node's emitEvent, until the SDK has its own"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]

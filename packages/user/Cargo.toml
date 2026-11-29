@@ -78,6 +78,7 @@ members = [
     "Tokens/service",
     "Tokens/plugin",
     "Tokens/query-service",
+    "EventWire",
     "TokFee",
     "TokFee/service",
     "Tokens2",
