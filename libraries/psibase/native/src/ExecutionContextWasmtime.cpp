@@ -678,10 +678,14 @@ namespace psibase::vm_wasmtime
          explicit RecordActionTime(ActionContext& actionContext) : actionContext(actionContext) {}
          ~RecordActionTime()
          {
-            actionContext.actionTrace.totalTime = std::chrono::steady_clock::now() - start;
+            if (actionContext.transactionContext.tracing)
+               actionContext.actionTrace.totalTime = std::chrono::steady_clock::now() - start;
          }
-         ActionContext&                        actionContext;
-         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+         ActionContext& actionContext;
+         // Only a trace wants the time: without one the clock is not read
+         std::chrono::steady_clock::time_point start =
+             actionContext.transactionContext.tracing ? std::chrono::steady_clock::now()
+                                                      : std::chrono::steady_clock::time_point{};
       };
 
       template <typename F>

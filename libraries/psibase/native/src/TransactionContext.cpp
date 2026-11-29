@@ -185,6 +185,7 @@ namespace psibase
          signedTransaction{signedTransaction},
          transactionTrace{transactionTrace},
          dbMode(dbMode),
+         tracing(blockContext.systemContext.trace),
          impl{std::make_unique<TransactionContextImpl>(blockContext.systemContext)}
    {
       assert(blockContext.writer || dbMode.isReadOnly());
@@ -250,7 +251,7 @@ namespace psibase
    static void execGenesisAction(TransactionContext& self, const Action& action)
    {
       auto& atrace  = self.transactionTrace.actionTraces.emplace_back();
-      atrace.action = action;
+      if (self.tracing) atrace.action = action;
       try
       {
          auto& db   = self.blockContext.db;
@@ -307,7 +308,7 @@ namespace psibase
           .rawData = psio::to_pssz(args),
       };
       auto& atrace  = self.transactionTrace.actionTraces.emplace_back();
-      atrace.action = action;  // TODO: avoid copy and redundancy between action and atrace.action
+      if (self.tracing) atrace.action = action;  // TODO: avoid copy and redundancy between action and atrace.action
       ActionContext ac = {self, action, self.transactionTrace.actionTraces.back()};
       try
       {
@@ -367,7 +368,7 @@ namespace psibase
           .rawData = psio::to_pssz(data),
       };
       auto& atrace     = transactionTrace.actionTraces.emplace_back();
-      atrace.action    = action;
+      if (tracing) atrace.action = action;
       ActionContext ac = {*this, action, atrace};
       try
       {
@@ -402,7 +403,7 @@ namespace psibase
       blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
-      atrace.action    = action;
+      if (tracing) atrace.action = action;
       ActionContext ac = {*this, action, atrace};
       try
       {
@@ -436,7 +437,7 @@ namespace psibase
    {
       // Propagate this request's budget/cancellation into synchronous storage-owner jobs.
       auto storageAccounting = impl->watchdog->accountingScope();
-      atrace.action          = action;
+      if (tracing) atrace.action = action;
       ActionContext ac       = {*this, action, atrace};
       try
       {
@@ -542,7 +543,7 @@ namespace psibase
       blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
-      atrace.action    = action;
+      if (tracing) atrace.action = action;
       ActionContext ac = {*this, action, atrace};
       try
       {
@@ -576,7 +577,7 @@ namespace psibase
       blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
-      atrace.action    = action;
+      if (tracing) atrace.action = action;
       ActionContext ac = {*this, action, atrace};
       try
       {

@@ -612,6 +612,13 @@ namespace psibase
                               self.transactionContext.exportedHandles = std::move(savedExported);
                            }};
 
+         if (!self.transactionContext.tracing)
+         {
+            ActionTrace untraced;
+            self.currentActContext->transactionContext.execCalledAction(callerFlags, act, untraced,
+                                                                        flags);
+            return;
+         }
          self.currentActContext->actionTrace.innerTraces.push_back({ActionTrace{}});
          auto& inner_action_trace =
              std::get<ActionTrace>(self.currentActContext->actionTrace.innerTraces.back().inner);
@@ -637,6 +644,9 @@ namespace psibase
 
    void NativeFunctions::writeConsole(std::span<const char> str)
    {
+      // Console output goes to the trace and nowhere else
+      if (!transactionContext.tracing)
+         return;
       // TODO: limit total console size across all executions within transaction
       if (currentActContext->actionTrace.innerTraces.empty() ||
           !std::holds_alternative<ConsoleTrace>(
@@ -733,6 +743,15 @@ namespace psibase
          callerFlags |= ExecutionContext::callerSudo;
       }
 
+      if (!transactionContext.tracing)
+      {
+         // No trace: the call leaves nothing behind but its result, which
+         // is handed on, not copied.
+         ActionTrace untraced;
+         currentActContext->transactionContext.execCalledAction(callerFlags, act, untraced, flags);
+         setResult(*this, std::move(untraced.rawRetval));
+         return result_value.size();
+      }
       currentActContext->actionTrace.innerTraces.push_back({ActionTrace{}});
       auto& inner_action_trace =
           std::get<ActionTrace>(currentActContext->actionTrace.innerTraces.back().inner);

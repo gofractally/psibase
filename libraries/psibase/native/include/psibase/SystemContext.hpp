@@ -29,6 +29,13 @@ namespace psibase
       // UI events (gofractally/psibase#2311). Null where there are none
       // (the tester); a hub that was not started keeps nothing.
       std::shared_ptr<UiEventHub> uiEvents;
+      // Whether what runs here keeps a trace (gofractally/psibase#2311): for
+      // every action and nested call, the action with its arguments, what
+      // it returned, its console output and how long it took. A trace is a
+      // developer's tool. Without it a transaction has an outcome (its
+      // error, if any) and a result (what its actions returned), and
+      // nothing is built, copied or timed per call.
+      bool trace = true;
 
       void setNumMemories(size_t n)
       {
@@ -59,6 +66,9 @@ namespace psibase
       std::shared_ptr<UsageMeter> usage();
       std::shared_ptr<FileStore>  files();
       std::shared_ptr<UiEventHub> uiEvents();
+      /// Whether the contexts handed out from now on keep traces. Call
+      /// before the first getSystemContext.
+      void setTrace(bool trace);
 
       std::unique_ptr<SystemContext> getSystemContext();
       void                           addSystemContext(std::unique_ptr<SystemContext> context);

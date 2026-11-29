@@ -1441,6 +1441,7 @@ void run(const std::string&              db_path,
          const PsinodeServiceConfig&     extra_options,
          const psibase::UsageSettings&   usage_settings,
          bool                            ui_events,
+         bool                            transaction_traces,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
@@ -1467,6 +1468,7 @@ void run(const std::string&              db_path,
               << " speculative runs not compiled for";
        }};
    auto sharedState = std::make_shared<psibase::SharedState>(std::move(database), wasmCache);
+   sharedState->setTrace(transaction_traces);
    auto system      = sharedState->getSystemContext();
    auto proofSystem = sharedState->getSystemContext();
 
@@ -2206,7 +2208,8 @@ int main(int argc, char* argv[])
    Timeout                  http_timeout;
    std::size_t              service_threads;
    psibase::UsageSettings   usage_settings;
-   bool                     ui_events = true;
+   bool                     ui_events          = true;
+   bool                     transaction_traces = true;
    std::vector<std::string> usage_trusted_proxies;
    std::uint64_t            proof_timeout_ms;
    PsinodeServiceConfig     extra_options;
@@ -2305,6 +2308,12 @@ int main(int argc, char* argv[])
    opt("ui-events", po::value(&ui_events)->default_value(true, "on"),
        "Keep the UI events that services emit and deliver them to the WebSockets that subscribe. "
        "Off, a node keeps none and nobody can subscribe");
+   // Traces (gofractally/psibase#2311). Read when the node starts.
+   opt("transaction-traces", po::value(&transaction_traces)->default_value(true, "on"),
+       "Keep a trace of every transaction: each action and nested call with its arguments, what "
+       "it returned, its console output and how long it took. A developer's tool. Off, a "
+       "transaction has its outcome and its result and nothing else, and whoever pushed it is "
+       "sent only those");
    // Usage metering (gofractally/psibase#2270). Read when the node starts.
    opt("usage-metering", po::value(&usage_settings.enabled)->default_value(true, "on"),
        "Record how much each connection identity (account, client address, peer) uses of this "
@@ -2493,7 +2502,7 @@ int main(int argc, char* argv[])
          run(db_path, db_template, DbConfig{db_cache_policy, db_sync}, AccountNumber{producer}, keys,
              passphrase, pkcs11_modules, listen, mountpoints, http_timeout, service_threads,
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
-             ui_events, restart);
+             ui_events, transaction_traces, restart);
          if (!restart.args || !restart.args->restart)
          {
             PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Shutdown";
