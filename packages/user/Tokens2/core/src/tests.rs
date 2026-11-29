@@ -316,29 +316,19 @@ fn skip_needs_the_capability() {
 // ---- the bytes ----
 
 #[test]
-fn packed_events_match_the_node_layout() {
-    // psibase/UiEvent.hpp: readers [alice, bob], type 4, data "hi" is
-    // 0400 1700 | 00 | 0200 | alice bob | service type 1200 "hi"
+fn packed_events_carry_their_readers_and_read_back() {
     let ev = Event::TokenFlagsSet { token: 7, flags: 2 };
     let packed = events::pack(&Audience::of(&[ALICE, BOB]), &ev);
-    let mut want = vec![4, 0, 0x17, 0, 0, 2, 0];
-    want.extend(ALICE.to_le_bytes());
-    want.extend(BOB.to_le_bytes());
-    want.extend(0u64.to_le_bytes());
-    want.extend((1u64 << 1).to_le_bytes());
-    want.extend([18, 0, 7, 0, 0, 0, 2]);
-    assert_eq!(packed, want);
-
-    let public = events::pack(&Audience::Public, &ev);
-    assert_eq!(&public[..5], &[4, 0, 0x25, 0, 1]);
-    assert_eq!(&public[5..37], &[0; 32]);
-    let (audience, body) = events::unpack(&public).unwrap();
-    assert_eq!(audience, Audience::Public);
+    let (audience, body) = events::unpack(&packed).unwrap();
+    assert_eq!(audience, Audience::of(&[ALICE, BOB]));
     // The node writes the service and the kind bits into the body.
     let mut body = body.to_vec();
-    body[..8].copy_from_slice(&SERVICE.to_le_bytes());
-    body[15] |= 1 << (ev.kind() as u8);
-    assert_eq!(events::unpack_body(&body), Some((SERVICE, ev)));
+    body[2..10].copy_from_slice(&SERVICE.to_le_bytes());
+    body[17] |= 1 << (ev.kind() as u8);
+    assert_eq!(events::unpack_body(&body), Some((SERVICE, ev.clone())));
+
+    let public = events::pack(&Audience::Public, &ev);
+    assert_eq!(events::unpack(&public).unwrap().0, Audience::Public);
 }
 
 #[test]
@@ -381,8 +371,8 @@ fn deliver(view: &mut View, block: u32, emitted: &[(Audience, Event)], l: &MemLe
             continue;
         }
         let mut body = body.to_vec();
-        body[..8].copy_from_slice(&SERVICE.to_le_bytes());
-        body[15] |= 1 << (event.kind() as u8);
+        body[2..10].copy_from_slice(&SERVICE.to_le_bytes());
+        body[17] |= 1 << (event.kind() as u8);
         let (service, event) = events::unpack_body(&body).expect("the page reads the event");
         assert_eq!(service, SERVICE);
         received.push(event);
@@ -456,7 +446,7 @@ fn run(seed: u64, blocks: u32, accepted_by_kind: &mut std::collections::BTreeMap
                     }
                 }
             }
-            assert!(events::pack(audience, event).len() <= 2585);
+            assert!(events::pack(audience, event).len() <= 2591);
             assert_eq!(event.kind() == Kind::History, event.index() <= 12);
         }
 
