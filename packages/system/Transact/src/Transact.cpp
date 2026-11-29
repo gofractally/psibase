@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <optional>
+#include <psibase/UiEvent.hpp>
 #include <psibase/dispatch.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
@@ -221,6 +223,9 @@ namespace SystemService
       auto _                  = recurse();
       auto table              = Native::tables(KvMode::readWrite).open<ConfigTable>();
       auto config             = table.get({}).value_or(ConfigRow{});
+      // Every transaction emits one (TransactionApplied), this one too: a
+      // limit of none would leave no transaction that could raise it.
+      check(count >= 1, "a block must have room for one history event");
       config.maxHistoryEvents = count;
       // The node checks the range when the row is written.
       table.put(config);
@@ -930,6 +935,24 @@ namespace SystemService
    // depend on a trace being kept (gofractally/psibase#2311).
    using ActionResults = std::vector<std::vector<char>>;
 
+   // The accounts the transaction being processed is applied as, and its id
+   static std::vector<AccountNumber> appliedSenders;
+   static Checksum256                appliedId;
+
+   // Tells the accounts a transaction was applied as that it was: the
+   // history event TransactionApplied. It is called once the transaction
+   // has been processed, by whoever called processTransactionImpl and not
+   // inside it: a service has 8 KB of stack, and packing the event on top
+   // of that function's frame does not fit.
+   [[gnu::noinline]] static void announceApplied()
+   {
+      if (appliedSenders.empty())
+         return;
+      auto data = psio::to_pssz(TransactionApplied{.id = appliedId});
+      emitEvent(EventKind::history, transactionAppliedBit, appliedSenders, data);
+      appliedSenders.clear();
+   }
+
    static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
        bool                                                          speculative)
@@ -1008,6 +1031,18 @@ namespace SystemService
          results.resize(actionIndex);
 
       includedTable.put({tapos.expiration, id});
+
+      // Who is told it was applied (gofractally/psibase#2311): see
+      // announceApplied
+      appliedId = id;
+      appliedSenders.clear();
+      for (auto act : trx.actions())
+      {
+         AccountNumber sender = act.sender();
+         if (sender != AccountNumber{} && appliedSenders.size() < maxUiEventAudience &&
+             std::ranges::find(appliedSenders, sender) == appliedSenders.end())
+            appliedSenders.push_back(sender);
+      }
 
       if (auto callbacks =
               tables.open<CallbacksTable>().getIndex<0>().get(CallbackType::onTransaction))
@@ -1139,7 +1174,11 @@ namespace SystemService
       auto args                   = psio::pssz_view<ProcessTransactionArgs>(packedArgs);
       psibase::internal::receiver = Transact::service;
       // The result of this call is the result of the transaction
-      if (auto results = processTransactionImpl(args.transaction(), false); !results.empty())
+      auto results = processTransactionImpl(args.transaction(), false);
+      // Only here, where a block's transactions are applied: execTrx is a
+      // trial run, which is in no block and may not emit.
+      announceApplied();
+      if (!results.empty())
          setRetval(results);
    }
 
