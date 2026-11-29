@@ -305,8 +305,22 @@ fn token_answers() {
         token_from_json(&json.replace("0011223344", "zz11223344")),
         Err(ErrorType::Query(_))
     ));
-    let owned = r#"{"data":{"ownedTokens":[]}}"#;
-    assert_eq!(tokens_from_json(owned), Ok(vec![]));
+    assert_eq!(tokens_from_json(r#"{"data":{"tokens":[]}}"#), Ok(vec![]));
+
+    // The issuer's list: tokens owned, and tokens whose ownership waits
+    // to be accepted.
+    let one = json.strip_prefix(r#"{"data":{"token":"#).unwrap().strip_suffix("}}").unwrap();
+    let with = |id: u32, pending: bool| {
+        one.replacen(r#""id":4"#, &format!(r#""ownershipPending":{pending},"id":{id}"#), 1)
+    };
+    let list = format!(r#"{{"data":{{"ownedTokens":[{},{}]}}}}"#, with(2, true), with(4, false));
+    let owned = owned_from_json(&list).unwrap();
+    let seen: Vec<(u32, bool)> = owned.iter().map(|t| (t.id, t.ownership_pending)).collect();
+    assert_eq!(seen, [(2, true), (4, false)]);
+    assert_eq!(owned[1].info.policy, n("gatekeeper"));
+    assert!(owned_from_json(r#"{"data":{"ownedTokens":[]}}"#).unwrap().is_empty());
+    // Without the flag there is no telling which it is.
+    assert!(owned_from_json(&format!(r#"{{"data":{{"ownedTokens":[{one}]}}}}"#)).is_err());
 }
 
 #[test]
@@ -371,6 +385,7 @@ fn query_text() {
     assert!(token_query(7).starts_with("query { token(tokenId: 7) { id precision"));
     assert!(tokens_query(&[7, 8]).starts_with("query { tokens(ids: [7,8]) {"));
     assert!(owned_tokens_query("alice").unwrap().contains("ownedTokens(user: \"alice\")"));
+    assert!(owned_tokens_query("alice").unwrap().ends_with("hooks iconHash ownershipPending } }"));
 
     let newest = history_query("alice", 0, 0, "").unwrap();
     assert!(newest.starts_with("query { history(user: \"alice\", last: 50) {"));

@@ -407,12 +407,15 @@ impl Queries for Tokens2Plugin {
     }
 
     #[psibase_plugin::authorized(None)]
-    fn owned_tokens() -> Result<Vec<types::TokenInfo>, Error> {
+    fn owned_tokens() -> Result<Vec<types::OwnedToken>, Error> {
         let query = logic::owned_tokens_query(&current_user()?)?;
         let json = server::post_graphql_get_json(&query)?;
-        Ok(logic::tokens_from_json(&json)?
+        Ok(logic::owned_from_json(&json)?
             .into_iter()
-            .map(|(id, info)| token_info(logic::token_details(id, &info)))
+            .map(|owned| types::OwnedToken {
+                token: token_info(logic::token_details(owned.id, &owned.info)),
+                ownership_pending: owned.ownership_pending,
+            })
             .collect())
     }
 

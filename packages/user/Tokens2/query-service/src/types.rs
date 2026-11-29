@@ -47,6 +47,16 @@ impl Token {
     }
 }
 
+/// A token on its owner's page: the token's details, and whether the
+/// account still has to accept its ownership.
+#[derive(SimpleObject)]
+pub struct OwnedToken {
+    #[graphql(flatten)]
+    pub token: Token,
+    /// The token's NFT was sent to the account and is not yet accepted.
+    pub ownership_pending: bool,
+}
+
 #[derive(SimpleObject)]
 pub struct Balance {
     pub token_id: u32,
