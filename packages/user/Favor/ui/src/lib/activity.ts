@@ -20,7 +20,10 @@ const PAYMENT_KINDS = new Set([
     "convert",
     "cash_out",
     "cash_in",
+    // `relay` is older history, from before pool swaps were split by direction.
     "relay",
+    "relay_out",
+    "relay_in",
     "take",
     "fulfill",
 ]);
@@ -81,6 +84,8 @@ export function kindLabel(kind: string): string {
         case "cash_in":
             return "Token swap";
         case "relay":
+        case "relay_out":
+        case "relay_in":
             return "Swap";
         case "credit_line":
             return "Credit line";
@@ -327,7 +332,9 @@ export function describeEvent(
                     ? `Tokens sent to ${other}, who now owes you ${qty(e.amount, sym)}`
                     : `Tokens added to yours. You owe them ${qty(e.amount, sym)}`,
             };
-        case "relay": {
+        case "relay":
+        case "relay_out":
+        case "relay_in": {
             const title = you
                 ? `You swapped ${qty(e.amount, sym)} with ${other}`
                 : `${actor} swapped ${qty(e.amount, sym)} with you`;

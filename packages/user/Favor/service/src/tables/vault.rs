@@ -1,0 +1,96 @@
+//! Tokens that Favor holds in Tokens sub-accounts.
+//!
+//! Two kinds of sub-account exist: an account's cash vault
+//! (`{owner}/{token_id}`) and a pool's token reserve
+//! (`{owner}/{asset_id}/{token_id}`). Both are filled and emptied the same
+//! way, so the steps live here and not on one feature's table.
+
+use psibase::{
+    services::tokens::{Quantity, Wrapper as Tokens},
+    AccountNumber, Memo, ServiceWrapper, Table,
+};
+
+use super::cash_sub;
+use crate::tables::tables::{VaultToken, VaultTokenTab};
+
+/// Memo on every token move that funds or pays out a pool.
+pub(crate) const RELAY_MEMO: &str = "relay";
+
+fn token_memo(kind: &str) -> Memo {
+    kind.to_string().try_into().expect("token memo")
+}
+
+/// Pull `amount` tokens from shared(`from`, Favor) into Favor primary.
+fn debit_credit(from: AccountNumber, token_id: u32, amount: Quantity, memo: &str) {
+    Tokens::call().debit(token_id, from, amount, token_memo(memo));
+}
+
+/// Shared(`from`, Favor) → `sub` on Favor.
+pub(crate) fn debit_into_sub(
+    from: AccountNumber,
+    token_id: u32,
+    sub: String,
+    amount: Quantity,
+    memo: &str,
+) {
+    debit_credit(from, token_id, amount, memo);
+    Tokens::call().toSub(token_id, sub, amount);
+}
+
+/// Move `sub` onto the Favor primary balance and credit `to`.
+///
+/// A later `tokens.reject` returns that credit to the Favor service
+/// account. The tokens do not go back to `sub`, and the draw or curve
+/// from the payout stays. Refusing the credit is the recipient's choice.
+pub(crate) fn pay_from_sub(
+    sub: String,
+    to: AccountNumber,
+    token_id: u32,
+    amount: Quantity,
+    memo: &str,
+) {
+    Tokens::call().fromSub(token_id, sub, amount);
+    Tokens::call().credit(token_id, to, amount, token_memo(memo));
+}
+
+/// Put `amount` tokens into `owner`'s cash vault and record the token in the
+/// vault index. Every credit to a vault comes through here, so the index stays
+/// whole.
+pub(crate) fn to_vault(owner: AccountNumber, token_id: u32, amount: Quantity) {
+    Tokens::call().toSub(token_id, cash_sub(owner, token_id), amount);
+    VaultTokenTab::read_write()
+        .put(&VaultToken { owner, token_id })
+        .unwrap();
+}
+
+/// Take `amount` tokens out of `owner`'s cash vault onto the Favor primary balance.
+pub(crate) fn from_vault(owner: AccountNumber, token_id: u32, amount: Quantity) {
+    Tokens::call().fromSub(token_id, cash_sub(owner, token_id), amount);
+}
+
+/// Shared(`from`, Favor) → `from`'s cash vault.
+pub fn fund_vault(from: AccountNumber, token_id: u32, amount: Quantity, memo: &str) {
+    debit_credit(from, token_id, amount, memo);
+    to_vault(from, token_id, amount);
+}
+
+/// `owner`'s cash vault → credit `to`. The recipient debits to take the
+/// tokens. Refusing them leaves the tokens on the Favor service account; see
+/// [`pay_from_sub`].
+pub fn pay_from_vault(
+    owner: AccountNumber,
+    to: AccountNumber,
+    token_id: u32,
+    amount: Quantity,
+    memo: &str,
+) {
+    from_vault(owner, token_id, amount);
+    Tokens::call().credit(token_id, to, amount, token_memo(memo));
+}
+
+/// Tokens in `owner`'s cash vault. Zero when there is none.
+pub fn vault_balance(owner: AccountNumber, token_id: u32) -> Quantity {
+    Tokens::call()
+        .getSubBal(token_id, cash_sub(owner, token_id))
+        .unwrap_or_else(|| Quantity::new(0))
+}

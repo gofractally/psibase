@@ -1,6 +1,6 @@
 use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
 
-use super::{apply_rate, emit_pair_activity, expires_live, Connection};
+use super::{apply_rate, emit_pair_activity, expires_live, ActivityKind, Connection};
 use crate::tables::tables::{Asset, FavorRelay, FxOffer, FxOfferTab, Pair};
 
 impl FxOffer {
@@ -190,7 +190,7 @@ impl FxOffer {
             creditor,
             debtor,
             self.from_asset,
-            "convert",
+            ActivityKind::Convert,
             Quantity::new(take),
             to_qty,
             self.to_asset,
@@ -346,7 +346,7 @@ impl FxOffer {
             taker,
             poster,
             from_asset,
-            "take",
+            ActivityKind::Take,
             amount_from,
             to_qty,
             to_asset,

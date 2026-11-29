@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use psibase::{services::tokens::Quantity, AccountNumber};
 
-use super::{emit_pair_activity, invert_hop_fee, invert_rate, Connection};
+use super::{emit_pair_activity, invert_hop_fee, invert_rate, ActivityKind, Connection};
 use crate::math::{smallest_input_for_output, try_apply_hop_fee, try_apply_rate};
 use crate::tables::tables::{FavorRelay, ForwardOffer, FxOffer, PathHop, PayRequest};
 
@@ -210,7 +210,7 @@ pub fn run_path(
             sender,
             last_hop.account,
             first_asset,
-            "path_pay",
+            ActivityKind::PathPay,
             amount,
             forward,
             last_hop.asset_id,

@@ -2,7 +2,7 @@ use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
 
 use super::{
     apply_spread, assert_account_exists, emit_pair_activity, expires_live, live_specific_or_global,
-    Connection, GLOBAL,
+    ActivityKind, Connection, GLOBAL,
 };
 use crate::math::PPM_SCALE;
 use crate::tables::tables::{Asset, ClaimOffer, ClaimOfferTab};
@@ -146,7 +146,7 @@ impl ClaimOffer {
         debtor: AccountNumber,
         amount: Quantity,
         bound: Quantity,
-        kind: &str,
+        kind: ActivityKind,
     ) {
         assert!(seller != buyer, "cannot transfer claim to self");
         assert!(seller != debtor, "cannot transfer claim on self as debtor");

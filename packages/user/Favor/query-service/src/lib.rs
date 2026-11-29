@@ -982,7 +982,7 @@ mod service {
                 let favor_out =
                     favor::math::try_swap_out(tokens, relay.reserve_favor.value, amount, 0)
                         .ok_or_else(cannot)?;
-                let owed = favor::tables::TokenRelay::neighbor_receives(
+                let owed = favor::tables::TokenRelay::owed_after_forward(
                     owner,
                     assetId,
                     Quantity::new(favor_out),
@@ -995,8 +995,11 @@ mod service {
             } else {
                 let out = favor::math::try_swap_out(relay.reserve_favor.value, tokens, amount, 0)
                     .ok_or_else(cannot)?;
-                let owed =
-                    favor::tables::TokenRelay::neighbor_owes(owner, assetId, Quantity::new(amount));
+                let owed = favor::tables::TokenRelay::owed_with_forward(
+                    owner,
+                    assetId,
+                    Quantity::new(amount),
+                );
                 Ok(TokenSwapQuoteView {
                     favor: amount.to_string(),
                     tokens: out.to_string(),

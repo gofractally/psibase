@@ -7,7 +7,7 @@ use psibase::{
 use crate::tables::{
     emit_pair_activity,
     tables::{Asset, FavorInvite, FavorInviteTable, Pair},
-    Connection,
+    ActivityKind, Connection,
 };
 
 impl FavorInvite {
@@ -134,7 +134,7 @@ impl FavorInvite {
                 self.inviter,
                 accepter,
                 self.asset_id,
-                "credit_line",
+                ActivityKind::CreditLine,
                 self.limit,
                 0.into(),
                 self.asset_id,
@@ -151,7 +151,7 @@ impl FavorInvite {
                 accepter,
                 self.inviter,
                 self.asset_id,
-                "deposit",
+                ActivityKind::Deposit,
                 deposit,
                 netted,
                 self.asset_id,

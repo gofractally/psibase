@@ -1,6 +1,6 @@
 use psibase::{services::tokens::Quantity, AccountNumber, Memo, Table, TimePointSec};
 
-use super::{assert_account_exists, emit_pair_activity, expires_live, now};
+use super::{assert_account_exists, emit_pair_activity, expires_live, now, ActivityKind};
 use crate::tables::tables::{Asset, InitRow, PayRequest, RequestTab};
 
 impl PayRequest {
@@ -76,9 +76,9 @@ impl PayRequest {
         };
         row.save();
         let kind_s = if kind == Self::INVOICE {
-            "invoice"
+            ActivityKind::Invoice
         } else {
-            "please_book"
+            ActivityKind::PleaseBook
         };
         emit_pair_activity(
             poster,
@@ -104,7 +104,7 @@ impl PayRequest {
             row.poster,
             row.counterparty,
             row.asset_id,
-            "req_cancel",
+            ActivityKind::ReqCancel,
             row.remaining,
             Quantity::new(0),
             row.asset_id,
@@ -160,7 +160,7 @@ impl PayRequest {
             row.poster,
             payer,
             row.asset_id,
-            "fulfill",
+            ActivityKind::Fulfill,
             take,
             Quantity::new(0),
             row.asset_id,

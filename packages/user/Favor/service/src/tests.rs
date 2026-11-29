@@ -8371,9 +8371,10 @@ mod tests {
         assert_eq!(exp(&chain, john, alice, aud), 0);
         assert_eq!(exp(&chain, alice, john, aud), 0);
         assert!(
-            activity_nodes(&chain, alice)
-                .iter()
-                .all(|row| row.get("kind").and_then(|k| k.as_str()) != Some("relay")),
+            activity_nodes(&chain, alice).iter().all(|row| !matches!(
+                row.get("kind").and_then(|k| k.as_str()),
+                Some("relay" | "relay_in" | "relay_out")
+            )),
             "token recipient has no Favor claim on the relay owner"
         );
         assert_eq!(shared_from_favor(&chain, gas, alice), 1_363);
@@ -8779,7 +8780,7 @@ mod tests {
         );
         let relays: Vec<_> = nodes
             .iter()
-            .filter(|row| row.get("kind").and_then(|k| k.as_str()) == Some("relay"))
+            .filter(|row| row.get("kind").and_then(|k| k.as_str()) == Some("relay_out"))
             .collect();
         assert_eq!(relays.len(), 1, "{nodes:?}");
         assert_eq!(
@@ -8842,7 +8843,7 @@ mod tests {
         let nodes = activity_nodes(&chain, alice);
         let relays: Vec<_> = nodes
             .iter()
-            .filter(|row| row.get("kind").and_then(|k| k.as_str()) == Some("relay"))
+            .filter(|row| row.get("kind").and_then(|k| k.as_str()) == Some("relay_in"))
             .collect();
         assert_eq!(relays.len(), 1, "{nodes:?}");
         assert_eq!(
@@ -9192,11 +9193,11 @@ mod tests {
     fn offer_line(
         chain: &psibase::Chain,
         creditor: AccountNumber,
-        debitor: AccountNumber,
+        debtor: AccountNumber,
         asset: u16,
     ) {
         Wrapper::push_from(chain, creditor)
-            .st_crd_lne(debitor, asset, Quantity::new(100_000), false)
+            .st_crd_lne(debtor, asset, Quantity::new(100_000), false)
             .get()
             .unwrap();
     }

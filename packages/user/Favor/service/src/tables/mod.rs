@@ -14,16 +14,20 @@ mod path;
 mod pay_auth;
 mod pay_request;
 mod token_relay;
+mod vault;
 
 pub use connection::Connection;
 pub(crate) use helpers::{
     apply_hop_fee, apply_rate, apply_spread, emit_path_draw, expires_live, invert_hop_fee,
     invert_rate, live_specific_or_global, now,
 };
-pub use helpers::{assert_account_exists, cash_sub, emit_pair_activity, relay_sub, GLOBAL};
+pub use helpers::{
+    assert_account_exists, cash_sub, emit_pair_activity, relay_sub, ActivityKind, GLOBAL,
+};
 pub use path::{path_required_send, run_path};
 #[cfg(test)]
 pub(crate) use path::{peek_hop_amounts, peek_required_send};
+pub use vault::{fund_vault, pay_from_vault, vault_balance};
 
 #[psibase::service_tables]
 pub mod tables {
@@ -449,21 +453,21 @@ pub mod tables {
         }
     }
 
-    /// A token a poster has put in their cash vault, so the vault can be
+    /// A token `owner` has put in their cash vault, so the vault can be
     /// listed. The Tokens service owns the balances and the platform only lets
     /// a service read its own tables, so Favor keeps this index itself and asks
     /// for each balance by action.
     #[table(name = "VaultTokenTab", index = 14)]
     #[derive(Default, Pack, Unpack, ToSchema, Serialize, Deserialize, Debug, Clone)]
     pub struct VaultToken {
-        pub poster: AccountNumber,
+        pub owner: AccountNumber,
         pub token_id: u32,
     }
 
     impl VaultToken {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u32) {
-            (self.poster, self.token_id)
+            (self.owner, self.token_id)
         }
     }
 

@@ -1,10 +1,11 @@
 use psibase::{
     services::tokens::{Quantity, Wrapper as Tokens},
-    AccountNumber, Memo, ServiceWrapper, Table, TimePointSec,
+    AccountNumber, ServiceWrapper, Table, TimePointSec,
 };
 
-use super::{apply_rate, cash_sub, emit_pair_activity, expires_live, Connection};
-use crate::tables::tables::{Asset, CashQuote, CashQuoteTab, VaultToken, VaultTokenTab};
+use super::vault::{from_vault, pay_from_vault, to_vault};
+use super::{apply_rate, emit_pair_activity, expires_live, ActivityKind, Connection};
+use crate::tables::tables::{Asset, CashQuote, CashQuoteTab};
 
 impl CashQuote {
     fn save(&self) {
@@ -72,82 +73,6 @@ impl CashQuote {
         apply_rate(amount_from, self.fee_fixed, self.fx_rate)
     }
 
-    fn token_memo(kind: &str) -> Memo {
-        kind.to_string().try_into().expect("cash memo")
-    }
-
-    /// Pull `amount` tokens from shared(`from`, Favor) into Favor primary.
-    fn tokens_debit(from: AccountNumber, token_id: u32, amount: Quantity, memo: &str) {
-        Tokens::call().debit(token_id, from, amount, Self::token_memo(memo));
-    }
-
-    fn to_sub(poster: AccountNumber, token_id: u32, amount: Quantity) {
-        Tokens::call().toSub(token_id, cash_sub(poster, token_id), amount);
-        // Every credit to a vault comes through here, so the index stays whole.
-        VaultTokenTab::read_write()
-            .put(&VaultToken { poster, token_id })
-            .unwrap();
-    }
-
-    /// Tokens in `poster`'s cash vault. Zero when there is none.
-    pub fn vault_balance(poster: AccountNumber, token_id: u32) -> Quantity {
-        Tokens::call()
-            .getSubBal(token_id, cash_sub(poster, token_id))
-            .unwrap_or_else(|| Quantity::new(0))
-    }
-
-    fn from_sub(poster: AccountNumber, token_id: u32, amount: Quantity) {
-        Tokens::call().fromSub(token_id, cash_sub(poster, token_id), amount);
-    }
-
-    /// Shared(`from`, Favor) → `sub` on Favor.
-    pub(crate) fn debit_into_named(
-        from: AccountNumber,
-        token_id: u32,
-        sub: String,
-        amount: Quantity,
-        memo: &str,
-    ) {
-        Self::tokens_debit(from, token_id, amount, memo);
-        Tokens::call().toSub(token_id, sub, amount);
-    }
-
-    /// Shared(`from`, Favor) → poster's Tokens sub-account on Favor.
-    pub fn take_tokens(from: AccountNumber, token_id: u32, amount: Quantity, memo: &str) {
-        Self::tokens_debit(from, token_id, amount, memo);
-        Self::to_sub(from, token_id, amount);
-    }
-
-    /// Move `sub` onto the Favor primary balance and credit `to`.
-    ///
-    /// A later `tokens.reject` returns that credit to the Favor service
-    /// account. The tokens do not go back to `sub`, and the draw or curve
-    /// from the payout stays. Refusing the credit is the recipient's choice.
-    pub(crate) fn pay_named(
-        sub: String,
-        to: AccountNumber,
-        token_id: u32,
-        amount: Quantity,
-        memo: &str,
-    ) {
-        Tokens::call().fromSub(token_id, sub, amount);
-        Tokens::call().credit(token_id, to, amount, Self::token_memo(memo));
-    }
-
-    /// Poster's vault sub-account → credit `to`. The recipient debits to take
-    /// the tokens. Refusing them leaves the tokens on the Favor service
-    /// account; see [`Self::pay_named`].
-    pub fn pay_tokens(
-        poster: AccountNumber,
-        to: AccountNumber,
-        token_id: u32,
-        amount: Quantity,
-        memo: &str,
-    ) {
-        Self::from_sub(poster, token_id, amount);
-        Tokens::call().credit(token_id, to, amount, Self::token_memo(memo));
-    }
-
     fn spend(&mut self, amount: Quantity) {
         self.remaining = super::helpers::spend_budget(
             self.remaining,
@@ -173,13 +98,13 @@ impl CashQuote {
         let debtor = taker;
         let asset_id = self.asset_id;
         let netted = Connection::get_live(creditor, debtor, asset_id).apply_draw(amount_favor);
-        Self::pay_tokens(creditor, taker, self.token_id, tokens, "cash_out");
+        pay_from_vault(creditor, taker, self.token_id, tokens, "cash_out");
         emit_pair_activity(
             taker,
             creditor,
             debtor,
             asset_id,
-            "cash_out",
+            ActivityKind::CashOut,
             amount_favor,
             netted,
             asset_id,
@@ -204,15 +129,15 @@ impl CashQuote {
                 favor_amt.value, min_favor.value
             )
         );
-        Self::from_sub(taker, self.token_id, amount_tokens);
-        Self::to_sub(self.poster, self.token_id, amount_tokens);
+        from_vault(taker, self.token_id, amount_tokens);
+        to_vault(self.poster, self.token_id, amount_tokens);
         let netted = Connection::get_live(taker, self.poster, self.asset_id).deposit(favor_amt);
         emit_pair_activity(
             taker,
             taker,
             self.poster,
             self.asset_id,
-            "cash_in",
+            ActivityKind::CashIn,
             favor_amt,
             netted,
             self.asset_id,

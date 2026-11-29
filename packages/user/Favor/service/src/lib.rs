@@ -10,9 +10,10 @@ pub mod tables;
 #[psibase::service(name = "favor", tables = "tables::tables")]
 pub mod service {
     use crate::tables::{
-        assert_account_exists, emit_pair_activity, path_required_send, run_path, Asset, BookAuth,
-        CashQuote, ClaimOffer, Connection, FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow,
-        InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable, TokenRelay,
+        assert_account_exists, emit_pair_activity, fund_vault, path_required_send, pay_from_vault,
+        run_path, vault_balance, ActivityKind, Asset, BookAuth, CashQuote, ClaimOffer, Connection,
+        FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow, InitTable, Pair, PayAuth,
+        PayRequest, RouteKey, RouteKeyTable, TokenRelay,
     };
     use psibase::{
         services::events,
@@ -64,21 +65,21 @@ pub mod service {
         Asset::add(symbol, precision, description).id
     }
 
-    /// Set a credit line for the sender as creditor, offering capacity to `debitor`.
+    /// Set a credit line for the sender as creditor, offering capacity to `debtor`.
     ///
-    /// `debitor` must already exist as a chain account.
-    /// `amount` is the `limit`: the most `debitor` may owe the sender
+    /// `debtor` must already exist as a chain account.
+    /// `amount` is the `limit`: the most `debtor` may owe the sender
     /// (revolving cap), not a deposited balance. See [`Line`](crate::tables::Line).
     #[action]
-    fn st_crd_lne(debitor: AccountNumber, asset_id: u16, amount: Quantity, deplete_on_debit: bool) {
+    fn st_crd_lne(debtor: AccountNumber, asset_id: u16, amount: Quantity, deplete_on_debit: bool) {
         let creditor = get_sender();
-        Pair::set_line(creditor, debitor, asset_id, amount, deplete_on_debit);
+        Pair::set_line(creditor, debtor, asset_id, amount, deplete_on_debit);
         emit_pair_activity(
             creditor,
             creditor,
-            debitor,
+            debtor,
             asset_id,
-            "credit_line",
+            ActivityKind::CreditLine,
             amount,
             0.into(),
             asset_id,
@@ -154,7 +155,7 @@ pub mod service {
             debtor,
             creditor,
             asset_id,
-            "book_auth",
+            ActivityKind::BookAuth,
             remaining,
             0.into(),
             asset_id,
@@ -173,7 +174,7 @@ pub mod service {
             debtor,
             creditor,
             asset_id,
-            "rm_book_auth",
+            ActivityKind::RmBookAuth,
             Quantity::new(0),
             Quantity::new(0),
             asset_id,
@@ -194,7 +195,7 @@ pub mod service {
             creditor,
             debtor,
             asset_id,
-            "book",
+            ActivityKind::Book,
             amount,
             netted,
             asset_id,
@@ -203,18 +204,18 @@ pub mod service {
         );
     }
 
-    /// Remove the sender's credit line to `debitor`. Limit 0 still counts as
+    /// Remove the sender's credit line to `debtor`. Limit 0 still counts as
     /// a line (consent to be a known counterparty); this erases the row.
     #[action]
-    fn rm_crd_lne(debitor: AccountNumber, asset_id: u16) {
+    fn rm_crd_lne(debtor: AccountNumber, asset_id: u16) {
         let creditor = get_sender();
-        Pair::remove_line(creditor, debitor, asset_id);
+        Pair::remove_line(creditor, debtor, asset_id);
         emit_pair_activity(
             creditor,
             creditor,
-            debitor,
+            debtor,
             asset_id,
-            "rm_credit_line",
+            ActivityKind::RmCreditLine,
             Quantity::new(0),
             Quantity::new(0),
             asset_id,
@@ -449,7 +450,7 @@ pub mod service {
             debtor,
             amount,
             min_proceeds,
-            "sell_claim",
+            ActivityKind::SellClaim,
         );
     }
 
@@ -479,7 +480,7 @@ pub mod service {
             debtor,
             amount,
             max_cost,
-            "buy_claim",
+            ActivityKind::BuyClaim,
         );
     }
 
@@ -562,7 +563,7 @@ pub mod service {
         reserve_favor: Quantity,
         reserve_tokens: Quantity,
     ) {
-        TokenRelay::upsert(
+        TokenRelay::post(
             get_sender(),
             asset_id,
             token_id,
@@ -591,7 +592,7 @@ pub mod service {
         min_tokens: Quantity,
         max_owed: Quantity,
     ) {
-        TokenRelay::cash_out(
+        TokenRelay::relay_out(
             owner,
             get_sender(),
             asset_id,
@@ -615,7 +616,7 @@ pub mod service {
         amount_tokens: Quantity,
         min_favor: Quantity,
     ) {
-        TokenRelay::cash_in(
+        TokenRelay::relay_in(
             owner,
             get_sender(),
             asset_id,
@@ -665,30 +666,29 @@ pub mod service {
     fn csh_fund(token_id: u32, amount: Quantity) {
         assert!(amount.value > 0, "csh_fund amount must be positive");
         Tokens::call().getToken(token_id);
-        let poster = get_sender();
-        CashQuote::take_tokens(poster, token_id, amount, "csh_fund");
+        fund_vault(get_sender(), token_id, amount, "csh_fund");
     }
 
-    /// Tokens in `poster`'s cash vault. Read-only. The query service cannot
+    /// Tokens in `owner`'s cash vault. Read-only. The query service cannot
     /// read the Tokens tables, so it asks Favor, which can ask Tokens.
     #[action]
-    fn csh_vault_bal(poster: AccountNumber, token_id: u32) -> Quantity {
-        CashQuote::vault_balance(poster, token_id)
+    fn csh_vault_bal(owner: AccountNumber, token_id: u32) -> Quantity {
+        vault_balance(owner, token_id)
     }
 
     /// Tokens in the pool sub-account `{owner}/{asset_id}/{token_id}`.
     /// Read-only, for the same reason as [`csh_vault_bal`].
     #[action]
     fn tok_pair_bal(owner: AccountNumber, asset_id: u16, token_id: u32) -> Quantity {
-        TokenRelay::token_balance(owner, asset_id, token_id)
+        TokenRelay::token_reserve(owner, asset_id, token_id)
     }
 
     /// Return tokens from Favor's `{sender}/{token_id}` sub-account.
     #[action]
     fn csh_wd(token_id: u32, amount: Quantity) {
         assert!(amount.value > 0, "csh_wd amount must be positive");
-        let poster = get_sender();
-        CashQuote::pay_tokens(poster, poster, token_id, amount, "csh_wd");
+        let owner = get_sender();
+        pay_from_vault(owner, owner, token_id, amount, "csh_wd");
     }
 
     /// Draw `amount_favor` on `cashier`'s line; receive tokens from their vault.
@@ -826,8 +826,16 @@ pub mod service {
         };
         let netted = Connection::get_live(depositor, receiver, asset_id).deposit(amount);
         emit_pair_activity(
-            receiver, depositor, receiver, asset_id, "deposit", amount, netted, asset_id,
-            request_id, &req_memo,
+            receiver,
+            depositor,
+            receiver,
+            asset_id,
+            ActivityKind::Deposit,
+            amount,
+            netted,
+            asset_id,
+            request_id,
+            &req_memo,
         );
     }
 
@@ -855,7 +863,7 @@ pub mod service {
             creditor,
             debtor,
             asset_id,
-            "forgive",
+            ActivityKind::Forgive,
             take,
             Quantity::new(0),
             asset_id,
@@ -890,7 +898,7 @@ pub mod service {
             creditor,
             debtor,
             asset_id,
-            "disown",
+            ActivityKind::Disown,
             take,
             Quantity::new(0),
             asset_id,
@@ -1011,7 +1019,7 @@ pub mod service {
         let last = hops[hops.len() - 1];
         let favor_in = if hops.len() == 1 {
             assert!(last.account != sender, "path cannot draw on self");
-            let owed = TokenRelay::neighbor_owes(last.account, last.asset_id, amount);
+            let owed = TokenRelay::owed_with_forward(last.account, last.asset_id, amount);
             TokenRelay::assert_max_owed(owed, max_owed);
             Connection::get_live(last.account, sender, last.asset_id).draw(owed, sender);
             amount

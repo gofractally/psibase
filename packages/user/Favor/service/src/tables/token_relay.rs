@@ -3,22 +3,21 @@ use psibase::{
     AccountNumber, ServiceWrapper, Table,
 };
 
-use super::{apply_hop_fee, emit_pair_activity, invert_hop_fee, relay_sub, Connection};
+use super::vault::{debit_into_sub, pay_from_sub, RELAY_MEMO};
+use super::{
+    apply_hop_fee, emit_pair_activity, invert_hop_fee, relay_sub, ActivityKind, Connection,
+};
 use crate::math::try_swap_out;
 use crate::tables::tables::ForwardOffer;
-use crate::tables::tables::{Asset, CashQuote, TokenRelay, TokenRelayTable};
-
-fn token_reserve(owner: AccountNumber, asset_id: u16, token_id: u32) -> u64 {
-    Tokens::call()
-        .getSubBal(token_id, relay_sub(owner, asset_id, token_id))
-        .map(|q| q.value)
-        .unwrap_or(0)
-}
+use crate::tables::tables::{Asset, TokenRelay, TokenRelayTable};
 
 impl TokenRelay {
-    /// Tokens in the pool's sub-account. Zero when there is none.
-    pub fn token_balance(owner: AccountNumber, asset_id: u16, token_id: u32) -> Quantity {
-        Quantity::new(token_reserve(owner, asset_id, token_id))
+    /// Tokens in the pool's sub-account `{owner}/{asset_id}/{token_id}`. Zero
+    /// when there is none.
+    pub fn token_reserve(owner: AccountNumber, asset_id: u16, token_id: u32) -> Quantity {
+        Tokens::call()
+            .getSubBal(token_id, relay_sub(owner, asset_id, token_id))
+            .unwrap_or_else(|| Quantity::new(0))
     }
 
     fn save(&self) {
@@ -41,9 +40,14 @@ impl TokenRelay {
         relay_sub(self.owner, self.asset_id, self.token_id)
     }
 
-    /// Pull `reserve_tokens` from the shared credit into this pair's sub-account.
-    /// A second post of the same pair is rejected: one owner, one pool.
-    pub fn upsert(
+    fn held_tokens(&self) -> Quantity {
+        Self::token_reserve(self.owner, self.asset_id, self.token_id)
+    }
+
+    /// Post a new pool. Pulls `reserve_tokens` from the shared credit into the
+    /// pair's sub-account. A second post of the same pair is rejected: one
+    /// owner, one pool.
+    pub fn post(
         owner: AccountNumber,
         asset_id: u16,
         token_id: u32,
@@ -61,12 +65,12 @@ impl TokenRelay {
             Self::get(owner, asset_id, token_id).is_none(),
             "relay already posted for this pair"
         );
-        CashQuote::debit_into_named(
+        debit_into_sub(
             owner,
             token_id,
             relay_sub(owner, asset_id, token_id),
             reserve_tokens,
-            "relay",
+            RELAY_MEMO,
         );
         Self {
             owner,
@@ -79,22 +83,18 @@ impl TokenRelay {
 
     /// Return whatever tokens are still in the pair, then erase the row.
     pub fn remove(&self) {
-        let left = token_reserve(self.owner, self.asset_id, self.token_id);
-        if left > 0 {
-            CashQuote::pay_named(
-                self.pair_sub(),
-                self.owner,
-                self.token_id,
-                Quantity::new(left),
-                "relay",
-            );
+        let left = self.held_tokens();
+        if left.value > 0 {
+            pay_from_sub(self.pair_sub(), self.owner, self.token_id, left, RELAY_MEMO);
         }
         TokenRelayTable::read_write().erase(&(self.owner, self.asset_id, self.token_id));
     }
 
-    /// Face the neighbor owes, if the owner posted a live global forward.
-    /// A direct path pay does not call this.
-    pub fn neighbor_owes(owner: AccountNumber, asset_id: u16, face: Quantity) -> Quantity {
+    /// Favor a taker owes for drawing `face` from the owner's pool, once the
+    /// owner's live global forward is grossed on. The curve prices `face`; the
+    /// forward is on top. With no live forward it is `face`. A direct path pay
+    /// does not call this.
+    pub fn owed_with_forward(owner: AccountNumber, asset_id: u16, face: Quantity) -> Quantity {
         let Some(fwd) = ForwardOffer::get(owner, ForwardOffer::GLOBAL, asset_id) else {
             return face;
         };
@@ -104,13 +104,9 @@ impl TokenRelay {
         invert_hop_fee(face, fwd.fee_fixed, fwd.fee_percent)
     }
 
-    /// `drawn` is Favor this call books before netting. A claim it unwinds counts.
-    pub fn assert_max_owed(drawn: Quantity, max_owed: Quantity) {
-        assert!(drawn.value <= max_owed.value, "relay favor above max_owed");
-    }
-
-    /// Favor the owner owes after that same forward. The curve still prices face.
-    pub fn neighbor_receives(owner: AccountNumber, asset_id: u16, face: Quantity) -> Quantity {
+    /// Favor the owner owes a taker who sells into the pool, after the same
+    /// forward is taken off `face`. The curve still prices `face`.
+    pub fn owed_after_forward(owner: AccountNumber, asset_id: u16, face: Quantity) -> Quantity {
         let Some(fwd) = ForwardOffer::get(owner, ForwardOffer::GLOBAL, asset_id) else {
             return face;
         };
@@ -120,11 +116,22 @@ impl TokenRelay {
         apply_hop_fee(face, fwd.fee_fixed, fwd.fee_percent)
     }
 
-    /// Favor in, tokens out. No curve fee.
-    pub fn take_favor(&mut self, amount_favor: Quantity) -> Quantity {
-        let tokens = token_reserve(self.owner, self.asset_id, self.token_id);
-        let out = try_swap_out(self.reserve_favor.value, tokens, amount_favor.value, 0)
-            .expect("relay swap produced nothing");
+    /// `owed` is the Favor this call books before netting. A claim it unwinds counts.
+    pub fn assert_max_owed(owed: Quantity, max_owed: Quantity) {
+        assert!(owed.value <= max_owed.value, "relay favor above max_owed");
+    }
+
+    /// Favor in, tokens out. No curve fee. Returns the tokens out; does not
+    /// move them.
+    pub fn swap_favor_in(&mut self, amount_favor: Quantity) -> Quantity {
+        let tokens = self.held_tokens();
+        let out = try_swap_out(
+            self.reserve_favor.value,
+            tokens.value,
+            amount_favor.value,
+            0,
+        )
+        .expect("relay swap produced nothing");
         self.reserve_favor = Quantity::new(
             self.reserve_favor
                 .value
@@ -135,15 +142,23 @@ impl TokenRelay {
         Quantity::new(out)
     }
 
-    /// Tokens in, Favor out. No curve fee. Does not move tokens.
+    /// Tokens in, Favor out. No curve fee. Does not move tokens or change the
+    /// reserve; follow it with [`Self::release_favor`].
     pub fn quote_favor_out(&self, amount_tokens: Quantity) -> Quantity {
-        let tokens = token_reserve(self.owner, self.asset_id, self.token_id);
-        let out = try_swap_out(tokens, self.reserve_favor.value, amount_tokens.value, 0)
-            .expect("relay swap produced nothing");
+        let tokens = self.held_tokens();
+        let out = try_swap_out(
+            tokens.value,
+            self.reserve_favor.value,
+            amount_tokens.value,
+            0,
+        )
+        .expect("relay swap produced nothing");
         Quantity::new(out)
     }
 
-    pub fn give_favor(&mut self, amount_out: Quantity) {
+    /// Take `amount_out` of Favor off the virtual reserve, after a swap that
+    /// [`Self::quote_favor_out`] priced.
+    pub fn release_favor(&mut self, amount_out: Quantity) {
         assert!(
             amount_out.value < self.reserve_favor.value,
             "relay favor reserve exceeded"
@@ -153,14 +168,10 @@ impl TokenRelay {
     }
 
     fn pay_tokens(&self, to: AccountNumber, amount: Quantity) {
-        self.pay_tokens_from(self.pair_sub(), to, amount);
-    }
-
-    fn pay_tokens_from(&self, sub: String, to: AccountNumber, amount: Quantity) {
         if amount.value == 0 {
             return;
         }
-        CashQuote::pay_named(sub, to, self.token_id, amount, "relay");
+        pay_from_sub(self.pair_sub(), to, self.token_id, amount, RELAY_MEMO);
     }
 
     /// Path already drew `amount_favor` on `owner`. Pay the curve's tokens to `recipient`.
@@ -173,7 +184,7 @@ impl TokenRelay {
         min_tokens: Quantity,
     ) -> Quantity {
         let mut relay = Self::get_assert(owner, asset_id, token_id);
-        let tokens_out = relay.take_favor(amount_favor);
+        let tokens_out = relay.swap_favor_in(amount_favor);
         assert!(
             tokens_out.value >= min_tokens.value,
             "relay tokens below min_tokens"
@@ -188,7 +199,7 @@ impl TokenRelay {
     ///
     /// The curve prices the face. A live global forward grosses it into the
     /// Favor booked on the taker. `max_owed` caps that amount before netting.
-    pub fn cash_out(
+    pub fn relay_out(
         owner: AccountNumber,
         taker: AccountNumber,
         asset_id: u16,
@@ -201,10 +212,10 @@ impl TokenRelay {
         assert!(amount_favor.value > 0, "relay amount must be positive");
         // The owner can replace the forward before inclusion. Check the cap
         // before the curve or the claim moves.
-        let owed = Self::neighbor_owes(owner, asset_id, amount_favor);
+        let owed = Self::owed_with_forward(owner, asset_id, amount_favor);
         Self::assert_max_owed(owed, max_owed);
         let mut relay = Self::get_assert(owner, asset_id, token_id);
-        let tokens_out = relay.take_favor(amount_favor);
+        let tokens_out = relay.swap_favor_in(amount_favor);
         assert!(
             tokens_out.value >= min_tokens.value,
             "relay tokens below min_tokens"
@@ -212,7 +223,16 @@ impl TokenRelay {
         let netted = Connection::get_live(owner, taker, asset_id).apply_draw(owed);
         relay.pay_tokens(taker, tokens_out);
         emit_pair_activity(
-            taker, owner, taker, asset_id, "relay", owed, netted, asset_id, 0, "",
+            taker,
+            owner,
+            taker,
+            asset_id,
+            ActivityKind::RelayOut,
+            owed,
+            netted,
+            asset_id,
+            0,
+            "",
         );
         tokens_out
     }
@@ -223,7 +243,7 @@ impl TokenRelay {
     /// Favor (`tokens.credit` first), the same way a pool is funded. They do
     /// not need to be in the cash vault, which is for orders other people take
     /// while the poster is away.
-    pub fn cash_in(
+    pub fn relay_in(
         owner: AccountNumber,
         taker: AccountNumber,
         asset_id: u16,
@@ -235,14 +255,23 @@ impl TokenRelay {
         assert!(amount_tokens.value > 0, "relay amount must be positive");
         let mut relay = Self::get_assert(owner, asset_id, token_id);
         let favor = relay.quote_favor_out(amount_tokens);
-        let owed = Self::neighbor_receives(owner, asset_id, favor);
+        let owed = Self::owed_after_forward(owner, asset_id, favor);
         assert!(owed.value >= min_favor.value, "relay favor below min_favor");
-        CashQuote::debit_into_named(taker, token_id, relay.pair_sub(), amount_tokens, "relay");
+        debit_into_sub(taker, token_id, relay.pair_sub(), amount_tokens, RELAY_MEMO);
         // The reserve moves by the curve. The forward keeps the rest.
-        relay.give_favor(favor);
+        relay.release_favor(favor);
         let netted = Connection::get_live(taker, owner, asset_id).deposit(owed);
         emit_pair_activity(
-            taker, taker, owner, asset_id, "relay", owed, netted, asset_id, 0, "",
+            taker,
+            taker,
+            owner,
+            asset_id,
+            ActivityKind::RelayIn,
+            owed,
+            netted,
+            asset_id,
+            0,
+            "",
         );
         owed
     }

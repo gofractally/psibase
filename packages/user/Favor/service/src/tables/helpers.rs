@@ -9,6 +9,67 @@ use psibase::{
 /// AccountNumber 0: global next-hop / debtor on standing offers.
 pub const GLOBAL: AccountNumber = AccountNumber::new(0);
 
+/// What an activity row records. The string is stored in history and matched
+/// by the UI (`ui/src/lib/activity.ts`), so changing one is a breaking change.
+/// Older history may hold `"relay"`, from before pool swaps were split into
+/// [`Self::RelayOut`] and [`Self::RelayIn`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityKind {
+    Book,
+    BookAuth,
+    BuyClaim,
+    CashIn,
+    CashOut,
+    Convert,
+    CreditLine,
+    Deposit,
+    Disown,
+    Forgive,
+    Fulfill,
+    Invoice,
+    PathDraw,
+    PathPay,
+    PleaseBook,
+    /// Taker sells tokens into a pool.
+    RelayIn,
+    /// Taker draws Favor and receives tokens from a pool.
+    RelayOut,
+    ReqCancel,
+    RmBookAuth,
+    RmCreditLine,
+    SellClaim,
+    Take,
+}
+
+impl ActivityKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Book => "book",
+            Self::BookAuth => "book_auth",
+            Self::BuyClaim => "buy_claim",
+            Self::CashIn => "cash_in",
+            Self::CashOut => "cash_out",
+            Self::Convert => "convert",
+            Self::CreditLine => "credit_line",
+            Self::Deposit => "deposit",
+            Self::Disown => "disown",
+            Self::Forgive => "forgive",
+            Self::Fulfill => "fulfill",
+            Self::Invoice => "invoice",
+            Self::PathDraw => "path_draw",
+            Self::PathPay => "path_pay",
+            Self::PleaseBook => "please_book",
+            Self::RelayIn => "relay_in",
+            Self::RelayOut => "relay_out",
+            Self::ReqCancel => "req_cancel",
+            Self::RmBookAuth => "rm_book_auth",
+            Self::RmCreditLine => "rm_credit_line",
+            Self::SellClaim => "sell_claim",
+            Self::Take => "take",
+        }
+    }
+}
+
 /// Returns what is left after `amount`, or panics with `over`.
 pub(crate) fn spend_budget(remaining: Quantity, amount: Quantity, over: &str) -> Quantity {
     assert!(amount.value <= remaining.value, "{over}");
@@ -136,6 +197,12 @@ pub fn relay_sub(owner: AccountNumber, asset_id: u16, token_id: u32) -> String {
 ///
 /// The caller passes `actor`. A `path_draw` is not "you" from `actor` alone.
 ///
+/// `party_a` and `party_b` are the two accounts that get a row. They are not
+/// a claim direction: callers pass them in whatever order reads naturally
+/// (debtor first for a book-auth, the actor first for a take), and the order
+/// only decides which row is written first. Both rows carry the same actor,
+/// kind, amount and memo.
+///
 /// `amount` / `netted` are stored as human decimals. `netted` uses
 /// `other_asset_id` when that amount is a different asset, as on a path hop.
 /// The same account on both sides is one row.
@@ -144,7 +211,7 @@ pub fn emit_pair_activity(
     party_a: AccountNumber,
     party_b: AccountNumber,
     asset_id: u16,
-    kind: &str,
+    kind: ActivityKind,
     amount: Quantity,
     netted: Quantity,
     other_asset_id: u16,
@@ -166,7 +233,7 @@ pub fn emit_pair_activity(
             account,
             counterparty,
             asset_id,
-            kind.to_string(),
+            kind.as_str().to_string(),
             amount.to_string(),
             netted.to_string(),
             other_asset_id,
@@ -195,7 +262,7 @@ pub(crate) fn emit_path_draw(
         creditor,
         counterparty,
         asset_id,
-        "path_draw",
+        ActivityKind::PathDraw,
         amount,
         netted,
         asset_id,

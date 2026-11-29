@@ -278,7 +278,7 @@ impl Api for FavorPlugin {
         trust::assert_authorized(trust::FunctionName::set_credit_line)?;
         let amount = parse_amount(asset_id, &limit)?;
         let packed = favor::action_structs::st_crd_lne {
-            debitor: parse_account(&debtor)?,
+            debtor: parse_account(&debtor)?,
             asset_id,
             amount,
             deplete_on_debit,
@@ -290,7 +290,7 @@ impl Api for FavorPlugin {
     fn remove_credit_line(debtor: String, asset_id: u16) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::remove_credit_line)?;
         let packed = favor::action_structs::rm_crd_lne {
-            debitor: parse_account(&debtor)?,
+            debtor: parse_account(&debtor)?,
             asset_id,
         }
         .packed();
