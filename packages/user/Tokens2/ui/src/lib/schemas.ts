@@ -15,6 +15,11 @@ export const zTokenInfo = z.object({
     iconHash: z.string(),
 });
 
+export const zOwnedToken = z.object({
+    token: zTokenInfo,
+    ownershipPending: z.boolean(),
+});
+
 const zBalance = z.object({ tokenId: z.number().int(), amount: z.string() });
 
 const zPendingTransfer = z.object({
@@ -75,6 +80,7 @@ export const zActivityPage = z.object({
 });
 
 export type TokenInfo = z.infer<typeof zTokenInfo>;
+export type OwnedToken = z.infer<typeof zOwnedToken>;
 export type Wallet = z.infer<typeof zWallet>;
 export type PendingTransfer = z.infer<typeof zPendingTransfer>;
 export type Activity = z.infer<typeof zActivity>;

@@ -26,6 +26,13 @@ export type TokenInfo = {
     iconHash: string;
 };
 
+/** A token on the issuer's page. */
+export type OwnedToken = {
+    token: TokenInfo;
+    /** Ownership waits for the user to accept it (`acceptOwnership`). */
+    ownershipPending: boolean;
+};
+
 export type Balance = {
     tokenId: TID;
     amount: Decimal;
@@ -256,7 +263,7 @@ class Queries extends PluginInterface {
     }
 
     get ownedTokens() {
-        return this._call<[], TokenInfo[]>("ownedTokens");
+        return this._call<[], OwnedToken[]>("ownedTokens");
     }
 
     /** `tokenId` 0 is every token; `after` empty is the newest. */

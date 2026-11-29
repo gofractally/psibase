@@ -151,8 +151,6 @@ class TestTokens2Live(unittest.TestCase):
         # has something in it.
         await push('alice', 'create', {'precision': 4, 'max_issued': 1000000})
         a.wait(new_block())
-        nft = a.graphql(SERVICE, '{ token(tokenId: 1) { nft } }')['token']['nft']
-        await push('alice', 'debit', {'nftId': nft, 'memo': ''}, service='nft')
         await push('alice', 'mint', {'token_id': 1, 'amount': 5000, 'memo': 'first'})
 
         # A private query is the account's own.
@@ -198,8 +196,6 @@ class TestTokens2Live(unittest.TestCase):
         # A second token, which bob comes to hold while he is listening
         await push('bob', 'create', {'precision': 0, 'max_issued': 100})
         a.wait(new_block())
-        nft2 = a.graphql(SERVICE, '{ token(tokenId: 2) { nft } }')['token']['nft']
-        await push('bob', 'debit', {'nftId': nft2, 'memo': ''}, service='nft')
         await push('bob', 'mint', {'token_id': 2, 'amount': 40, 'memo': ''})
         await push('bob', 'credit', {'token_id': 2, 'debitor': 'alice', 'amount': 4, 'memo': 'new'})
         await push('alice', 'debit', {'token_id': 2, 'creditor': 'bob', 'amount': 4, 'memo': ''})
