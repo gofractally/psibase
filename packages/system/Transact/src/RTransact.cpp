@@ -1298,8 +1298,14 @@ namespace
       // Guest sessions have no account: sub is the null account and gst
       // identifies the guest's key. Empty for account sessions.
       std::string gst;
+      // The app the account signed in to: the service the login was
+      // addressed to. The token is good for requests to that service's
+      // host and for no other, so an app that holds one cannot read
+      // another service as the account. (A guest token names none: there
+      // is no account behind it.)
+      AccountNumber app;
    };
-   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8))
+   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8), app)
 
    // POST /guest-login. The guest proves control of `key` by signing
    // sha256(guestLoginMessage(rootHost, exp)).
@@ -1499,8 +1505,19 @@ namespace
       FoundSession      result;
       auto              rootHost = to<HttpServer>().rootHost(request.host);
 
+      // The service the request is made to: the subdomain, or the home
+      // page's for the root host itself
+      AccountNumber app = HttpServer::homepageService;
+      if (request.host.size() > rootHost.size() + 1 && request.host.ends_with(rootHost) &&
+          request.host[request.host.size() - rootHost.size() - 1] == '.')
+         app = AccountNumber{
+             std::string_view{request.host}.substr(0, request.host.size() - rootHost.size() - 1)};
+
       auto isValidJwt = [&](const LoginTokenData& decoded)
-      { return decoded.aud == rootHost && checkExp(decoded.exp); };
+      {
+         return decoded.aud == rootHost && checkExp(decoded.exp) &&
+                (decoded.sub == AccountNumber{} || decoded.app == app);
+      };
 
       for (const auto& token : request.getCookie("__Secure-VISITOR"))
       {
@@ -1802,7 +1819,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
              std::chrono::system_clock::now() + std::chrono::days(30));
          auto token = encodeJWT(getJWTKey(), LoginTokenData{.sub = sender,
                                                             .aud = std::string(rootHost(request)),
-                                                            .exp = exp.time_since_epoch().count()});
+                                                            .exp = exp.time_since_epoch().count(),
+                                                            .app = app});
          HttpReply           reply{.contentType = "application/json",
                                    .headers     = allowCors(request, AccountNumber{"supervisor"})};
          psio::to_ijson(LoginReply{token}, reply.body);
