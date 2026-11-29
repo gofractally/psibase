@@ -43,6 +43,7 @@ namespace
    {
       BlockNum                 block;
       std::vector<UiEventBody> events;
+      std::uint32_t            sub = 0;
    };
 
    struct TestSink : UiEventSink
@@ -54,14 +55,20 @@ namespace
       bool                                        accept = true;
       // Blocks stay alive as long as a connection holds them
       std::vector<std::shared_ptr<const UiEventBlock>> held;
+      std::vector<std::shared_ptr<const void>>         kept;
 
       void uiSubscribed(BlockNum after) override { subscribed.push_back(after); }
+      std::vector<std::pair<std::uint32_t, BlockNum>> gaps;
+      void uiGap(std::uint32_t sub, BlockNum oldest) override { gaps.push_back({sub, oldest}); }
       bool uiEvents(const std::shared_ptr<const UiEventBlock>& block,
-                    UiSelection                                selection) override
+                    UiSelection                                selection,
+                    std::uint32_t                              sub,
+                    std::shared_ptr<const void>                keep) override
       {
          if (!accept)
             return false;
-         Received r{block->blockNum, {}};
+         kept.push_back(std::move(keep));
+         Received r{block->blockNum, {}, sub};
          selection.forEach(
              [&](std::uint32_t i)
              {
@@ -639,4 +646,169 @@ TEST_CASE("a socket is signed in per service", "[uievents]")
    for (const auto& e : sink->received[0].events)
       got.push_back(text(e));
    CHECK(got == std::vector<std::string>{"tokens private", "symbol public", "tokens public"});
+}
+
+TEST_CASE("subscriptions of one socket: each event under the subscription it is for", "[uievents]")
+{
+   UiEventDispatcher dispatcher;
+   auto              sink = std::make_shared<TestSink>();
+   // The supervisor's socket: tokens read as alice (17), tokens read as bob
+   // in another app (18), symbol read as nobody (19)
+   dispatcher.subscribe(sink, UiSubscription{{
+                                  {account("tokens"), ~0ull, account("alice"), 17},
+                                  {account("tokens"), ~0ull, account("bob"), 18},
+                                  {account("symbol"), ~0ull, AccountNumber{}, 19},
+                              }});
+   CHECK(dispatcher.subscribers() == 1);
+
+   auto block = makeBlock(5);
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "to alice", false, {account("alice")}));
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "to bob", false, {account("bob")}));
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "public", true));
+   block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol", true));
+   dispatcher.dispatch(block);
+
+   std::map<std::uint32_t, std::vector<std::string>> bySub;
+   for (const auto& r : sink->received)
+      for (const auto& e : r.events)
+         bySub[r.sub].push_back(text(e));
+   CHECK(bySub[17] == std::vector<std::string>{"to alice", "public"});
+   CHECK(bySub[18] == std::vector<std::string>{"to bob", "public"});
+   CHECK(bySub[19] == std::vector<std::string>{"symbol"});
+
+   // Replacing the set drops what is not named again: 17 is gone
+   dispatcher.subscribe(sink, UiSubscription{{{account("tokens"), ~0ull, account("bob"), 23}}});
+   sink->received.clear();
+   auto next = makeBlock(6);
+   next->append(account("tokens"), EventKind::ui, packed({}, 1, "to alice", false, {account("alice")}));
+   next->append(account("tokens"), EventKind::ui, packed({}, 1, "to bob", false, {account("bob")}));
+   dispatcher.dispatch(next);
+   REQUIRE(sink->received.size() == 1);
+   CHECK(sink->received[0].sub == 23);
+   CHECK(text(sink->received[0].events[0]) == "to bob");
+}
+
+TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]")
+{
+   auto                               hub = std::make_shared<UiEventHub>();
+   std::vector<std::function<void()>> queue;
+   auto                               run = [&]
+   {
+      while (!queue.empty())
+      {
+         auto f = std::move(queue.front());
+         queue.erase(queue.begin());
+         f();
+      }
+   };
+   hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
+
+   Checksum256 ids[64] = {};
+   for (int i = 0; i < 64; ++i)
+      ids[i][0] = static_cast<std::uint8_t>(i + 1);
+   auto publish = [&](BlockNum num, std::string_view data)
+   {
+      auto block      = hub->open(8192);
+      block->blockNum = num;
+      block->blockId  = ids[num];
+      block->previous = num ? ids[num - 1] : Checksum256{};
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+      // Another service's, and one nobody may read: never replayed either
+      block->append(account("symbol"), EventKind::ui, packed({}, 1, "other", true));
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, "private", false, {account("bob")}));
+      hub->publish(std::move(block));
+   };
+   auto texts = [](const TestSink& sink)
+   {
+      std::vector<std::string> result;
+      for (const auto& r : sink.received)
+         for (const auto& e : r.events)
+            result.push_back(std::to_string(r.block) + ":" + text(e));
+      return result;
+   };
+   auto from = [](std::uint32_t sub, BlockNum from)
+   { return UiSubscription{{{account("tokens"), ~0ull, AccountNumber{}, sub, from}}}; };
+
+   for (BlockNum n = 1; n <= 5; ++n)
+      publish(n, "e" + std::to_string(n));
+   run();
+
+   // The query was answered at block 3, two blocks ago: 4 and 5 are
+   // replayed, then it is live. No `subscribed`: the query's answer says
+   // where it starts.
+   auto late = std::make_shared<TestSink>();
+   hub->subscribe(late, from(7, 4));
+   run();
+   CHECK(texts(*late) == std::vector<std::string>{"4:e4", "5:e5"});
+   CHECK(late->subscribed.empty());
+   publish(6, "e6");
+   run();
+   CHECK(texts(*late) == std::vector<std::string>{"4:e4", "5:e5", "6:e6"});
+   CHECK(late->received[0].sub == 7);
+
+   // The socket's set is given again with one more subscription (another
+   // app was queried): 7 goes on and is not given 4 to 6 a second time
+   hub->subscribe(late, UiSubscription{{{account("tokens"), ~0ull, AccountNumber{}, 7, 4},
+                                        {account("symbol"), ~0ull, AccountNumber{}, 70, 6}}});
+   run();
+   CHECK(texts(*late) == std::vector<std::string>{"4:e4", "5:e5", "6:e6", "6:other"});
+   hub->subscribe(late, from(7, 4));
+   run();
+   CHECK(texts(*late).size() == 4);
+
+   // The query was answered at the head (6): nothing to replay
+   auto current = std::make_shared<TestSink>();
+   hub->subscribe(current, from(8, 7));
+   run();
+   CHECK(current->received.empty());
+
+   // The query read block 8, which the dispatcher has not got to: blocks
+   // 7 and 8 are in its answer already and are not sent
+   auto ahead = std::make_shared<TestSink>();
+   hub->subscribe(ahead, from(9, 9));
+   run();
+   publish(7, "e7");
+   publish(8, "e8");
+   publish(9, "e9");
+   run();
+   CHECK(texts(*ahead) == std::vector<std::string>{"9:e9"});
+   CHECK(texts(*current) == std::vector<std::string>{"7:e7", "8:e8", "9:e9"});
+
+   // Older than what is kept: told so, and sent nothing for it
+   for (BlockNum n = 10; n <= 40; ++n)
+      publish(n, "e" + std::to_string(n));
+   run();
+   auto old = std::make_shared<TestSink>();
+   hub->subscribe(old, from(10, 12));
+   run();
+   CHECK(old->received.empty());
+   REQUIRE(old->gaps.size() == 1);
+   CHECK(old->gaps[0].first == 10);
+   CHECK(old->gaps[0].second == 25);  // 16 are kept: 25 to 40
+   // The oldest kept is still good
+   auto edge = std::make_shared<TestSink>();
+   hub->subscribe(edge, from(11, 25));
+   run();
+   CHECK(edge->gaps.empty());
+   CHECK(texts(*edge).size() == 16);
+   CHECK(texts(*edge).front() == "25:e25");
+
+   // A fork: what was kept is of the other fork and is not replayed
+   Checksum256 other{};
+   other[1] = 9;
+   hub->headChanged(39, other);
+   run();
+   auto after = std::make_shared<TestSink>();
+   hub->subscribe(after, from(12, 30));
+   run();
+   CHECK(after->received.empty());
+   REQUIRE(after->gaps.size() == 1);
+   CHECK(after->gaps[0].second == 40);
+
+   for (auto* sink : {late.get(), current.get(), ahead.get(), old.get(), edge.get(), after.get()})
+   {
+      sink->held.clear();
+      sink->kept.clear();
+   }
+   hub->stop();
 }

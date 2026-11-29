@@ -164,7 +164,19 @@ namespace psibase
       /// another's. The node-local service that calls socketSubscribe has
       /// verified it; the node trusts it.
       AccountNumber user;
-      PSIO_REFLECT(UiEventFilter, definitionWillNotChange(), service, mask, user)
+      /// The subscription this filter belongs to: a number the client
+      /// chose. A block's events are sent grouped by it, so the client
+      /// knows which of its queries each is for and can drop what belongs
+      /// to one it has replaced. Filters with the same number are one
+      /// subscription.
+      std::uint32_t sub = 0;
+      /// The first block whose events the subscription is sent: the block
+      /// after the one its query was answered at. Blocks from there up to
+      /// the present are replayed from the few the node keeps; if it no
+      /// longer has them the client is told (`gap`) and asks again. 0: from
+      /// the next block on.
+      std::uint32_t from = 0;
+      PSIO_REFLECT(UiEventFilter, definitionWillNotChange(), service, mask, user, sub, from)
    };
 
    /// The argument of the socketSubscribe host function.
@@ -185,9 +197,11 @@ namespace psibase
    //      `block` follow. State read at `block` or later is a base to apply
    //      them to; the events of blocks at or before the block the state
    //      was read at are to be skipped.
-   //   events      [u8 1][u32 block][u32 n][u32 size] * n [body] * n
-   //      The events of one block for this connection, in the order they
-   //      were emitted. Each body is a packed UiEventBody.
+   //   events      [u8 1][u32 block][u32 sub][u32 n][u32 size] * n [body] * n
+   //      The events of one block for one subscription of this connection,
+   //      in the order they were emitted. Each body is a packed
+   //      UiEventBody. An event that two subscriptions of a connection
+   //      match is sent under each.
    //   reset       [u8 2][u32 block]
    //      Events were lost: the chain switched forks. What the client holds
    //      is to be read again; the subscription continues with the blocks
@@ -196,10 +210,23 @@ namespace psibase
    // A connection that falls too far behind is closed. Whatever the reason
    // a connection ends, the client connects again, reads its state again
    // and subscribes again.
+   //   result      [u8 3][u32 sub][u32 block][u16 status][body]
+   //      The answer to a query sent on the connection (written by the
+   //      x-events service, not by the node): the reply's HTTP status and
+   //      body, and the block it was read at. The subscription the query
+   //      started is sent the events of the blocks after that one. Events
+   //      of the subscription may arrive before this does; the client
+   //      holds them until it has the result.
+   //   gap         [u8 4][u32 sub][u32 block]
+   //      The subscription asked for events from a block the node no
+   //      longer keeps (it keeps a few): nothing is sent for it. The client
+   //      asks again. `block` is the oldest block it could have started at.
    enum class UiEventMessage : std::uint8_t
    {
       subscribed = 0,
       events     = 1,
       reset      = 2,
+      result     = 3,
+      gap        = 4,
    };
 }  // namespace psibase

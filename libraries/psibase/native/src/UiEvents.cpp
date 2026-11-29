@@ -165,56 +165,150 @@ namespace psibase
    void UiEventDispatcher::remove(std::uint32_t index)
    {
       link(index, false);
-      bySink.erase(subs[index].key);
+      if (auto pos = bySink.find(subs[index].key); pos != bySink.end())
+      {
+         std::erase(pos->second, index);
+         if (pos->second.empty())
+            bySink.erase(pos);
+      }
       subs[index] = Subscriber{};
       freeSubs.push_back(index);
    }
 
-   void UiEventDispatcher::subscribe(const std::shared_ptr<UiEventSink>& sink,
-                                     const UiSubscription&               subscription)
+   std::vector<std::uint32_t> UiEventDispatcher::subscribe(
+       const std::shared_ptr<UiEventSink>& sink,
+       const UiSubscription&               subscription)
    {
+      // A subscription the sink already has, named again, goes on: it is
+      // not new, and is not given again the blocks it has had. (The set is
+      // replaced as a whole each time one subscription of a socket changes.)
+      std::vector<std::uint32_t> had;
+      if (auto pos = bySink.find(sink.get()); pos != bySink.end())
+         for (auto index : pos->second)
+            had.push_back(subs[index].sub);
       unsubscribe(sink.get());
+      std::vector<std::uint32_t> added;
       if (subscription.filters.empty())
-         return;
-      std::uint32_t index;
-      if (!freeSubs.empty())
-      {
-         index = freeSubs.back();
-         freeSubs.pop_back();
-      }
-      else
-      {
-         index = static_cast<std::uint32_t>(subs.size());
-         subs.emplace_back();
-      }
-      auto& sub   = subs[index];
-      sub.sink    = sink;
-      sub.key     = sink.get();
-      sub.filters = subscription.filters;
-      // One entry per service and account: masks of one named twice are
-      // joined
-      std::sort(sub.filters.begin(), sub.filters.end(),
+         return added;
+      // One subscriber per subscription number; within one, one entry per
+      // service and account: masks of one named twice are joined
+      auto filters = subscription.filters;
+      std::sort(filters.begin(), filters.end(),
                 [](const auto& a, const auto& b)
-                { return std::tie(a.service.value, a.user.value) <
-                         std::tie(b.service.value, b.user.value); });
-      std::size_t out = 0;
-      for (std::size_t i = 0; i < sub.filters.size(); ++i)
+                { return std::tie(a.sub, a.service.value, a.user.value) <
+                         std::tie(b.sub, b.service.value, b.user.value); });
+      for (std::size_t i = 0; i < filters.size();)
       {
-         if (out && sub.filters[out - 1].service == sub.filters[i].service &&
-             sub.filters[out - 1].user == sub.filters[i].user)
-            sub.filters[out - 1].mask |= sub.filters[i].mask;
+         std::uint32_t index;
+         if (!freeSubs.empty())
+         {
+            index = freeSubs.back();
+            freeSubs.pop_back();
+         }
          else
-            sub.filters[out++] = sub.filters[i];
+         {
+            index = static_cast<std::uint32_t>(subs.size());
+            subs.emplace_back();
+         }
+         auto& sub = subs[index];
+         sub.sink  = sink;
+         sub.key   = sink.get();
+         sub.sub   = filters[i].sub;
+         sub.from  = 0;
+         sub.filters.clear();
+         for (; i < filters.size() && filters[i].sub == sub.sub; ++i)
+         {
+            // The latest start asked for is the one that holds
+            sub.from = std::max(sub.from, filters[i].from);
+            if (!sub.filters.empty() && sub.filters.back().service == filters[i].service &&
+                sub.filters.back().user == filters[i].user)
+               sub.filters.back().mask |= filters[i].mask;
+            else
+               sub.filters.push_back(filters[i]);
+         }
+         bySink[sub.key].push_back(index);
+         link(index, true);
+         // 0 is the number of subscriptions that have none: one more
+         // service under it is something new
+         if (sub.sub == 0 || std::find(had.begin(), had.end(), sub.sub) == had.end())
+            added.push_back(index);
       }
-      sub.filters.resize(out);
-      bySink[sub.key] = index;
-      link(index, true);
+      return added;
    }
 
    void UiEventDispatcher::unsubscribe(const UiEventSink* sink)
    {
       if (auto pos = bySink.find(sink); pos != bySink.end())
-         remove(pos->second);
+      {
+         auto indexes = pos->second;
+         for (auto index : indexes)
+            remove(index);
+      }
+   }
+
+   namespace
+   {
+      // Whether a filter is to be sent this event (already prepared)
+      bool wants(const UiEventFilter&             filter,
+                 std::uint64_t                    service,
+                 psio::pssz_view<UiEvent> const&  event)
+      {
+         if (filter.service.value != service || !eventMatches(event.body()->type(), filter.mask))
+            return false;
+         auto audience = event.audience();
+         if (auto readers = audience.template get_if<EventReaders>())
+         {
+            if (filter.user.value == 0)
+               return false;
+            for (auto account : readers->accounts())
+               if (account.unpack().value == filter.user.value)
+                  return true;
+            return false;
+         }
+         if (auto key = audience.template get_if<EventKey>())
+            return key->unpack().isPublic();
+         return false;
+      }
+   }  // namespace
+
+   bool UiEventDispatcher::replay(std::uint32_t                              index,
+                                  const std::shared_ptr<const UiEventBlock>& block)
+   {
+      auto& sub  = subs[index];
+      auto  sink = sub.sink.lock();
+      if (!sink)
+         return false;
+      const auto                 n = block->count();
+      std::vector<std::uint16_t> picked;
+      for (std::uint32_t i = 0; i < n; ++i)
+      {
+         if (block->bodies[i].size == 0)
+            continue;
+         auto event   = psio::pssz_view<UiEvent>{block->event(i)};
+         auto service = block->caller(i).value;
+         for (const auto& filter : sub.filters)
+         {
+            if (wants(filter, service, event))
+            {
+               picked.push_back(static_cast<std::uint16_t>(i));
+               break;
+            }
+         }
+      }
+      if (picked.empty())
+         return true;
+      // The selection is this subscription's alone: it cannot go in the
+      // block, which others are reading
+      const auto count  = static_cast<std::uint32_t>(picked.size());
+      const bool bitmap = UiSelection::useBitmap(count, n);
+      auto       data   = std::make_shared<std::vector<std::uint64_t>>(
+          bitmap ? UiSelection::bitmapWords(n) : UiSelection::listWords(count), 0);
+      if (bitmap)
+         for (auto i : picked)
+            (*data)[i / 64] |= std::uint64_t{1} << (i % 64);
+      else
+         std::memcpy(data->data(), picked.data(), picked.size() * 2);
+      return sink->uiEvents(block, UiSelection{data->data(), count, n, bitmap}, sub.sub, data);
    }
 
    void UiEventDispatcher::prepare(UiEventBlock& block)
@@ -259,6 +353,10 @@ namespace psibase
          if (!eventMatches(type, entry.mask))
             continue;
          auto& sub = subs[entry.subscriber];
+         // A subscription that starts after this block (its query already
+         // read the block's effects)
+         if (sub.from > dispatching)
+            continue;
          // Events are visited in order, so one that was just recorded for
          // this subscriber (it is in the audience twice) is the last one.
          if (sub.last == event)
@@ -273,6 +371,7 @@ namespace psibase
    void UiEventDispatcher::dispatch(const std::shared_ptr<UiEventBlock>& block)
    {
       prepare(*block);
+      dispatching  = block->blockNum;
       const auto n = block->count();
       // Selections index events with 16 bits
       check(n <= 65536, "too many UI events in a block");
@@ -343,9 +442,10 @@ namespace psibase
          {
             remove(index);
          }
-         else if (!sink->uiEvents(shared, selection))
+         else if (!sink->uiEvents(shared, selection, sub.sub))
          {
-            remove(index);
+            // The sink is too far behind: every subscription of it ends
+            unsubscribe(sink.get());
             sink->uiReset(block->blockNum, true);
          }
       }
@@ -353,15 +453,20 @@ namespace psibase
 
    void UiEventDispatcher::reset(BlockNum after)
    {
-      for (std::uint32_t index = 0; index < subs.size(); ++index)
+      // Once per sink, whatever it is subscribed to
+      std::vector<std::shared_ptr<UiEventSink>> live;
+      std::vector<const UiEventSink*>           dead;
+      for (const auto& [key, indexes] : bySink)
       {
-         if (!subs[index].key)
-            continue;
-         if (auto sink = subs[index].sink.lock())
-            sink->uiReset(after, false);
+         if (auto sink = subs[indexes.front()].sink.lock())
+            live.push_back(std::move(sink));
          else
-            remove(index);
+            dead.push_back(key);
       }
+      for (auto key : dead)
+         unsubscribe(key);
+      for (auto& sink : live)
+         sink->uiReset(after, false);
    }
 
    // ---------------------------------------------------------------------
@@ -378,6 +483,9 @@ namespace psibase
 
    void UiEventHub::stop()
    {
+      // (`recent` holds blocks; they go back to nothing once the hub is
+      // disabled. It is the dispatch thread's, which has stopped being
+      // posted to by the time this returns, and is cleared with the hub.)
       {
          std::lock_guard l{mutex};
          enabled_.store(false, std::memory_order_relaxed);
@@ -441,11 +549,19 @@ namespace psibase
       post([self = shared_from_this(), shared = std::move(shared)]
            {
               if (self->haveLast && shared->previous != self->lastId)
+              {
+                 // Not the block after the last: what is kept is of
+                 // another fork
+                 self->recent.clear();
                  self->dispatcher.reset(shared->blockNum - 1);
+              }
               self->haveLast = true;
               self->lastNum  = shared->blockNum;
               self->lastId   = shared->blockId;
               self->dispatcher.dispatch(shared);
+              if (self->recent.size() == keepBlocks)
+                 self->recent.erase(self->recent.begin());
+              self->recent.push_back(shared);
            });
    }
 
@@ -460,6 +576,7 @@ namespace psibase
               self->haveLast = true;
               self->lastNum  = blockNum;
               self->lastId   = blockId;
+              self->recent.clear();
               self->dispatcher.reset(blockNum);
            });
    }
@@ -469,8 +586,35 @@ namespace psibase
       post([self = shared_from_this(), sink = std::move(sink),
             subscription = std::move(subscription)]
            {
-              self->dispatcher.subscribe(sink, subscription);
-              if (!subscription.filters.empty())
+              auto added     = self->dispatcher.subscribe(sink, subscription);
+              bool fromNext  = false;
+              for (auto index : added)
+              {
+                 auto from = self->dispatcher.from(index);
+                 if (from == 0)
+                 {
+                    fromNext = true;
+                    continue;
+                 }
+                 // Starts at a block already dispatched: it is given those
+                 // blocks from the ones kept, or told they are gone
+                 if (from > self->lastNum)
+                    continue;
+                 const auto oldest =
+                     self->recent.empty() ? self->lastNum + 1 : self->recent.front()->blockNum;
+                 if (from < oldest)
+                 {
+                    sink->uiGap(self->dispatcher.sub(index), oldest);
+                    continue;
+                 }
+                 for (const auto& block : self->recent)
+                 {
+                    if (block->blockNum >= from && !self->dispatcher.replay(index, block))
+                       break;
+                 }
+              }
+              // A subscription with no starting block is told where it starts
+              if (fromNext)
                  sink->uiSubscribed(self->lastNum);
            });
    }

@@ -89,6 +89,14 @@ mod service {
         unimplemented!()
     }
 
+    /// The reply `req` would get, for a request that did not arrive as an
+    /// HTTP request of its own (a query sent over the events socket).
+    /// Called by x-http.
+    #[action]
+    fn query(req: HttpRequest) -> Option<HttpReply> {
+        unimplemented!()
+    }
+
     /// Returns the root host for a given host
     #[action]
     fn rootHost(host: String) -> psio::pssz::RawString {

@@ -554,6 +554,48 @@ namespace SystemService
       }
    }  // serve()
 
+   std::optional<HttpReply> HttpServer::query(HttpRequest req)
+   {
+      check(getSender() == XHttp::service, "Wrong sender");
+
+      bool requireIdentity = req.getHeader(XHttp::gateHeader).has_value();
+      std::erase_if(req.headers,
+                    [](const auto& header) { return header.matches(XHttp::gateHeader); });
+
+      // Who is asking: the token the query was sent with, or nobody. (A
+      // page's cookie is never here: the socket's owner attaches a token.)
+      auto session = recurse().to<RTransact>().getSession(req);
+      auto user    = session.user;
+      http_detail::stripAuthenticationHeaders(req);
+
+      auto root        = to<XHttp>().rootHost(req.host);
+      auto service_opt = getTargetService(req, root);
+      if (!service_opt || service_opt->subaccount() || getRedirect(*service_opt))
+         return {};
+
+      auto service =
+          (req.target.starts_with(HttpServer::commonApiPrefix) ? HttpServer::commonApiService
+                                                               : service_opt.value());
+      bool guestOnly = !session.user && !session.guest.empty();
+      if (requireIdentity && !gateExempt(service, req) &&
+          (!session.billable() || (guestOnly && !guestMayRequest(*service_opt, req))))
+      {
+         std::string_view msg = R"({"error":"sign-in required"})";
+         return HttpReply{.status      = HttpStatus::unauthorized,
+                          .contentType = "application/json",
+                          .body        = std::vector(msg.begin(), msg.end())};
+      }
+
+      std::optional<HttpReply> result;
+      if (auto registered = getServer(service))
+         result = recurse().to<ServerInterface>(*registered)
+                      .serveSys(req, std::optional<std::int32_t>{}, user);
+      if (!result)
+         result = recurse().to<ServerInterface>("sites"_a)
+                      .serveSys(req, std::optional<std::int32_t>{}, user);
+      return result;
+   }
+
    std::string HttpServer::rootHost(psio::pssz_view<std::string> host)
    {
       return to<XHttp>().rootHost(host);
