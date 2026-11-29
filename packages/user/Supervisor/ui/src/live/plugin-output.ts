@@ -16,10 +16,10 @@ const MAX_VIEW = 4 * 1024 * 1024;
 const MAX_LINES = 16;
 const MAX_NOTICES = 64;
 
-// The node's event service (packages/local/XEvents) states no limit on a
-// query's `target` or `body`; what bounds them is the size of one message
-// on the socket. These are far inside it, and far more than a query to an
-// app's own service needs.
+// The node's event service (packages/local/XEvents) closes the socket on a
+// query whose `target` is over 2048 bytes or whose `body` is over 64 KiB.
+// The same bounds are checked here first, so that a bad query fails its
+// own app and does not cost every other app its subscriptions.
 const MAX_TARGET = 2048;
 const MAX_QUERY = 64 * 1024;
 /** psibase::eventTypeBits: a service has at most 56 events, one bit each. */
@@ -37,8 +37,13 @@ const bad = (what: string): never => {
     throw new BadOutput(what);
 };
 
+// Measured in UTF-8 bytes, as the node measures a query: a string of `max`
+// characters can be several times `max` bytes.
+const bytes = new TextEncoder();
 const text = (value: unknown, what: string, max = MAX_TEXT): string =>
-    typeof value === "string" && value.length <= max ? value : bad(what);
+    typeof value === "string" && value.length <= max && bytes.encode(value).length <= max
+        ? value
+        : bad(what);
 
 /**
  * A path inside the app: it cannot name another site. It starts with one

@@ -136,12 +136,17 @@ export type StorageMark = { key: string; value: string | null }[];
 
 /** Whether everything a mark was taken of is still as it was. */
 export const unchanged = (mark: StorageMark): boolean =>
-    mark.every(({ key, value }) => localStorage.getItem(key) === value);
+    // An empty mark means "cannot tell", never "unchanged": if finding the
+    // current user ever stops reading localStorage, this must say so
+    // rather than pass for ever.
+    mark.length > 0 && mark.every(({ key, value }) => localStorage.getItem(key) === value);
 
 /**
  * Runs `read` (synchronous) and gives its answer with the entries of
  * localStorage it read. For `Supervisor.asPage` only.
  */
+// TODO: replace the prototype wrap with a hook in plugin-host.ts ("the
+// storage keys this call read"), with that file's owner's agreement.
 export const withStorageMark = <T>(read: () => T): [T, StorageMark] => {
     const reads: StorageMark = [];
     // Storage.prototype, in a browser. (Never assign to `localStorage`
@@ -161,7 +166,14 @@ export const withStorageMark = <T>(read: () => T): [T, StorageMark] => {
     }
     // Of what was read, what localStorage holds (session storage is this
     // tab's alone and is not where who is signed in is kept).
-    return [answer, reads.filter(({ key, value }) => localStorage.getItem(key) === value)];
+    const mark = reads.filter(({ key, value }) => localStorage.getItem(key) === value);
+    // Finding who is signed in reads at least one entry even when nobody
+    // is (the missing entry is recorded as null). If it read none, the
+    // way the current user is kept has changed and this check would no
+    // longer notice a change of user: fail the turn rather than go on.
+    if (mark.length === 0)
+        throw new Error("live apps: finding the current user read nothing from localStorage");
+    return [answer, mark];
 };
 
 /**
