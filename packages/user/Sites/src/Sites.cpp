@@ -614,6 +614,10 @@ namespace SystemService
             else
             {
                reply.headers.push_back({"ETag", etag});
+               // Readable by a page of another origin, so that whoever
+               // keeps a copy of the file (the supervisor keeps plugins)
+               // knows which version the bytes it was given are.
+               reply.headers.push_back({"Access-Control-Expose-Headers", "ETag"});
             }
 
             if (request.method != "HEAD")

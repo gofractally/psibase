@@ -8,8 +8,9 @@ import {
     requestSignIn,
 } from "./guest-session";
 import { DownloadFailed } from "./errors";
+import { keepFile } from "./plugin/file-cache";
 
-export const wasmFromUrl = async (url: string) => {
+export const wasmFromUrl = async (url: string, keep = false) => {
     let headers: [string, string][] = [];
     // An account's token when one is active, otherwise the guest's, so the
     // download is attributed to someone.
@@ -17,15 +18,13 @@ export const wasmFromUrl = async (url: string) => {
     if (token) {
         headers = [["Authorization", `Bearer ${token}`]];
     }
-    return fetch(url, {
-        headers,
-    })
-        .then((res) => {
-            if (res.status === 401) requestSignIn();
-            if (!res.ok) throw new DownloadFailed(url);
-            return res.arrayBuffer();
-        })
-        .then((buffer) => new Uint8Array(buffer));
+    const res = await fetch(url, { headers });
+    if (res.status === 401) requestSignIn();
+    if (!res.ok) throw new DownloadFailed(url);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    // Kept for the next page load, under the version this answer named.
+    if (keep) void keepFile(url, res.headers.get("ETag"), bytes);
+    return bytes;
 };
 
 export const serviceFromOrigin = (callerOrigin: string): string | undefined => {

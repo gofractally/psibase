@@ -925,6 +925,44 @@ await step("4e", "over the whole run no page opened a WebSocket to x-events itse
 
 // ---------------------------------------------------------------------
 
+// The supervisor keeps plugin files on the device and asks `sites` once
+// which of them are still current (Supervisor plugin/file-cache.ts).
+await step("4.1", "loading the wallet again asks for no plugin file, and asks sites once which are current", a, async (page) => {
+    const wasm = [];
+    const versions = [];
+    const seen = (r) => {
+        const url = r.url();
+        if (r.method() === "GET" && /\.wasm(\?|$)/.test(url)) wasm.push(url);
+        if (r.method() === "POST" && url.includes("//sites.") && (r.postData() ?? "").includes("getContentAt"))
+            versions.push(url);
+    };
+    const answers = [];
+    const answered = async (r) => {
+        const url = r.url();
+        if (url.includes("//sites.") && r.request().method() === "POST")
+            answers.push(`${r.status()} auth=${((await r.request().allHeaders()).authorization ?? "none").slice(0, 30)} ${(await r.text().catch(() => "")).slice(0, 200)}`);
+        if (/accounts\.[^/]+\/plugin\.wasm/.test(url))
+            answers.push(`wasm ${r.status()} auth=${((await r.request().allHeaders()).authorization ?? "none").slice(0, 30)} etag=${r.headers()["etag"]} expose=${r.headers()["access-control-expose-headers"]}`);
+    };
+    page.on("response", answered);
+    page.on("request", seen);
+    try {
+        await page.reload();
+        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        await page.waitForLoadState("networkidle");
+    } finally {
+        page.off("request", seen);
+    }
+    page.off("response", answered);
+    const kept = await page.frames().find((f) => f.url().includes("//supervisor."))?.evaluate(async () => {
+        const c = await caches.open("psibase-plugin-files-v1");
+        return (await c.keys()).length;
+    }).catch((e) => String(e));
+    if (wasm.length) throw new Error(`${wasm.length} plugin files were asked for (sites asked ${versions.length}; kept ${kept}; ${answers.join(" | ")}): ${wasm.slice(0, 2).join(", ")}`);
+    if (versions.length !== 1) throw new Error(`sites was asked ${versions.length} times`);
+    return "0 plugin files, 1 question";
+});
+
 console.log("\n== Sockets ==");
 for (const p of [a, b]) {
     for (const h of p.handshakes.filter((h) => h.url?.includes("x-events."))) {
