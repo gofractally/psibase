@@ -88,6 +88,7 @@ Holding and releasing are done by services in their own code. The wallet has no 
 | `UserConfTable` | account | settings for every token | the account |
 | `BalConfTable` | (account, token) | settings for one token, replacing the general ones | the account |
 | `HeldTable` | (custodian, account, token); also by (account, custodian, token) | amount the custodian holds for the account | the two accounts |
+| `AgreedTable` | (account, token) | nothing: the row is the fact that the account agreed to the token's terms | the account |
 
 Every key is made of account numbers and token numbers. No table holds a free-text name.
 
@@ -96,6 +97,8 @@ In circulation is `issued - burned`. A burn and a recall both add to `burned`.
 Token flags: untransferable (only the owner may credit it), unrecallable, policy locked. The last two cannot be turned off.
 
 Account settings: emptied balances keep their rows (for every token, or for one). Credits of a token arrive directly only if the account has said so for that token: accepting a token is agreeing to its terms, so there is no setting, and no action, that accepts every token. In the wallet the switch is on the token's page ("Accept this token automatically"), and it is offered once more right after a token is accepted for the first time; Settings lists the tokens accepted automatically and has no switch for it. Keeping emptied balances is under Settings, Advanced.
+
+**Agreeing and accepting are two things.** An account agrees to a token's terms once, by its own act: the first time it accepts the token (`debit`), or by making its supply (`mint`). That is recorded in `AgreedTable` and never changed. Being sent a token is not agreeing to it, and nobody agrees for somebody else. After that the account either accepts each transfer itself, which accepts that payment and says nothing more about the terms, or turns on accepting the token automatically, which is refused (`accept this token once before accepting it automatically`) for a token it has not agreed to. Removing an account's settings for a token does not remove its agreement. When a token's terms are a stored file (see [Not built yet](#not-built-yet)), the version agreed to belongs in the same row.
 
 ## Actions
 
@@ -151,8 +154,9 @@ History events are the record a page shows and pages through. UI events only tel
 | 17 | `UserConfSet(account, flags)` | UI | `account` | settings |
 | 18 | `BalConfSet(account, token, flags)` | UI | `account` | settings for one token |
 | 19 | `BalConfDeleted(account, token)` | UI | `account` | settings for one token |
+| 20 | `Agreed(account, token)` | UI | `account` | the account has agreed to the token's terms; once per account and token |
 
-The number is the event's bit in a subscription mask and is part of the interface. There are twenty, 0 to 19. `source` is the account's balance (`Balance`), what the account holds as custodian for a named account (`Held(account)`), or its pending amount to a named debitor (`Pending(debitor)`).
+The number is the event's bit in a subscription mask and is part of the interface. There are twenty-one, 0 to 20. `source` is the account's balance (`Balance`), what the account holds as custodian for a named account (`Held(account)`), or its pending amount to a named debitor (`Pending(debitor)`).
 
 The account that tokens are held for reads `Held` and `Released`: it is told when what is held for it changes. Being told gives it no authority over the tokens.
 
@@ -273,3 +277,4 @@ Measured once, outside the normal build: with an 8 KiB stack and memory fixed at
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page (see [The live view](#the-live-view)).
 - Restricted tokens (details visible only to holders), group readers.
 - Symbols.
+- A token's terms as a stored file (its hash beside the icon's), shown when the token is first accepted, with the version agreed to recorded in `AgreedTable` and the agreement reported as a history event. Today the agreement is recorded and reported (`Agreed`, a UI event that keeps the view current) but there is no text to agree to.
