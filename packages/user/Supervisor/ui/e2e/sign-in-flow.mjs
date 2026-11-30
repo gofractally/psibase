@@ -171,6 +171,11 @@ const buttonSays = (page, text) =>
         { timeout: T },
     );
 const notice = async (page) => ((await page.locator("#notice").innerText().catch(() => "")) ?? "").trim();
+/** Going to the app without being signed in: wherever the sign-in page puts them. */
+const toFirstScreenOrStep = async (page) => {
+    await page.goto(`${S}://${app}.${root}/`);
+    await page.waitForSelector("#signin", { timeout: T });
+};
 /** The first screen for someone on their way to the app. */
 const toFirstScreen = async (page) => {
     await page.goto(`${S}://${app}.${root}/`);
@@ -360,6 +365,62 @@ await step(a, `on a browser that knows nothing, picking ${B}'s passkey for ${A} 
     const made = prompts(a);
     check(made.create === 0, "a passkey was created");
     return `"${said}"`;
+});
+
+// ============================== a sign-up interrupted, and a session left over
+
+const d = await person("D", true);
+const D = `fd${rand()}1`;
+const D2 = `fe${rand()}1`;
+
+await step(d, `${D} picks a name and stops at the unique-person step: coming back, that step names the account, and another name starts again`, async (page) => {
+    await toFirstScreen(page);
+    await page.fill("#start-name", D);
+    await buttonSays(page, "Sign up");
+    await page.click("#btn-create");
+    await page.waitForSelector("#acct-providers button", { timeout: T });
+    // They leave and come back to the app later.
+    await toFirstScreenOrStep(page);
+    await page.waitForSelector("#acct-providers button", { timeout: T });
+    const title = (await page.locator("#acct-title").innerText()).trim();
+    check(title === `Create ${D}`, `the step is titled "${title}"`);
+    check((await passkeys(d)).length === 1, `the device has ${(await passkeys(d)).length} passkeys`);
+    await page.click("text=Use a different name");
+    await welcome(page);
+    check((await page.inputValue("#start-name")) === "", `the name field holds "${await page.inputValue("#start-name")}"`);
+    const left = await remembered(d);
+    check(!left.session && !left.passkey && !left.accounts?.pendingName, `left behind: ${JSON.stringify(left)}`);
+    return `"${title}"; then the first screen, with nothing kept`;
+});
+
+await step(d, "a session left over with no account and no name starts on the first screen, not at the unique-person step", async (page) => {
+    // As an earlier version of the page, or a passkey that turned out not
+    // to be an account's, left it: a session, and nothing that says whose.
+    await page.fill("#start-name", D2);
+    await buttonSays(page, "Sign up");
+    await page.click("#btn-create");
+    await page.waitForSelector("#acct-providers button", { timeout: T });
+    await page.evaluate(() => {
+        localStorage.removeItem("psibase.has-passkey.v1");
+        localStorage.removeItem("psibase.accounts.v1");
+    });
+    d.log.length = 0;
+    await page.goto(`${S}://${app}.${root}/`);
+    await welcome(page);
+    check(!(await visible(page, "#acct-providers button")), "the unique-person step is shown");
+    check((await page.inputValue("#start-name")) === "", `the name field holds "${await page.inputValue("#start-name")}"`);
+    const made = prompts(d);
+    check(made.get === 0 && made.create === 0, `a passkey was asked for: ${JSON.stringify(made)}`);
+    check(!(await remembered(d)).session, "the left-over session was kept");
+    // And from there it is an ordinary sign-up: one new passkey, named.
+    await page.fill("#start-name", D2);
+    await buttonSays(page, "Sign up");
+    await page.click("#btn-create");
+    await carryOn(d, D2);
+    check(prompts(d).create === 1 && prompts(d).get === 0, `prompts: ${JSON.stringify(prompts(d))}`);
+    check((await sessionSub(d)) === D2, `the app's session is ${await sessionSub(d)}`);
+    check((await passkeys(d)).some((k) => k.says === says(D2)), "no passkey says it is for the account");
+    return `first screen; then ${D2} with ${JSON.stringify(prompts(d))}`;
 });
 
 // =================================== a passkey that gives no secret (no PRF)
