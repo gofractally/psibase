@@ -205,7 +205,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             button.type = "button";
             button.className = "si-btn si-provider";
             button.textContent = `Create with ${account}`;
-            button.addEventListener("click", () => showName(undefined, account));
+            button.addEventListener("click", () => showName(account));
             list.append(button);
         }
         list.hidden = false;
@@ -299,17 +299,58 @@ export const runAccountStep = async (ctx: PageContext) => {
     };
 
     // Leaves the sign-up that is in progress and goes back to the first
-    // screen. The passkey made for the name that was picked is of no use to
-    // anybody: the password manager is told so where the browser can.
-    const startOver = async () => {
-        const made = ctx.session.credentialId;
-        if (canDiscardPasskey()) await discardPasskey(made).catch((e) => console.warn(e));
+    // screen; `taken` is the name, when that is why. A passkey that was
+    // made for the name in this sign-up is of no use to anybody: the
+    // password manager is told so where the browser can. Any other passkey
+    // (one reused after the chain was started again, or an account's) is
+    // the visitor's own and is left alone.
+    const startOver = async (taken?: string) => {
+        const made = loadDevice().pendingMade;
+        const orphan = made && made === ctx.session.credentialId ? made : undefined;
+        const removed =
+            !!orphan &&
+            canDiscardPasskey() &&
+            (await discardPasskey(orphan).then(
+                () => true,
+                (e) => {
+                    console.warn(e);
+                    return false;
+                },
+            ));
         dropPendingName();
         await dropHeld();
         clearGuestSession();
-        window.location.replace(
-            `${window.location.pathname}?app=${encodeURIComponent(ctx.app)}&path=${encodeURIComponent(ctx.path)}`,
+        const back = new URLSearchParams({ app: ctx.app, path: ctx.path });
+        if (taken) {
+            back.set("taken", taken);
+            back.set("passkey", removed ? "removed" : orphan ? "left" : "kept");
+        }
+        window.location.replace(`${window.location.pathname}?${back}`);
+    };
+
+    // Creating the account that was named on the first screen failed, or
+    // the network could not be asked about the name: the same name again,
+    // or the first screen. Never another name here: this session's passkey
+    // was made for this one.
+    const showCreatePicked = (picked: string) => {
+        frame(
+            `Create ${picked}`,
+            `Your passkey for ${picked} is made and you are verified. ${picked} has not been created yet.`,
+            3,
         );
+        const list = $("acct-list");
+        list.textContent = "";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "si-btn si-primary";
+        button.textContent = `Create ${picked}`;
+        button.addEventListener("click", () => {
+            creator = undefined;
+            void create(picked);
+        });
+        list.append(button);
+        list.hidden = false;
+        links(guestLink, { label: "Use a different name", run: () => void startOver() });
     };
 
     const showProviders = (status: Status) => {
@@ -419,41 +460,25 @@ export const runAccountStep = async (ctx: PageContext) => {
     const availability = (name: string) =>
         api<{ ok: boolean; problem: string }>(`/check_name?name=${encodeURIComponent(name)}`);
 
-    /** `link`: the provider sign-in behind a sponsored account. `by`: the visitor's own account that creates it. */
-    const showName = (link: LinkInfo | undefined, by?: string) => {
+    /**
+     * Asks what a further account is called; `by` is the visitor's own
+     * account that creates it. (A first account is never named here: it is
+     * named on the first screen, where its passkey is made for that name.)
+     */
+    const showName = (by: string) => {
         creator = by;
-        if (by) {
-            frame(
-                "Name your new account",
-                `${by} creates it and becomes its recovery partner. You'll be signed in to ${ctx.app} as the new account. The name can't be changed later.`,
-            );
-        } else {
-            frame(
-                "Choose your name",
-                !link || link.provider === "dev"
-                    ? "This is how others will see you. It can't be changed later."
-                    : `Verified as ${link.handle}. Now pick how others will see you here. It can't be changed later.`,
-                3,
-            );
-        }
+        frame(
+            "Name your new account",
+            `${by} creates it and becomes its recovery partner. You'll be signed in to ${ctx.app} as the new account. The name can't be changed later.`,
+        );
         nameForm({
             label: "Your name on this network",
             button: "Create account",
             rule: NAME_RULE,
             check: availability,
-            // The name picked when the passkey was made, if it is still
-            // wanted; otherwise something like the provider's handle.
-            suggestion: by
-                ? undefined
-                : (loadDevice().pendingName ??
-                  link?.handle
-                      .toLowerCase()
-                      .replace(/[^a-z0-9-]/g, "")
-                      .replace(/^[^a-z]+/, "")
-                      .slice(0, 10)),
             submit: (name) => void create(name),
         });
-        links(by ? backLink : guestLink);
+        links(backLink);
     };
 
     // -------------------------------------------------------- provider
@@ -978,7 +1003,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 ? showCreateNamed(wantedName, held)
                 : held.length > 1
                   ? showCreators(held)
-                  : showName(undefined, held[0]);
+                  : showName(held[0]);
         if (status.link?.account) {
             // The provider sign-in already has its account. If this browser
             // does not hold it yet, bring it here first.
@@ -993,22 +1018,24 @@ export const runAccountStep = async (ctx: PageContext) => {
         if (!status.open) return showClosed();
         if (status.link) {
             // Back from the provider. The visitor named the account on the
-            // first screen, so it is created under that name without asking
-            // again. The form is shown only if the name cannot be had any
-            // more, or if creating it failed.
+            // first screen, and this session's passkey was made for that
+            // name: its user id and its label in the password manager say
+            // so, for good. So the account is created under that name
+            // without asking again, and under no other. If the name cannot
+            // be had any more (someone took it meanwhile), another name is
+            // another account with a passkey of its own: back to the first
+            // screen, which says why.
             const picked = loadDevice().pendingName;
-            if (picked && !triedPicked && NAME_RULE.test(picked) && !picked.endsWith("-")) {
+            if (!picked || !NAME_RULE.test(picked) || picked.endsWith("-")) return startOver();
+            const reply = await availability(picked).catch(() => undefined);
+            if (reply && !reply.ok) return startOver(picked);
+            if (reply && !triedPicked) {
                 triedPicked = true;
-                const reply = await availability(picked).catch(() => undefined);
-                if (reply?.ok) {
-                    creator = undefined;
-                    return create(picked);
-                }
-                showName(status.link);
-                if (reply) notice(`${picked} can't be used any more: ${reply.problem} Choose another name.`);
-                return;
+                creator = undefined;
+                return create(picked);
             }
-            return showName(status.link);
+            // Creating it failed, or the network could not be asked.
+            return showCreatePicked(picked);
         }
         if (status.providers.length === 0) return showClosed();
         return showProviders(status);

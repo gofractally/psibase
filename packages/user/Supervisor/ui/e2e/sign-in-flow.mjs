@@ -16,6 +16,11 @@
 //   - signing in is a name and one passkey prompt, with no account chooser
 //     and no password field for a passkey that needs none;
 //   - a passkey picked for the wrong name is named, and nothing is signed in;
+//   - the only test of a passkey is the chain: when the chain cannot be asked,
+//     nobody is signed in, whatever this browser remembers;
+//   - a passkey is one name's for good: if the name is taken while its owner
+//     is being verified, they start again, and no other name is created
+//     from that passkey;
 //   - after signing out the browser knows nothing of who was here.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
@@ -343,8 +348,22 @@ await step(a, `the session lapses: ${A}'s name is offered and its passkey, and n
     return `prompts: ${JSON.stringify(made)}`;
 });
 
-await step(a, `on a browser that knows nothing, picking ${B}'s passkey for ${A} is named, and signs nobody in`, async (page) => {
-    await signOutEverywhere(a);
+await step(a, `the chain cannot be asked: on a browser that still lists ${A}, another passkey presented for ${A} signs nobody in`, async (page) => {
+    // The session ends without a sign-out, so the browser still lists A as
+    // an account it holds the signing key of. Someone at this browser
+    // names A and presents a passkey that is not A's, at a moment when the
+    // account cannot be read from the chain.
+    await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    await page.evaluate((name) => {
+        localStorage.removeItem("psibase.guest-session.v1");
+        // Without the note of which passkey opened A, the device offers
+        // whatever it has.
+        const device = JSON.parse(localStorage.getItem("psibase.accounts.v1"));
+        for (const entry of device.accounts) if (entry.name === name) delete entry.credentialId;
+        localStorage.setItem("psibase.accounts.v1", JSON.stringify(device));
+    }, A);
+    await a.context.clearCookies();
     // The device has both passkeys. With A's taken away, the one that can
     // be picked for the name A is B's: the wrong one. (A passkey put back
     // on a virtual device no longer gives its secret, so it stays away.)
@@ -352,6 +371,45 @@ await step(a, `on a browser that knows nothing, picking ${B}'s passkey for ${A} 
     check(keys.length === 2, `the device has ${keys.length} passkeys`);
     const ofA = keys.find((k) => k.says === says(A));
     await a.cdp.send("WebAuthn.removeCredential", { authenticatorId: a.authenticatorId, credentialId: ofA.credentialId });
+    const listed = ((await remembered(a)).accounts?.accounts ?? []).filter((e) => e.held !== false).map((e) => e.name);
+    check(listed.includes(A), `the browser lists ${listed.join(", ") || "nobody"}`);
+    // The account's record cannot be read; everything else answers.
+    const record = `${S}://auth-sig.${root}/graphql`;
+    let refused = 0;
+    await page.route(record, (route) => {
+        refused++;
+        return route.abort();
+    });
+    await toFirstScreen(page);
+    await page.fill("#start-name", A);
+    await buttonSays(page, "Log in");
+    a.log.length = 0;
+    await page.click("#btn-create");
+    await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
+    const said = await notice(page);
+    await page.unroute(record);
+    check(refused > 0, "the account was never asked for");
+    check(new URL(page.url()).host === `supervisor.${root}`, `the visitor was sent on to ${page.url()}`);
+    check(said.includes("Could not check") && said.includes("nobody was signed in"), `the page said: "${said}"`);
+    check((await sessionSub(a)) === undefined, `somebody was signed in: ${await sessionSub(a)}`);
+    check(!(await remembered(a)).session, "a session was kept for a passkey that proved nothing");
+    const made = prompts(a);
+    check(made.create === 0 && made.get === 1, `prompts: ${JSON.stringify(made)}`);
+    // With the chain answering, B's passkey opens B, as before.
+    await page.fill("#start-name", B);
+    await buttonSays(page, "Log in");
+    await page.click("#btn-create");
+    await carryOn(a, B);
+    check((await sessionSub(a)) === B, `the app's session is ${await sessionSub(a)}`);
+    return `"${said}"; the record was refused ${refused} time(s); then ${B} signs in with its own passkey`;
+});
+
+await step(a, `on a browser that knows nothing, picking ${B}'s passkey for ${A} is named, and signs nobody in`, async (page) => {
+    await signOutEverywhere(a);
+    // The device has B's passkey only (the step before took A's away), so
+    // the one that can be picked for the name A is the wrong one.
+    const keys = await passkeys(a);
+    check(keys.length === 1 && keys[0].says === says(B), `the device's passkeys say ${keys.map((k) => k.says)}`);
     await toFirstScreen(page);
     await page.fill("#start-name", A);
     await buttonSays(page, "Log in");
@@ -421,6 +479,72 @@ await step(d, "a session left over with no account and no name starts on the fir
     check((await sessionSub(d)) === D2, `the app's session is ${await sessionSub(d)}`);
     check((await passkeys(d)).some((k) => k.says === says(D2)), "no passkey says it is for the account");
     return `first screen; then ${D2} with ${JSON.stringify(prompts(d))}`;
+});
+
+// ================================== the name is taken while its owner is verified
+
+const f = await person("F", true);
+const F = `ff${rand()}1`;
+const F2 = `fg${rand()}1`;
+f.handle = `person-${rand()}`;
+
+await step(f, `${F} is taken while its owner is at the unique-person step: they are sent back to the first screen and told why, and no other name is created from the passkey made for ${F}`, async (page) => {
+    await toFirstScreen(page);
+    await page.fill("#start-name", F);
+    await buttonSays(page, "Sign up");
+    await page.click("#btn-create");
+    await page.waitForSelector("#acct-providers button", { timeout: T });
+    const first = await passkeys(f);
+    check(first.length === 1 && first[0].says === says(F), `the device's passkeys say ${first.map((k) => k.says)}`);
+    // Meanwhile somebody else, already signed in, creates an account of
+    // that name.
+    await d.page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
+    await welcome(d.page);
+    await d.page.fill("#start-name", F);
+    await buttonSays(d.page, "Sign up");
+    await d.page.click("#btn-create");
+    await carryOn(d, F, { creator: D2 });
+    check((await record(d, F))?.partner === D2, `${F} was not created by ${D2}`);
+    // The first visitor goes on: verified by the provider, and back.
+    f.log.length = 0;
+    await page.click("#acct-providers button >> nth=0");
+    // (A stand-in provider has a page to approve on; the development
+    // provider has none.)
+    for (const end = Date.now() + T, done = { approved: false }; !(await visible(page, "#view-welcome:not([hidden])")); ) {
+        if (Date.now() > end) throw new Error("did not come back to the first screen");
+        if (!done.approved && (await visible(page, "#login"))) {
+            done.approved = true;
+            await page.fill("#login", f.handle);
+            await page.click("#approve");
+        }
+        await page.waitForTimeout(300);
+    }
+    await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
+    const said = await notice(page);
+    check(said.includes(`${F} was taken`) && said.includes("choose another name"), `the page said: "${said}"`);
+    check(!(await visible(page, "#acct-name-form")), "a form for another name is shown");
+    check(!new URL(page.url()).searchParams.has("taken"), "the reason stays in the address, to be said again on a reload");
+    const left = await remembered(f);
+    check(!left.session && !left.accounts?.pendingName && !left.accounts?.pendingMade, `left behind: ${JSON.stringify(left)}`);
+    check(prompts(f).create === 0 && prompts(f).get === 0, `a passkey was asked for: ${JSON.stringify(prompts(f))}`);
+    const after = await passkeys(f);
+    const removed = !after.some((k) => k.says === says(F));
+    // What became of the passkey made for the first name is said too.
+    check(said.includes("told to remove") || said.includes("you can delete it"), `the page said: "${said}"`);
+    // Another name is another account with a passkey of its own, and the
+    // same person is verified again for it.
+    f.log.length = 0;
+    await page.fill("#start-name", F2);
+    await buttonSays(page, "Sign up");
+    await page.click("#btn-create");
+    const did = await carryOn(f, F2);
+    check(prompts(f).create === 1 && prompts(f).get === 0, `prompts: ${JSON.stringify(prompts(f))}`);
+    check((await sessionSub(f)) === F2, `the app's session is ${await sessionSub(f)}`);
+    const now = await passkeys(f);
+    check(now.some((k) => k.says === says(F2)), `no passkey says it is for ${F2}: ${now.map((k) => k.says)}`);
+    const owner = await record(f, F);
+    check(owner?.partner === D2, `${F} changed hands: its partner is ${owner?.partner}`);
+    return `"${said}"; the passkey made for ${F} is ${removed ? "gone from the device" : "still on the device"}; then ${F2}: ${did.join(", ")}, passkeys say ${now.map((k) => k.says).join(", ")}`;
 });
 
 // =================================== a passkey that gives no secret (no PRF)
