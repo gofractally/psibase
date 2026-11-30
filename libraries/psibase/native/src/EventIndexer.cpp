@@ -104,7 +104,7 @@ namespace psibase
       written      = 0;
       shifted      = 0;
       committedOwn = 0;
-      warnedLost   = false;
+      spill.clear();
       regionState.store(regionPending);
       wake.notify_all();
       return current;
@@ -123,50 +123,95 @@ namespace psibase
       if (regionState.load() != regionReady)
          return;
       const auto need = recordHeader + static_cast<std::uint32_t>(event.size());
-      if (written + need > capacity)
+      auto       put  = [&](char* to)
       {
-         // What is not yet the block's has to stay; if that and this event
-         // are more than the whole region, the event is not indexed.
-         if ((written - committedOwn) + need > capacity)
-         {
-            if (!warnedLost)
-            {
-               warnedLost = true;
-               PSIBASE_LOG(loggers::generic::get(), warning)
-                   << "A transaction of block " << blockNum
-                   << " emitted more history events than the indexer's region holds; the rest "
-                      "are not indexed";
-            }
-            return;
-         }
-         // Back-pressure inside the block: the indexer reads what is the
-         // block's, then what is not yet moves to the front
-         wantRoom = true;
-         wake.notify_all();
-         waitFor(l, "room", [&] { return parked || regionState.load() != regionReady; });
-         wantRoom = false;
-         if (regionState.load() != regionReady)
-            return;
-         std::memmove(region, region + committed, written - committed);
-         written -= committed;
-         shifted += committed;
-         committedOwn = 0;
-         committed    = 0;
-         parked       = false;
-         ++epoch;
-         wake.notify_all();
+         const auto size = static_cast<std::uint32_t>(event.size());
+         std::memcpy(to, &size, 4);
+         std::memcpy(to + 4, &service.value, 8);
+         std::memcpy(to + recordHeader, event.data(), event.size());
+      };
+      if (!spill.empty() || (written + need > capacity && (written - committedOwn) + need > capacity))
+      {
+         // The transaction has emitted more than the whole region holds.
+         // What is not the block's yet cannot be given to the indexer and
+         // cannot be dropped: the rest of the transaction's events wait
+         // here, on the node's side, and are given in parts once it has
+         // succeeded (publish). Rare, and the one case with a second copy.
+         if (spill.empty())
+            spillBase = shifted + written;
+         const auto at = spill.size();
+         spill.resize(at + need);
+         put(spill.data() + at);
+         return;
       }
-      const auto size = static_cast<std::uint32_t>(event.size());
-      std::memcpy(region + written, &size, 4);
-      std::memcpy(region + written + 4, &service.value, 8);
-      std::memcpy(region + written + recordHeader, event.data(), event.size());
+      if (written + need > capacity && !makeRoom(l))
+         return;
+      put(region + written);
       written += need;
+   }
+
+   bool EventIndexer::makeRoom(std::unique_lock<std::mutex>& l)
+   {
+      // Back-pressure inside the block: the indexer reads what is the
+      // block's, then what is not yet moves to the front
+      wantRoom = true;
+      wake.notify_all();
+      waitFor(l, "room", [&] { return parked || regionState.load() != regionReady; });
+      wantRoom = false;
+      if (regionState.load() != regionReady)
+         return false;
+      std::memmove(region, region + committed, written - committed);
+      written -= committed;
+      shifted += committed;
+      committedOwn = 0;
+      committed    = 0;
+      parked       = false;
+      ++epoch;
+      wake.notify_all();
+      return true;
+   }
+
+   void EventIndexer::drainSpill(std::unique_lock<std::mutex>& l)
+   {
+      // The transaction succeeded: its events that did not fit are the
+      // block's, and go through the region a part at a time
+      std::size_t at = 0;
+      while (at < spill.size() && regionState.load() == regionReady)
+      {
+         std::uint32_t size;
+         std::memcpy(&size, spill.data() + at, 4);
+         const auto need = recordHeader + size;
+         if (written + need > capacity)
+         {
+            committed    = written;
+            committedOwn = written;
+            if (!makeRoom(l))
+               break;
+            continue;
+         }
+         std::memcpy(region + written, spill.data() + at, need);
+         written += need;
+         at += need;
+      }
+      spill.clear();
+      committed    = written;
+      committedOwn = written;
+      wake.notify_all();
    }
 
    void EventIndexer::rollback(std::uint64_t block, std::uint64_t position)
    {
       if (block != current)
          return;
+      if (!spill.empty())
+      {
+         if (position > spillBase)
+         {
+            spill.resize(std::min<std::size_t>(spill.size(), position - spillBase));
+            return;
+         }
+         spill.clear();
+      }
       // Never behind what the indexer may already have read
       const auto to = position > shifted ? position - shifted : 0;
       if (to < written)
@@ -176,12 +221,14 @@ namespace psibase
    void EventIndexer::publish(std::uint64_t block)
    {
       // Only if the transaction emitted
-      if (block != current || written == committedOwn)
+      if (block != current || (written == committedOwn && spill.empty()))
          return;
-      std::lock_guard l{mutex};
+      std::unique_lock l{mutex};
       committed    = written;
       committedOwn = written;
       wake.notify_all();
+      if (!spill.empty())
+         drainSpill(l);
    }
 
    ConstRevisionPtr EventIndexer::finish(std::uint64_t block)
@@ -191,6 +238,8 @@ namespace psibase
       std::unique_lock l{mutex};
       committed    = written;
       committedOwn = written;
+      if (!spill.empty())
+         drainSpill(l);
       finishing    = true;
       wake.notify_all();
       // The indexer takes the block up if it has not yet, and completes it
