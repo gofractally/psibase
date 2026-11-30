@@ -223,4 +223,10 @@ extern "C" {
     /// `subscription` is a packed `UiSubscription`. Returns 0 or a negative
     /// error number.
     pub fn socketSubscribe(fd: i32, subscription: *const u8, size: u32) -> i32;
+
+    /// For the node-local history indexer: registers the region of this
+    /// service's memory that the node writes a block's history events into.
+    pub fn eventsRegion(region: *mut u8, size: u32) -> u32;
+    /// Waits for more of them; see the C++ declaration for the result.
+    pub fn eventsWait(region: *mut u8, size: u32, consumed: u32) -> u32;
 }

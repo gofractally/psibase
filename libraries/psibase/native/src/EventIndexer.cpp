@@ -14,52 +14,20 @@ namespace psibase
 {
    namespace
    {
-      // What the `events` service is given of one event: who emitted it,
-      // which of the service's events it is (the name that begins its
-      // data), and its packed arguments.
-      struct IndexedEvent
-      {
-         AccountNumber     service;
-         MethodNumber      type;
-         std::vector<char> data;
-         PSIO_REFLECT(IndexedEvent, service, type, data)
-      };
-
-      // The history events among events [from, to) of the buffer that are
-      // well formed, in order.
-      std::vector<IndexedEvent> collect(const UiEventBlock& events,
-                                        std::uint32_t       from,
-                                        std::uint32_t       to)
-      {
-         std::vector<IndexedEvent> result;
-         for (auto i = from; i < to; ++i)
-         {
-            if (events.kind(i) != EventKind::history)
-               continue;
-            // The service wrote these bytes; nothing has looked at them yet
-            auto bytes = events.event(i);
-            auto event = psio::validated_pssz_view<UiEvent>(std::span<const char>{bytes});
-            if (!event)
-            {
-               continue;
-            }
-            auto body = event->body();
-            auto data = body->data().unpack();
-            // An event that is to be stored names itself: the method
-            // number its schema knows it by, in front of its arguments
-            if (data.size() < 8)
-               continue;
-            std::uint64_t name;
-            std::memcpy(&name, data.data(), 8);
-            result.push_back(IndexedEvent{.service = events.caller(i),
-                                          .type    = MethodNumber{name},
-                                          .data    = {data.begin() + 8, data.end()}});
-         }
-         return result;
-      }
-   }  // namespace
+      constexpr std::uint32_t recordHeader = 12;  // u32 size, u64 service
+   }
 
    EventIndexer::EventIndexer(MakeContext makeContext) : makeContext(std::move(makeContext))
+   {
+      start();
+   }
+
+   EventIndexer::EventIndexer(Runner runner) : runner(std::move(runner))
+   {
+      start();
+   }
+
+   void EventIndexer::start()
    {
       thread = std::thread([this] { run(); });
    }
@@ -74,14 +42,12 @@ namespace psibase
       thread.join();
    }
 
-   void EventIndexer::waitDone(std::unique_lock<std::mutex>& l,
-                               std::uint64_t                 block,
-                               const char*                   what)
+   template <typename P>
+   void EventIndexer::waitFor(std::unique_lock<std::mutex>& l, const char* what, P&& pred)
    {
-      auto isDone = [&] { return completed >= block; };
       if (waitLimit.count() == 0)
-         done.wait(l, isDone);
-      else if (!done.wait_for(l, waitLimit, isDone))
+         done.wait(l, pred);
+      else if (!done.wait_for(l, waitLimit, pred))
       {
          // A mistake in the hand-off, or an index that takes for ever:
          // said out loud, where it happened, and not waited out
@@ -95,63 +61,143 @@ namespace psibase
       }
    }
 
+   void EventIndexer::waitDone(std::unique_lock<std::mutex>& l,
+                               std::uint64_t                 block,
+                               const char*                   what)
+   {
+      waitFor(l, what, [&] { return completed >= block; });
+   }
+
    void EventIndexer::drop(std::unique_lock<std::mutex>& l, std::uint64_t block, const char* what)
    {
       current = 0;
       if (working == block)
       {
-         // It is on this block: it lets go of the buffer and says so
+         // It is on this block: it lets go of it and says so
          wake.notify_all();
          waitDone(l, block, what);
       }
       else
          // It never took the block up, and now never will
          completed = std::max(completed, block);
-      events = nullptr;
-      base   = nullptr;
+      regionState.store(regionNone);
+      base = nullptr;
    }
 
-   std::uint64_t EventIndexer::begin(BlockNum            num,
-                                     ConstRevisionPtr    baseRevision,
-                                     const UiEventBlock* buffer)
+   std::uint64_t EventIndexer::begin(BlockNum num, ConstRevisionPtr baseRevision)
    {
       std::unique_lock l{mutex};
       // A block that was neither completed nor abandoned is abandoned now
       if (current)
          drop(l, current, "begin");
-      current   = ++lastBlock;
-      blockNum  = num;
-      base      = std::move(baseRevision);
-      events    = buffer;
-      published = 0;
-      finishing = false;
-      result    = nullptr;
+      current      = ++lastBlock;
+      blockNum     = num;
+      base         = std::move(baseRevision);
+      finishing    = false;
+      result       = nullptr;
+      region       = nullptr;
+      capacity     = 0;
+      committed    = 0;
+      epoch        = 0;
+      wantRoom     = false;
+      parked       = false;
+      written      = 0;
+      shifted      = 0;
+      committedOwn = 0;
+      warnedLost   = false;
+      regionState.store(regionPending);
       wake.notify_all();
       return current;
    }
 
-   void EventIndexer::publish(std::uint64_t block, std::uint32_t count)
+   void EventIndexer::write(std::uint64_t block, AccountNumber service, std::span<const char> event)
    {
-      std::lock_guard l{mutex};
-      if (block != current || count <= published)
+      if (block != current)
          return;
-      published = count;
+      if (regionState.load() == regionNone)
+         return;
+      std::unique_lock l{mutex};
+      // The indexer registers its region when it takes the block up
+      if (regionState.load() == regionPending)
+         waitFor(l, "region", [&] { return regionState.load() != regionPending; });
+      if (regionState.load() != regionReady)
+         return;
+      const auto need = recordHeader + static_cast<std::uint32_t>(event.size());
+      if (written + need > capacity)
+      {
+         // What is not yet the block's has to stay; if that and this event
+         // are more than the whole region, the event is not indexed.
+         if ((written - committedOwn) + need > capacity)
+         {
+            if (!warnedLost)
+            {
+               warnedLost = true;
+               PSIBASE_LOG(loggers::generic::get(), warning)
+                   << "A transaction of block " << blockNum
+                   << " emitted more history events than the indexer's region holds; the rest "
+                      "are not indexed";
+            }
+            return;
+         }
+         // Back-pressure inside the block: the indexer reads what is the
+         // block's, then what is not yet moves to the front
+         wantRoom = true;
+         wake.notify_all();
+         waitFor(l, "room", [&] { return parked || regionState.load() != regionReady; });
+         wantRoom = false;
+         if (regionState.load() != regionReady)
+            return;
+         std::memmove(region, region + committed, written - committed);
+         written -= committed;
+         shifted += committed;
+         committedOwn = 0;
+         committed    = 0;
+         parked       = false;
+         ++epoch;
+         wake.notify_all();
+      }
+      const auto size = static_cast<std::uint32_t>(event.size());
+      std::memcpy(region + written, &size, 4);
+      std::memcpy(region + written + 4, &service.value, 8);
+      std::memcpy(region + written + recordHeader, event.data(), event.size());
+      written += need;
+   }
+
+   void EventIndexer::rollback(std::uint64_t block, std::uint64_t position)
+   {
+      if (block != current)
+         return;
+      // Never behind what the indexer may already have read
+      const auto to = position > shifted ? position - shifted : 0;
+      if (to < written)
+         written = std::max<std::uint32_t>(static_cast<std::uint32_t>(to), committedOwn);
+   }
+
+   void EventIndexer::publish(std::uint64_t block)
+   {
+      // Only if the transaction emitted
+      if (block != current || written == committedOwn)
+         return;
+      std::lock_guard l{mutex};
+      committed    = written;
+      committedOwn = written;
       wake.notify_all();
    }
 
-   ConstRevisionPtr EventIndexer::finish(std::uint64_t block, std::uint32_t count)
+   ConstRevisionPtr EventIndexer::finish(std::uint64_t block)
    {
-      std::unique_lock l{mutex};
       if (block != current)
          return nullptr;
-      published = std::max(published, count);
-      finishing = true;
+      std::unique_lock l{mutex};
+      committed    = written;
+      committedOwn = written;
+      finishing    = true;
       wake.notify_all();
       // The indexer takes the block up if it has not yet, and completes it
       waitDone(l, block, "finish");
       current = 0;
-      events  = nullptr;
       base    = nullptr;
+      regionState.store(regionNone);
       return std::move(result);
    }
 
@@ -163,6 +209,72 @@ namespace psibase
       drop(l, block, "abandon");
    }
 
+   void EventIndexer::registerRegion(char* data, std::uint32_t size)
+   {
+      std::lock_guard l{mutex};
+      check(working != 0 && working == current, "No block is being indexed");
+      check(regionState.load() == regionPending, "The block's region is already registered");
+      check(size >= 4096, "The region is too small");
+      region   = data;
+      capacity = size;
+      regionState.store(regionReady);
+      done.notify_all();
+   }
+
+   std::int64_t EventIndexer::waitEvents(const char* data, std::uint32_t consumed)
+   {
+      std::unique_lock l{mutex};
+      for (;;)
+      {
+         if (stopping || working == 0 || current != working)
+            return abandoned;
+         // The chain thread writes where the region was registered: an
+         // instance whose memory moved cannot go on
+         check(data == region, "The indexer's region moved");
+         check(consumed <= committed, "The indexer read past the block's events");
+         if (committed > consumed)
+            return committed;
+         if (finishing)
+            return finished;
+         if (wantRoom)
+         {
+            // Everything of the block has been read: the chain thread
+            // moves the rest to the front
+            parked           = true;
+            const auto moved = epoch;
+            done.notify_all();
+            wake.wait(l, [&]
+                      { return stopping || current != working || epoch != moved || !wantRoom; });
+            if (epoch != moved)
+               return restart;
+            continue;
+         }
+         wake.wait(l, [&]
+                   {
+                      return stopping || current != working || committed > consumed ||
+                             finishing || wantRoom;
+                   });
+      }
+   }
+
+   void EventIndexer::releaseRegion()
+   {
+      std::lock_guard l{mutex};
+      region   = nullptr;
+      capacity = 0;
+      if (regionState.load() != regionNone)
+         regionState.store(regionNone);
+      // The chain thread may be waiting for the region or for room
+      done.notify_all();
+   }
+
+   void EventIndexer::setResult(ConstRevisionPtr built)
+   {
+      std::lock_guard l{mutex};
+      if (working != 0 && working == current)
+         result = std::move(built);
+   }
+
    void EventIndexer::run()
    {
       std::unique_ptr<SystemContext> systemContext;
@@ -170,32 +282,52 @@ namespace psibase
       // This thread's own engine session: the index is written with it,
       // beside the chain's writer and not through its gate.
       std::shared_ptr<storage::owned_writer> owned;
-      try
+      if (!runner)
       {
-         systemContext = makeContext();
-         writer        = systemContext->sharedDatabase.createWriter();
-         owned         = systemContext->sharedDatabase.createOwnedWriter();
+         try
+         {
+            systemContext = makeContext();
+            writer        = systemContext->sharedDatabase.createWriter();
+            owned         = systemContext->sharedDatabase.createOwnedWriter();
+            systemContext->indexerPort = this;
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(loggers::generic::get(), error)
+                << "The history index cannot run: " << e.what();
+         }
+         bool said = false;
+         runner    = [&, said](EventIndexer&, BlockNum num, ConstRevisionPtr rev) mutable
+         {
+            if (!systemContext)
+               return;
+            // One call of the indexer for the block, in one database
+            // session: nothing of it is in a revision until the chain
+            // thread takes it.
+            BlockContext context{*systemContext, rev, writer, true};
+            context.db.setOwnedWriter(DbId::writeOnly, owned);
+            Action act{.service = AccountNumber{"x-index"},
+                       .method  = MethodNumber{"run"},
+                       .rawData = psio::to_pssz(std::tuple(num))};
+            try
+            {
+               if (context.execIndexerAction(std::move(act)))
+                  setResult(context.db.getModifiedRevision());
+            }
+            catch (std::exception& e)
+            {
+               // A block is not held up, and never fails, for its index
+               if (std::getenv("PSIBASE_INDEXER_DEBUG"))
+                  std::fprintf(stderr, "indexer: block %u: %s\n", num, e.what());
+               if (!said)
+               {
+                  said = true;
+                  PSIBASE_LOG(loggers::generic::get(), warning)
+                      << "History events of block " << num << " are not indexed: " << e.what();
+               }
+            }
+         };
       }
-      catch (std::exception& e)
-      {
-         PSIBASE_LOG(loggers::generic::get(), error)
-             << "The history index cannot run: " << e.what();
-      }
-
-      // Events of blocks that are part of the chain and whose index could
-      // not be written (while a chain boots, the service that stores them
-      // is not there yet). They are given again with the next block, under
-      // their own numbers, a few times.
-      struct Batch
-      {
-         BlockNum                  blockNum = 0;
-         std::uint32_t             first    = 0;
-         std::vector<IndexedEvent> events;
-         unsigned                  attempts = 0;
-      };
-      std::vector<Batch> carried;
-      constexpr unsigned    maxAttempts = 4;
-      constexpr std::size_t maxCarried  = 1 << 16;  // events
 
       std::unique_lock l{mutex};
       for (;;)
@@ -207,136 +339,22 @@ namespace psibase
          working          = block;
          const auto num   = blockNum;
          const auto rev   = base;
-         const auto buf   = events;
-         // This block, from its first event to its last. Everything the
-         // indexer writes for it is in `context`'s write session, which is
-         // one session for the block: nothing of it is in a revision until
-         // the chain thread takes it.
-         std::unique_ptr<BlockContext> context;
-         std::vector<Batch>            mine;        // this block's events
-         std::uint32_t                 taken  = 0;  // events of the buffer looked at
-         std::uint32_t                 stored = 0;  // history events seen
-         bool                          failed = !systemContext;
-
-         // Called without the lock
-         auto deliver = [&](const Batch& batch)
+         l.unlock();
+         try
          {
-            if (!context)
-            {
-               context = std::make_unique<BlockContext>(*systemContext, rev, writer, true);
-               context->db.setOwnedWriter(DbId::writeOnly, owned);
-            }
-            Action act{.service = AccountNumber{"events"},
-                       .method  = MethodNumber{"deliver"},
-                       .rawData = psio::to_pssz(std::tuple(batch.blockNum, batch.first,
-                                                           batch.events))};
-            context->execIndexerAction(std::move(act));
-         };
-         auto attempt = [&](auto&& work)
-         {
-            if (failed)
-               return;
-            try
-            {
-               work();
-            }
-            catch (std::exception& e)
-            {
-               // A block is not held up, and never fails, for its index.
-               // What was written for it is not kept; its events are
-               // tried again with the next block.
-               PSIBASE_LOG(loggers::generic::get(), warning)
-                   << "History events of block " << num << " are not indexed yet: " << e.what();
-               failed = true;
-               context.reset();
-            }
-         };
-         bool gaveCarried = false;
-         auto giveCarried = [&]
-         {
-            if (gaveCarried)
-               return;
-            gaveCarried = true;
-            for (const auto& batch : carried)
-               deliver(batch);
-         };
-
-         for (;;)
-         {
-            wake.wait(l, [&]
-                      { return stopping || current != block || finishing || published > taken; });
-            if (stopping || current != block)
-               break;
-            if (published > taken)
-            {
-               const auto from = taken, to = published;
-               l.unlock();
-               // The chain thread only appends past `to`, and the buffer
-               // does not move: these are read without the lock.
-               Batch batch{.blockNum = num, .first = stored};
-               try
-               {
-                  batch.events = collect(*buf, from, to);
-               }
-               catch (std::exception&)
-               {
-               }
-               if (!batch.events.empty())
-               {
-                  stored += static_cast<std::uint32_t>(batch.events.size());
-                  attempt([&]
-                          {
-                             giveCarried();
-                             deliver(batch);
-                             // Into the tree now, while the chain thread goes on
-                             context->db.getModifiedRevision();
-                          });
-                  mine.push_back(std::move(batch));
-               }
-               l.lock();
-               taken = to;
-               continue;
-            }
-            // finishing, and everything published has been taken
-            ConstRevisionPtr built;
-            l.unlock();
-            if (!carried.empty())
-               attempt([&] { giveCarried(); });
-            if (context && !failed)
-               attempt([&] { built = context->db.getModifiedRevision(); });
-            context.reset();
-            if (failed)
-            {
-               built = nullptr;
-               // The block is part of the chain; its events are kept for
-               // the next
-               for (auto& batch : carried)
-                  ++batch.attempts;
-               std::erase_if(carried, [&](const Batch& b) { return b.attempts >= maxAttempts; });
-               for (auto& batch : mine)
-                  carried.push_back(std::move(batch));
-               std::size_t total = 0;
-               for (const auto& batch : carried)
-                  total += batch.events.size();
-               while (total > maxCarried && !carried.empty())
-               {
-                  total -= carried.front().events.size();
-                  carried.erase(carried.begin());
-               }
-            }
-            else
-               carried.clear();
-            l.lock();
-            if (current == block)
-               result = std::move(built);
-            break;
+            runner(*this, num, rev);
          }
-         if (context)
+         catch (std::exception& e)
          {
-            l.unlock();
-            context.reset();
-            l.lock();
+            PSIBASE_LOG(loggers::generic::get(), warning)
+                << "History events of block " << num << " are not indexed: " << e.what();
          }
+         l.lock();
+         // However the call ended, nothing is written into its memory now
+         region   = nullptr;
+         capacity = 0;
+         if (current == block)
+            regionState.store(regionNone);
          working   = 0;
          completed = std::max(completed, block);
          done.notify_all();

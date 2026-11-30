@@ -277,7 +277,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Transact VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XSocketListService WSEcho XDelay ServerId
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
         UiEmitter)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
@@ -1522,6 +1522,19 @@ psibase_package(
 )
 
 psibase_package(
+    OUTPUT ${SERVICE_DIR}/XIndex.psi
+    NAME XIndex
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Stores and indexes each block's history events, beside the chain's thread"
+    LOCAL
+    SERVICE x-index
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/XIndex.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XIndex-schema.json
+        FLAGS isPrivileged
+    DEPENDS wasm
+)
+
+psibase_package(
     OUTPUT ${SERVICE_DIR}/XEvents.psi
     NAME XEvents
     VERSION ${PSIBASE_VERSION}.0
@@ -1637,7 +1650,7 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Default set of local packages to install on a new server"
     LOCAL
-    PACKAGE_DEPENDS XHttp XAdmin XDb XEvents XIpfs XKeys XPackages XPeers XRun XSignup XSites XTimer XTransact XUsage
+    PACKAGE_DEPENDS XHttp XAdmin XDb XEvents XIndex XIpfs XKeys XPackages XPeers XRun XSignup XSites XTimer XTransact XUsage
 )
 
 function(write_package_index target dir reserve)
@@ -1667,7 +1680,7 @@ write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault ProdWithFG PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations FaucetTok Favor Fractals FractalCore FractalGen FractalTester Guilds Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Config
-    XAdmin XBasic XCommonApi XDb XDefault XEvents XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
+    XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
     FILES ${SERVICE_DIR}/index.json
@@ -1758,6 +1771,7 @@ install(
           ${SERVICE_DIR}/XDb.psi
           ${SERVICE_DIR}/XDefault.psi
           ${SERVICE_DIR}/XEvents.psi
+          ${SERVICE_DIR}/XIndex.psi
           ${SERVICE_DIR}/XHttp.psi
           ${SERVICE_DIR}/XIpfs.psi
           ${SERVICE_DIR}/XKeys.psi

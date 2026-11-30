@@ -60,6 +60,14 @@ namespace psibase
       // UI events (gofractally/psibase#2311)
       void    emitEvent(std::uint32_t kind, std::span<const char> event);
       int32_t socketSubscribe(int32_t fd, std::span<const char> subscription);
+      // The history indexer (gofractally/psibase#2311): a node-local
+      // service registers the region of its memory that the chain thread
+      // writes a block's history events into, and waits for them.
+      // eventsWait returns how far the region is the block's, or
+      // 0xffffffff (the block is over), 0xfffffffe (it was dropped),
+      // 0xfffffffd (the contents moved to the front: read from 0 again).
+      uint32_t eventsRegion(std::span<char> region);
+      uint32_t eventsWait(std::span<char> region, uint32_t consumed);
 
       std::uint32_t readFile(std::span<const char> path);
 
