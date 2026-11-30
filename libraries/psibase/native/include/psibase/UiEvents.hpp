@@ -25,6 +25,10 @@
 
 #include <atomic>
 #include <bit>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <optional>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -308,6 +312,56 @@ namespace psibase
    ///
    /// A hub that was not started keeps nothing: open() returns null and an
    /// emit is then a size check and two additions.
+   /// The feed of one node-local event consumer (gofractally/psibase#2311,
+   /// section 4): the blocks that became the head, handed off the chain's
+   /// thread to a thread that runs the consumer.
+   ///
+   /// Three threads use it. The chain thread asks for room before it
+   /// publishes a block (`waitForRoom`): that is the back-pressure, and it
+   /// is bounded, so a slow consumer cannot stop the chain; when the bound
+   /// passes the consumer is marked behind and is given nothing until it
+   /// has caught up with what it holds, then told what it missed. The
+   /// dispatch strand, which has checked the block's events by then and
+   /// after which nobody writes them, adds blocks and changes of head. The
+   /// consumer's thread takes them.
+   class EventConsumerQueue
+   {
+     public:
+      struct Item
+      {
+         enum Kind
+         {
+            block,
+            head,
+            missed
+         };
+         Kind                                kind = block;
+         std::shared_ptr<const UiEventBlock> events;
+         BlockNum                            blockNum = 0;
+         Checksum256                         blockId  = {};
+      };
+      explicit EventConsumerQueue(std::size_t limit = 64) : limit(limit) {}
+
+      // The dispatch strand
+      void push(std::shared_ptr<const UiEventBlock> block);
+      void head(BlockNum blockNum, const Checksum256& blockId);
+      // The chain thread. False: the bound passed; the consumer is behind.
+      bool waitForRoom(std::chrono::milliseconds bound);
+      // The consumer's thread. Nothing: stopped.
+      std::optional<Item> pop();
+      void                stop();
+
+     private:
+      std::mutex              mutex;
+      std::condition_variable room;
+      std::condition_variable ready;
+      std::deque<Item>        items;
+      std::size_t             limit;
+      bool                    behind    = false;
+      bool                    stopped   = false;
+      BlockNum                lastGiven = 0;
+   };
+
    class UiEventHub : public std::enable_shared_from_this<UiEventHub>
    {
      public:
@@ -339,6 +393,12 @@ namespace psibase
       /// the dispatcher only holds a weak reference.
       void unsubscribe(const UiEventSink* sink);
 
+      /// A node-local consumer of the blocks that become the head. Added
+      /// before the chain runs. The chain waits at most `consumerBound` per
+      /// block for a consumer to have room.
+      void                      addConsumer(std::shared_ptr<EventConsumerQueue> consumer);
+      std::chrono::milliseconds consumerBound{2000};
+
      private:
       void recycle(UiEventBlock* block);
       bool post(std::function<void()> f);
@@ -351,6 +411,8 @@ namespace psibase
       std::mutex                                 poolMutex;
       std::vector<std::unique_ptr<UiEventBlock>> pool;
 
+      // Set before the chain runs; read by the chain thread and the strand
+      std::vector<std::shared_ptr<EventConsumerQueue>> consumers;
       // Dispatch thread only
       UiEventDispatcher dispatcher;
       // The last few blocks dispatched, oldest first, for a subscription
