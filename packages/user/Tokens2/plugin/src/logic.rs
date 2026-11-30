@@ -241,7 +241,7 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
     }
     Ok(format!(
         "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         tokenId kind a b c d fromKind toKind tag amount memo }} }} pageInfo {{ hasPreviousPage }} }} }}"
+         tokenId kind a b c d fromKind toKind amount memo }} }} pageInfo {{ hasPreviousPage }} }} }}"
     ))
 }
 
@@ -511,7 +511,7 @@ pub fn block_events(view: &View, block: u32, bodies: &[Vec<u8>]) -> Option<Vec<E
     Some(
         bodies
             .iter()
-            .filter_map(|body| events::unpack_body(body))
+            .filter_map(|body| tokens2::history::unpack_body(body))
             .filter(|(emitter, _)| *emitter == service)
             .map(|(_, event)| event)
             .collect(),

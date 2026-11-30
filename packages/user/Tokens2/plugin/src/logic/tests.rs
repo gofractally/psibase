@@ -182,14 +182,9 @@ fn events_keep_the_wallet_current_through_their_bytes() {
         .take_events()
         .iter()
         .filter(|(audience, _)| audience.includes(Some(n("bob"))))
-        .map(|(audience, event)| {
-            let packed = events::pack(audience, event);
-            let (_, body) = events::unpack(&packed).unwrap();
-            // The node writes the emitting service into the body.
-            let mut body = body.to_vec();
-            body[2..10].copy_from_slice(&tokens2::SERVICE.value.to_le_bytes());
-            body
-        })
+        // As the node sends them: a movement as the history event it is
+        // kept as, anything else in the compact form.
+        .map(|(audience, event)| tokens2::history::body_of(tokens2::SERVICE.value, audience, event))
         .collect();
     assert_eq!(bodies.len(), 2);
     assert!(apply_bodies(&mut bob, 2, &bodies));
@@ -379,4 +374,48 @@ fn what_a_person_types_is_checked_before_it_is_sent() {
     assert!(snapshot_query(Some("alice"), &[1, 2]).unwrap().contains(r#"wallet(user: "alice", watch: [1,2])"#));
     assert!(snapshot_query(None, &[]).unwrap().contains("publicView(watch: [])"));
     assert_eq!(watch_list(&[3, 0, 3, 1]).unwrap(), vec![1, 3]);
+}
+
+#[test]
+fn every_event_reads_back_from_the_body_a_subscriber_is_sent() {
+    use tokens2::history::{body_of, unpack_body};
+    let (mut l, t) = world();
+    let service = tokens2::SERVICE.value;
+    // Every kind of event: a token and its flags, movements of each sort
+    // with a memo and data, and the ones that only keep views current.
+    send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
+    send(&mut l, "alice", Addr::escrow(n("exchange"), n("alice"), TRADING), t, 500, "");
+    send(&mut l, "alice", Addr::tagged(n("exchange"), n("alice"), TRADING, 0x4d), t, 100, "tagged");
+    l.push(n("alice"), &Action::Burn { token: t, amount: 5, memo: "gone".into() }).unwrap();
+    l.push(
+        n("alice"),
+        &Action::Recall { token: t, from: Addr::escrow(n("exchange"), n("alice"), TRADING), amount: 7, memo: "back".into() },
+    )
+    .unwrap();
+    l.push(n("bob"), &Action::SetState { token: t, state: State::Accept }).unwrap();
+    l.push(n("alice"), &Action::SetTokenConf { token: t, index: 0, enabled: true }).unwrap();
+    let second = l.push(n("bob"), &Action::Create { precision: 0, max_issued: 9 }).unwrap().unwrap();
+    l.push(n("bob"), &Action::Mint { token: second, amount: 3, memo: "new".into() }).unwrap();
+    l.push(l.symbols, &Action::SetSymbol { token: second, symbol: n("tea") }).unwrap();
+
+    let emitted = l.take_events();
+    let mut seen = BTreeSet::new();
+    for (audience, event) in &emitted {
+        let body = body_of(service, audience, event);
+        assert_eq!(unpack_body(&body), Some((service, event.clone())), "{event:?}");
+        // A history event is not in the compact form, and is not read as it.
+        if event.index() <= events::LAST_HISTORY {
+            assert_ne!(events::unpack_body(&body), Some((service, event.clone())));
+        }
+        // Cut short, it is not that event. (It may still read as
+        // another: a packed record's last list runs to the end of what
+        // is there. The socket frames each body, so none arrives cut.)
+        assert_ne!(unpack_body(&body[..body.len() - 1]), Some((service, event.clone())), "{event:?}");
+        seen.insert(event.index());
+    }
+    // Created, flags, minted, burned, recalled, transferred; supply,
+    // state and symbol among the rest.
+    for index in [0, 1, 2, 3, 4, 5, 6, 11, 12] {
+        assert!(seen.contains(&index), "no event {index} was emitted: {seen:?}");
+    }
 }

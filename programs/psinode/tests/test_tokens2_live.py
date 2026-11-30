@@ -34,7 +34,9 @@ SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 SERVICE = 'tokens2'
 RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 
-# The numbers of the service's events (tokens2-core, events.rs): 0 token
+# The numbers of the service's events (tokens2-core, events.rs). The first
+# six are history, emitted once and both kept and streamed; the rest are UI
+# events, streamed only. 0 token
 # created, 1 its flags set, 2 minted, 3 burned, 4 recalled, 5 transferred,
 # 6 supply, 7 icon set, 8 icon removed, 9 system token set, 10 a trustee's
 # offer set, 11 an account's state for a token set, 12 a token's symbol set.
@@ -126,6 +128,55 @@ def parse_events(message):
         bodies = [bytes(items[starts[k]:starts[k + 1]]) for k in range(n)]
     return block, sub, bodies
 
+# The service's history events (packages/user/Tokens2/service/src/history.rs):
+# a movement of funds is `activity`, a change to a token is `tokenLog`. The
+# node keeps them and streams them to the audience that is their first
+# argument. A body of one is its name (the method number), then its packed
+# arguments; which of the service's events it records is its `kind`.
+@dataclass
+class Audience:
+    readers: list[u64]
+    everyone: bool
+
+@dataclass
+class Ends:
+    from_kind: u8
+    to_kind: u8
+    from_tag: str
+    to_tag: str
+    to_settings: u8
+    data: list[u8]
+
+@dataclass
+class Activity:
+    who: Audience
+    token_id: u32
+    kind: u8
+    a: u64
+    b: u64
+    c: u64
+    d: u64
+    amount: u64
+    memo: str
+    ends: Ends
+
+@dataclass
+class TokenLog:
+    who: Audience
+    token_id: u32
+    kind: u8
+    value: u64
+    precision: u8
+    nft: u32
+
+# name -> (the record, its place among the service's history events)
+HISTORY = {
+    psio.method_to_number('activity'): (Activity, 0),
+    psio.method_to_number('tokenLog'): (TokenLog, 1),
+}
+HISTORY_KIND = 1 << 57
+LAST_HISTORY = 5
+
 def event_index(body):
     '''which of the service's events a body is: a packed UiEventBody,
     [u16 18] service type [where the data is]'''
@@ -134,7 +185,19 @@ def event_index(body):
     assert 18 <= at and 2 + at <= len(body), body.hex()
     low = type_ & ((1 << 56) - 1)
     assert low and low & (low - 1) == 0, type_
-    return low.bit_length() - 1
+    bit = low.bit_length() - 1
+    if not type_ & HISTORY_KIND:
+        # A UI event, in the compact form: its bit is its number, and
+        # nothing that is kept comes this way
+        assert LAST_HISTORY < bit < EVENT_COUNT, bit
+        return bit
+    data = bytes(body[2 + at:])
+    (name,) = struct.unpack_from('<Q', data, 0)
+    record, place = HISTORY[name]
+    assert bit == place, (bit, place)
+    kind = psio.from_pssz(record, data[8:]).kind
+    assert kind <= LAST_HISTORY, kind
+    return kind
 
 class Reader:
     '''One connection: who it is signed in as, and everything it was sent.'''

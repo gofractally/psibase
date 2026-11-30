@@ -136,8 +136,21 @@ impl WalletSnapshot {
 /// is the number of the event in `tokens2_core::events`. `a` and `b` are
 /// the trustee and beneficiary of the address the funds left, `c` and `d`
 /// of the address they are at, with the two addresses' types; an address
-/// that does not apply is empty accounts. `tag` names a transfer that
-/// waited, in the entry that made it and the one that ended it.
+/// that does not apply is empty accounts. A tag names a transfer that
+/// waited, in the entry that made it (`to_tag`) and the one that ended
+/// it (`from_tag`). The event's first column, who it was streamed to, is
+/// not given: who may read a row is decided from its four accounts.
+/// The part of a movement's `ends` column a history list shows.
+#[derive(Deserialize, SimpleObject)]
+pub struct ActivityEnds {
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    pub from_kind: u8,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    pub to_kind: u8,
+    pub from_tag: String,
+    pub to_tag: String,
+}
+
 #[derive(Deserialize, SimpleObject)]
 pub struct Activity {
     #[serde(deserialize_with = "deserialize_number_from_string")]
@@ -148,11 +161,9 @@ pub struct Activity {
     pub b: AccountNumber,
     pub c: AccountNumber,
     pub d: AccountNumber,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    pub from_kind: u8,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    pub to_kind: u8,
-    pub tag: String,
+    /// The types and tags of the two addresses.
+    #[graphql(flatten)]
+    pub ends: ActivityEnds,
     /// The stored integer, as digits.
     #[serde(deserialize_with = "deserialize_string_from_number")]
     pub amount: String,

@@ -4,6 +4,7 @@
 #![allow(non_snake_case)]
 
 pub mod chain;
+pub mod history;
 pub mod tables;
 
 use psibase::AccountNumber;
@@ -105,10 +106,12 @@ pub mod service {
                     column,
                 );
             };
-            for column in 2..=5 {
+            // By each of the four accounts of a movement, and a token's
+            // own log by token. Column 0 of both is who it is streamed to.
+            for column in 3..=6 {
                 add_index("activity", column);
             }
-            add_index("tokenLog", 0);
+            add_index("tokenLog", 1);
         }
     }
 
@@ -288,94 +291,50 @@ pub mod service {
         Chain::own().config().sys_token
     }
 
-    // The stored history, until the node's own history index is fed from
-    // the events it is given.
+    // History (gofractally/psibase#2311). Each is emitted once: the node
+    // stores and indexes it, and streams it to the audience that is its
+    // first argument. `crate::history` has the two directions between
+    // these arguments and the rules' events.
 
-    /// One movement of funds. `kind` is the number of the event in
-    /// `tokens2_core::events`. `a` and `b` are the trustee and the
-    /// beneficiary of the address the funds left, `c` and `d` of the
-    /// address they are at now, with the types of the two addresses; an
-    /// address that does not apply (what was minted came from nowhere) is
-    /// empty accounts.
+    /// One movement of funds, streamed to `who`. `kind` is the number of
+    /// the event in `tokens2_core::events`: 2 minted, 3 burned, 4
+    /// recalled, 5 transferred. `a` held the funds for `b` before and `c`
+    /// holds them for `d` now; an address that does not apply (what was
+    /// minted came from nowhere) is empty accounts. `ends` has the types
+    /// and tags of the two addresses, the settings of the escrow the
+    /// funds are in now, and the transfer's data.
     #[event(history)]
     pub fn activity(
+        who: Audience,
         token_id: u32,
         kind: u8,
         a: AccountNumber,
         b: AccountNumber,
         c: AccountNumber,
         d: AccountNumber,
-        from_kind: u8,
-        to_kind: u8,
-        tag: String,
         amount: u64,
         memo: String,
+        ends: crate::history::Ends,
     ) {
     }
 
-    /// One change to a token itself: created, settings.
+    /// One change to a token itself: created (kind 0: `value` is the most
+    /// that may be minted) or its flags set (kind 1: `value` is the flags).
     #[event(history)]
-    pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {}
+    pub fn tokenLog(who: Audience, token_id: u32, kind: u8, value: u64, precision: u8, nft: u32) {}
 }
 
-/// Writes a history event to the stored history.
-pub(crate) mod stored {
-    use crate::{tag_text, Wrapper};
-    use psibase::AccountNumber;
-    use tokens2_core::events::Event;
-
-    pub fn record(event: &Event) {
-        let kind = event.index();
-        let n = AccountNumber::new;
-        let log = Wrapper::emit().history();
-        match event.clone() {
-            Event::TokenCreated { token, precision, max_issued, .. } => {
-                log.tokenLog(token, kind, max_issued, n(precision as u64));
-            }
-            Event::TokenFlagsSet { token, flags } => {
-                log.tokenLog(token, kind, flags as u64, n(0));
-            }
-            Event::Minted { token, to, amount, memo } => {
-                log.activity(token, kind, n(0), n(0), n(to), n(to), 0, 0, String::new(), amount, memo);
-            }
-            Event::Burned { token, account, amount, memo } => {
-                log.activity(token, kind, n(account), n(account), n(0), n(0), 0, 0, String::new(), amount, memo);
-            }
-            Event::Recalled { token, from, amount, memo } => {
-                log.activity(
-                    token,
-                    kind,
-                    n(from.trustee),
-                    n(from.beneficiary),
-                    n(0),
-                    n(0),
-                    from.kind,
-                    0,
-                    tag_text(from.tag),
-                    amount,
-                    memo,
-                );
-            }
-            Event::Transferred { token, from, to, amount, memo, .. } => {
-                // The tag of whichever address is a waiting transfer: it
-                // names the transfer in both of its entries.
-                let tag = if to.tag != 0 { to.tag } else { from.tag };
-                log.activity(
-                    token,
-                    kind,
-                    n(from.trustee),
-                    n(from.beneficiary),
-                    n(to.trustee),
-                    n(to.beneficiary),
-                    from.kind,
-                    to.kind,
-                    tag_text(tag),
-                    amount,
-                    memo,
-                );
-            }
-            _ => {}
+/// Emits the history event that records `event`, to its readers. An event
+/// that is not history emits nothing here.
+pub(crate) fn emit_history(audience: &tokens2_core::events::Audience, event: &tokens2_core::events::Event) {
+    use history::Stored;
+    let log = Wrapper::emit().history();
+    match history::stored(audience, event) {
+        Some(Stored::Activity(r)) => {
+            log.activity(r.who, r.token_id, r.kind, r.a, r.b, r.c, r.d, r.amount, r.memo, r.ends)
         }
+        Some(Stored::TokenLog(r)) => log.tokenLog(r.who, r.token_id, r.kind, r.value, r.precision, r.nft),
+        None => {}
     }
 }
 

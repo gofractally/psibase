@@ -4817,6 +4817,7 @@ name = "tokens2"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "event-wire",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",

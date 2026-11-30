@@ -56,7 +56,9 @@ fn recorded_events_take_the_first_query_to_the_last() {
             let bodies: Vec<Vec<u8>> =
                 block["bodies"].as_array().unwrap().iter().map(|b| hex(b.as_str().unwrap())).collect();
             for body in &bodies {
-                let (_, event) = tokens2_core::events::unpack_body(body)
+                // In either form: a movement comes as the history event
+                // it is kept as, the rest in the compact form.
+                let (_, event) = tokens2::history::unpack_body(body)
                     .unwrap_or_else(|| panic!("{user}: a body that is not an event"));
                 kinds_seen.insert(event.index());
             }

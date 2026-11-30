@@ -81,20 +81,39 @@ fn without_nft(event: Event) -> Event {
     }
 }
 
-/// The events the chain streamed since the last call are the model's: the
-/// same events, in the same order, to the same readers. (The block also
-/// holds the service's history events, which the node stores and streams
-/// to nobody: those are read back through the query, not here.)
+/// The events the chain emitted since the last call are the model's: the
+/// same events, in the same order, to the same readers, each once. A
+/// movement or a change to a token is a history event (its name and its
+/// packed arguments, which the node keeps); the rest are UI events in the
+/// compact form.
 fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) {
+    use crate::history::{self, Stored};
     chain.finish_block();
     let emitted: Vec<(Audience, Event)> = chain
         .take_events()
         .into_iter()
-        .filter(|e| e.service == Wrapper::SERVICE && e.kind == Kind::Ui as u32)
+        .filter(|e| e.service == Wrapper::SERVICE)
         .map(|e| {
             let (audience, body) = events::unpack(&e.event).expect("a packed event");
-            let (service, event) = events::unpack_body(body).expect("one of this service's events");
-            assert_eq!(service, Wrapper::SERVICE.value);
+            let event = if e.kind == Kind::History as u32 {
+                let (_, bit, data) = event_wire::unpack_body(body).expect("a body");
+                let name = u64::from_le_bytes(data[..8].try_into().expect("a name"));
+                let event = history::event_of(name, &data[8..]).expect("one of this service's history events");
+                // Read back, it is what this event is emitted as: the
+                // same name and arguments, the same readers, and the bit
+                // of its place among the service's history events.
+                let record = history::stored(&audience, &event).expect("a history event");
+                assert_eq!(data, &history::data_of(&record)[..], "{event:?}");
+                let place = match record {
+                    Stored::Activity(_) => history::ACTIVITY_BIT,
+                    Stored::TokenLog(_) => history::TOKEN_LOG_BIT,
+                };
+                assert_eq!(bit, place, "{event:?}");
+                event
+            } else {
+                events::unpack_body(body).expect("one of this service's events").1
+            };
+            assert_eq!(e.kind, event.kind() as u32, "{event:?}");
             (audience, without_nft(event))
         })
         .collect();
