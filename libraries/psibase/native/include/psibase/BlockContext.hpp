@@ -86,6 +86,19 @@ namespace psibase
       // buffer and an emit copies nothing.
       bool                          keepUiEvents = false;
       std::unique_ptr<UiEventBlock> uiEvents;
+      // The history index of this block (gofractally/psibase#2311): built
+      // by the chain's indexer thread from `uiEvents` while the block
+      // executes. beginIndexing is called once the block has a buffer
+      // (start() does it for a block that keeps events; a tester's block
+      // gets its buffer afterwards and calls it then). publishEvents after
+      // each transaction that succeeded. writeRevision waits for the index
+      // and stores it with the block's state.
+      void          beginIndexing();
+      void          publishEvents();
+      std::uint64_t indexing = 0;  // EventIndexer's name for this block; 0: not indexed
+      // Runs an action of the `events` service for the indexer (its own
+      // BlockContext, on its own thread)
+      void execIndexerAction(Action&& action);
       // One event of the transaction that began at `transactionStart`.
       // Throws if the block cannot take it.
       void emitEvent(AccountNumber         service,

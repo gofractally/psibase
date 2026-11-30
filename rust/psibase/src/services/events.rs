@@ -19,12 +19,32 @@ pub struct EventDb(u8);
 impl EventDb {
     pub const HistoryEvent: EventDb = EventDb(0);
     pub const MerkleEvent: EventDb = EventDb(1);
+    pub fn is_history(&self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// An event as the node's indexer hands it over: who emitted it, its name
+/// and its packed argument list
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct IndexedEvent {
+    pub service: crate::AccountNumber,
+    pub r#type: crate::MethodNumber,
+    pub data: Vec<u8>,
 }
 
 #[crate::service(name = "events", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::EventDb;
+    use super::{EventDb, IndexedEvent};
     use crate::{AccountNumber, Checksum256, MethodNumber};
 
     #[action]
@@ -55,6 +75,14 @@ mod service {
 
     #[action]
     fn sync() {
+        unimplemented!()
+    }
+
+    /// History events of the block being built or validated, from the
+    /// node's indexer thread and nobody else
+    #[action]
+    #[pssz(max_dynamic_data = 4294967295)]
+    fn deliver(blockNum: u32, first: u32, events: Vec<IndexedEvent>) {
         unimplemented!()
     }
 }

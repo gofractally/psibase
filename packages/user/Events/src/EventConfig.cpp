@@ -76,6 +76,17 @@ EventNumber Events::event(EventDb db, psibase::MethodNumber type, std::vector<ch
    return id;
 }
 
+void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<IndexedEvent> batch)
+{
+   check(getSender() == AccountNumber{}, "wrong sender");
+   auto                events  = openEvents(EventDb::historyEvent, KvMode::write);
+   const std::uint64_t firstId = (std::uint64_t{blockNum} << 32) | first;
+   auto                id      = firstId;
+   for (auto& event : batch)
+      events.put(EventRecord{id++, event.service, event.type, std::move(event.data)});
+   to<EventIndex>().indexNew(firstId, static_cast<std::uint32_t>(batch.size()));
+}
+
 Checksum256 Events::saveMerkle()
 {
    check(getSender() == Transact::service, "wrong sender");

@@ -277,7 +277,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Transact VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XHistory XSocketListService WSEcho XDelay ServerId
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XSocketListService WSEcho XDelay ServerId
         UiEmitter)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
@@ -1522,20 +1522,6 @@ psibase_package(
 )
 
 psibase_package(
-    OUTPUT ${SERVICE_DIR}/XHistory.psi
-    NAME XHistory
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Keeps the history events of each block, off the chain's thread"
-    LOCAL
-    SERVICE x-history
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/XHistory.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XHistory-schema.json
-        FLAGS isPrivileged
-        SERVER x-history
-    DEPENDS wasm
-)
-
-psibase_package(
     OUTPUT ${SERVICE_DIR}/XEvents.psi
     NAME XEvents
     VERSION ${PSIBASE_VERSION}.0
@@ -1681,7 +1667,7 @@ write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault ProdWithFG PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations FaucetTok Favor Fractals FractalCore FractalGen FractalTester Guilds Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Config
-    XAdmin XBasic XCommonApi XDb XDefault XEvents XHistory XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
+    XAdmin XBasic XCommonApi XDb XDefault XEvents XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
     FILES ${SERVICE_DIR}/index.json
@@ -1772,7 +1758,6 @@ install(
           ${SERVICE_DIR}/XDb.psi
           ${SERVICE_DIR}/XDefault.psi
           ${SERVICE_DIR}/XEvents.psi
-          ${SERVICE_DIR}/XHistory.psi
           ${SERVICE_DIR}/XHttp.psi
           ${SERVICE_DIR}/XIpfs.psi
           ${SERVICE_DIR}/XKeys.psi

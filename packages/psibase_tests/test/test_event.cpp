@@ -172,13 +172,35 @@ TEST_CASE("test event in failed transaction")
    auto event_service =
        t.from(t.addService(EmitEvents::service, "EmitEvents.wasm")).to<EmitEvents>();
 
-   t.setAutoBlockStart(false);  // Avoid blockStart events
+   t.setAutoBlockStart(false);
+   t.startBlock();
 
-   auto id1 = event_service.foo("a", 1).returnVal();
-   auto id2 = event_service.foo("b", 2).returnVal();
+   REQUIRE(event_service.foo("a", 1).succeeded());
+   REQUIRE(event_service.foo("b", 2).succeeded());
    CHECK(event_service.emitFail("c", 3).failed("die"));
-   auto id3 = event_service.foo("d", 4).returnVal();
-   CHECK(id2 - id1 == id3 - id2);
+   REQUIRE(event_service.foo("d", 4).succeeded());
+   // History is part of the block: it is there once the block is finished
+   t.startBlock();
+
+   // What the service emitted, in order, without what the failed
+   // transaction emitted. An event's number is its block and its place
+   // among the block's history events.
+   auto events = UserService::Events{}.openEvents(EventDb::historyEvent, KvMode::read);
+   std::vector<std::string>   seen;
+   std::vector<std::uint64_t> ids;
+   for (auto row : events.getIndex<0>())
+   {
+      if (row.service != EmitEvents::service)
+         continue;
+      auto args = psio::from_pssz<std::tuple<std::string, int>>(row.rawData);
+      seen.push_back(std::get<0>(args));
+      ids.push_back(row.id);
+   }
+   CHECK(seen == std::vector<std::string>{"a", "b", "d"});
+   REQUIRE(ids.size() == 3);
+   CHECK(ids[0] < ids[1]);
+   CHECK(ids[1] < ids[2]);
+   CHECK((ids[0] >> 32) == (ids[2] >> 32));
 }
 
 TEST_CASE("graphql")

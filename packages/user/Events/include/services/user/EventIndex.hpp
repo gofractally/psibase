@@ -20,7 +20,15 @@ namespace UserService
       void sync();
       /// Runs in subjective mode at the end of each block
       void onBlock();
+      /// Indexes `count` history events from `first` on, just stored by
+      /// `events::deliver`, and tries again those of earlier blocks whose
+      /// service had no schema yet when they arrived.
+      void indexNew(std::uint64_t first, std::uint32_t count);
    };
-   PSIO_REFLECT(EventIndex, method(update, db, service, event), method(sync), method(onBlock))
+   PSIO_REFLECT(EventIndex,
+                method(update, db, service, event),
+                method(sync),
+                method(onBlock),
+                method(indexNew, first, count))
    PSIBASE_REFLECT_TABLES(EventIndex, EventsTables)
 }  // namespace UserService
