@@ -1298,14 +1298,8 @@ namespace
       // Guest sessions have no account: sub is the null account and gst
       // identifies the guest's key. Empty for account sessions.
       std::string gst;
-      // The app the account signed in to: the service the login was
-      // addressed to. The token is good for requests to that service's
-      // host and for no other, so an app that holds one cannot read
-      // another service as the account. (A guest token names none: there
-      // is no account behind it.)
-      AccountNumber app;
    };
-   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8), app)
+   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8))
 
    // POST /guest-login. The guest proves control of `key` by signing
    // sha256(guestLoginMessage(rootHost, exp)).
@@ -1497,9 +1491,6 @@ namespace
       std::optional<LoginTokenData> session;
       bool                          bearer = false;
       std::optional<LoginTokenData> visitor;
-      // The account of a token that is good except that it was issued
-      // for another app
-      std::optional<AccountNumber> payer;
    };
 
    FoundSession findSessionToken(const HttpRequest& request)
@@ -1508,22 +1499,8 @@ namespace
       FoundSession      result;
       auto              rootHost = to<HttpServer>().rootHost(request.host);
 
-      // The service the request is made to. The home page's service is
-      // reached at more than one host (HttpServer::serviceOfHost).
-      AccountNumber app = to<HttpServer>().serviceOfHost(request.host);
-
       auto isValidJwt = [&](const LoginTokenData& decoded)
-      {
-         if (decoded.aud != rootHost || !checkExp(decoded.exp))
-            return false;
-         if (decoded.sub == AccountNumber{} || decoded.app == app)
-            return true;
-         // An account's token for another app. Tokens issued before
-         // tokens named an app (none) are no good for anything.
-         if (decoded.app != AccountNumber{} && !result.payer)
-            result.payer = decoded.sub;
-         return false;
-      };
+      { return decoded.aud == rootHost && checkExp(decoded.exp); };
 
       for (const auto& token : request.getCookie("__Secure-VISITOR"))
       {
@@ -1594,8 +1571,6 @@ SessionInfo RTransact::getSession(HttpRequest request)
       else if (token->sub != AccountNumber{})
          result.user = token->sub;
    }
-   else
-      result.payer = found.payer;
    if (found.visitor)
       result.visitor = subjectOf(*found.visitor);
    return result;
@@ -1827,8 +1802,7 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
              std::chrono::system_clock::now() + std::chrono::days(30));
          auto token = encodeJWT(getJWTKey(), LoginTokenData{.sub = sender,
                                                             .aud = std::string(rootHost(request)),
-                                                            .exp = exp.time_since_epoch().count(),
-                                                            .app = app});
+                                                            .exp = exp.time_since_epoch().count()});
          HttpReply           reply{.contentType = "application/json",
                                    .headers     = allowCors(request, AccountNumber{"supervisor"})};
          psio::to_ijson(LoginReply{token}, reply.body);
