@@ -57,6 +57,12 @@ export interface DeviceAccounts {
     /** Base64url user id of the passkey, for telling the password manager. */
     userId?: string;
     /**
+     * This browser's passkey was last used on a chain that has since been
+     * started again. The passkey is not about any chain and still works, so
+     * it is kept and used for the next sign-up instead of making another.
+     */
+    carriedPasskey?: boolean;
+    /**
      * The passkey's notes for other chains (`name@chain`), as last read
      * from it, so that writing this chain's accounts does not lose them.
      */
@@ -126,6 +132,19 @@ export const dropFromDevice = (name: string) => {
 };
 
 export const clearDevice = () => window.localStorage.removeItem(DEVICE_KEY);
+
+/**
+ * What is left of this browser's sign-in data when its chain is replaced
+ * by another: that it has a passkey, and the name its holder went by, as a
+ * suggestion for the account to create. No accounts.
+ */
+export const carryPasskey = (name?: string) =>
+    saveDevice({ accounts: [], carriedPasskey: true, ...(name ? { pendingName: name } : {}) });
+
+export const dropPendingName = () => {
+    const { pendingName: _dropped, ...rest } = loadDevice();
+    saveDevice(rest);
+};
 
 /**
  * The choice made for `app`: an account this browser can sign in as, "" for
