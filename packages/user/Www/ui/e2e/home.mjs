@@ -300,6 +300,52 @@ await step("0c", "B has never opened the wallet on this device: the Tokens card 
     return `"${text.slice(0, 120)}"; ${await shot(page, "00-B-first-visit-tokens-filled")}`;
 });
 
+// The wallet follows who the browser is signed in as (sign-in/device.ts
+// accountFor), with several accounts under one passkey and across a switch.
+await step("i", "B makes a second account and is signed in as it: the wallet opens as the second account with nothing asked; B switches back at the home page: the wallet opens as the first, with nothing asked", b, async (page) => {
+    const B2 = B.slice(0, -1) + (B.endsWith("z") ? "y" : "z");
+    const signIn = `https://${SUPERVISOR_HOST}/sign-in.html`;
+    const homeHost = new URL(HOME).host;
+    // On B's first page: it is the one with B's passkey (each page of
+    // this script has its own authenticator).
+    const said = [];
+    page.on("console", (m) => said.push(`${m.type()} ${m.text().slice(0, 200)}`));
+    page.on("response", (r) => r.status() >= 400 && said.push(`http ${r.status()} ${r.url().slice(0, 120)}`));
+    const home = (what) =>
+        page.waitForURL((u) => u.host === homeHost, { timeout: 60000 }).catch(async () => {
+            throw new Error(`${what}: still at ${page.url()}: ${(await page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 200)} || ${said.slice(-14).join(" | ")}`);
+        });
+    const walletAs = async (name) => {
+        const w = await b.newPage();
+        const did = await enter(w, `${WALLET}/`, name);
+        check(did.size === 0, `opening the wallet as ${name}, the sign-in page asked for: ${[...did].join(", ")}`);
+        await see(w, "Your tokens", 60000);
+        await w.getByText(name, { exact: true }).first().waitFor({ timeout: T });
+        await w.close();
+    };
+    await page.goto(`${signIn}?step=manage&app=www&path=/&account=${B}`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    await page.click("text=Create another account");
+    await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: T });
+    await page.fill("#acct-name", B2);
+    await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
+    // The button is live a moment before the name check behind it is: it
+    // is pressed until the page moves on.
+    for (let i = 0; i < 6 && new URL(page.url()).host !== homeHost; ++i) {
+        if (await page.locator("#acct-create:not([disabled])").isVisible().catch(() => false))
+            await page.click("#acct-create").catch(() => undefined);
+        await page.waitForTimeout(4000);
+    }
+    await home("after creating the second account");
+    await walletAs(B2);
+    await page.goto(`${signIn}?step=account&app=www&path=/`);
+    await page.click(`text=Continue as ${B}`);
+    await home("after switching back");
+    await walletAs(B);
+    await page.locator("#h-apps").waitFor({ timeout: T });
+    return `${B2}, then ${B}`;
+});
+
 let bWallet;
 await step("0d", "B opens the wallet in another tab and is in it as the account already signed in: no account is asked for, nothing is created", b, async (page) => {
     bWallet = await b.newPage();

@@ -167,15 +167,54 @@ export const choiceFor = (app: string): string | undefined => {
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set(["tokens2", "tokens"]);
 
 /**
- * The account `app` is entered as: the choice made for it; for an app
- * entered as the current user, the account this browser is signed in as,
- * if it holds its key. "" for a guest, undefined: the visitor is to choose.
+ * The account this browser is signed in as: the one last signed in or
+ * switched to, if it is still an account this browser holds the key of.
+ * Unlike `loadDevice().current` it is never a guess (the first account).
+ */
+export const signedInAs = (): string | undefined => {
+    try {
+        const { current } = JSON.parse(
+            window.localStorage.getItem(DEVICE_KEY) ?? "{}",
+        ) as Partial<DeviceAccounts>;
+        return typeof current === "string" && heldAccounts().includes(current)
+            ? current
+            : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+/**
+ * The account `app` is entered as. For most apps, the choice made for it:
+ * an app sees only the account chosen for it. An app entered as the
+ * current user follows who this browser is signed in as, also after a
+ * switch (a stored account does not win); only logging out of that app
+ * ("") keeps it out. "" for a guest, undefined: the visitor is to choose.
  */
 export const accountFor = (app: string): string | undefined => {
     const choice = choiceFor(app);
-    if (choice !== undefined || !ENTERED_AS_CURRENT_USER.has(app)) return choice;
-    const { current } = loadDevice();
-    return current && heldAccounts().includes(current) ? current : undefined;
+    if (!ENTERED_AS_CURRENT_USER.has(app) || choice === "") return choice;
+    return signedInAs() ?? choice;
+};
+
+/**
+ * The apps entered as the current user that were last entered as an
+ * account other than `account`: when `account` becomes who this browser is
+ * signed in as, their sessions are for somebody else and have to end, so
+ * that their next page load comes back here and is entered as `account`.
+ * `forgetChoice` is called for each once its session is ended.
+ */
+export const enteredAsSomeoneElse = (account: string, except: string): string[] => {
+    const apps = loadDevice().apps ?? {};
+    return [...ENTERED_AS_CURRENT_USER].filter(
+        (app) => app !== except && !!apps[app] && apps[app] !== account,
+    );
+};
+
+export const forgetChoice = (app: string) => {
+    const device = loadDevice();
+    const { [app]: _, ...apps } = device.apps ?? {};
+    saveDevice({ ...device, apps });
 };
 
 export const rememberChoice = (app: string, account: string | undefined) => {
