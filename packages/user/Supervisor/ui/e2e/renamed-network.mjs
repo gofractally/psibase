@@ -70,47 +70,54 @@ const sessionSub = async (p, host = app) => {
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
 const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await page.waitForLoadState("networkidle"); await page.waitForTimeout(500); };
+// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
+const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
 const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
 const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
 
 const signUp = async (p, name) => {
-    await step(p, `${name}: picks a name, makes a passkey and enters as a guest`, async (page) => {
+    await step(p, `${name}: types a free name, makes a passkey and is taken to verify`, async (page) => {
         await page.goto(`${S}://${app}.${root}/`);
         await page.waitForSelector("#view-welcome:not([hidden])");
+        await page.fill("#start-name", "abc");
         await page.click("#btn-create");
-        await page.waitForSelector("#view-pick:not([hidden])", { timeout: 30000 });
-        await page.fill("#pick-name", "abc");
-        const hint = await page.textContent("#pick-hint");
-        await page.fill("#pick-name", name);
-        await page.fill("#pick-display", "Test " + name);
-        await page.waitForSelector("#pick-create:not([disabled])");
-        await snap(p, "pick");
-        await page.click("#pick-create");
-        await onApp(page);
+        await page.waitForSelector("#notice:not([hidden])", { timeout: 30000 });
+        const hint = await page.textContent("#notice");
+        await page.fill("#start-name", name);
+        await snap(p, "start");
+        await page.click("#btn-create");
+        await page.waitForSelector("#acct-providers button", { timeout: 60000 });
+        if (await sessionSub(p)) throw new Error("the app was given a session before there was an account");
+        // Signed in with a passkey but no account: the node does not serve an app's page.
+        const tab = await p.context.newPage();
+        await tab.goto(`${S}://${app}.${root}/`);
+        await tab.waitForLoadState("domcontentloaded");
+        const landed = new URL(tab.url());
+        await tab.close();
+        if (!landed.host.startsWith("supervisor.") || !landed.pathname.endsWith("/sign-in.html")) throw new Error("without an account the app's page was served: " + landed.href);
+        // Nor does the node answer an app's API for the passkey-only session's token, beyond what signing up needs.
+        const token = await page.evaluate(() => JSON.parse(window.localStorage.getItem("psibase.guest-session.v1") ?? "{}").token);
+        if (!token) throw new Error("no passkey session token on the sign-in page");
+        const ask = async (svc, path, method = "POST") => (await p.context.request.fetch(`${S}://${svc}.${root}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/graphql" }, data: method === "POST" ? "{ __typename }" : undefined })).status();
+        const refused = [await ask("tokens", "/graphql"), await ask(app, "/markets", "GET"), await ask("explorer", "/graphql")];
+        const allowed = [await ask("auth-sig", "/graphql"), await ask("dyn-ld", "/graphql"), await ask("tokens", "/plugin.wasm", "GET")];
+        if (refused.some((c) => c !== 401)) throw new Error("a passkey-only token was answered by an app's API: " + refused.join(","));
+        if (allowed.some((c) => c === 401)) throw new Error("what signing up needs was refused: " + allowed.join(","));
         const creds = (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials;
-        return `short-name hint: ${hint}; passkeys on the device: ${creds.length}`;
+        return `short name: ${hint}; passkeys on the device: ${creds.length}`;
     });
-    await step(p, `${name}: verifies with the provider and picks a name`, async (page) => {
-        await page.goto(`${S}://supervisor.${root}/sign-in.html?step=account&app=${app}&path=/`);
-        await page.waitForSelector("#acct-providers button", { timeout: 30000 });
+    await step(p, `${name}: verifies with the provider, and the account is created under the name typed without asking again, with owner and active keys`, async (page) => {
+        p.log.length = 0;
         await page.click("#acct-providers button >> nth=0");
         await provider(page, name);
-        await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-        const prefilled = await page.inputValue("#acct-name");
-        if (prefilled !== name) throw new Error(`name form holds "${prefilled}", expected the picked name`);
-        await page.waitForSelector("#acct-create:not([disabled])");
-        await snap(p, "name");
-        return "prefilled with the picked name";
-    });
-    await step(p, `${name}: account is created with owner and active keys`, async (page) => {
-        p.log.length = 0;
-        await page.click("#acct-create");
-        await onApp(page); await page.waitForLoadState("networkidle");
+        await onApp(page); await idle(page);
         const r = await record(p, name);
         const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
         const puts = p.log.filter((l) => l.includes("LIST_PUT")).length;
+        // What the passkey unlocked on the first screen is still held: no second prompt.
+        if (prompts !== 0) throw new Error(`the passkey was asked for ${prompts} more time(s)`);
         return `${await expectSub(p, name)}; state ${r.state}, partner ${r.partner}, seqs ${r.owner.seq}/${r.active.seq}; passkey prompts ${prompts}; writes to the node's list ${puts}`;
     });
 };
@@ -118,21 +125,68 @@ const signUp = async (p, name) => {
 
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-const rename = (name) => { const f = "/tmp/pw-signin/rename.json"; fs.writeFileSync(f, JSON.stringify([{ sender: "branding", service: "branding", method: "setNetworkName", data: { name } }])); try { return execFileSync("/tmp/gate-chain/psibase-sock", ["push", "-a", "http://psibase.localhost/", f], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim().split("\n").pop(); } catch (e) { return "FAILED " + (e.stderr || e.message).trim().split("\n").pop(); } };
+// The command-line client, pointed at the node under test through its socket.
+//   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
+//   CHAIN_DIR  the node's directory, which holds its `socket`
+const psibase = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
+const chainDir = process.env.CHAIN_DIR ?? "/tmp/tokens2-chain-c";
+fs.mkdirSync("/tmp/pw-signin", { recursive: true });
+const rename = (name) => {
+    const f = "/tmp/pw-signin/rename.json";
+    fs.writeFileSync(f, JSON.stringify([{ sender: "branding", service: "branding", method: "setNetworkName", data: { name } }]));
+    try {
+        return execFileSync(psibase, ["push", "-a", "http://psibase.localhost/", "--proxy", `unix:${chainDir}/socket`, f], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim().split("\n").pop();
+    } catch (e) {
+        return "FAILED " + (e.stderr || e.message).trim().split("\n").slice(-2).join(" | ");
+    }
+};
+// Where a host sends a stranger's request, if anywhere (asked through the node's socket).
+const redirectOf = (label) => {
+    try {
+        return execFileSync("curl", ["-s", "-o", "/dev/null", "-w", "%{redirect_url}", "--unix-socket", `${chainDir}/socket`, `http://${label}.psibase.localhost/common/rootdomain`], { encoding: "utf8" }).trim() || "(itself)";
+    } catch {
+        return "(not asked)";
+    }
+};
+// The home page is entered, at the host the network is named after now, as
+// the account, and stays entered: the host accepts the session it is given.
+const entersHome = async (p, page, from, name, account) => {
+    await page.goto(from);
+    const end = Date.now() + 60000;
+    let clicked = false;
+    while (!(new URL(page.url()).host === `${name}.${root}` && new URL(page.url()).pathname !== "/common/accept-session")) {
+        if (Date.now() > end) throw new Error(`did not reach ${name}.${root}; at ${page.url().slice(0, 140)}`);
+        const choice = page.locator(`text=Continue as ${account}`).first();
+        if (!clicked && (await choice.isVisible().catch(() => false))) { clicked = true; await choice.click().catch(() => {}); }
+        await page.waitForTimeout(300);
+    }
+    await idle(page); await page.waitForTimeout(3000);
+    const at = new URL(page.url());
+    if (at.host !== `${name}.${root}`) throw new Error(`${name}.${root} sent the visitor on to ${at.href.slice(0, 140)}`);
+    const sub = await sessionSub(p, name);
+    if (sub !== account) throw new Error(`the session at ${name}.${root} is ${sub}`);
+    return `at ${at.host} as ${sub}`;
+};
 const a = await person("A");
 await signUp(a, A);
 try {
-    await step(a, "after the network is renamed, an old address still signs the account in at the new host", async (page) => {
+    await step(a, "a network that was never named: the home page is entered at its host and stays entered", async (page) => {
+        return entersHome(a, page, `${S}://${root}/`, "network", A);
+    });
+    await step(a, "named once: an old address signs the account in at the new host, where it stays; the old name leads to the new", async (page) => {
         const out = rename("renamed1");
         if (out.startsWith("FAILED")) throw new Error(out);
         await page.waitForTimeout(2500);
-        await page.goto(`${S}://supervisor.${root}/sign-in.html?app=network&path=/`);
-        await page.click(`text=Continue as ${A}`);
-        await page.waitForURL((u) => u.host.startsWith("renamed1."), { timeout: 60000 });
-        await page.waitForLoadState("networkidle"); await page.waitForTimeout(2000);
-        const sub = await sessionSub(a, "renamed1");
-        if (sub !== A) throw new Error("session at the new host is " + sub);
-        return `landed on ${new URL(page.url()).host} as ${sub}`;
+        const landed = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=network&path=/`, "renamed1", A);
+        return `${landed}; homepage -> ${redirectOf("homepage")}; network -> ${redirectOf("network")}`;
+    });
+    await step(a, "renamed again: the root address and the first new name lead to the newest host, entered as the account", async (page) => {
+        const out = rename("renamed2");
+        if (out.startsWith("FAILED")) throw new Error(out);
+        await page.waitForTimeout(2500);
+        const landed = await entersHome(a, page, `${S}://${root}/`, "renamed2", A);
+        const old = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=renamed1&path=/`, "renamed2", A);
+        return `${landed}; by the first new name: ${old}; homepage -> ${redirectOf("homepage")}; renamed1 -> ${redirectOf("renamed1")}`;
     });
 } finally { console.log("restore:", rename("network")); }
 await browser.close();

@@ -14,6 +14,8 @@ const A3 = A.slice(0, -1) + "y";
 // The app the visitor is on their way to. It has to have a page on the
 // chain under test: set APP where "exchange" is not installed.
 const app = process.env.APP ?? "exchange";
+// A second app, for what an app sees of the visitor's other accounts.
+const other = process.env.OTHER_APP ?? "www";
 const root = `psibase.localhost:${port}`;
 const shots = process.env.SHOTS ?? "/tmp/pw-signin/shots";
 const exe = path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
@@ -26,7 +28,14 @@ const person = async (label) => {
         if (!navigator.credentials) return;
         for (const m of ["get", "create"]) {
             const orig = navigator.credentials[m].bind(navigator.credentials);
-            navigator.credentials[m] = (o) => { if (o && o.publicKey && o.uiMode !== "immediate") console.log("PASSKEY_PROMPT " + m); return orig(o); };
+            navigator.credentials[m] = (o) => {
+                if (o && o.publicKey && o.uiMode !== "immediate") {
+                    // Which passkeys the page asked for, if it named any.
+                    const url = (id) => btoa(String.fromCharCode(...new Uint8Array(id.buffer ?? id))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+                    console.log("PASSKEY_PROMPT " + m + " allow=" + (o.publicKey.allowCredentials ?? []).map((c) => url(c.id)).join(","));
+                }
+                return orig(o);
+            };
         }
     });
     const page = await context.newPage();
@@ -52,6 +61,9 @@ const step = async (p, label, fn) => {
         await p.page.screenshot({ path: `${shots}/pk-fail.png`, fullPage: true });
         console.log("     at " + p.page.url());
         console.log("     text: " + (await p.page.locator(".si-card, main").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 500));
+        // What the browser holds on the sign-in page's origin (never the token itself).
+        const kept = await p.page.evaluate(() => ({ now: Math.floor(Date.now() / 1000), session: JSON.parse(localStorage.getItem("psibase.guest-session.v1") ?? "null"), device: JSON.parse(localStorage.getItem("psibase.accounts.v1") ?? "null") })).catch(() => null);
+        console.log("     kept: " + JSON.stringify(kept, (k, v) => (k === "token" ? "(token)" : v)).slice(0, 900));
         for (const l of p.log.slice(-40)) console.log("     " + l);
         await browser.close(); process.exit(1);
     }
@@ -70,7 +82,9 @@ const sessionSub = async (p, host = app) => {
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
 const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await page.waitForLoadState("networkidle"); await page.waitForTimeout(500); };
+// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
+const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
 const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
 const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
@@ -106,23 +120,16 @@ const signUp = async (p, name) => {
         const creds = (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials;
         return `short name: ${hint}; passkeys on the device: ${creds.length}`;
     });
-    await step(p, `${name}: verifies with the provider and the name is the one typed`, async (page) => {
+    await step(p, `${name}: verifies with the provider, and the account is created under the name typed without asking again, with owner and active keys`, async (page) => {
+        p.log.length = 0;
         await page.click("#acct-providers button >> nth=0");
         await provider(page, name);
-        await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-        const prefilled = await page.inputValue("#acct-name");
-        if (prefilled !== name) throw new Error(`name form holds "${prefilled}", expected the picked name`);
-        await page.waitForSelector("#acct-create:not([disabled])");
-        await snap(p, "name");
-        return "prefilled with the picked name";
-    });
-    await step(p, `${name}: account is created with owner and active keys`, async (page) => {
-        p.log.length = 0;
-        await page.click("#acct-create");
-        await onApp(page); await page.waitForLoadState("networkidle");
+        await onApp(page); await idle(page);
         const r = await record(p, name);
         const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
         const puts = p.log.filter((l) => l.includes("LIST_PUT")).length;
+        // What the passkey unlocked on the first screen is still held: no second prompt.
+        if (prompts !== 0) throw new Error(`the passkey was asked for ${prompts} more time(s)`);
         return `${await expectSub(p, name)}; state ${r.state}, partner ${r.partner}, seqs ${r.owner.seq}/${r.active.seq}; passkey prompts ${prompts}; writes to the node's list ${puts}`;
     });
 };
@@ -132,7 +139,7 @@ await signUp(a, A);
 
 await step(a, "new device: the name and the passkey sign in as the account", async (page) => {
     await a.context.clearCookies();
-    for (const host of ["supervisor", app, "homepage", "x-signup"]) {
+    for (const host of ["supervisor", app, other, "homepage", "x-signup"]) {
         await a.cdp.send("Storage.clearDataForOrigin", { origin: `${S}://${host}.${root}`, storageTypes: "all" });
     }
     await page.goto(`${S}://${app}.${root}/`);
@@ -166,7 +173,7 @@ await step(a, "sign out other devices: the active key is replaced and this brows
     const notice = await page.textContent("#mg-notice");
     await page.goto(`${S}://supervisor.${root}/sign-in.html?step=account&app=${app}&path=/`);
     await page.click(`text=Continue as ${A}`);
-    await onApp(page); await page.waitForLoadState("networkidle");
+    await onApp(page); await idle(page);
     return `${await expectSub(a, A)}; ${notice.slice(0, 60)}`;
 });
 
@@ -195,35 +202,79 @@ await step(a, "freeze, then recover with new keys through the sign-up service", 
     await page.waitForSelector("#acct-providers button", { timeout: 30000 });
     await page.click("#acct-providers button >> nth=0");
     await provider(page, A);
-    await onApp(page); await page.waitForLoadState("networkidle");
+    await onApp(page); await idle(page);
     const r = await record(a, A);
     if (r.state.toLowerCase() !== "normal" || r.owner.seq != 1) throw new Error("after recovery: " + JSON.stringify(r));
     return `${await expectSub(a, A)}; owner seq ${r.owner.seq}`;
 });
 
-await step(a, "Create another account from the manage view makes a second account under the same passkey", async (page) => {
+// The passkeys on the visitor's device, by the account each says it is for.
+const passkeyOf = async (p, name) => {
+    const { credentials } = await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId });
+    const mine = credentials.filter((c) => Buffer.from(c.userHandle ?? "", "base64").toString().split("@")[0] === name);
+    if (mine.length !== 1) throw new Error(`${mine.length} passkeys on the device say they are for ${name}`);
+    return Buffer.from(mine[0].credentialId, "base64").toString("base64url");
+};
+// The passkeys a page asked for since the log was cleared: one entry for each prompt.
+const askedFor = (p) => p.log.filter((l) => l.includes("PASSKEY_PROMPT get")).map((l) => l.split("allow=")[1]?.trim() ?? "");
+const newDevice = async (p) => {
+    await p.context.clearCookies();
+    for (const host of ["supervisor", app, other, "homepage", "x-signup"]) {
+        await p.cdp.send("Storage.clearDataForOrigin", { origin: `${S}://${host}.${root}`, storageTypes: "all" });
+    }
+};
+
+await step(a, "Create another account from the manage view: it is named on the first screen, gets a passkey of its own, and is created by the first", async (page) => {
     await manage(page, A);
+    a.log.length = 0;
     await page.click("text=Create another account");
-    await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-    const title = await page.textContent("#acct-title");
-    await page.fill("#acct-name", A2);
-    await page.waitForSelector("#acct-create:not([disabled])");
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 30000 });
+    const title = (await page.textContent("#headline")).trim();
+    if (await page.inputValue("#start-name")) throw new Error("a name is filled in");
+    await page.fill("#start-name", A2);
     await snap(a, "second-account");
-    await page.click("#acct-create");
+    await page.click("#btn-create");
+    await page.waitForSelector(`#acct-list button:has-text("with ${A}")`, { timeout: 60000 });
+    const asked = (await page.textContent("#acct-title")).trim();
+    await page.click(`#acct-list button:has-text("with ${A}")`);
     await onApp(page);
     const r = await record(a, A2);
     if (r.partner !== A) throw new Error("partner of the second account is " + r.partner);
+    const made = a.log.filter((l) => l.includes("PASSKEY_PROMPT create")).length;
+    if (made !== 1) throw new Error(`${made} passkeys were created`);
+    if ((await passkeyOf(a, A)) === (await passkeyOf(a, A2))) throw new Error("the two accounts share a passkey");
     await manage(page, A2);
     const names = await page.locator(".si-acct .si-dest-host").allTextContents();
-    return `${title}; ${await expectSub(a, A2)}; partner ${r.partner}; on this browser: ${names.join(", ")}`;
+    return `"${title}", then "${asked}"; ${await expectSub(a, A2)}; partner ${r.partner}; on this browser: ${names.join(", ")}`;
 });
 
-await step(a, "new device again: both accounts come back from the passkey", async (page) => {
-    a.log.length = 0;
-    await a.context.clearCookies();
-    for (const host of ["supervisor", app, "homepage", "x-signup"]) {
-        await a.cdp.send("Storage.clearDataForOrigin", { origin: `${S}://${host}.${root}`, storageTypes: "all" });
+await step(a, "an owner action on each account asks for that account's own passkey, and no other", async (page) => {
+    const out = [];
+    for (const name of [A2, A]) {
+        const before = Number((await record(a, name)).active.seq);
+        await manage(page, name);
+        a.log.length = 0;
+        await page.click("text=Sign out other devices");
+        await until(`${name}'s signing key replaced`, async () => Number((await record(a, name)).active.seq) === before + 1);
+        await page.waitForSelector("#mg-notice:not([hidden])", { timeout: 30000 });
+        const asked = askedFor(a);
+        const own = await passkeyOf(a, name);
+        if (asked.length !== 1 || asked[0] !== own) throw new Error(`for ${name} the page asked for [${asked.join(" | ")}], and its passkey is ${own}`);
+        out.push(`${name}: one prompt, for its own passkey; active seq ${before + 1}`);
     }
+    return out.join("; ");
+});
+
+await step(a, "new device again, one that has only the first account's passkey: the name and the passkey sign in as that account, and it does not bring the other one along", async (page) => {
+    // (A browser that does not know which passkey is an account's lets the
+    // person pick among those on the device. A virtual device picks for
+    // them, either one, so this device is given one to pick. Signing in
+    // with the wrong one of two is in sign-in-flow.mjs.)
+    const { credentials } = await a.cdp.send("WebAuthn.getCredentials", { authenticatorId: a.authenticatorId });
+    const other = credentials.find((c) => Buffer.from(c.userHandle ?? "", "base64").toString().split("@")[0] === A2);
+    await a.cdp.send("WebAuthn.removeCredential", { authenticatorId: a.authenticatorId, credentialId: other.credentialId });
+    await newDevice(a);
+    a.log.length = 0;
     await page.goto(`${S}://${app}.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 30000 });
     await page.fill("#start-name", A);
@@ -231,33 +282,38 @@ await step(a, "new device again: both accounts come back from the passkey", asyn
     await onApp(page);
     const listReads = a.log.filter((l) => l.includes("/list/")).length;
     const sub = await expectSub(a, A);
-    // The other account came along: another app offers both.
-    await page.goto(`${S}://supervisor.${root}/sign-in.html?app=homepage&path=/`);
-    await page.waitForSelector(`text=Continue as ${A2}`, { timeout: 60000 });
+    // Only the account that was signed in to is here: another app is offered that one.
+    await page.goto(`${S}://supervisor.${root}/sign-in.html?app=${other}&path=/`);
+    await page.waitForSelector(`text=Continue as ${A}`, { timeout: 60000 });
     const offered = (await page.locator("#acct-list button").allTextContents()).join(" / ");
+    if (offered.includes(A2)) throw new Error(`${A2} came along with ${A}'s passkey: ${offered}`);
     if (/guest/i.test(offered + (await page.locator("#view-account").innerText()))) throw new Error("a guest option is still offered");
-    return `${sub}; another app offers: ${offered}; requests to the node's list: ${listReads}`;
+    return `${sub}; another app was offered: ${offered}; requests to the node's list: ${listReads}`;
 });
 
 await step(a, "another app: a new account is created for it by a chosen account, and the app sees only that one", async (page) => {
-    await page.goto(`${S}://supervisor.${root}/sign-in.html?app=homepage&path=/`);
+    const here = await sessionSub(a);
+    await page.goto(`${S}://supervisor.${root}/sign-in.html?app=${other}&path=/`);
     await page.waitForSelector("text=Create a new account for this app", { timeout: 60000 });
     await page.click("text=Create a new account for this app");
-    await page.waitForSelector(`text=Create with ${A2}`, { timeout: 30000 });
+    // A new account always starts the same way: its name, then its passkey.
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 30000 });
+    await page.fill("#start-name", A3);
+    await page.click("#btn-create");
+    await page.waitForSelector(`#acct-list button:has-text("with ${A}")`, { timeout: 60000 });
     await snap(a, "which-creates");
-    const asked = await page.textContent("#acct-title");
-    await page.click(`text=Create with ${A2}`);
-    await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-    await page.fill("#acct-name", A3);
-    await page.waitForSelector("#acct-create:not([disabled])");
-    await page.click("#acct-create");
-    await page.waitForURL((u) => u.host.startsWith("network."), { timeout: 60000 });
-    await page.waitForLoadState("networkidle"); await page.waitForTimeout(1500);
-    const home = await sessionSub(a, "network");
+    const asked = (await page.textContent("#acct-title")).trim();
+    await page.click(`#acct-list button:has-text("with ${A}")`);
+    await page.waitForURL((u) => u.host === `${other}.${root}`, { timeout: 60000 });
+    await idle(page); await page.waitForTimeout(1500);
+    // It stays there: the app's host accepted the session it was given.
+    if (new URL(page.url()).host !== `${other}.${root}`) throw new Error(`${other} sent the visitor back to ${page.url()}`);
+    const there = await sessionSub(a, other);
     const r = await record(a, A3);
-    if (home !== A3) throw new Error("home page session is " + home);
-    if (r.partner !== A2) throw new Error("partner is " + r.partner);
-    return `"${asked}"; home page sub=${home}, created by ${r.partner}; ${await expectSub(a, A)} on the exchange`;
+    if (there !== A3) throw new Error(`${other}'s session is ${there}`);
+    if (r.partner !== A) throw new Error("partner is " + r.partner);
+    if ((await sessionSub(a)) !== here) throw new Error(`${app}'s session changed from ${here} to ${await sessionSub(a)}`);
+    return `"${asked}"; ${other} sub=${there}, created by ${r.partner}; ${app} still has ${here}`;
 });
 
 const b = await person("B");
