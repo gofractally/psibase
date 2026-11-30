@@ -1,696 +1,159 @@
-// The network's home page (the app `www`, served at www.<root>): the user's
-// installed apps, live.
+// The network's front page (the app `www`, served at www.<root>).
 //
-// The shell is index.html and is painted before this runs. This script
-// fills it in from ONE source: the supervisor's live-apps feed
-// (common-lib, messaging/live-apps.ts). The page makes no request of its
-// own, opens no socket, runs no plugin and holds no credential; the
-// supervisor does all of that and tells the page what to show, at most
-// once per block. The library that reaches the supervisor is imported only
-// after the first paint.
-import type { LiveApp, LiveFeed, LiveNotice } from "@psibase/common-lib";
-
-type Supervisor = ReturnType<
-    (typeof import("@psibase/common-lib"))["getSupervisor"]
->;
-
-// ---------------------------------------------------------------------
-// Where this page is. The origin is the single source for the app's own
-// name and for the network's root domain: neither is written anywhere.
+// `www` is a public app (gofractally/psibase#2329): it is served to someone
+// who is not signed in, at the app's own expense. So the page is two views
+// in one file. A visitor gets the landing page, which is static: no
+// supervisor, no plugin, and one request (below). Someone signed in gets
+// their home page (home.ts), which is loaded only then.
+//
+// A page cannot read its session cookie, so it asks its own host who the
+// session is for.
 
 const ROOT = location.host.slice(location.host.indexOf(".") + 1);
 const SELF = location.hostname.split(".")[0];
-/** The root domain without its port: where an app is served, for a card. */
-const DOMAIN = ROOT.replace(/:\d+$/, "");
-
 const originOf = (app: string) => `${location.protocol}//${app}.${ROOT}`;
 
-/**
- * A page inside an app: the app's origin followed by the path, put
- * together as text. The path is never resolved as a relative reference (a
- * browser would read "//host" or "/\t/host" as another site); one that is
- * not a plain path becomes the app's front page.
- */
-const linkInto = (app: string, path = "/") =>
-    // eslint-disable-next-line no-control-regex
-    originOf(app) + (/^\/(?!\/)[^\x00-\x20\x7f\\]*$/.test(path) ? path : "/");
+const VIEW_KEY = "www.view";
 
-/** The network's standard sign-in, which returns the visitor here. */
-const signInUrl = () =>
-    `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({
-        step: "account",
-        app: SELF,
-        path: location.pathname + location.search,
-    })}`;
-
-// ---------------------------------------------------------------------
-// Small tools
-
-type Kid = Node | string | false | null | undefined;
-
-const h = <K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    attrs: Record<string, string> = {},
-    ...kids: Kid[]
-): HTMLElementTagNameMap[K] => {
-    const el = document.createElement(tag);
-    for (const [name, value] of Object.entries(attrs))
-        el.setAttribute(name, value);
-    for (const kid of kids) if (kid) el.append(kid);
-    return el;
-};
-
-const $ = (id: string) => document.getElementById(id)!;
-
-/** Sets an element's text only if it differs, so a live region is not read again. */
-const say = (el: HTMLElement, text: string) => {
-    if (el.textContent !== text) el.textContent = text;
-};
-
-const count = (n: number) => n.toLocaleString("en-US");
-
-const ago = (time: number) => {
-    const s = Math.max(0, Math.round((Date.now() - time) / 1000));
-    if (s < 60) return `${s} s ago`;
-    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-    if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-    return new Date(time).toLocaleDateString();
-};
-
-const bytes = (n: number) =>
-    n < 1024
-        ? `${n} B`
-        : n < 1024 * 1024
-          ? `${(n / 1024).toFixed(1)} kB`
-          : `${(n / 1024 / 1024).toFixed(1)} MB`;
-
-const ms = (n: number) =>
-    n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(2)} s`;
-
-// ---------------------------------------------------------------------
-// Featured apps. The catalogue is the list in index.html, shipped with the
-// page; the registry service that will list a network's apps comes later.
-
-type Listed = { name: string; hue: string; home: boolean; row: HTMLElement };
-
-const catalogue = new Map<string, Listed>();
-for (const row of document.querySelectorAll<HTMLElement>(
-    "#featured [data-app]",
-)) {
-    const app = row.dataset.app!;
-    catalogue.set(app, {
-        name: row.querySelector("h3")?.textContent ?? app,
-        hue:
-            row
-                .querySelector<HTMLElement>(".mark")
-                ?.style.getPropertyValue("--h") ?? "",
-        home: row.hasAttribute("data-home"),
-        row,
-    });
-    row.querySelector<HTMLAnchorElement>("[data-open]")!.href = linkInto(app);
-}
-
-// ---------------------------------------------------------------------
-// What is known
-
-let supervisor: Supervisor | undefined;
-let stopFeed: (() => void) | undefined;
-/** The last message of the feed; none until the supervisor has answered. */
-let feed: LiveFeed | undefined;
-/** The feed ended: refused (this app was not granted) or failed. */
-let ended: { refused: boolean; text: string } | undefined;
-/** What the supervisor says, word for word, to a page that was not granted. */
-let notGranted = "";
-/** The last block the feed named, and its time. */
-let latest: { block: number; time: number } | undefined;
-/** Apps being installed or removed at the user's word, not yet answered. */
-const pending = new Set<string>();
-/** When the feed first answered and first was live, in ms from navigation. */
-const reached: { answered?: number; live?: number } = {};
-
-/** An app's name for a person: its card's title, the catalogue's, or the account. */
-const nameOf = (app: string) =>
-    feed?.apps.find((a) => a.app === app)?.card?.title ||
-    catalogue.get(app)?.name ||
-    app;
-
-/** A coloured letter mark; no image is ever fetched. */
-const mark = (app: string) => {
-    let hue = catalogue.get(app)?.hue;
-    if (!hue) {
-        let sum = 0;
-        for (const c of app) sum = (sum * 31 + c.charCodeAt(0)) % 360;
-        hue = String(sum);
-    }
-    const el = h(
-        "span",
-        { class: "mark", "aria-hidden": "true" },
-        nameOf(app).charAt(0).toUpperCase(),
-    );
-    el.style.setProperty("--h", hue);
-    return el;
-};
-
-// ---------------------------------------------------------------------
-// Status strip
-
-type Connection =
-    | "connecting"
-    | "live"
-    | "lost"
-    | "signed-out"
-    | "refused"
-    | "error";
-
-const connection = (): Connection =>
-    ended
-        ? ended.refused
-            ? "refused"
-            : "error"
-        : !feed
-          ? "connecting"
-          : !feed.signedIn
-            ? "signed-out"
-            : feed.connection === "open"
-              ? "live"
-              : feed.connection === "lost"
-                ? "lost"
-                : "connecting";
-
-/** What the supervisor is doing for an app in each state that is not rest. */
-const BUSY: Partial<Record<LiveApp["state"], { verb: string; chip: string }>> =
-    {
-        installing: { verb: "installing", chip: "Installing…" },
-        "loading plugin": { verb: "loading", chip: "Loading…" },
-        querying: { verb: "asking", chip: "Asking…" },
-    };
-
-let slow = false;
-
-const renderStatus = () => {
-    const state = connection();
-    $("status").dataset.connection = state;
-    const words: Record<Connection, string> = {
-        connecting: slow
-            ? "Connecting… the network has not answered yet"
-            : "Connecting…",
-        live: "Live",
-        lost: "Connection lost. Reconnecting…",
-        "signed-out": "Not signed in",
-        refused:
-            "This page has not been given access to your installed apps.",
-        error: `The live view stopped: ${ended?.text ?? ""}`,
-    };
-    say($("status-conn"), words[state]);
-    const working =
-        state === "live" || state === "connecting"
-            ? feed?.apps.find((app) => BUSY[app.state])
-            : undefined;
-    say(
-        $("status-doing"),
-        working ? `${BUSY[working.state]!.verb} ${nameOf(working.app)}…` : "",
-    );
-    $("status-retry").hidden = state !== "error";
-    renderClock();
-};
-
-/** The ticking parts: the block's age and each notice's. */
-const renderClock = () => {
-    const show = latest && (connection() === "live" || connection() === "lost");
-    say(
-        $("status-block"),
-        show ? `block ${count(latest!.block)} · ${ago(latest!.time)}` : "",
-    );
-    for (const el of document.querySelectorAll<HTMLElement>("time[data-t]"))
-        say(el, ago(Number(el.dataset.t)));
-};
-
-// ---------------------------------------------------------------------
-// Account area: the signed-in account's name, which the feed gives.
-
-let accountShown = "";
-
-const signInButton = () =>
-    h("button", { class: "btn primary", "data-act": "sign-in" }, "Sign in");
-
-const renderAccount = () => {
-    const state = connection();
-    const show =
-        state === "signed-out"
-            ? "out"
-            : feed?.signedIn
-              ? `in ${feed.user ?? ""}`
-              : "unknown";
-    if (show === accountShown || show === "unknown") return;
-    accountShown = show;
-    $("account").replaceChildren(
-        ...(show === "out"
-            ? [signInButton()]
-            : [
-                  h("span", { class: "who" }, feed?.user || "Signed in"),
-                  h("a", { class: "btn", href: signInUrl() }, "Account"),
-              ]),
-    );
-};
-
-// ---------------------------------------------------------------------
-// Your apps
-
-/**
- * Why an app cannot be shown, in plain words, by the supervisor's code for
- * the cause. The supervisor's own text is not shown and no text is matched.
- */
-const plain = (app: LiveApp) => {
-    const name = nameOf(app.app);
-    switch (app.error?.code) {
-        case "sign-in-first":
-            return `You have not used ${name} on this device yet. Open it once to sign in there, then retry.`;
-        case "not-allowed":
-            return `${name} does not share anything with the home page.`;
-        case "query-failed":
-            return `${name} did not answer${app.error.status ? ` (status ${app.error.status})` : ""}. Retry in a moment.`;
-        case "connection":
-            return `The connection to the network kept failing for ${name}. Retry in a moment.`;
-        case "plugin-error":
-            return `${name} has nothing that can be shown here.`;
-        default:
-            return `${name} cannot be shown right now.`;
-    }
-};
-
-const buildCard = (app: LiveApp) => {
-    const name = nameOf(app.app);
-    const busy = BUSY[app.state];
-    const failed = app.state === "failed";
-    const leaving = pending.has(app.app);
-    const card = h("article", {
-        class: "card",
-        "data-app": app.app,
-        "data-state": app.state,
-        "aria-label": name,
-    });
-    if (app.card && !failed) card.dataset.filled = "";
-    if (busy || leaving)
-        card.append(h("div", { class: "bar", "aria-hidden": "true" }));
-    card.append(
-        h(
-            "div",
-            { class: "card-head" },
-            mark(app.app),
-            h(
-                "div",
-                { class: "grow" },
-                h("h3", {}, name),
-                h("p", { class: "sub" }, `${app.app}.${DOMAIN}`),
-            ),
-            failed
-                ? h("span", { class: "chip bad" }, "Not available")
-                : busy && h("span", { class: "chip" }, busy.chip),
-        ),
-    );
-    if (failed) card.append(h("p", { class: "problem" }, plain(app)));
-    else if (!app.card)
-        // Not heard from yet: the shape of what will come.
-        card.append(
-            h(
-                "div",
-                { class: "lines", "aria-hidden": "true" },
-                h("span", { class: "skel w80" }),
-                h("span", { class: "skel w60" }),
-            ),
-        );
-    else if (app.card.lines.length)
-        card.append(
-            h(
-                "dl",
-                { class: "lines" },
-                ...app.card.lines.map((line) =>
-                    h(
-                        "div",
-                        { class: "line" },
-                        h("dt", {}, line.label),
-                        h("dd", {}, line.value),
-                    ),
-                ),
-            ),
-        );
-    else card.append(h("p", { class: "muted" }, "Nothing to show yet."));
-
-    const remove = h(
-        "button",
-        {
-            class: "btn quiet push",
-            "data-act": "remove",
-            "aria-label": `Remove ${name}`,
-        },
-        leaving ? "Removing…" : "Remove",
-    );
-    remove.disabled = leaving;
-    card.append(
-        h(
-            "div",
-            { class: "card-foot" },
-            h(
-                "a",
-                {
-                    class: "btn",
-                    "data-act": "open",
-                    href: linkInto(app.app, app.card?.link),
-                },
-                "Open",
-            ),
-            failed &&
-                h("button", { class: "btn", "data-act": "retry" }, "Retry"),
-            remove,
-        ),
-    );
-    return card;
-};
-
-/** The cards on the page, with what each was drawn from. */
-const cards = new Map<string, { el: HTMLElement; drawn: string }>();
-let appsNote = "";
-
-const renderApps = () => {
-    // Until the supervisor has answered, the placeholders stay.
-    if (!feed) return;
-    const box = $("apps");
-    if (box.hasAttribute("aria-busy")) {
-        box.removeAttribute("aria-busy");
-        box.replaceChildren();
-    }
-    const apps = feed.signedIn ? feed.apps : [];
-    for (const app of apps) {
-        const drawn = JSON.stringify([app, pending.has(app.app)]);
-        const old = cards.get(app.app);
-        if (old?.drawn === drawn) continue;
-        const el = buildCard(app);
-        if (old) {
-            // A card is drawn again as a whole; the button the user was on
-            // keeps the focus.
-            const act =
-                old.el.contains(document.activeElement) &&
-                (document.activeElement as HTMLElement).dataset.act;
-            old.el.replaceWith(el);
-            if (act)
-                el.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus();
-        } else box.append(el);
-        cards.set(app.app, { el, drawn });
-    }
-    for (const [name, card] of cards)
-        if (!apps.some((app) => app.app === name)) {
-            card.el.remove();
-            cards.delete(name);
-        }
-
-    const note = !feed.signedIn ? "out" : apps.length ? "" : "none";
-    if (note === appsNote) return;
-    appsNote = note;
-    box.querySelector(".empty")?.remove();
-    if (note === "out")
-        box.append(
-            h(
-                "div",
-                { class: "empty" },
-                h("span", { class: "grow" }, "Sign in to see your apps here, live."),
-                signInButton(),
-            ),
-        );
-    if (note === "none")
-        box.append(
-            h(
-                "div",
-                { class: "empty" },
-                "You have no apps here yet. Pick one from Featured apps.",
-            ),
-        );
-};
-
-const renderFeatured = () => {
-    const usable = !!feed?.signedIn && !ended;
-    for (const [app, listed] of catalogue) {
-        const button = listed.row.querySelector<HTMLButtonElement>(
-            '[data-act="install"]',
-        );
-        if (!button) continue;
-        const installed =
-            usable && feed!.apps.some((mine) => mine.app === app);
-        const working = pending.has(app);
-        say(
-            button,
-            installed ? "Installed" : working ? "Installing…" : "Install",
-        );
-        button.disabled = !usable || installed || working;
-        button.classList.toggle("done", installed);
-        button.classList.toggle("primary", !installed);
-    }
-};
-
-// ---------------------------------------------------------------------
-// Activity: the feed's notices, newest first. They are kept for the life
-// of the page only: nothing is fetched and nothing is stored, so a reload
-// starts empty. History across reloads comes when the node stores history.
-
-const KEEP = 50;
-
-const renderActivity = (notices: LiveNotice[]) => {
-    if (!feed) return;
-    const list = $("activity");
-    for (const el of list.querySelectorAll(".skeleton")) el.remove();
-    for (const notice of notices) {
-        const time = h(
-            "time",
-            {
-                datetime: new Date(notice.time).toISOString(),
-                "data-t": String(notice.time),
-                title: `Block ${count(notice.block)}`,
-            },
-            ago(notice.time),
-        );
-        list.prepend(
-            h(
-                "li",
-                { class: "notice new", "data-app": notice.app },
-                h(
-                    "a",
-                    { href: linkInto(notice.app, notice.link) },
-                    mark(notice.app),
-                    h(
-                        "span",
-                        { class: "grow" },
-                        h("strong", {}, notice.title),
-                        notice.text &&
-                            h("span", { class: "memo" }, notice.text),
-                        h(
-                            "span",
-                            { class: "meta" },
-                            `${nameOf(notice.app)} · `,
-                            time,
-                        ),
-                    ),
-                ),
-            ),
-        );
-    }
-    while (list.children.length > KEEP) list.lastElementChild!.remove();
-    const empty = $("activity-empty");
-    empty.hidden = list.children.length > 0;
-    say(
-        empty,
-        feed.signedIn
-            ? "Nothing has happened since you opened this page. What your apps tell you appears here as it happens."
-            : "Sign in to see what happens in your apps.",
-    );
-};
-
-// ---------------------------------------------------------------------
-// How this page loaded: the supervisor's counters, in words.
-
-const renderStats = () => {
-    const stats = $("stats") as HTMLDetailsElement;
-    if (!stats.open) return;
-    const painted = performance.getEntriesByName("first-contentful-paint")[0];
-    const rows: [string, string][] = [];
-    if (painted) rows.push(["Page on screen after", ms(painted.startTime)]);
-    if (reached.answered !== undefined)
-        rows.push(["Supervisor answered after", ms(reached.answered)]);
-    if (reached.live !== undefined)
-        rows.push(["Live after", ms(reached.live)]);
-    const counters = feed?.counters;
-    if (counters) {
-        rows.push(
-            ["Questions asked of the node", count(counters.queries)],
-            ["Sent to the node", bytes(counters.bytesSent)],
-            ["Received from the node", bytes(counters.bytesReceived)],
-            ["Blocks announced", count(counters.blocks)],
-            ["Events of your apps", count(counters.events)],
-        );
-        for (const plugin of counters.plugins) {
-            const name = nameOf(plugin.app);
-            if (plugin.loadMs !== undefined)
-                rows.push([`${name}: plugin ready in`, ms(plugin.loadMs)]);
-            rows.push([
-                `${name}: calls into its plugin`,
-                `${count(plugin.calls)} (${ms(plugin.callMs)} in all)`,
-            ]);
-        }
-    } else rows.push(["Supervisor", "not heard from yet"]);
-    const drawn = JSON.stringify(rows);
-    const list = $("stats-list");
-    if (list.dataset.drawn === drawn) return;
-    list.dataset.drawn = drawn;
-    list.replaceChildren(
-        ...rows.map(([label, value]) =>
-            h("div", {}, h("dt", {}, label), h("dd", {}, value)),
-        ),
-    );
-};
-
-// ---------------------------------------------------------------------
-
-const render = (notices: LiveNotice[] = []) => {
-    renderStatus();
-    renderAccount();
-    renderApps();
-    renderFeatured();
-    renderActivity(notices);
-    renderStats();
-};
-
-let flashTimer: ReturnType<typeof setTimeout> | undefined;
-const flash = (text: string) => {
-    const el = $("flash");
-    el.textContent = text;
-    el.hidden = false;
-    clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => (el.hidden = true), 8000);
-};
-
-// ---------------------------------------------------------------------
-// The feed
-
-const subscribe = () => {
-    if (!supervisor) return;
-    stopFeed?.();
-    feed = undefined;
-    ended = undefined;
-    latest = undefined;
-    render();
-    stopFeed = supervisor.subscribeLiveApps(
-        (next) => {
-            // Somebody else signed in (or nobody is): what the page holds
-            // of the account before is not theirs to see.
-            if (feed && feed.user !== next.user) {
-                $("activity").replaceChildren();
-                latest = undefined;
-            }
-            feed = next;
-            reached.answered ??= performance.now();
-            if (next.connection === "open") reached.live ??= performance.now();
-            if (next.block !== undefined && next.time !== undefined)
-                latest = { block: next.block, time: next.time };
-            render(next.notices);
-        },
-        (message) => {
-            ended = { refused: message === notGranted, text: message };
-            render();
-        },
-    );
-};
-
-/** Starts one failed app again; the others, and the feed, are not touched. */
-const retry = (app: string) =>
-    supervisor
-        ?.retryApp(app)
-        .catch((e) =>
-            flash(
-                `${nameOf(app)} could not be tried again: ${e instanceof Error ? e.message : String(e)}`,
-            ),
-        );
-
-/** Installs or removes an app at the user's word; the feed then shows it. */
-const change = async (what: "install" | "remove", app: string) => {
-    if (!supervisor || pending.has(app)) return;
-    const name = nameOf(app);
-    pending.add(app);
-    render();
+const show = (view: "home" | "landing") => {
+    if (view === "home") document.documentElement.dataset.view = "home";
+    else delete document.documentElement.dataset.view;
+    document.title = view === "home" ? "Home" : LANDING_TITLE;
     try {
-        await (what === "install"
-            ? supervisor.installApp(app)
-            : supervisor.removeApp(app));
-    } catch (e) {
-        flash(
-            `${name} could not be ${what === "install" ? "installed" : "removed"}: ${e instanceof Error ? e.message : String(e)}`,
-        );
-    } finally {
-        pending.delete(app);
-        render();
-    }
-};
-
-document.addEventListener("click", (event) => {
-    const target = (event.target as Element).closest<HTMLElement>("[data-act]");
-    if (!target) return;
-    const app = target.closest<HTMLElement>("[data-app]")?.dataset.app;
-    switch (target.dataset.act) {
-        case "sign-in":
-            return location.assign(signInUrl());
-        case "install":
-        case "remove":
-            return void (app && change(target.dataset.act, app));
-        case "retry":
-            // The one app, by itself.
-            return void (app && retry(app));
-        case "resubscribe":
-            return subscribe();
-    }
-});
-
-$("stats").addEventListener("toggle", renderStats);
-setInterval(renderClock, 1000);
-
-// The header says "Home" (index.html), with the account's name at the
-// right. It does not show the root domain: this page is not served from
-// it. The network's real name will come from the branding service, through
-// the supervisor; the page fetches nothing for it.
-
-/** Runs `go` once the shell has been painted (or cannot be: a hidden tab). */
-const afterFirstPaint = (go: () => void) => {
-    let gone = false;
-    const once = () => {
-        if (gone) return;
-        gone = true;
-        go();
-    };
-    // The browser says when it has put the shell on screen.
-    try {
-        new PerformanceObserver((list, observer) => {
-            if (!list.getEntriesByName("first-contentful-paint").length) return;
-            observer.disconnect();
-            once();
-        }).observe({ type: "paint", buffered: true });
+        localStorage.setItem(VIEW_KEY, view);
     } catch {
-        // No paint timing: the frame after the next one has been drawn.
-        requestAnimationFrame(() => requestAnimationFrame(once));
+        // Not kept; the landing page shows first next time.
     }
-    setTimeout(once, 2000);
 };
 
-afterFirstPaint(() => {
-    setTimeout(() => {
-        slow = true;
-        renderStatus();
-    }, 10000);
-    import("@psibase/common-lib")
-        .then(({ getSupervisor, LIVE_APPS_NOT_GRANTED }) => {
-            notGranted = LIVE_APPS_NOT_GRANTED;
-            supervisor = getSupervisor();
-            subscribe();
-        })
-        .catch(() => {
-            // The supervisor's library could not be loaded: the page stays
-            // on its placeholders, saying it is connecting.
-            slow = true;
-            renderStatus();
-        });
+const LANDING_TITLE = document.title;
+
+/** The account this host's session is for; none for a visitor. */
+const signedInAs = async (): Promise<string | null | undefined> => {
+    try {
+        const res = await fetch("/common/whoami", { cache: "no-store" });
+        if (!res.ok) return undefined;
+        return ((await res.json()) as { account: string | null }).account;
+    } catch {
+        return undefined; // Not known: whatever is showing stays.
+    }
+};
+
+// ---------------------------------------------------------------------
+// The landing page. Its words and pictures are in index.html; this fills
+// in where its links go and lets each part arrive as it scrolls into view.
+
+const landing = () => {
+    // Sign in and sign up are one page: a name, then a passkey.
+    const signIn = `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({
+        app: SELF,
+        path: "/",
+    })}`;
+    for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-sign-in]"))
+        a.href = signIn;
+    for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-app-link]"))
+        a.href = `${originOf(a.dataset.appLink!)}/`;
+    for (const el of document.querySelectorAll<HTMLElement>("[data-root]"))
+        el.textContent = ROOT.replace(/:\d+$/, "");
+
+    const parts = document.querySelectorAll<HTMLElement>("#landing .reveal");
+    if (!("IntersectionObserver" in window)) {
+        for (const el of parts) el.classList.add("in");
+        return;
+    }
+    const seen = new IntersectionObserver(
+        (entries) => {
+            for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                entry.target.classList.add("in");
+                seen.unobserve(entry.target);
+            }
+        },
+        { rootMargin: "0px 0px -8% 0px", threshold: 0.08 },
+    );
+    for (const el of parts) seen.observe(el);
+};
+
+landing();
+
+// ---------------------------------------------------------------------
+// Someone signed in on this browser who has no session here yet (they
+// signed in at another app and came by the network's name) is not a
+// stranger. The supervisor's origin knows whether this browser is signed
+// in; a small page of it, framed unseen, says yes or no (never who). On a
+// yes the browser goes through the sign-in page, which enters this app as
+// that account with no prompt and comes back. Tried once per tab, so a
+// browser that cannot be entered stays on the landing page.
+
+const ENTERED_KEY = "www.entered";
+
+const enterIfSignedIn = () => {
+    try {
+        if (sessionStorage.getItem(ENTERED_KEY)) return;
+    } catch {
+        return;
+    }
+    const supervisor = originOf("supervisor");
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.title = "";
+    frame.setAttribute("aria-hidden", "true");
+    const done = () => {
+        window.removeEventListener("message", heard);
+        frame.remove();
+    };
+    const heard = (event: MessageEvent) => {
+        if (
+            event.origin !== supervisor ||
+            event.source !== frame.contentWindow ||
+            event.data?.type !== "PSIBASE_SIGNED_IN"
+        )
+            return;
+        done();
+        if (event.data.signedIn !== true) return;
+        sessionStorage.setItem(ENTERED_KEY, "1");
+        location.replace(
+            `${supervisor}/sign-in.html?${new URLSearchParams({
+                app: SELF,
+                path: location.pathname + location.search,
+            })}`,
+        );
+    };
+    window.addEventListener("message", heard);
+    window.setTimeout(done, 10000);
+    frame.src = `${supervisor}/signed-in.html`;
+    document.body.append(frame);
+};
+
+let homeLoaded = false;
+const home = () => {
+    if (homeLoaded) return;
+    homeLoaded = true;
+    void import("./home");
+};
+
+// What boot.js showed is a guess from the last visit. The home page is
+// started on that guess, so it is not held up by the question; the answer
+// corrects the view either way.
+if (document.documentElement.dataset.view === "home") home();
+
+void signedInAs().then((account) => {
+    if (account === undefined) return;
+    if (account) {
+        try {
+            sessionStorage.removeItem(ENTERED_KEY);
+        } catch {
+            // Nothing was kept.
+        }
+        show("home");
+        home();
+    } else {
+        // Signed out since the last visit. The home page, if it was
+        // started, has the supervisor in it, which sends a visitor to sign
+        // in; a fresh load of the landing page has none.
+        const wasHome = homeLoaded;
+        show("landing");
+        if (wasHome) location.reload();
+        else enterIfSignedIn();
+    }
 });

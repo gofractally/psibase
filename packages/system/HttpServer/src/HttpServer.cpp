@@ -368,18 +368,30 @@ namespace SystemService
          return false;
       }
 
-      // Whether this node serves `app`'s pages to someone who is not signed
-      // in to an account. The one place that decides it.
-      //
-      // The rule (gofractally/psibase#2285): this is each node operator's
-      // decision, not chain state. An operator may list apps it serves to
-      // signed-out visitors, whose requests are then charged to the app;
-      // for every other app the visitor is told to sign in and pays for
-      // their own use. The operator's list does not exist yet, so today no
-      // app is served signed out.
-      bool servedSignedOut(AccountNumber /*app*/)
+      // Whether `app` made itself public (setPublic): it serves someone who
+      // is not signed in to an account, and is who such a request is
+      // charged to (gofractally/psibase#2329, #2328).
+      bool isPublicApp(AccountNumber app)
       {
-         return false;
+         return HttpServer::Tables(HttpServer::service, KvMode::read)
+             .open<PublicTable>()
+             .get(app)
+             .has_value();
+      }
+
+      // Whether this request to `app`'s host is answered for someone who is
+      // not signed in to an account. The one place that decides it.
+      //
+      // A public app's own requests are, whatever they are: the service
+      // behind the host is told nobody is asking, and decides. What is
+      // asked of ANOTHER service through the app's host (/proxy/<other>/)
+      // is not: that service did not make itself public, and an account
+      // answers for what it is asked.
+      bool servedSignedOut(AccountNumber app, const HttpRequest& req)
+      {
+         if (std::string_view{req.target}.starts_with("/proxy/"))
+            return false;
+         return isPublicApp(app);
       }
 
       // True for a top-level page load, where a redirect is the right answer.
@@ -624,12 +636,15 @@ namespace SystemService
       // the next step is to make or choose an account. Of a guest's other
       // requests only those that signing up needs are answered
       // (guestMayRequest).
+      //
+      // An app that made itself public is the exception: it answers whoever
+      // comes, and what they ask for is the app's own to pay for.
       bool navigation = isNavigation(req);
       bool guestOnly  = !session.user && !session.guest.empty();
-      if (requireIdentity && !gateExempt(service, req) &&
-          (!session.billable() ||
-           (navigation && !session.user && !servedSignedOut(*service_opt)) ||
-           (!navigation && guestOnly && !guestMayRequest(*service_opt, req))))
+      if (requireIdentity && !session.user && !gateExempt(service, req) &&
+          (!session.billable() || navigation ||
+           (guestOnly && !guestMayRequest(*service_opt, req))) &&
+          !servedSignedOut(*service_opt, req))
       {
          if (navigation)
          {
@@ -804,8 +819,9 @@ namespace SystemService
           (req.target.starts_with(HttpServer::commonApiPrefix) ? HttpServer::commonApiService
                                                                : service_opt.value());
       bool guestOnly = !session.user && !session.guest.empty();
-      if (requireIdentity && !gateExempt(service, req) &&
-          (!session.billable() || (guestOnly && !guestMayRequest(*service_opt, req))))
+      if (requireIdentity && !session.user && !gateExempt(service, req) &&
+          (!session.billable() || (guestOnly && !guestMayRequest(*service_opt, req))) &&
+          !servedSignedOut(*service_opt, req))
       {
          std::string_view msg = R"({"error":"sign-in required"})";
          return HttpReply{.status      = HttpStatus::unauthorized,
@@ -868,6 +884,22 @@ namespace SystemService
           .account     = sender,
           .destination = destination,
       });
+   }
+
+   void HttpServer::setPublic(bool isPublic)
+   {
+      auto sender = getSender();
+      check(!sender.subaccount(), "Subaccounts do not have domain names");
+      auto table = Tables{getReceiver()}.open<PublicTable>();
+      if (isPublic)
+         table.put(PublicRow{.account = sender});
+      else
+         table.erase(sender);
+   }
+
+   bool HttpServer::isPublic(AccountNumber app)
+   {
+      return isPublicApp(app);
    }
 
    void HttpServer::clearRedirect()

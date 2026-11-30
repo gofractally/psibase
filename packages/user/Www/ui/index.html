@@ -1,12 +1,15 @@
 <!doctype html>
 <!--
-    The network's home page, served at www.<root>.
+    The network's front page, served at www.<root>: the landing page for a
+    visitor who is not signed in, and the home page of an account
+    (gofractally/psibase#2329). Which of the two shows is decided by boot.js
+    before the first paint and confirmed by main.ts.
 
-    Everything needed for the first paint is in this file: the shell below
-    and its styles. The script is a module, so it never holds up the paint,
-    and it loads the supervisor's library only after the shell is on screen.
-    Until the supervisor answers, the page stays on the placeholders and
-    says "Connecting".
+    Everything needed for the first paint is in this file: both views and
+    their styles. The module script never holds up the paint; the home page
+    loads the supervisor's library only once someone is signed in, and
+    until the supervisor answers it stays on its placeholders and says
+    "Connecting".
 -->
 <html lang="en">
     <head>
@@ -15,7 +18,7 @@
         <meta name="referrer" content="no-referrer" />
         <meta name="color-scheme" content="light dark" />
         <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E" />
-        <title>Home</title>
+        <title>Psinet · The interface is the smart contract</title>
         <style>
             :root {
                 --bg: #f5f6f8;
@@ -32,7 +35,7 @@
                 --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 2px 6px rgba(16, 24, 40, 0.04);
             }
             @media (prefers-color-scheme: dark) {
-                :root {
+                :root:not([data-theme="light"]) {
                     --bg: #0d1015;
                     --panel: #151920;
                     --ink: #e7eaf0;
@@ -46,6 +49,25 @@
                     --skel: #212732;
                     --shadow: none;
                 }
+            }
+            /* The theme chosen in the account menu, over the system's. */
+            :root[data-theme="dark"] {
+                color-scheme: dark;
+                --bg: #0d1015;
+                --panel: #151920;
+                --ink: #e7eaf0;
+                --muted: #97a1b2;
+                --line: #252b35;
+                --accent: #8098ff;
+                --accent-ink: #0b1020;
+                --ok: #4cc38a;
+                --warn: #f0b34a;
+                --bad: #ff8078;
+                --skel: #212732;
+                --shadow: none;
+            }
+            :root[data-theme="light"] {
+                color-scheme: light;
             }
             * {
                 box-sizing: border-box;
@@ -537,6 +559,160 @@
             @keyframes pulse {
                 50% { opacity: 0.45; }
             }
+
+            /* The account menu: the same menu every app has at the right
+               end of its top bar (shared-ui account-menu), without the
+               framework. */
+            .acct {
+                position: relative;
+            }
+            .avatar {
+                display: grid;
+                place-items: center;
+                flex: none;
+                width: 32px;
+                height: 32px;
+                border-radius: 50%;
+                background: hsl(var(--h, 226) 62% 52%);
+                color: #fff;
+                font-size: 14px;
+                font-weight: 650;
+                line-height: 1;
+            }
+            .avatar.big {
+                width: 36px;
+                height: 36px;
+                font-size: 15px;
+            }
+            .acct-btn {
+                display: block;
+                padding: 0;
+                border: 1px solid var(--line);
+                border-radius: 50%;
+                background: none;
+                cursor: pointer;
+                transition: box-shadow 0.15s;
+            }
+            .acct-btn:focus-visible,
+            .acct-btn[aria-expanded="true"] {
+                outline: none;
+                box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
+            }
+            .menu {
+                position: absolute;
+                right: 0;
+                top: calc(100% + 8px);
+                z-index: 20;
+                width: 240px;
+                padding: 4px;
+                border: 1px solid var(--line);
+                border-radius: 10px;
+                background: var(--panel);
+                color: var(--ink);
+                box-shadow: 0 10px 30px -8px rgba(16, 24, 40, 0.28), 0 2px 6px rgba(16, 24, 40, 0.08);
+                font-size: 14px;
+                white-space: normal;
+                animation: menu-in 0.12s ease-out;
+            }
+            .menu-who {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                padding: 8px;
+                min-width: 0;
+            }
+            .menu-who div {
+                display: grid;
+                min-width: 0;
+                line-height: 1.25;
+            }
+            .menu-who strong,
+            .menu-who span {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .menu-who strong {
+                font-size: 14px;
+                font-weight: 600;
+            }
+            .menu-who div span {
+                color: var(--muted);
+                font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+            .menu hr {
+                height: 1px;
+                margin: 4px -4px;
+                border: 0;
+                background: var(--line);
+            }
+            .menu-item {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                width: 100%;
+                padding: 7px 8px;
+                border: 0;
+                border-radius: 6px;
+                background: none;
+                color: inherit;
+                font: inherit;
+                text-align: left;
+                cursor: pointer;
+            }
+            .menu-item:hover,
+            .menu-item:focus-visible {
+                outline: none;
+                background: color-mix(in srgb, var(--muted) 14%, transparent);
+            }
+            .menu svg {
+                flex: none;
+                width: 16px;
+                height: 16px;
+                fill: none;
+                stroke: var(--muted);
+                stroke-width: 2;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+            }
+            .menu-theme {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                padding: 5px 8px;
+            }
+            .menu-theme > span {
+                flex: 1;
+            }
+            .seg {
+                display: flex;
+                padding: 2px;
+                border-radius: 8px;
+                background: color-mix(in srgb, var(--muted) 14%, transparent);
+            }
+            .seg button {
+                display: grid;
+                place-items: center;
+                width: 30px;
+                height: 26px;
+                border: 0;
+                border-radius: 6px;
+                background: none;
+                cursor: pointer;
+            }
+            .seg button[aria-checked="true"] {
+                background: var(--panel);
+                box-shadow: var(--shadow), 0 0 0 1px var(--line);
+            }
+            .seg button[aria-checked="true"] svg {
+                stroke: var(--ink);
+            }
+            .seg button:focus-visible {
+                outline: 2px solid var(--accent);
+            }
+            @keyframes menu-in {
+                from { opacity: 0; transform: translateY(-4px); }
+            }
             @keyframes sweep {
                 from { background-position: -70% 0; }
                 to { background-position: 170% 0; }
@@ -549,10 +725,950 @@
                     animation: none !important;
                 }
             }
+
+            /* ---------------------------------------------------------
+               Two views in one file: the landing page for a visitor, the
+               home page for an account (main.ts, boot.js).            */
+            html[data-view="home"] #landing,
+            html:not([data-view="home"]) #home {
+                display: none;
+            }
+
+            /* The landing page. It keeps to itself: every rule is under
+               #landing and every class starts with lp-. Always dark. */
+            #landing {
+                --lp-bg: #070a12;
+                --lp-ink: #eef1f8;
+                --lp-soft: #a6b0c5;
+                --lp-dim: #6f7a92;
+                --lp-line: rgba(255, 255, 255, 0.09);
+                --lp-card: rgba(255, 255, 255, 0.035);
+                --lp-a: #7c8cff;
+                --lp-b: #36d6c3;
+                --lp-c: #ff8a5b;
+                color-scheme: dark;
+                background: var(--lp-bg);
+                color: var(--lp-ink);
+                font-size: 16px;
+                line-height: 1.55;
+                overflow-x: clip;
+                min-height: 100vh;
+            }
+            html:not([data-view="home"]) body {
+                background: #070a12;
+            }
+            #landing .lp-wrap {
+                max-width: 1120px;
+                margin: 0 auto;
+                padding: 0 24px;
+            }
+            #landing .lp-nav {
+                position: sticky;
+                top: 0;
+                z-index: 5;
+                backdrop-filter: blur(14px);
+                -webkit-backdrop-filter: blur(14px);
+                background: rgba(7, 10, 18, 0.72);
+                border-bottom: 1px solid var(--lp-line);
+            }
+            #landing .lp-nav .lp-wrap {
+                display: flex;
+                align-items: center;
+                gap: 28px;
+                height: 62px;
+            }
+            #landing .lp-brand {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                font-weight: 700;
+                font-size: 18px;
+                letter-spacing: -0.01em;
+            }
+            #landing .lp-brand svg {
+                width: 28px;
+                height: 28px;
+            }
+            #landing .lp-links {
+                display: flex;
+                gap: 24px;
+                margin-left: auto;
+                color: var(--lp-soft);
+                font-size: 14.5px;
+            }
+            #landing .lp-links a:hover {
+                color: var(--lp-ink);
+            }
+            #landing .lp-btn {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 8px;
+                height: 46px;
+                padding: 0 22px;
+                border-radius: 12px;
+                border: 1px solid var(--lp-line);
+                background: rgba(255, 255, 255, 0.04);
+                color: var(--lp-ink);
+                font-weight: 600;
+                font-size: 15.5px;
+                transition: transform 0.15s, background 0.15s, box-shadow 0.15s;
+            }
+            #landing .lp-btn:hover {
+                background: rgba(255, 255, 255, 0.09);
+                transform: translateY(-1px);
+            }
+            #landing .lp-btn.lp-primary {
+                border: 0;
+                color: #070a12;
+                background: linear-gradient(100deg, #a9b4ff, #7c8cff 45%, #36d6c3);
+                box-shadow: 0 8px 28px -8px rgba(124, 140, 255, 0.7);
+            }
+            #landing .lp-btn.lp-primary:hover {
+                box-shadow: 0 12px 34px -8px rgba(124, 140, 255, 0.9);
+            }
+            #landing .lp-btn.lp-small {
+                height: 36px;
+                padding: 0 16px;
+                font-size: 14px;
+                border-radius: 10px;
+            }
+            #landing .lp-btn:focus-visible,
+            #landing a:focus-visible {
+                outline: 2px solid var(--lp-b);
+                outline-offset: 3px;
+            }
+
+            /* Hero */
+            #landing .lp-hero {
+                position: relative;
+                padding: 84px 0 96px;
+            }
+            #landing .lp-hero::before {
+                content: "";
+                position: absolute;
+                inset: -62px 0 0;
+                background:
+                    radial-gradient(620px 420px at 78% 30%, rgba(124, 140, 255, 0.22), transparent 70%),
+                    radial-gradient(520px 380px at 12% 8%, rgba(54, 214, 195, 0.13), transparent 70%);
+                pointer-events: none;
+            }
+            #landing .lp-hero .lp-wrap {
+                position: relative;
+                display: grid;
+                grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+                gap: 56px;
+                align-items: center;
+            }
+            #landing .lp-eyebrow {
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                padding: 5px 12px;
+                border-radius: 999px;
+                border: 1px solid var(--lp-line);
+                background: var(--lp-card);
+                color: var(--lp-soft);
+                font-size: 13.5px;
+            }
+            #landing .lp-eyebrow i {
+                width: 7px;
+                height: 7px;
+                border-radius: 50%;
+                background: var(--lp-b);
+                box-shadow: 0 0 0 0 rgba(54, 214, 195, 0.6);
+                animation: lp-ping 2.4s infinite;
+            }
+            #landing h1 {
+                margin: 22px 0 20px;
+                font-size: clamp(38px, 5.4vw, 64px);
+                line-height: 1.04;
+                letter-spacing: -0.035em;
+                font-weight: 750;
+            }
+            #landing .lp-grad {
+                background: linear-gradient(100deg, #b5bdff, #7c8cff 40%, #36d6c3);
+                -webkit-background-clip: text;
+                background-clip: text;
+                color: transparent;
+            }
+            #landing .lp-lede {
+                max-width: 540px;
+                color: var(--lp-soft);
+                font-size: 18.5px;
+            }
+            #landing .lp-cta {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 12px;
+                margin-top: 30px;
+            }
+            #landing .lp-fine {
+                margin-top: 16px;
+                color: var(--lp-dim);
+                font-size: 13.5px;
+            }
+
+            /* Hero picture: an app, whole, on the chain */
+            #landing .lp-art {
+                position: relative;
+            }
+            #landing .lp-art svg {
+                display: block;
+                width: 100%;
+                height: auto;
+                overflow: visible;
+            }
+            #landing .lp-float {
+                animation: lp-float 7s ease-in-out infinite;
+                transform-origin: center;
+            }
+            #landing .lp-float.lp-late {
+                animation-delay: -3.5s;
+            }
+            #landing .lp-flow {
+                stroke-dasharray: 5 9;
+                animation: lp-flow 1.6s linear infinite;
+            }
+            #landing .lp-block {
+                animation: lp-block 6s ease-in-out infinite;
+            }
+            #landing .lp-block:nth-of-type(2) { animation-delay: 0.5s; }
+            #landing .lp-block:nth-of-type(3) { animation-delay: 1s; }
+            #landing .lp-block:nth-of-type(4) { animation-delay: 1.5s; }
+            #landing .lp-block:nth-of-type(5) { animation-delay: 2s; }
+            #landing .lp-type {
+                animation: lp-type 6s ease-in-out infinite;
+                transform-origin: left center;
+                transform-box: fill-box;
+            }
+            #landing .lp-tick {
+                stroke-dasharray: 30;
+                stroke-dashoffset: 30;
+                animation: lp-tick 6s ease-in-out infinite;
+            }
+
+            /* Sections */
+            #landing section {
+                scroll-margin-top: 62px;
+                padding: 88px 0;
+                border-top: 1px solid var(--lp-line);
+            }
+            #landing .lp-kicker {
+                color: var(--lp-b);
+                font-size: 13.5px;
+                font-weight: 650;
+                letter-spacing: 0.09em;
+                text-transform: uppercase;
+            }
+            #landing h2 {
+                color: var(--lp-ink);
+                text-transform: none;
+                margin: 12px 0 14px;
+                max-width: 720px;
+                font-size: clamp(28px, 3.5vw, 40px);
+                line-height: 1.12;
+                letter-spacing: -0.025em;
+                font-weight: 720;
+            }
+            #landing .lp-sub {
+                max-width: 660px;
+                color: var(--lp-soft);
+                font-size: 17.5px;
+            }
+            #landing .lp-grid {
+                display: grid;
+                grid-template-columns: repeat(6, minmax(0, 1fr));
+                gap: 16px;
+                margin-top: 44px;
+            }
+            #landing .lp-card {
+                grid-column: span 2;
+                position: relative;
+                padding: 26px 24px 24px;
+                border-radius: 18px;
+                border: 1px solid var(--lp-line);
+                background: var(--lp-card);
+                overflow: hidden;
+                transition: border-color 0.2s, transform 0.2s, background 0.2s;
+            }
+            #landing .lp-card.lp-wide {
+                grid-column: span 3;
+            }
+            #landing .lp-card:hover {
+                border-color: rgba(124, 140, 255, 0.45);
+                background: rgba(124, 140, 255, 0.06);
+                transform: translateY(-3px);
+            }
+            #landing .lp-icon {
+                display: grid;
+                place-items: center;
+                width: 46px;
+                height: 46px;
+                margin-bottom: 18px;
+                border-radius: 13px;
+                background: linear-gradient(140deg, rgba(124, 140, 255, 0.28), rgba(54, 214, 195, 0.16));
+                border: 1px solid rgba(124, 140, 255, 0.35);
+            }
+            #landing .lp-icon svg {
+                width: 24px;
+                height: 24px;
+                fill: none;
+                stroke: #c9d0ff;
+                stroke-width: 1.7;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+            }
+            #landing h3 {
+                margin-bottom: 8px;
+                font-size: 19px;
+                letter-spacing: -0.01em;
+                font-weight: 660;
+            }
+            #landing .lp-card p,
+            #landing .lp-tier p {
+                color: var(--lp-soft);
+                font-size: 15.5px;
+            }
+
+            /* Signing: blind against plain */
+            #landing .lp-versus {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 18px;
+                margin-top: 44px;
+            }
+            #landing .lp-side {
+                padding: 24px;
+                border-radius: 18px;
+                border: 1px solid var(--lp-line);
+                background: var(--lp-card);
+            }
+            #landing .lp-side.lp-good {
+                border-color: rgba(54, 214, 195, 0.4);
+                background: linear-gradient(160deg, rgba(54, 214, 195, 0.09), rgba(124, 140, 255, 0.05));
+            }
+            #landing .lp-tag {
+                display: inline-block;
+                margin-bottom: 14px;
+                padding: 3px 10px;
+                border-radius: 999px;
+                font-size: 12.5px;
+                font-weight: 650;
+                letter-spacing: 0.04em;
+                text-transform: uppercase;
+                color: #ffb199;
+                background: rgba(255, 138, 91, 0.13);
+            }
+            #landing .lp-good .lp-tag {
+                color: #8cf0e2;
+                background: rgba(54, 214, 195, 0.14);
+            }
+            #landing .lp-prompt {
+                margin: 16px 0 18px;
+                padding: 16px;
+                border-radius: 14px;
+                background: #0d111c;
+                border: 1px solid var(--lp-line);
+                font-size: 14.5px;
+            }
+            #landing .lp-prompt b {
+                display: block;
+                margin-bottom: 8px;
+                font-size: 13px;
+                font-weight: 600;
+                color: var(--lp-dim);
+            }
+            #landing .lp-hex {
+                font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+                color: #8b93a8;
+                word-break: break-all;
+            }
+            #landing .lp-plain {
+                display: flex;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 6px 0;
+                border-bottom: 1px dashed var(--lp-line);
+            }
+            #landing .lp-plain:last-of-type {
+                border-bottom: 0;
+            }
+            #landing .lp-plain span:first-child {
+                color: var(--lp-dim);
+            }
+            #landing .lp-fake {
+                display: inline-block;
+                margin-top: 12px;
+                padding: 7px 14px;
+                border-radius: 9px;
+                font-size: 13.5px;
+                font-weight: 600;
+                background: rgba(255, 255, 255, 0.07);
+                color: var(--lp-soft);
+            }
+            #landing .lp-good .lp-fake {
+                background: linear-gradient(100deg, #7c8cff, #36d6c3);
+                color: #070a12;
+            }
+            #landing .lp-side li {
+                position: relative;
+                padding-left: 24px;
+                margin-top: 8px;
+                color: var(--lp-soft);
+                font-size: 15px;
+            }
+            #landing .lp-side li::before {
+                content: "✕";
+                position: absolute;
+                left: 0;
+                color: var(--lp-c);
+                font-size: 13px;
+                top: 2px;
+            }
+            #landing .lp-good li::before {
+                content: "✓";
+                color: var(--lp-b);
+            }
+
+            /* How it works: three tiers and what moves between them */
+            #landing .lp-tiers {
+                display: grid;
+                grid-template-columns: 1fr 56px 1fr 56px 1fr;
+                align-items: stretch;
+                margin-top: 44px;
+            }
+            #landing .lp-tier {
+                padding: 24px;
+                border-radius: 18px;
+                border: 1px solid var(--lp-line);
+                background: var(--lp-card);
+            }
+            #landing .lp-tier small {
+                display: block;
+                margin-bottom: 10px;
+                color: var(--lp-a);
+                font-size: 12.5px;
+                font-weight: 650;
+                letter-spacing: 0.08em;
+                text-transform: uppercase;
+            }
+            #landing .lp-chip {
+                display: inline-block;
+                margin: 14px 6px 0 0;
+                padding: 3px 9px;
+                border-radius: 7px;
+                border: 1px solid var(--lp-line);
+                font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+                color: var(--lp-soft);
+            }
+            #landing .lp-pipe {
+                position: relative;
+                align-self: center;
+                height: 2px;
+                background: var(--lp-line);
+            }
+            #landing .lp-pipe::after {
+                content: "";
+                position: absolute;
+                top: -3px;
+                left: 0;
+                width: 8px;
+                height: 8px;
+                border-radius: 50%;
+                background: var(--lp-b);
+                box-shadow: 0 0 12px var(--lp-b);
+                animation: lp-pipe 2.2s ease-in-out infinite alternate;
+            }
+            #landing .lp-pipe:nth-of-type(4)::after {
+                animation-delay: -1.1s;
+                background: var(--lp-a);
+                box-shadow: 0 0 12px var(--lp-a);
+            }
+
+            /* Featured apps */
+            #landing .lp-apps {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 16px;
+                margin-top: 44px;
+            }
+            #landing .lp-app {
+                display: block;
+                padding: 22px;
+                border-radius: 18px;
+                border: 1px solid var(--lp-line);
+                background: var(--lp-card);
+                transition: transform 0.2s, border-color 0.2s;
+            }
+            #landing .lp-app:hover {
+                transform: translateY(-4px);
+                border-color: hsl(var(--h) 80% 70% / 0.6);
+            }
+            #landing .lp-app-mark {
+                display: grid;
+                place-items: center;
+                width: 52px;
+                height: 52px;
+                margin-bottom: 16px;
+                border-radius: 15px;
+                background: linear-gradient(140deg, hsl(var(--h) 85% 62%), hsl(calc(var(--h) + 40) 80% 48%));
+                box-shadow: 0 10px 26px -10px hsl(var(--h) 85% 60% / 0.8);
+            }
+            #landing .lp-app-mark svg {
+                width: 26px;
+                height: 26px;
+                fill: none;
+                stroke: #fff;
+                stroke-width: 1.9;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+            }
+            #landing .lp-app p {
+                color: var(--lp-soft);
+                font-size: 14.5px;
+            }
+            #landing .lp-app em {
+                display: block;
+                margin-top: 14px;
+                font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-style: normal;
+                color: var(--lp-dim);
+            }
+
+            /* Closing call */
+            #landing .lp-close {
+                text-align: center;
+                background:
+                    radial-gradient(560px 300px at 50% 100%, rgba(124, 140, 255, 0.2), transparent 70%);
+            }
+            #landing .lp-close h2,
+            #landing .lp-close .lp-sub {
+                margin-left: auto;
+                margin-right: auto;
+            }
+            #landing .lp-close .lp-cta {
+                justify-content: center;
+            }
+            #landing footer {
+                padding: 28px 0 40px;
+                border-top: 1px solid var(--lp-line);
+                color: var(--lp-dim);
+                font-size: 13.5px;
+            }
+            #landing footer .lp-wrap {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px 24px;
+                justify-content: space-between;
+            }
+
+            /* Parts arrive as they are scrolled to; without script they
+               are simply there. */
+            html.js #landing .reveal {
+                opacity: 0;
+                transform: translateY(18px);
+                transition: opacity 0.7s ease, transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1);
+                transition-delay: var(--d, 0s);
+            }
+            html.js #landing .reveal.in {
+                opacity: 1;
+                transform: none;
+            }
+
+            @keyframes lp-ping {
+                70%, 100% { box-shadow: 0 0 0 9px rgba(54, 214, 195, 0); }
+            }
+            @keyframes lp-float {
+                50% { transform: translateY(-10px); }
+            }
+            @keyframes lp-flow {
+                to { stroke-dashoffset: -28; }
+            }
+            @keyframes lp-block {
+                0%, 100% { opacity: 0.45; }
+                12% { opacity: 1; }
+                30% { opacity: 0.45; }
+            }
+            @keyframes lp-type {
+                0%, 8% { transform: scaleX(0); }
+                30%, 100% { transform: scaleX(1); }
+            }
+            @keyframes lp-tick {
+                0%, 45% { stroke-dashoffset: 30; }
+                60%, 100% { stroke-dashoffset: 0; }
+            }
+            @keyframes lp-pipe {
+                to { left: calc(100% - 8px); }
+            }
+
+            @media (max-width: 900px) {
+                #landing .lp-hero {
+                    padding: 48px 0 64px;
+                }
+                #landing .lp-hero .lp-wrap {
+                    grid-template-columns: 1fr;
+                    gap: 40px;
+                }
+                #landing .lp-links a:not(.lp-btn) {
+                    display: none;
+                }
+                #landing section {
+                    padding: 60px 0;
+                }
+                #landing .lp-card,
+                #landing .lp-card.lp-wide {
+                    grid-column: span 6;
+                }
+                #landing .lp-versus {
+                    grid-template-columns: 1fr;
+                }
+                #landing .lp-tiers {
+                    grid-template-columns: 1fr;
+                    gap: 0;
+                }
+                #landing .lp-pipe {
+                    width: 2px;
+                    height: 32px;
+                    justify-self: center;
+                }
+                #landing .lp-pipe::after {
+                    left: -3px;
+                    animation-name: lp-pipe-down;
+                }
+                #landing .lp-apps {
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                }
+            }
+            @media (max-width: 480px) {
+                #landing .lp-apps {
+                    grid-template-columns: 1fr;
+                }
+                #landing .lp-btn {
+                    flex: 1 1 100%;
+                }
+                #landing .lp-links .lp-btn {
+                    flex: none;
+                }
+            }
+            @keyframes lp-pipe-down {
+                from { top: 0; }
+                to { top: calc(100% - 8px); }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                html.js #landing .reveal {
+                    opacity: 1;
+                    transform: none;
+                    transition: none;
+                }
+                #landing .lp-tick {
+                    stroke-dashoffset: 0;
+                }
+            }
         </style>
+        <script src="/boot.js"></script>
         <script type="module" src="/src/main.ts"></script>
     </head>
     <body>
+        <!--
+            The landing page: what a visitor who is not signed in sees
+            (gofractally/psibase#2329). Static: its links are filled in by
+            main.ts, and it makes no request but the one that asks whether
+            anyone is signed in.
+        -->
+        <div id="landing">
+            <nav class="lp-nav" aria-label="Psinet">
+                <div class="lp-wrap">
+                    <a class="lp-brand" href="/">
+                        <svg viewBox="0 0 32 32" aria-hidden="true">
+                            <defs>
+                                <linearGradient id="lp-g" x1="0" y1="0" x2="1" y2="1">
+                                    <stop offset="0" stop-color="#a9b4ff" />
+                                    <stop offset="0.5" stop-color="#7c8cff" />
+                                    <stop offset="1" stop-color="#36d6c3" />
+                                </linearGradient>
+                            </defs>
+                            <rect width="32" height="32" rx="9" fill="url(#lp-g)" />
+                            <path d="M16 7v18M9.5 10.5v4.2a6.5 6.5 0 0 0 13 0v-4.2" fill="none" stroke="#070a12" stroke-width="2.6" stroke-linecap="round" />
+                        </svg>
+                        Psinet
+                    </a>
+                    <div class="lp-links">
+                        <a href="#lp-why">Why Psinet</a>
+                        <a href="#lp-signing">Signing</a>
+                        <a href="#lp-how">How it works</a>
+                        <a href="#lp-apps">Apps</a>
+                        <a class="lp-btn lp-small" data-sign-in href="/">Sign in</a>
+                    </div>
+                </div>
+            </nav>
+
+            <header class="lp-hero">
+                <div class="lp-wrap">
+                    <div>
+                        <span class="lp-eyebrow"><i></i>Welcome to Psinet</span>
+                        <h1>The interface <span class="lp-grad">is</span> the smart contract.</h1>
+                        <p class="lp-lede">
+                            Build and deploy blockchain-powered smart apps. On Psinet an app is published whole:
+                            its contract, its server and its user interface. Nobody can swap the screen you sign from,
+                            and nobody can take it down.
+                        </p>
+                        <div class="lp-cta">
+                            <a class="lp-btn lp-primary" data-sign-in href="/">Create your account</a>
+                            <a class="lp-btn" data-sign-in href="/">Sign in</a>
+                        </div>
+                        <p class="lp-fine">One passkey. No seed phrase, no browser extension, no hosting bill.</p>
+                    </div>
+
+                    <div class="lp-art" aria-hidden="true">
+                        <svg viewBox="0 0 520 440" role="presentation">
+                            <defs>
+                                <linearGradient id="lp-win" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="0" stop-color="#1a2033" />
+                                    <stop offset="1" stop-color="#0f1320" />
+                                </linearGradient>
+                                <linearGradient id="lp-acc" x1="0" y1="0" x2="1" y2="0">
+                                    <stop offset="0" stop-color="#7c8cff" />
+                                    <stop offset="1" stop-color="#36d6c3" />
+                                </linearGradient>
+                                <filter id="lp-glow" x="-50%" y="-50%" width="200%" height="200%">
+                                    <feGaussianBlur stdDeviation="14" />
+                                </filter>
+                            </defs>
+
+                            <ellipse cx="270" cy="170" rx="190" ry="120" fill="#7c8cff" opacity="0.18" filter="url(#lp-glow)" />
+
+                            <!-- What moves between the app and the chain -->
+                            <path class="lp-flow" d="M150 262 V338" fill="none" stroke="#7c8cff" stroke-width="2" />
+                            <path class="lp-flow" d="M260 262 V338" fill="none" stroke="#36d6c3" stroke-width="2" />
+                            <path class="lp-flow" d="M370 262 V338" fill="none" stroke="#7c8cff" stroke-width="2" />
+
+                            <!-- The app, in its window -->
+                            <g class="lp-float">
+                                <rect x="60" y="28" width="400" height="236" rx="16" fill="url(#lp-win)" stroke="rgba(255,255,255,0.14)" />
+                                <circle cx="82" cy="50" r="4.5" fill="#ff6b62" />
+                                <circle cx="98" cy="50" r="4.5" fill="#f5c04e" />
+                                <circle cx="114" cy="50" r="4.5" fill="#3fce7c" />
+                                <rect x="136" y="39" width="232" height="22" rx="11" fill="rgba(255,255,255,0.06)" />
+                                <path d="M150 53v-4a4 4 0 0 1 8 0v4m-9.5 0h11v6h-11z" fill="none" stroke="#36d6c3" stroke-width="1.4" />
+                                <text x="168" y="54.5" fill="#a6b0c5" font-size="11.5" font-family="ui-monospace, Menlo, monospace">exchange.psinet</text>
+                                <line x1="60" y1="72" x2="460" y2="72" stroke="rgba(255,255,255,0.09)" />
+
+                                <text x="84" y="103" fill="#eef1f8" font-size="15" font-weight="650" font-family="system-ui, sans-serif">Swap</text>
+                                <rect x="84" y="116" width="352" height="44" rx="11" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.08)" />
+                                <text x="98" y="143" fill="#eef1f8" font-size="15" font-family="system-ui, sans-serif">25.00</text>
+                                <rect x="372" y="126" width="52" height="24" rx="12" fill="rgba(124,140,255,0.22)" />
+                                <text x="398" y="142.5" fill="#c9d0ff" font-size="11.5" font-weight="650" text-anchor="middle" font-family="system-ui, sans-serif">PSI</text>
+                                <rect x="84" y="168" width="352" height="44" rx="11" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.08)" />
+                                <rect class="lp-type" x="98" y="184" width="74" height="12" rx="6" fill="#eef1f8" opacity="0.85" />
+                                <rect x="372" y="178" width="52" height="24" rx="12" fill="rgba(54,214,195,0.2)" />
+                                <text x="398" y="194.5" fill="#8cf0e2" font-size="11.5" font-weight="650" text-anchor="middle" font-family="system-ui, sans-serif">BTC</text>
+                                <rect x="84" y="222" width="352" height="30" rx="10" fill="url(#lp-acc)" />
+                                <text x="260" y="241.5" fill="#070a12" font-size="12.5" font-weight="700" text-anchor="middle" font-family="system-ui, sans-serif">Confirm with passkey</text>
+                            </g>
+
+                            <!-- The same app's three parts, each on the chain -->
+                            <g font-family="ui-monospace, Menlo, monospace" font-size="10.5" text-anchor="middle">
+                                <rect x="106" y="286" width="88" height="24" rx="12" fill="#0f1320" stroke="rgba(124,140,255,0.55)" />
+                                <text x="150" y="302" fill="#c9d0ff">interface</text>
+                                <rect x="216" y="286" width="88" height="24" rx="12" fill="#0f1320" stroke="rgba(54,214,195,0.55)" />
+                                <text x="260" y="302" fill="#8cf0e2">server</text>
+                                <rect x="326" y="286" width="88" height="24" rx="12" fill="#0f1320" stroke="rgba(124,140,255,0.55)" />
+                                <text x="370" y="302" fill="#c9d0ff">contract</text>
+                            </g>
+
+                            <!-- The chain -->
+                            <g class="lp-float lp-late">
+                                <line x1="60" y1="372" x2="460" y2="372" stroke="rgba(255,255,255,0.14)" stroke-width="2" />
+                                <rect class="lp-block" x="40" y="346" width="60" height="52" rx="12" fill="#141a2b" stroke="rgba(255,255,255,0.16)" />
+                                <rect class="lp-block" x="130" y="346" width="60" height="52" rx="12" fill="#141a2b" stroke="rgba(124,140,255,0.6)" />
+                                <rect class="lp-block" x="230" y="346" width="60" height="52" rx="12" fill="#141a2b" stroke="rgba(54,214,195,0.6)" />
+                                <rect class="lp-block" x="330" y="346" width="60" height="52" rx="12" fill="#141a2b" stroke="rgba(124,140,255,0.6)" />
+                                <rect class="lp-block" x="420" y="346" width="60" height="52" rx="12" fill="#141a2b" stroke="rgba(255,255,255,0.16)" />
+                                <g fill="none" stroke="rgba(255,255,255,0.5)" stroke-width="1.6" stroke-linecap="round">
+                                    <path d="M150 364h20M150 372h14M150 380h18" />
+                                    <path d="M250 364h20M250 372h14M250 380h18" />
+                                    <path d="M350 364h20M350 372h14M350 380h18" />
+                                </g>
+                            </g>
+
+                            <!-- Checked -->
+                            <g class="lp-float">
+                                <circle cx="446" cy="40" r="22" fill="#0f1320" stroke="#36d6c3" stroke-width="1.6" />
+                                <path class="lp-tick" d="M436 40l7 7 13-14" fill="none" stroke="#36d6c3" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+                            </g>
+                        </svg>
+                    </div>
+                </div>
+            </header>
+
+            <section id="lp-why">
+                <div class="lp-wrap">
+                    <p class="lp-kicker reveal">Why Psinet</p>
+                    <h2 class="reveal">A blockchain where the whole app lives on chain.</h2>
+                    <p class="lp-sub reveal">
+                        Anyone can publish a smart contract complete with its user interface. There is no website
+                        in the middle to trust, to pay for, or to lose.
+                    </p>
+                    <div class="lp-grid">
+                        <article class="lp-card reveal">
+                            <div class="lp-icon"><svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z" /><circle cx="12" cy="12" r="2.8" /></svg></div>
+                            <h3>Know what you sign</h3>
+                            <p>No more blindly signing transactions suggested by a centralized website. The screen you act on is published with the contract it drives.</p>
+                        </article>
+                        <article class="lp-card reveal" style="--d: 0.08s">
+                            <div class="lp-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2" /><rect x="13" y="13" width="8" height="8" rx="2" /><path d="M11 7h4a2 2 0 0 1 2 2v4M13 17H9a2 2 0 0 1-2-2v-4" /></svg></div>
+                            <h3>Apps that build on apps</h3>
+                            <p>Smart apps integrate with each other securely, on your device and on chain. Add a wallet, an exchange or an identity to yours without trusting its code with a key.</p>
+                        </article>
+                        <article class="lp-card reveal" style="--d: 0.16s">
+                            <div class="lp-icon"><svg viewBox="0 0 24 24"><circle cx="8" cy="14" r="4.2" /><path d="M11.2 11.3 19 3.5M15.5 7l2.5 2.5M18 4.5l2 2" /></svg></div>
+                            <h3>Passkeys for every app</h3>
+                            <p>Your fingerprint, face or PIN signs you in everywhere. Users never handle a seed phrase, and developers never see a private key.</p>
+                        </article>
+                        <article class="lp-card lp-wide reveal">
+                            <div class="lp-icon"><svg viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5" /><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" /></svg></div>
+                            <h3>Deploy once. Never pay for hosting again.</h3>
+                            <p>Publish your app and the network serves it, interface included. The people who use it pay for what they use, so there is no server to rent and no bill that ends your project.</p>
+                        </article>
+                        <article class="lp-card lp-wide reveal" style="--d: 0.08s">
+                            <div class="lp-icon"><svg viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6z" /><path d="m9 12 2.2 2.2L15.2 10" /></svg></div>
+                            <h3>No takedowns. Real privacy.</h3>
+                            <p>There is no website to seize and no DNS record to pull: every node can serve every app. Host your own full node and nobody else sees which apps you use.</p>
+                        </article>
+                    </div>
+                </div>
+            </section>
+
+            <section id="lp-signing">
+                <div class="lp-wrap">
+                    <p class="lp-kicker reveal">Signing</p>
+                    <h2 class="reveal">Stop signing what a website tells you to.</h2>
+                    <p class="lp-sub reveal">
+                        A contract can be flawless and its users can still be robbed, because the website in front
+                        of it is just a website. On Psinet the interface is part of the app.
+                    </p>
+                    <div class="lp-versus">
+                        <div class="lp-side reveal">
+                            <span class="lp-tag">Elsewhere</span>
+                            <h3>A website asks. You hope.</h3>
+                            <div class="lp-prompt">
+                                <b>Signature request from app-exchange.io</b>
+                                <div class="lp-hex">0x8f3a91c4e07b22d95a6f0c1be4477d02a9c3e15f6b80d4aa317c9e52f0d6b8e1…</div>
+                                <span class="lp-fake">Sign</span>
+                            </div>
+                            <ul>
+                                <li>The page is hosted by a company, on a domain that can be hijacked.</li>
+                                <li>It decides what your wallet is asked to sign.</li>
+                                <li>If it goes offline, so does your way in.</li>
+                            </ul>
+                        </div>
+                        <div class="lp-side lp-good reveal" style="--d: 0.1s">
+                            <span class="lp-tag">On Psinet</span>
+                            <h3>The app asks, in plain words.</h3>
+                            <div class="lp-prompt">
+                                <b>exchange · published on chain</b>
+                                <div class="lp-plain"><span>Swap</span><span>25.00 PSI</span></div>
+                                <div class="lp-plain"><span>Receive at least</span><span>0.00041 BTC</span></div>
+                                <span class="lp-fake">Confirm with passkey</span>
+                            </div>
+                            <ul>
+                                <li>The interface is served from the chain, the same from every node.</li>
+                                <li>Each app acts only through what you allowed it.</li>
+                                <li>Your keys stay on your device, behind your passkey.</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="lp-how">
+                <div class="lp-wrap">
+                    <p class="lp-kicker reveal">How it works</p>
+                    <h2 class="reveal">A nano virtual private server for every app.</h2>
+                    <p class="lp-sub reveal">
+                        Each app is a small WebAssembly program with a client side and a server side. The chain
+                        keeps it, every node runs it, and your browser loads it like any web app.
+                    </p>
+                    <div class="lp-tiers">
+                        <div class="lp-tier reveal">
+                            <small>In your browser</small>
+                            <h3>Interface and plugin</h3>
+                            <p>The app's pages, and a sandboxed plugin that prepares what you sign. Other apps reach it only through the interface it publishes.</p>
+                            <span class="lp-chip">wasm</span><span class="lp-chip">passkey</span>
+                        </div>
+                        <div class="lp-pipe" aria-hidden="true"></div>
+                        <div class="lp-tier reveal" style="--d: 0.1s">
+                            <small>On any node</small>
+                            <h3>Server side</h3>
+                            <p>The app's own request handlers serve its pages and answer its queries. Any node can do it, including yours.</p>
+                            <span class="lp-chip">wasm</span><span class="lp-chip">http</span><span class="lp-chip">graphql</span>
+                        </div>
+                        <div class="lp-pipe" aria-hidden="true"></div>
+                        <div class="lp-tier reveal" style="--d: 0.2s">
+                            <small>On chain</small>
+                            <h3>Contract and state</h3>
+                            <p>The rules, the data and the app's files, agreed on by every node. Nothing about the app lives anywhere else.</p>
+                            <span class="lp-chip">wasm</span><span class="lp-chip">consensus</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="lp-apps">
+                <div class="lp-wrap">
+                    <p class="lp-kicker reveal">Featured apps</p>
+                    <h2 class="reveal">Already running on Psinet.</h2>
+                    <p class="lp-sub reveal">Every one of these is served from the chain. Sign in once and they all know you.</p>
+                    <div class="lp-apps">
+                        <a class="lp-app reveal" style="--h: 232" data-app-link="exchange" href="/">
+                            <span class="lp-app-mark"><svg viewBox="0 0 24 24"><path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4" /></svg></span>
+                            <h3>Exchange</h3>
+                            <p>Trade tokens on an order book that lives on chain, charts and all.</p>
+                            <em>exchange.<span data-root>psinet</span></em>
+                        </a>
+                        <a class="lp-app reveal" style="--h: 168; --d: 0.06s" data-app-link="tokens2" href="/">
+                            <span class="lp-app-mark"><svg viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v3" /><rect x="4" y="8" width="16" height="11" rx="2.5" /><circle cx="16" cy="13.5" r="1.2" /></svg></span>
+                            <h3>Wallet</h3>
+                            <p>Hold, send and receive tokens, and issue your own in a minute.</p>
+                            <em>tokens2.<span data-root>psinet</span></em>
+                        </a>
+                        <a class="lp-app reveal" style="--h: 32; --d: 0.12s" data-app-link="btcbridge" href="/">
+                            <span class="lp-app-mark"><svg viewBox="0 0 24 24"><path d="M9 5v14M9 5h4.5a3.2 3.2 0 0 1 0 6.5H9M9 11.5h5.3a3.7 3.7 0 0 1 0 7.5H9M11 3v2M14 3v2M11 19v2M14 19v2" /></svg></span>
+                            <h3>Bitcoin bridge</h3>
+                            <p>Bring bitcoin onto Psinet and take it home again.</p>
+                            <em>btcbridge.<span data-root>psinet</span></em>
+                        </a>
+                        <a class="lp-app reveal" style="--h: 262; --d: 0.18s" data-app-link="ethbridge" href="/">
+                            <span class="lp-app-mark"><svg viewBox="0 0 24 24"><path d="M12 3 6 12.5 12 16l6-3.5zM6 14.5 12 21l6-6.5-6 3.5z" /></svg></span>
+                            <h3>Ethereum bridge</h3>
+                            <p>Move ether and tokens between Ethereum and Psinet.</p>
+                            <em>ethbridge.<span data-root>psinet</span></em>
+                        </a>
+                    </div>
+                </div>
+            </section>
+
+            <section class="lp-close">
+                <div class="lp-wrap">
+                    <h2 class="reveal">Your account is one passkey away.</h2>
+                    <p class="lp-sub reveal">Pick a name, touch your device, and you are in: your apps, your activity and your notifications in one place.</p>
+                    <div class="lp-cta reveal">
+                        <a class="lp-btn lp-primary" data-sign-in href="/">Create your account</a>
+                        <a class="lp-btn" data-sign-in href="/">Sign in</a>
+                    </div>
+                </div>
+            </section>
+
+            <footer>
+                <div class="lp-wrap">
+                    <span>Psinet. Apps that belong to the people who use them.</span>
+                    <span>Served from the chain by this node.</span>
+                </div>
+            </footer>
+        </div>
+
+        <div id="home">
         <header class="wrap top">
             <a class="brand" href="/">
                 <span class="logo" aria-hidden="true"></span>
@@ -674,5 +1790,6 @@
                 <dl class="stats" id="stats-list"></dl>
             </details>
         </footer>
+        </div>
     </body>
 </html>

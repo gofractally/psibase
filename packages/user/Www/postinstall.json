@@ -5,7 +5,15 @@
         "method": "setcsp",
         "data": {
             "path": "*",
-            "csp": "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'none';frame-src supervisor.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'none';object-src 'none';"
+            "csp": "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self';frame-src supervisor.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'none';object-src 'none';"
+        }
+    },
+    {
+        "sender": "www",
+        "service": "http",
+        "method": "setPublic",
+        "data": {
+            "isPublic": true
         }
     }
 ]

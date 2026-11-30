@@ -136,6 +136,24 @@ mod service {
     fn clearRedirect() {
         unimplemented!()
     }
+
+    /// Says whether the sender's subdomain serves visitors who are not
+    /// signed in.
+    ///
+    /// By default it does not: on a node that requires an identity, a page
+    /// load with no account session is sent to the sign-in page. A public
+    /// app answers such requests itself, and they are charged to the app's
+    /// own account. The service that answers is told nobody is asking.
+    #[action]
+    fn setPublic(isPublic: bool) {
+        unimplemented!()
+    }
+
+    /// Whether `app` serves visitors who are not signed in.
+    #[action]
+    fn isPublic(app: AccountNumber) -> bool {
+        unimplemented!()
+    }
 }
 
 #[test]
