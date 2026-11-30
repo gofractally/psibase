@@ -22,9 +22,11 @@ import { dropHeld, holdRoot, sweepHeld, takeHeldRoot } from "./held-root";
 import {
     NETWORK_KEY,
     type Network,
+    carryPasskey,
     choiceFor,
     claimByName,
     clearDevice,
+    dropPendingName,
     dropFromDevice,
     forgetAccount,
     heldAccounts,
@@ -1020,11 +1022,18 @@ const forgetOtherNetwork = async () => {
     // last signed in before this check existed; it starts clean too.
     networkChanged = known !== null && known !== id;
     if (known !== id) {
-        // Everything this browser remembered is about another chain, the
-        // passkey hint included (`verifyRemembered` drops it with the
-        // accounts). The passkey still works and derives new keys here;
-        // its holder says so with "I already have a passkey for this site".
+        // Everything this browser remembered about accounts is about
+        // another chain and goes. The passkey is not about any chain: it
+        // still works and derives new keys here. So when the chain was
+        // started again, the passkey stays remembered and is used for the
+        // next sign-up instead of a second one being made, and the name its
+        // holder went by is kept as a suggestion (`verifyRemembered` offers
+        // it only if it is free on this chain).
+        const before = loadDevice();
+        const went = before.current ?? before.pendingName;
+        const carry = networkChanged && !!window.localStorage.getItem(HAS_PASSKEY_KEY);
         clearDevice();
+        if (carry) carryPasskey(went && NAME_RULE.test(went) && !went.endsWith("-") ? went : undefined);
         clearGuestSession();
         window.localStorage.removeItem(WHO_KEY);
         window.localStorage.removeItem(APPS_KEY);
@@ -1049,12 +1058,19 @@ const verifyRemembered = async () => {
     if (!window.localStorage.getItem(HAS_PASSKEY_KEY)) return;
     const remembersSomeone = () => {
         const device = loadDevice();
-        return device.accounts.length > 0 || !!device.pendingName;
+        return device.accounts.length > 0 || !!device.pendingName || !!device.carriedPasskey;
     };
     if (remembersSomeone()) {
         try {
             for (const account of loadDevice().accounts) {
                 if (!(await lookUpName(account.name)).exists) dropFromDevice(account.name);
+            }
+            // A name with no account yet is offered only while it can
+            // still be had.
+            const picked = loadDevice().pendingName;
+            if (picked && loadDevice().accounts.length === 0) {
+                const found = await lookUpName(picked);
+                if (found.exists || found.problem) dropPendingName();
             }
         } catch {
             return; // Not confirmed, so not shown.
@@ -1224,7 +1240,7 @@ const start = async () => {
     renderWelcome();
     if (networkChanged) {
         setNotice(
-            "This network was started afresh since you were last here. Your passkey still works; accounts you had before need to be created again.",
+            "This network was started afresh since you were last here. Your passkey still works; sign up again to create your account on it.",
         );
     }
 };
