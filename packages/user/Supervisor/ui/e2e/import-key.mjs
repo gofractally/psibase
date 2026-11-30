@@ -70,7 +70,9 @@ const sessionSub = async (p, host = app) => {
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
 const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await page.waitForLoadState("networkidle"); await page.waitForTimeout(500); };
+// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
+const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
 const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
 const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
@@ -79,7 +81,12 @@ const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 const dir = "/tmp/pw-signin/adopt"; fs.mkdirSync(dir, { recursive: true });
-const cli = (args) => { try { return execFileSync("/tmp/gate-chain/psibase-sock", [args[0], "-a", "http://psibase.localhost/", ...args.slice(1)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { return "FAILED: " + (e.stderr || e.message).trim().split("\n").slice(-2).join(" | "); } };
+// The command-line client, pointed at the node under test through its socket.
+//   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
+//   CHAIN_DIR  the node's directory, which holds its `socket`
+const psibase = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
+const chainDir = process.env.CHAIN_DIR ?? "/tmp/tokens2-chain-c";
+const cli = (args) => { try { return execFileSync(psibase, [args[0], "-a", "http://psibase.localhost/", "--proxy", `unix:${chainDir}/socket`, ...args.slice(1)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { return "FAILED: " + (e.stderr || e.message).trim().split("\n").slice(-2).join(" | "); } };
 const T = B;   // the existing account, held by a key file
 execFileSync("openssl", ["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:secp256k1", "-out", `${dir}/${T}.pem`]);
 execFileSync("openssl", ["pkey", "-in", `${dir}/${T}.pem`, "-pubout", "-out", `${dir}/${T}.pub`]);
@@ -95,7 +102,7 @@ await step(a, "the account's name, no passkey that opens it: the page offers rec
     const offered = (await page.locator("#below button").allTextContents()).join(" / ");
     await page.click('#below button:has-text("Sign in with a key file")');
     await page.waitForURL((u) => u.searchParams.get("intent") === "import", { timeout: 60000 });
-    await page.waitForLoadState("networkidle");
+    await idle(page);
     return `"${notice}" offers: ${offered}`;
 });
 
