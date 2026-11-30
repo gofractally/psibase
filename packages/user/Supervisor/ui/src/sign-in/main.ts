@@ -29,6 +29,8 @@ import {
     clearDevice,
     dropPendingName,
     dropFromDevice,
+    enteredAsSomeoneElse,
+    forgetChoice,
     forgetAccount,
     heldAccounts,
     logoutFor,
@@ -479,6 +481,15 @@ const enterApp = async (
     window.sessionStorage.setItem(BOUNCE_KEY, String(Date.now()));
     if (!signedIn) await loginFor(destination.app, account);
     rememberChoice(destination.app, account);
+    // The wallet follows who is signed in: a session it holds for another
+    // account ends here, and its next page load is entered as this one.
+    for (const app of enteredAsSomeoneElse(account, destination.app)) {
+        const ended = await fetch(`${await resolveAppOrigin(app)}/common/end-session`, {
+            method: "POST",
+            credentials: "include",
+        }).catch(() => undefined);
+        if (ended?.ok) forgetChoice(app);
+    }
     await submitSession(session, true);
 };
 
@@ -486,7 +497,8 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     // An app is entered as the account chosen for it. A visitor who has not
     // chosen for this app is asked, so an app never learns of an account
     // the visitor uses elsewhere; one with no account yet goes on to make
-    // one.
+    // one. The exception is the network's own wallet, which is entered as
+    // whoever this browser is signed in as (device.ts accountFor).
     const account = accountFor(destination.app) || undefined;
     if (!account) {
         go("account");
