@@ -42,6 +42,7 @@ SNAPSHOT = '''sysToken userFlags
   balances { tokenId amount }
   pending { creditor debitor tokenId amount }
   balFlags { tokenId flags }
+  agreed
   held { custodian account tokenId amount }'''
 
 def websocket_url(node, path='/', service=None):
@@ -211,7 +212,9 @@ class TestTokens2Live(unittest.TestCase):
         a.wait(new_block())
 
         transact = Transact(a)
-        tokens = {name: transact.login(name) for name in ('alice', 'bob')}
+        # A token is for one app: these are for the token service, the
+        # only service these connections read as an account.
+        tokens = {name: transact.login(name, app=SERVICE) for name in ('alice', 'bob')}
         url = websocket_url(a, '/subscribe', service='x-events')
         def connect():
             return websockets.unix_connect(a.socketpath, url)
@@ -333,7 +336,7 @@ class TestTokens2Live(unittest.TestCase):
             self.assertNotIn(index, alice.events())
         # There are 20 events, numbered 0 to 19.
         for reader in readers:
-            self.assertTrue(all(index < 20 for index in reader.events()), reader.events())
+            self.assertTrue(all(index < 21 for index in reader.events()), reader.events())
         # A burn tells the account (4) and tells everybody the totals (13).
         self.assertIn(4, bob.events())
         self.assertNotIn(4, alice.events())

@@ -140,7 +140,7 @@ fn snapshot_fields() -> String {
     format!(
         "sysToken userFlags tokens {{ {TOKEN_FIELDS} }} balances {{ tokenId amount }} \
          pending {{ creditor debitor tokenId amount }} balFlags {{ tokenId flags }} \
-         held {{ custodian account tokenId amount }}"
+         agreed held {{ custodian account tokenId amount }}"
     )
 }
 
@@ -322,6 +322,7 @@ struct SnapshotJson {
     balances: Vec<AmountJson>,
     pending: Vec<PendingJson>,
     bal_flags: Vec<FlagsJson>,
+    agreed: Vec<u32>,
     held: Vec<HeldJson>,
 }
 
@@ -362,6 +363,7 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
     for row in &snapshot.bal_flags {
         view.bal_flags.insert(row.token_id, row.flags);
     }
+    view.agreed = snapshot.agreed.iter().copied().collect();
     for row in &snapshot.held {
         let key = (account_value(&row.custodian)?, account_value(&row.account)?, row.token_id);
         view.held.insert(key, raw_amount(&row.amount)?);
@@ -694,6 +696,8 @@ pub struct WalletData {
     pub pending: Vec<PendingLine>,
     pub keep_zero: bool,
     pub token_settings: Vec<TokenSettingLine>,
+    /// The tokens whose terms the user has agreed to.
+    pub agreed: Vec<u32>,
     /// What others hold for the user.
     pub held_for_me: Vec<HeldLine>,
     /// What the user, as a custodian, holds for others.
@@ -768,6 +772,7 @@ pub fn wallet(view: &View) -> WalletData {
                 keep_zero: flags & user_flag::KEEP_ZERO != 0,
             })
             .collect(),
+        agreed: view.agreed.iter().copied().collect(),
         held_for_me: held(false),
         holding: held(true),
     }

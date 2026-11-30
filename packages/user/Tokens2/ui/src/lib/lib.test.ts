@@ -13,6 +13,7 @@ import {
 } from "./decimal";
 import { activityChanged, mergeHead } from "./history-merge";
 import { buildRequestLink, parseRequest } from "./request-link";
+import { zWallet } from "./schemas";
 
 describe("amounts", () => {
     it("reads what a person types", () => {
@@ -235,5 +236,32 @@ describe("activityChanged", () => {
             ],
         };
         expect(activityChanged(wallet("1"), held)).toBe(true);
+    });
+});
+
+describe("the wallet a plugin answers with", () => {
+    const answer = (agreed: unknown) => ({
+        user: "alice",
+        block: 7,
+        sysToken: 0,
+        tokens: [],
+        balances: [],
+        pending: [],
+        keepZero: false,
+        tokenSettings: [],
+        agreed,
+        heldForMe: [],
+        holding: [],
+    });
+    // A plugin's `list<u32>` reaches the page as a Uint32Array. The page
+    // works with an array (`includes`), so the schema makes it one.
+    it("has its list of agreed tokens as an array, though it arrives typed", () => {
+        expect(zWallet.parse(answer(new Uint32Array([3, 9]))).agreed).toEqual([3, 9]);
+        expect(zWallet.parse(answer([3])).agreed).toEqual([3]);
+        expect(zWallet.parse(answer(new Uint32Array())).agreed).toEqual([]);
+    });
+    it("is refused without that list", () => {
+        expect(zWallet.safeParse(answer(undefined)).success).toBe(false);
+        expect(zWallet.safeParse(answer("3")).success).toBe(false);
     });
 });

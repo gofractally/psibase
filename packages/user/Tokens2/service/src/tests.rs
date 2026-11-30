@@ -152,6 +152,12 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
         assert_eq!(s.bal_flags.get(&(row.account.value, row.token)), Some(&row.flags), "at {at}");
     }
 
+    let agreed: Vec<_> = chain.open::<_, AgreedTable>().get_index_pk().iter().collect();
+    assert_eq!(agreed.len(), s.agreed.len(), "agreements at {at}");
+    for row in &agreed {
+        assert!(s.agreed.contains(&(row.account.value, row.token)), "at {at}");
+    }
+
     let held: Vec<_> = chain.open::<_, HeldTable>().get_index_pk().iter().collect();
     assert_eq!(held.len(), s.held.len(), "held rows at {at}");
     for row in &held {

@@ -93,6 +93,12 @@ pub fn execute<L: Ledger>(
         Action::Hold { token, account, amount } => hold(l, sender, *token, *account, *amount),
         Action::Release { token, account, amount } => release(l, sender, *token, *account, *amount),
         Action::SetAutoAccept { token, enabled } => {
+            // Only for a token whose terms the sender has agreed to.
+            // Turning it off needs nothing.
+            if *enabled {
+                get_token(l, *token)?;
+                require(l.agreed(sender, *token), Error::NotAgreed)?;
+            }
             set_bal_flag(l, sender, *token, user_flag::AUTO_DEBIT, *enabled)
         }
         Action::SetKeepZero { token: 0, enabled } => set_keep_zero(l, sender, *enabled),
@@ -155,8 +161,18 @@ fn keeps_zero<L: Ledger>(l: &L, account: Account, token: Tid) -> bool {
     flags & user_flag::KEEP_ZERO != 0
 }
 
+/// Records, once, that the account agreed to the token's terms. Its own
+/// act does this: accepting the token, or making it.
+fn agree<L: Ledger>(l: &mut L, account: Account, token: Tid) {
+    if !l.agreed(account, token) {
+        l.set_agreed(account, token);
+        l.emit(Audience::of(&[account]), Event::Agreed { account, token });
+    }
+}
+
 /// Whether the account has said that credits of this token are to arrive
-/// directly. There is no such setting for all tokens.
+/// directly. There is no such setting for all tokens, and it can only be
+/// set for a token the account has agreed to, so this need not ask.
 fn auto_accepts<L: Ledger>(l: &L, account: Account, token: Tid) -> bool {
     l.bal_flags(account, token).is_some_and(|flags| flags & user_flag::AUTO_DEBIT != 0)
 }
@@ -246,6 +262,8 @@ fn issue<L: Ledger>(l: &mut L, token: Tid, to: Account, amount: Amount, memo: &s
     t.issued = t.issued.checked_add(amount).ok_or(Error::SupplyExceeded)?;
     require(t.issued <= t.max_issued, Error::SupplyExceeded)?;
     l.set_token(&t);
+    // Whoever makes a token's supply is bound by its terms.
+    agree(l, to, token);
     add_balance(l, to, token, amount)?;
     l.emit(Audience::of(&[to]), Event::Minted { token, to, amount, memo: memo.into() });
     emit_supply(l, &t);
@@ -435,6 +453,9 @@ fn debit<L: Ledger>(
     let t = get_token(l, token)?;
     require(amount > 0, Error::ZeroAmount)?;
     check_memo(memo)?;
+    // Accepting is the sender's act, whatever the policy then does with
+    // it: the first time, it is also agreeing to the token's terms.
+    agree(l, sender, token);
     if !ask(l, &t, hook::DEBIT, sender, from, amount, memo)? {
         return Ok(None);
     }

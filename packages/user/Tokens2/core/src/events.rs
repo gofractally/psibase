@@ -52,10 +52,13 @@ pub enum Event {
     UserConfSet { account: Account, flags: u8 },
     BalConfSet { account: Account, token: Tid, flags: u8 },
     BalConfDeleted { account: Account, token: Tid },
+    /// The account agreed to the token's terms: by accepting it for the
+    /// first time, or by making it. Said once per account and token.
+    Agreed { account: Account, token: Tid },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 20;
+pub const EVENT_COUNT: u8 = 21;
 
 impl Event {
     /// Which of the service's events this is: the bit a subscription
@@ -82,6 +85,7 @@ impl Event {
             Event::UserConfSet { .. } => 17,
             Event::BalConfSet { .. } => 18,
             Event::BalConfDeleted { .. } => 19,
+            Event::Agreed { .. } => 20,
         }
     }
 
@@ -151,7 +155,7 @@ impl Event {
             Event::BalConfSet { account, token, flags } => {
                 w.u64(*account).u32(*token).u8(*flags);
             }
-            Event::BalConfDeleted { account, token } => {
+            Event::BalConfDeleted { account, token } | Event::Agreed { account, token } => {
                 w.u64(*account).u32(*token);
             }
         }
@@ -214,6 +218,7 @@ impl Event {
             17 => Event::UserConfSet { account: r.u64()?, flags: r.u8()? },
             18 => Event::BalConfSet { account: r.u64()?, token: r.u32()?, flags: r.u8()? },
             19 => Event::BalConfDeleted { account: r.u64()?, token: r.u32()? },
+            20 => Event::Agreed { account: r.u64()?, token: r.u32()? },
             _ => return None,
         };
         r.end()?;
@@ -228,7 +233,8 @@ impl Event {
             | Event::Burned { account: a, .. }
             | Event::UserConfSet { account: a, .. }
             | Event::BalConfSet { account: a, .. }
-            | Event::BalConfDeleted { account: a, .. } => vec![*a],
+            | Event::BalConfDeleted { account: a, .. }
+            | Event::Agreed { account: a, .. } => vec![*a],
             Event::Recalled { from, source: Source::Pending(other), .. }
             | Event::Recalled { from, source: Source::Held(other), .. } => vec![*from, *other],
             Event::Recalled { from, .. } => vec![*from],

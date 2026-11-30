@@ -32,6 +32,7 @@ pub struct State {
     pub pending: BTreeMap<(Account, Account, Tid), Amount>,
     pub user_flags: BTreeMap<Account, u8>,
     pub bal_flags: BTreeMap<(Account, Tid), u8>,
+    pub agreed: BTreeSet<(Account, Tid)>,
     /// (custodian, account, token)
     pub held: BTreeMap<(Account, Account, Tid), Amount>,
     pub nfts: BTreeMap<Nid, Account>,
@@ -160,6 +161,12 @@ impl Ledger for MemLedger {
             None => self.state.bal_flags.remove(&(account, token)),
         };
     }
+    fn agreed(&self, account: Account, token: Tid) -> bool {
+        self.state.agreed.contains(&(account, token))
+    }
+    fn set_agreed(&mut self, account: Account, token: Tid) {
+        self.state.agreed.insert((account, token));
+    }
     fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount {
         self.state.held.get(&(custodian, account, token)).copied().unwrap_or(0)
     }
@@ -269,6 +276,9 @@ impl LedgerRead for MemLedger {
             .range((account, 0)..=(account, Tid::MAX))
             .map(|(key, flags)| (key.1, *flags))
             .collect()
+    }
+    fn agreed_of(&self, account: Account) -> Vec<Tid> {
+        self.state.agreed.range((account, 0)..=(account, Tid::MAX)).map(|key| key.1).collect()
     }
     fn held_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)> {
         self.state

@@ -57,6 +57,8 @@ pub struct View {
     /// The reader's settings for all tokens, and for single tokens.
     pub user_flags: u8,
     pub bal_flags: BTreeMap<Tid, u8>,
+    /// The tokens whose terms the reader has agreed to.
+    pub agreed: BTreeSet<Tid>,
     /// Non-zero amounts held, by (custodian, account, token): what
     /// others hold for the reader, and what the reader holds for others.
     pub held: BTreeMap<(Account, Account, Tid), Amount>,
@@ -92,6 +94,7 @@ pub fn snapshot<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSe
             .map(|(creditor, debitor, token, amount)| ((creditor, debitor, token), amount))
             .collect();
         view.bal_flags = l.bal_flags_of(me).into_iter().collect();
+        view.agreed = l.agreed_of(me).into_iter().collect();
         view.held = l
             .held_of(me)
             .into_iter()
@@ -315,6 +318,11 @@ impl View {
                     self.bal_flags.remove(token);
                 }
             }
+            Event::Agreed { account, token } => {
+                if *account == me {
+                    self.agreed.insert(*token);
+                }
+            }
         }
         ok
     }
@@ -325,7 +333,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(2).u64(self.me).u32(self.block).u32(self.sys_token).u8(self.user_flags);
+        w.u8(3).u64(self.me).u32(self.block).u32(self.sys_token).u8(self.user_flags);
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
             w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.burned);
@@ -355,12 +363,16 @@ impl View {
         for ((custodian, account, token), amount) in &self.held {
             w.u64(*custodian).u64(*account).u32(*token).u64(*amount);
         }
+        w.u32(self.agreed.len() as u32);
+        for token in &self.agreed {
+            w.u32(*token);
+        }
         w.0
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 2 {
+        if r.u8()? != 3 {
             return None;
         }
         let mut v = View {
@@ -403,6 +415,9 @@ impl View {
         }
         for _ in 0..r.u32()? {
             v.held.insert((r.u64()?, r.u64()?, r.u32()?), r.u64()?);
+        }
+        for _ in 0..r.u32()? {
+            v.agreed.insert(r.u32()?);
         }
         r.end()?;
         Some(v)

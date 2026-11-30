@@ -51,6 +51,7 @@ Sub-accounts became custody balances keyed by account number, with no free-text 
 - The depositor is told when a custodian holds or releases tokens for them.
 - The live view: one query, then events.
 - `sites.getSize`.
+- Agreeing to a token's terms is recorded per account and token (`AgreedTable`, event `Agreed`), apart from accepting it automatically, which is possible only after agreeing. In `tokens` the two are one setting, and it can be turned on for every token at once.
 
 ## Internal differences with no effect on callers
 

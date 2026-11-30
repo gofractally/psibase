@@ -118,6 +118,10 @@ pub trait Ledger {
     /// settings for all tokens apply.
     fn bal_flags(&self, account: Account, token: Tid) -> Option<u8>;
     fn set_bal_flags(&mut self, account: Account, token: Tid, flags: Option<u8>);
+    /// Whether the account has agreed to the token's terms. It is a
+    /// fact, not a setting: once true it stays true.
+    fn agreed(&self, account: Account, token: Tid) -> bool;
+    fn set_agreed(&mut self, account: Account, token: Tid);
     /// What `custodian` holds for `account`: tokens the custodian
     /// controls and has set aside as owed to that account.
     fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount;
@@ -154,6 +158,8 @@ pub trait LedgerRead: Ledger {
     /// Pending amounts the account is either side of.
     fn pending_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)>;
     fn bal_flags_of(&self, account: Account) -> Vec<(Tid, u8)>;
+    /// The tokens whose terms the account has agreed to.
+    fn agreed_of(&self, account: Account) -> Vec<Tid>;
     /// Amounts held that the account is either side of: what it holds
     /// for others, and what others hold for it. (custodian, account,
     /// token, amount)

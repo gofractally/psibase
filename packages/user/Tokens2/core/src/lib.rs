@@ -43,9 +43,12 @@ pub const MAX_ICON_SIZE: u32 = 32 * 1024;
 pub mod user_flag {
     /// A credit of this token to this account goes straight into its
     /// balance instead of waiting to be accepted. For one token only,
-    /// never for all: accepting a token is agreeing to its terms, and an
-    /// account that accepted everything could be bound to any token's
-    /// terms by whoever chose to send it some.
+    /// never for all, and only for a token whose terms the account has
+    /// agreed to (`Ledger::agreed`): an account that accepted everything
+    /// could be bound to any token's terms by whoever chose to send it
+    /// some. Agreeing and accepting automatically are two things: an
+    /// account agrees once, and after that either accepts each transfer
+    /// itself, which says nothing more about the terms, or turns this on.
     pub const AUTO_DEBIT: u8 = 1 << 0;
     /// An emptied balance keeps its row. Storage only: no query or event
     /// shows whether a row exists.
@@ -105,6 +108,7 @@ pub enum Error {
     OneWayFlag,
     MemoTooLong,
     NoBalConf,
+    NotAgreed,
     IconMissing,
     IconTooLarge,
     NoIcon,
@@ -139,6 +143,7 @@ impl Error {
             Error::OneWayFlag => "this setting cannot be turned off",
             Error::MemoTooLong => "memo too long",
             Error::NoBalConf => "no setting for this token",
+            Error::NotAgreed => "accept this token once before accepting it automatically",
             Error::IconMissing => "icon file not found",
             Error::IconTooLarge => "icon too large",
             Error::NoIcon => "token has no icon",

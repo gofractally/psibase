@@ -81,6 +81,10 @@ interface types {
         /// setting of its own.
         keep-zero: bool,
         token-settings: list<token-setting>,
+        /// The tokens whose terms the user has agreed to: by accepting
+        /// the token for the first time, or by making it. Accepting a
+        /// token automatically can be turned on only for one of these.
+        agreed: list<u32>,
         /// What others hold for the user: `account` is the user.
         held-for-me: list<held>,
         /// What the user, as a custodian, holds for others: `custodian`

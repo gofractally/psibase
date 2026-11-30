@@ -32,7 +32,7 @@ Some pages of the book are out of date: anything showing `#[derive(Pack, Unpack,
 4. Plugins keep nothing in memory between calls. One call is one transaction. Calls do not overlap.
 5. Plugin code is written as straight-line synchronous calls. Do not add `async` to plugin Rust or WIT.
 6. Every exported plugin function has `#[psibase_plugin::authorized(Level)]`, and its capability is described in `TrustConfig` in words a user would recognise.
-7. Plugin functions take and return typed values. Account names and decimal amounts are strings. No JSON text, except `authorized.graphql`.
+7. Plugin functions take and return typed values. Account names and decimal amounts are strings. No JSON text, except `authorized.graphql`. A list of numbers (`list<u32>`, `list<u8>`) reaches the page as a typed array (`Uint32Array`, `Uint8Array`), not an array: the page's schema has to accept one, and a unit test should feed it one, because only a browser run shows the difference otherwise.
 8. Reads are served by a GraphQL query service on the `<service>+1` account. Lists are connections. Every query is bounded.
 9. A private query checks only that the request's user is the user asked about. What another app may learn is decided by the owning app's plugin, which returns the least that serves.
 10. A hand-written mirror of a service interface (Rust under `rust/psibase/src/services/`, C++ under `include/services/`) is always added together with its schema test (`verify_schema`, `CHECK_SCHEMA`).
