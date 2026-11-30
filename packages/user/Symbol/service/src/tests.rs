@@ -128,6 +128,9 @@ fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), p
         })
         .collect();
     assert_eq!(ours, vec![(Audience::Public, Event::Assigned { symbol: cfe.value, token })]);
+    // The token service was told, and keeps the symbol with the token.
+    let symbol_on = |token: u32| ::tokens2::Wrapper::push(&chain).getToken(token).get().unwrap().unwrap().symbol;
+    assert_eq!(symbol_on(token), cfe);
 
     // One symbol per token, one token per symbol.
     let second = tokens.create(0, 10).get()?;
@@ -137,6 +140,7 @@ fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), p
     assert!(refusal(Wrapper::push_from(&chain, bob).unassign(token)).contains("only the token's owner"));
     a.unassign(token).get()?;
     assert_eq!(read.getAssigned(token).get()?, None);
+    assert_eq!(symbol_on(token).value, 0);
     assert_eq!(owner_of(&chain, cfe_nft), Wrapper::SERVICE);
     nft::Wrapper::push_from(&chain, alice).debit(cfe_nft, "".into()).get()?;
     assert_eq!(owner_of(&chain, cfe_nft), alice);
@@ -145,6 +149,10 @@ fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), p
     nft::Wrapper::push_from(&chain, alice).credit(cfe_nft, Wrapper::SERVICE, "".into()).get()?;
     a.assign(second, cfe).get()?;
     assert_eq!(read.getTokenOf(cfe).get()?, Some(second));
+    assert_eq!(symbol_on(second), cfe);
+    // Nobody but the symbol service names a token, not even its owner.
+    let named = ::tokens2::Wrapper::push_from(&chain, alice).setSymbol(second, Some(tea));
+    assert!(named.trace.error_text().unwrap_or_default().contains("not authorized"), "{:?}", named.trace.error_text());
     Ok(())
 }
 
@@ -184,6 +192,7 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
     assert_eq!(row.precision, 2);
     assert_eq!(owner_of(&chain, row.nft), alice);
     assert_eq!(Wrapper::push(&chain).getAssigned(token).get()?, Some(cfe));
+    assert_eq!(row.symbol, cfe);
     assert_eq!(owner_of(&chain, cfe_nft), Wrapper::SERVICE);
     // Alice can use the token at once.
     ::tokens2::Wrapper::push_from(&chain, alice).mint(token, 100, "".into()).get()?;

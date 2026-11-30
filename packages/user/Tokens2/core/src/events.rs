@@ -48,10 +48,13 @@ pub enum Event {
     OfferSet { trustee: Account, token: Tid, kind: u8, settings: Option<u8> },
     // UI, to the account
     StateSet { account: Account, token: Tid, state: State },
+    // UI, public
+    /// The symbol on a token, as an account number; 0: it has none now.
+    SymbolSet { token: Tid, symbol: Account },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 12;
+pub const EVENT_COUNT: u8 = 13;
 /// Events with a number up to this are history; the rest are UI.
 pub const LAST_HISTORY: u8 = 5;
 
@@ -80,6 +83,7 @@ impl Event {
             Event::SysTokenSet { .. } => 9,
             Event::OfferSet { .. } => 10,
             Event::StateSet { .. } => 11,
+            Event::SymbolSet { .. } => 12,
         }
     }
 
@@ -134,6 +138,9 @@ impl Event {
             }
             Event::StateSet { account, token, state } => {
                 w.u64(*account).u32(*token).u8(*state as u8);
+            }
+            Event::SymbolSet { token, symbol } => {
+                w.u32(*token).u64(*symbol);
             }
         }
         w.0
@@ -192,6 +199,7 @@ impl Event {
                 token: r.u32()?,
                 state: State::from_u8(r.u8()?)?,
             },
+            12 => Event::SymbolSet { token: r.u32()?, symbol: r.u64()? },
             _ => return None,
         };
         r.end()?;

@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The token service's own account in the model.
 pub const SERVICE: Account = 1;
+/// The account of the service that names tokens, in the model.
+pub const SYMBOLS: Account = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
@@ -27,6 +29,8 @@ pub struct MemLedger {
     /// The token service's own account: what `push` runs actions as the
     /// service of. `SERVICE` unless a test plays against a real chain.
     pub service: Account,
+    /// The account of the service that says which symbol a token has.
+    pub symbols: Account,
     pub state: State,
     pub accounts: BTreeSet<Account>,
     pub files: BTreeMap<Hash, u32>,
@@ -52,6 +56,7 @@ impl Default for MemLedger {
     fn default() -> Self {
         MemLedger {
             service: SERVICE,
+            symbols: SYMBOLS,
             state: State::default(),
             accounts: BTreeSet::new(),
             files: BTreeMap::new(),
@@ -179,6 +184,9 @@ impl MemLedger {
 }
 
 impl Ledger for MemLedger {
+    fn symbol_service(&self) -> Account {
+        self.symbols
+    }
     fn config(&self) -> Config {
         self.state.config
     }
@@ -295,6 +303,8 @@ pub mod fuzz {
     pub struct Cast {
         pub users: [Account; 4],
         pub service: Account,
+        /// The service that names tokens.
+        pub symbols: Account,
         /// Plays an exchange: offers two-way escrows of type `TRADING`.
         pub exchange: Account,
         /// Plays the resource service: offers fuel.
@@ -377,9 +387,13 @@ pub mod fuzz {
 
     /// An action that may well be refused.
     pub fn random_action(r: &mut Rng, c: &Cast, tokens: &[Tid]) -> (Account, Action) {
-        let sender = if r.below(10) == 0 { r.pick(&[c.service, c.exchange, c.vserver]) } else { r.pick(&c.users) };
+        let mut sender = if r.below(10) == 0 {
+            r.pick(&[c.service, c.exchange, c.vserver, c.symbols])
+        } else {
+            r.pick(&c.users)
+        };
         let token = if r.below(20) == 0 { 99 } else { r.pick(tokens) };
-        let action = match r.below(24) {
+        let action = match r.below(25) {
             0 => Action::Create { precision: r.below(20) as u8, max_issued: 1_000_000 },
             1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
             3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
@@ -403,6 +417,13 @@ pub mod fuzz {
             },
             10 => Action::RemoveIcon { token },
             11 => Action::SetSysToken { token },
+            12 => {
+                // Mostly by the one service that may; 0 takes it off.
+                if r.below(4) != 0 {
+                    sender = c.symbols;
+                }
+                Action::SetSymbol { token, symbol: if r.below(4) == 0 { 0 } else { 500 + r.below(4) } }
+            }
             _ => Action::Transfer {
                 token,
                 from: if r.below(3) == 0 { address(r, c) } else { Addr::own(sender) },

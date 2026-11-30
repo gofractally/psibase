@@ -32,10 +32,8 @@ pub struct TokenInfo {
     pub burned: Amount,
     pub max_issued: Amount,
     pub icon: Option<Hash>,
-    /// The symbol on the token, as whoever supplied these details read
-    /// it from the `symbol` service; empty for none. The ledger knows
-    /// tokens by number only, and its events do not keep this current.
-    pub symbol: String,
+    /// The symbol on the token, as an account number; 0 for none.
+    pub symbol: Account,
 }
 
 /// The reader's own figures for one token.
@@ -94,7 +92,7 @@ fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
         burned: t.burned,
         max_issued: t.max_issued,
         icon: l.icon(id),
-        symbol: String::new(),
+        symbol: t.symbol,
     })
 }
 
@@ -303,6 +301,11 @@ impl View {
                 }
             }
             Event::SysTokenSet { token } => self.sys_token = *token,
+            Event::SymbolSet { token, symbol } => {
+                if let Some(t) = self.tokens.get_mut(token) {
+                    t.symbol = *symbol;
+                }
+            }
 
             Event::Minted { token, to, amount, .. } => {
                 if *to == me {
@@ -336,7 +339,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(4).u64(self.me).u32(self.block).u32(self.sys_token);
+        w.u8(5).u64(self.me).u32(self.block).u32(self.sys_token);
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
             w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.burned);
@@ -345,7 +348,7 @@ impl View {
                 Some(hash) => w.u8(1).hash(hash),
                 None => w.u8(0),
             };
-            w.str(&t.symbol);
+            w.u64(t.symbol);
         }
         w.u32(self.watched.len() as u32);
         for id in &self.watched {
@@ -365,7 +368,7 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 4 {
+        if r.u8()? != 5 {
             return None;
         }
         let mut v = View { me: r.u64()?, block: r.u32()?, sys_token: r.u32()?, ..View::default() };
@@ -383,7 +386,7 @@ impl View {
                     1 => Some(r.hash()?),
                     _ => return None,
                 },
-                symbol: r.str()?,
+                symbol: r.u64()?,
             };
             v.tokens.insert(id, info);
         }

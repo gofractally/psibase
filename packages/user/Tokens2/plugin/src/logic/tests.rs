@@ -51,7 +51,7 @@ fn snapshot_json(view: &View, field: &str) -> String {
                 "id": id, "precision": t.precision, "flags": t.flags, "nft": t.nft,
                 "issued": t.issued.to_string(), "burned": t.burned.to_string(),
                 "maxIssued": t.max_issued.to_string(),
-                "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": t.symbol,
+                "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
             })
         })
         .collect();
@@ -248,7 +248,7 @@ fn the_card_lists_balances_by_symbol_and_counts_what_waits() {
     send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
     let mut alice = snapshot(&l, n("alice"), 1, &BTreeSet::new());
     assert_eq!(card(&alice).lines, vec![("Token #1".to_string(), "974.50".to_string())]);
-    alice.tokens.get_mut(&t).unwrap().symbol = "cfe".into();
+    alice.tokens.get_mut(&t).unwrap().symbol = account_value("cfe").unwrap();
     assert_eq!(card(&alice).lines[0].0, "CFE");
     let bob = snapshot(&l, n("bob"), 1, &BTreeSet::new());
     assert_eq!(card(&bob).lines, vec![("Waiting for you".to_string(), "1".to_string())]);
@@ -272,7 +272,7 @@ fn a_token_is_named_by_number_or_by_symbol() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!((found.0, found.1.symbol.as_str()), (3, "cfe"));
+    assert_eq!((found.0, found.1.symbol), (3, account_value("cfe").unwrap()));
     assert_eq!(token_details(found.0, &found.1).symbol, "cfe");
     assert!(token_details(found.0, &found.1).unrecallable);
     assert!(token_by_symbol_from_json(r#"{"data":{"tokenBySymbol":null}}"#).unwrap().is_none());
@@ -283,19 +283,57 @@ fn history_names_each_movement_by_where_it_went() {
     let own = |a: &'static str| (a, a, kind::NONE);
     let waiting = ("alice", "bob", kind::PENDING);
     let at_exchange = ("exchange", "alice", TRADING);
-    let s = |text: &str| text.to_string();
-    assert_eq!(describe(2, ("", "", 0), own("alice")), Some(("minted", s("alice"), s(""))));
-    assert_eq!(describe(3, own("alice"), ("", "", 0)), Some(("burned", s("alice"), s(""))));
-    assert_eq!(describe(4, own("bob"), ("", "", 0)), Some(("recalled", s("bob"), s(""))));
-    assert_eq!(describe(4, waiting, ("", "", 0)), Some(("recalled", s("alice"), s("bob"))));
-    assert_eq!(describe(5, own("alice"), own("bob")), Some(("transferred", s("alice"), s("bob"))));
-    assert_eq!(describe(5, own("alice"), waiting), Some(("credited", s("alice"), s("bob"))));
-    assert_eq!(describe(5, waiting, own("bob")), Some(("debited", s("alice"), s("bob"))));
-    assert_eq!(describe(5, waiting, own("alice")), Some(("returned", s("alice"), s("bob"))));
-    assert_eq!(describe(5, own("alice"), at_exchange), Some(("held", s("exchange"), s("alice"))));
-    assert_eq!(describe(5, at_exchange, own("alice")), Some(("released", s("exchange"), s("alice"))));
-    assert_eq!(describe(5, at_exchange, ("exchange", "bob", TRADING)), Some(("moved", s("exchange"), s("bob"))));
-    assert_eq!(describe(9, own("alice"), own("bob")), None);
+    let none = ("", "", 0);
+    // (kind, account, counterparty, custodian)
+    let said = |kind: u8, from, to| {
+        describe(kind, from, to).map(|d| (d.kind, d.account, d.counterparty, d.custodian))
+    };
+    let is = |kind: &'static str, account: &str, counterparty: &str, custodian: &str| {
+        Some((kind, account.to_string(), counterparty.to_string(), custodian.to_string()))
+    };
+    assert_eq!(said(2, none, own("alice")), is("minted", "alice", "", ""));
+    assert_eq!(said(3, own("alice"), none), is("burned", "alice", "", ""));
+    assert_eq!(said(4, own("bob"), none), is("recalled", "bob", "", ""));
+    assert_eq!(said(4, waiting, none), is("recalled", "alice", "bob", ""));
+    assert_eq!(said(5, own("alice"), own("bob")), is("transferred", "alice", "bob", ""));
+    assert_eq!(said(5, own("alice"), waiting), is("credited", "alice", "bob", ""));
+    assert_eq!(said(5, waiting, own("bob")), is("debited", "alice", "bob", ""));
+    assert_eq!(said(5, waiting, own("alice")), is("returned", "alice", "bob", ""));
+    // Into an escrow: who paid, whom it is for, who holds it. Alice
+    // deposits her own; the exchange sets its own aside for her; carol
+    // pays into what the exchange holds for alice.
+    assert_eq!(said(5, own("alice"), at_exchange), is("held", "alice", "alice", "exchange"));
+    assert_eq!(said(5, own("exchange"), at_exchange), is("held", "exchange", "alice", "exchange"));
+    assert_eq!(said(5, own("carol"), at_exchange), is("held", "carol", "alice", "exchange"));
+    // Out of one: who received, whose it was, who held it. To alice (a
+    // withdrawal), back to the exchange, and to carol.
+    assert_eq!(said(5, at_exchange, own("alice")), is("released", "alice", "alice", "exchange"));
+    assert_eq!(said(5, at_exchange, own("exchange")), is("released", "exchange", "alice", "exchange"));
+    assert_eq!(said(5, at_exchange, own("carol")), is("released", "carol", "alice", "exchange"));
+    // Between two: from what was held for alice to what is held for bob.
+    assert_eq!(said(5, at_exchange, ("exchange", "bob", TRADING)), is("moved", "alice", "bob", "exchange"));
+    assert_eq!(said(9, own("alice"), own("bob")), None);
+
+    // What each did to one person's own balance: only what arrives in
+    // it or leaves it counts.
+    assert_eq!(effect_on("alice", none, own("alice")), "incoming");
+    assert_eq!(effect_on("alice", own("alice"), none), "outgoing");
+    assert_eq!(effect_on("alice", own("alice"), own("bob")), "outgoing");
+    assert_eq!(effect_on("bob", own("alice"), own("bob")), "incoming");
+    // Sent and waiting: it left alice's balance, and is not yet in bob's.
+    assert_eq!(effect_on("alice", own("alice"), waiting), "outgoing");
+    assert_eq!(effect_on("bob", own("alice"), waiting), "neither");
+    // Accepted: it arrives in bob's; alice's does not move again.
+    assert_eq!(effect_on("bob", waiting, own("bob")), "incoming");
+    assert_eq!(effect_on("alice", waiting, own("bob")), "neither");
+    // A deposit leaves the depositor's balance and nobody else's moves;
+    // a withdrawal arrives in the receiver's.
+    assert_eq!(effect_on("alice", own("alice"), at_exchange), "outgoing");
+    assert_eq!(effect_on("exchange", own("alice"), at_exchange), "neither");
+    assert_eq!(effect_on("alice", own("exchange"), at_exchange), "neither");
+    assert_eq!(effect_on("alice", at_exchange, own("alice")), "incoming");
+    assert_eq!(effect_on("exchange", at_exchange, own("alice")), "neither");
+    assert_eq!(effect_on("alice", at_exchange, ("exchange", "bob", TRADING)), "neither");
 
     let json = r#"{"data":{"history":{"edges":[
         {"cursor":"7","node":{"block":{"blockTime":"2026-11-30T01:00:00Z"},"tokenId":1,"kind":5,
@@ -305,9 +343,11 @@ fn history_names_each_movement_by_where_it_went() {
       ],"pageInfo":{"hasPreviousPage":true}}}}"#;
     let raw = history_from_json(json).unwrap();
     assert_eq!(raw.token_ids(), vec![1]);
-    let page = raw.page(&BTreeMap::from([(1, 2)])).unwrap();
+    let page = raw.page("bob", &BTreeMap::from([(1, 2)])).unwrap();
     // Newest first, and more to come after the oldest shown.
     assert_eq!(page.items.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), vec!["debited", "credited"]);
+    // As bob reads it: it arrived when he accepted it, not when it was sent.
+    assert_eq!(page.items.iter().map(|i| i.effect).collect::<Vec<_>>(), vec!["incoming", "neither"]);
     assert_eq!((page.items[1].amount.as_str(), page.items[1].memo.as_str(), page.next.as_str()), ("25.50", "rent", "7"));
     assert_eq!(page.items[1].time, "2026-11-30T01:00:00Z");
 

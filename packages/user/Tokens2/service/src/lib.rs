@@ -228,6 +228,15 @@ pub mod service {
         run(Action::SetSysToken { token: token_id });
     }
 
+    /// Says which symbol a token has; none takes it off. The `symbol`
+    /// service only: it owns symbols, sells them, and decides which token
+    /// each is on. This service keeps what it is told, so that a token's
+    /// symbol is read with the token and reported like every other change.
+    #[action]
+    fn setSymbol(token_id: u32, symbol: Option<AccountNumber>) {
+        run(Action::SetSymbol { token: token_id, symbol: symbol.map_or(0, |s| s.value) });
+    }
+
     // What other services read.
 
     #[action]

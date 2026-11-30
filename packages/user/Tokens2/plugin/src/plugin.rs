@@ -471,13 +471,14 @@ impl Queries for Tokens2Plugin {
 
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn history(token_id: u32, first: u32, after: String) -> Result<types::ActivityPage, Error> {
-        let query = logic::history_query(&current_user()?, token_id, first, &after)?;
+        let me = current_user()?;
+        let query = logic::history_query(&me, token_id, first, &after)?;
         let raw = logic::history_from_json(&server::post_graphql_get_json(&query)?)?;
         let precisions: BTreeMap<u32, u8> = fetch_tokens(&raw.token_ids())?
             .into_iter()
             .map(|(id, info)| (id, info.precision))
             .collect();
-        let page = raw.page(&precisions)?;
+        let page = raw.page(&me, &precisions)?;
         Ok(types::ActivityPage {
             items: page
                 .items
@@ -488,6 +489,12 @@ impl Queries for Tokens2Plugin {
                     token_id: line.token_id,
                     account: line.account,
                     counterparty: line.counterparty,
+                    custodian: line.custodian,
+                    effect: match line.effect {
+                        "incoming" => types::BalanceEffect::Incoming,
+                        "outgoing" => types::BalanceEffect::Outgoing,
+                        _ => types::BalanceEffect::Neither,
+                    },
                     amount: line.amount,
                     memo: line.memo,
                     time: line.time,

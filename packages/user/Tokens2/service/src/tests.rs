@@ -64,6 +64,9 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         Action::SetIcon { token, hash, kind } => done(w.setIcon(token, hash, kind as u8)),
         Action::RemoveIcon { token } => done(w.removeIcon(token)),
         Action::SetSysToken { token } => done(w.setSysToken(token)),
+        Action::SetSymbol { token, symbol } => {
+            done(w.setSymbol(token, (symbol != 0).then(|| AccountNumber::new(symbol))))
+        }
     }
 }
 
@@ -117,8 +120,8 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     for row in tokens {
         let t = &s.tokens[&row.id];
         assert_eq!(
-            (row.precision, row.flags, row.issued, row.burned, row.max_issued),
-            (t.precision, t.flags, t.issued, t.burned, t.max_issued),
+            (row.precision, row.flags, row.issued, row.burned, row.max_issued, row.symbol.value),
+            (t.precision, t.flags, t.issued, t.burned, t.max_issued, t.symbol),
             "token {} at {at}",
             row.id
         );
@@ -180,12 +183,15 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     let users = [account!("alice"), account!("bob"), account!("carol"), account!("dave")];
     let exchange = account!("exchange");
     let vserver = account!("vserver");
-    for account in users.into_iter().chain([exchange, vserver]) {
+    // Stands for the symbol service: the account that may name tokens.
+    let symbols = crate::chain::SYMBOL_SERVICE;
+    for account in users.into_iter().chain([exchange, vserver, symbols]) {
         chain.new_account(account)?;
     }
     let cast = Cast {
         users: users.map(|a| a.value),
         service: Wrapper::SERVICE.value,
+        symbols: symbols.value,
         exchange: exchange.value,
         vserver: vserver.value,
         nobody: account!("nobody").value,
@@ -196,11 +202,12 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
 
     let mut model = MemLedger {
         service: cast.service,
+        symbols: cast.symbols,
         valid_data: |data| psio::pjson::validate(data).is_ok(),
         ..MemLedger::default()
     };
     model.accounts.extend(cast.users);
-    model.accounts.extend([cast.service, cast.exchange, cast.vserver]);
+    model.accounts.extend([cast.service, cast.symbols, cast.exchange, cast.vserver]);
 
     // Whatever setting the chain up emitted is not this test's.
     chain.finish_block();

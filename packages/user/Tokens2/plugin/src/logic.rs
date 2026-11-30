@@ -310,7 +310,7 @@ impl TokenJson {
                 burned: raw_amount(&self.burned)?,
                 max_issued: raw_amount(&self.max_issued)?,
                 icon,
-                symbol: self.symbol.clone(),
+                symbol: account_value(&self.symbol).map_err(|_| query_error("bad symbol"))?,
             },
         ))
     }
@@ -520,8 +520,7 @@ pub fn block_events(view: &View, block: u32, bodies: &[Vec<u8>]) -> Option<Vec<E
 
 /// Applies one block's event bodies to the view. `false`: the view could
 /// not have been complete; start again. A block the view already covers
-/// changes nothing. The symbols of the tokens the view holds are kept:
-/// the ledger's events say nothing of them.
+/// changes nothing.
 pub fn apply_bodies(view: &mut View, block: u32, bodies: &[Vec<u8>]) -> bool {
     match block_events(view, block, bodies) {
         Some(events) => view.apply_block(block, &events),
@@ -548,12 +547,13 @@ pub struct Notice {
     pub link: String,
 }
 
-/// How a token is called: its symbol if it has one, otherwise its number.
-pub fn token_label(id: u32, symbol: &str) -> String {
-    if symbol.is_empty() {
+/// How a token is called: its symbol if it has one (an account number,
+/// 0 for none), otherwise its number.
+pub fn token_label(id: u32, symbol: u64) -> String {
+    if symbol == 0 {
         format!("Token #{id}")
     } else {
-        symbol.to_ascii_uppercase()
+        account_name(symbol).to_ascii_uppercase()
     }
 }
 
@@ -563,7 +563,7 @@ pub fn token_label(id: u32, symbol: &str) -> String {
 pub fn precisions(view: &View) -> BTreeMap<u32, (u8, String)> {
     view.tokens
         .iter()
-        .map(|(id, info)| (*id, (info.precision, token_label(*id, &info.symbol))))
+        .map(|(id, info)| (*id, (info.precision, token_label(*id, info.symbol))))
         .collect()
 }
 
@@ -682,8 +682,8 @@ pub fn card(view: &View) -> Card {
         .take(CARD_BALANCES)
         .map(|(token, h)| {
             let (places, label) = match view.tokens.get(token) {
-                Some(info) => (info.precision, token_label(*token, &info.symbol)),
-                None => (0, token_label(*token, "")),
+                Some(info) => (info.precision, token_label(*token, info.symbol)),
+                None => (0, token_label(*token, 0)),
             };
             (label, grouped(&decimal::format(h.own, places)))
         })
@@ -763,7 +763,7 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
     TokenDetails {
         id,
         precision: info.precision,
-        symbol: info.symbol.clone(),
+        symbol: account_name(info.symbol),
         unrecallable: info.flags & token_flag::UNRECALLABLE != 0,
         issued: amount(info.issued),
         burned: amount(info.burned),
@@ -828,44 +828,80 @@ pub fn wallet(view: &View) -> WalletData {
 // ---------------------------------------------------------------------
 // History
 
+/// What a stored movement was, in the accounts a page shows with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Described {
+    pub kind: &'static str,
+    pub account: String,
+    pub counterparty: String,
+    /// The trustee of the escrow involved, for held, released and moved.
+    pub custodian: String,
+}
+
 /// What a stored movement was, from the two addresses it moved between.
-/// `kind` is `tokens2_core::events::Event::index`. Gives the name, and
-/// the two accounts a page shows with it.
-pub fn describe(
-    kind: u8,
-    from: (&str, &str, u8),
-    to: (&str, &str, u8),
-) -> Option<(&'static str, String, String)> {
+/// `kind` is `tokens2_core::events::Event::index`.
+///
+/// The ledger records where funds went, not who moved them, and the
+/// names follow that:
+/// - `transferred`: balance to balance; `account` paid `counterparty`.
+/// - `credited`, `debited`, `returned`: a transfer that waits was made,
+///   accepted, or went back; `account` is its sender and `counterparty`
+///   its receiver.
+/// - `held`: a balance to an escrow; `account` paid, `custodian` holds
+///   it for `counterparty`.
+/// - `released`: an escrow to a balance; `account` received what
+///   `custodian` held for `counterparty`.
+/// - `moved`: escrow to escrow; what `custodian` held for `account` is
+///   now held for `counterparty`.
+pub fn describe(kind: u8, from: (&str, &str, u8), to: (&str, &str, u8)) -> Option<Described> {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
     let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
-    let s = |text: &str| text.to_string();
+    let line = |kind: &'static str, account: &str, counterparty: &str, custodian: &str| Described {
+        kind,
+        account: account.to_string(),
+        counterparty: counterparty.to_string(),
+        custodian: custodian.to_string(),
+    };
     Some(match kind {
-        2 => ("minted", s(to.0), String::new()),
-        3 => ("burned", s(from.0), String::new()),
-        4 => {
-            let other = if from.0 == from.1 { String::new() } else { s(from.1) };
-            ("recalled", s(from.0), other)
-        }
+        2 => line("minted", to.0, "", ""),
+        3 => line("burned", from.0, "", ""),
+        4 => line("recalled", from.0, if from.0 == from.1 { "" } else { from.1 }, ""),
         5 => {
             if pending(to) {
                 // Sent, and it waits: the sender holds it for the receiver.
-                ("credited", s(to.0), s(to.1))
+                line("credited", to.0, to.1, "")
             } else if pending(from) && own(to) && to.0 == from.1 {
-                ("debited", s(from.0), s(from.1))
+                line("debited", from.0, from.1, "")
             } else if pending(from) && own(to) && to.0 == from.0 {
-                ("returned", s(from.0), s(from.1))
+                line("returned", from.0, from.1, "")
             } else if own(from) && own(to) {
-                ("transferred", s(from.0), s(to.0))
+                line("transferred", from.0, to.0, "")
             } else if own(from) {
-                ("held", s(to.0), s(to.1))
+                line("held", from.0, to.1, to.0)
             } else if own(to) {
-                ("released", s(from.0), s(from.1))
+                line("released", to.0, from.1, from.0)
             } else {
-                ("moved", s(from.0), s(to.1))
+                line("moved", from.1, to.1, from.0)
             }
         }
         _ => return None,
     })
+}
+
+/// What a movement did to `me`'s own balance, the one figure a person
+/// spends from: "incoming" if it arrived there, "outgoing" if it left
+/// there, "neither" if it was between other places (an escrow filled
+/// from somebody else's balance, a waiting transfer accepted by its
+/// receiver as its sender sees it).
+pub fn effect_on(me: &str, from: (&str, &str, u8), to: (&str, &str, u8)) -> &'static str {
+    let own = |a: (&str, &str, u8)| a.0 == me && a.1 == me && a.2 == kind::NONE;
+    if own(to) {
+        "incoming"
+    } else if own(from) {
+        "outgoing"
+    } else {
+        "neither"
+    }
 }
 
 #[derive(Deserialize)]
@@ -924,6 +960,9 @@ pub struct ActivityLine {
     pub token_id: u32,
     pub account: String,
     pub counterparty: String,
+    pub custodian: String,
+    /// "incoming", "outgoing" or "neither": see `effect_on`.
+    pub effect: &'static str,
     pub amount: String,
     pub memo: String,
     pub time: String,
@@ -950,9 +989,10 @@ impl RawHistory {
         ids
     }
 
-    /// The page, newest first. `precisions` gives each token's decimal
-    /// places; an amount of a token not listed is written whole.
-    pub fn page(self, precisions: &BTreeMap<u32, u8>) -> Result<ActivityPageData> {
+    /// The page, newest first, as `me` reads it. `precisions` gives each
+    /// token's decimal places; an amount of a token not listed is
+    /// written whole.
+    pub fn page(self, me: &str, precisions: &BTreeMap<u32, u8>) -> Result<ActivityPageData> {
         let mut items = Vec::with_capacity(self.0.edges.len());
         for edge in self.0.edges.into_iter().rev() {
             let node = edge.node;
@@ -961,18 +1001,23 @@ impl RawHistory {
                 serde_json::Value::String(text) => text,
                 other => other.to_string(),
             };
-            let (kind, account, counterparty) = describe(
-                node.kind,
-                (&node.a, &node.b, node.from_kind),
-                (&node.c, &node.d, node.to_kind),
-            )
-            .unwrap_or(("unknown", node.a.clone(), node.c.clone()));
+            let from = (node.a.as_str(), node.b.as_str(), node.from_kind);
+            let to = (node.c.as_str(), node.d.as_str(), node.to_kind);
+            let line = describe(node.kind, from, to).unwrap_or(Described {
+                kind: "unknown",
+                account: node.a.clone(),
+                counterparty: node.c.clone(),
+                custodian: String::new(),
+            });
+            let effect = effect_on(me, from, to);
             items.push(ActivityLine {
                 cursor,
-                kind: kind.to_string(),
+                kind: line.kind.to_string(),
                 token_id: node.token_id,
-                account,
-                counterparty,
+                account: line.account,
+                counterparty: line.counterparty,
+                custodian: line.custodian,
+                effect,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
                 time: node.block.and_then(|block| block.block_time).unwrap_or_default(),

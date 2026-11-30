@@ -32,6 +32,9 @@ pub mod tables {
         pub issued: u64,
         pub burned: u64,
         pub max_issued: u64,
+        /// The symbol the symbol service has put on the token; the
+        /// account number 0 for none.
+        pub symbol: AccountNumber,
     }
     impl TokenRow {
         /// From the NFT that carries ownership to the token, so that the
@@ -39,6 +42,11 @@ pub mod tables {
         #[secondary_key(1)]
         fn by_nft(&self) -> u32 {
             self.nft
+        }
+        /// From a symbol to the token it is on.
+        #[secondary_key(2)]
+        fn by_symbol(&self) -> (AccountNumber, u32) {
+            (self.symbol, self.id)
         }
     }
 

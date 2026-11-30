@@ -24,12 +24,13 @@ pub struct Token {
     pub max_issued: String,
     /// Hex sha-256 of the icon, or null.
     pub icon_hash: Option<String>,
-    /// The symbol the `symbol` service has on this token; empty for none.
+    /// The symbol the `symbol` service has put on this token; empty for
+    /// none.
     pub symbol: String,
 }
 
 impl Token {
-    pub fn new(id: u32, info: &TokenInfo, symbol: String) -> Token {
+    pub fn new(id: u32, info: &TokenInfo) -> Token {
         Token {
             id,
             precision: info.precision,
@@ -39,7 +40,7 @@ impl Token {
             burned: info.burned.to_string(),
             max_issued: info.max_issued.to_string(),
             icon_hash: info.icon.as_ref().map(|hash| psio::to_hex(hash)),
-            symbol,
+            symbol: if info.symbol == 0 { String::new() } else { name(info.symbol) },
         }
     }
 }
@@ -97,10 +98,10 @@ pub struct WalletSnapshot {
 }
 
 impl WalletSnapshot {
-    pub fn new(view: &View, symbol: impl Fn(u32) -> String) -> WalletSnapshot {
+    pub fn new(view: &View) -> WalletSnapshot {
         WalletSnapshot {
             sys_token: view.sys_token,
-            tokens: view.tokens.iter().map(|(id, info)| Token::new(*id, info, symbol(*id))).collect(),
+            tokens: view.tokens.iter().map(|(id, info)| Token::new(*id, info)).collect(),
             holdings: view
                 .holdings
                 .iter()
