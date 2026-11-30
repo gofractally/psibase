@@ -94,7 +94,7 @@ fn snapshot_json(view: &View, field: &str) -> String {
     serde_json::json!({"data": {field: {
         "sysToken": view.sys_token, "userFlags": view.user_flags,
         "tokens": tokens, "balances": balances, "pending": pending, "balFlags": bal_flags,
-        "held": held,
+        "agreed": view.agreed.iter().collect::<Vec<_>>(), "held": held,
     }}})
     .to_string()
 }
@@ -144,7 +144,7 @@ fn a_literal_snapshot_reads() {
                    "burned":"1","maxIssued":"18446744073709551615","policy":"","hooks":2147483649,
                    "iconHash":null}],
         "balances":[{"tokenId":3,"amount":"18446744073709551615"}],
-        "pending":[],"balFlags":[],"held":[]}}}"#;
+        "pending":[],"balFlags":[],"agreed":[3],"held":[]}}}"#;
     // The block is the one the answer came with, not something in it.
     let view = view_from_snapshot(json, n("alice"), 10, &[]).unwrap();
     assert_eq!(view.block, 10);
@@ -154,6 +154,7 @@ fn a_literal_snapshot_reads() {
     let wallet = wallet(&view);
     assert_eq!(wallet.balances[0].amount, "184467440737095516.15");
     assert!(wallet.keep_zero);
+    assert_eq!(wallet.agreed, vec![3]);
     assert!(wallet.tokens[0].untransferable && wallet.tokens[0].policy_overrides);
 }
 

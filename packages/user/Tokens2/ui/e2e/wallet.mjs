@@ -596,9 +596,11 @@ await step("3d.1", "B's History shows what is waiting pinned above the list", b,
 });
 
 /** The offer made right after a token is accepted for the first time. */
-const offer = (page) => page.locator("[data-sonner-toast]").filter({ hasText: `Always accept Token #${token} from now on?` }).first();
+const offer = (page) => page.locator("[data-sonner-toast]").filter({ hasText: `you have agreed to Token #${token}'s terms. Always accept it from now on?` }).first();
 await step("3b.3", "B accepts; B's balance shows 25.5000, no reload; B is offered to always accept this token", b, async (page) => {
-    await card(page, "Waiting for you").getByRole("button", { name: "Accept" }).click();
+    // The first acceptance of a token is agreeing to its terms, and says so.
+    await card(page, "Waiting for you").getByText("accepting it is agreeing to its terms").waitFor({ timeout: T });
+    await card(page, "Waiting for you").getByRole("button", { name: "Agree and accept", exact: true }).click();
     await toast(page, "Accepted");
     await card(page, "Your tokens").getByText("25.5000").waitFor({ timeout: T });
     await gone(page, "Waiting for you");
@@ -736,6 +738,9 @@ await liveStep("3c.3", "the transfer of the DIFFERENT token still waits for B, l
     const file = await snap(b, "other-token-waits");
     await waiting.getByRole("link", { name: `Token #${other}`, exact: true }).click();
     await page.locator('#token-auto-accept[aria-checked="false"]').waitFor({ timeout: T });
+    // B has not agreed to this token's terms, so it cannot be turned on.
+    if (!(await page.locator("#token-auto-accept").isDisabled())) throw new Error("the switch can be turned on for a token B never accepted");
+    await see(page, `You have not accepted Token #${other} yet`);
     await nav(page, "Balances");
     await card(page, "Waiting for you").getByRole("button", { name: "Decline" }).click();
     await toast(page, "Declined");
@@ -820,13 +825,23 @@ if (!cli) {
     const before = {};
     await step("3f.2", `a custodian, ${custodian}, is sent 7 by A`, a, async (page) => {
         cli.run(["create", "-i", custodian]);
-        // The custodian takes this token, and no other, without accepting.
-        asCustodian("setAutoAcc", { token_id: token, enabled: true });
+        // A token cannot be taken automatically before its terms were
+        // agreed to: the service refuses the setting.
+        let refused = false;
+        try {
+            asCustodian("setAutoAcc", { token_id: token, enabled: true });
+        } catch {
+            refused = true;
+        }
+        if (!refused) throw new Error("the custodian turned on accepting a token it never accepted");
         await nav(b.page, "Balances");
         before.b = (await card(b.page, "Your tokens").locator(".tabular-nums").first().innerText()).trim();
         await send(a, custodian, "7", "deposit");
         deposited = 70000;
+        // The custodian accepts it: its own act, and its agreement.
+        asCustodian("debit", { token_id: token, creditor: A, amount: 70000, memo: "" });
         await nav(page, "Balances");
+        return "setAutoAcc before accepting was refused; the custodian accepted the 7";
     });
     await liveStep("3f.3", "the custodian holds 5 for B; Held for you appears on B's open page, with no button, and B's balance does not move", b, async (page, { reloaded } = {}) => {
         if (!reloaded) asCustodian("hold", { token_id: token, account: B, amount: 50000 });

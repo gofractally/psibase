@@ -96,6 +96,8 @@ pub struct WalletSnapshot {
     pub balances: Vec<Balance>,
     pub pending: Vec<Pending>,
     pub bal_flags: Vec<BalFlags>,
+    /// The tokens whose terms the reader has agreed to.
+    pub agreed: Vec<u32>,
     /// What others hold for the reader, and what the reader holds for
     /// others.
     pub held: Vec<Held>,
@@ -127,6 +129,7 @@ impl WalletSnapshot {
                 .iter()
                 .map(|(token, flags)| BalFlags { token_id: *token, flags: *flags })
                 .collect(),
+            agreed: view.agreed.iter().copied().collect(),
             held: view
                 .held
                 .iter()
