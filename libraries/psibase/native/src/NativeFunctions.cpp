@@ -1,6 +1,8 @@
 #include <psibase/FileStore.hpp>
 #include <psibase/NativeFunctions.hpp>
 
+#include <psibase/EventIndexer.hpp>
+
 #include <psibase/ActionContext.hpp>
 #include <psibase/Mount.hpp>
 #include <psibase/PsizamPolicy.hpp>
@@ -1198,6 +1200,33 @@ namespace psibase
       check(event.size() <= maxUiEventSize, "event too large");
       transactionContext.blockContext.emitEvent(code.codeNum, static_cast<EventKind>(kind), event,
                                                 transactionContext.eventStart);
+   }
+
+   namespace
+   {
+      EventIndexer& indexerOf(NativeFunctions& self)
+      {
+         check(self.code.flags & CodeRow::isPrivileged, "Service is not allowed to index events");
+         check(self.code.flags & ExecutionContext::isLocal,
+               "Service is not allowed to index events");
+         auto port = self.transactionContext.blockContext.systemContext.indexerPort;
+         check(port != nullptr, "Events are indexed on the indexer's thread only");
+         return *port;
+      }
+   }  // namespace
+
+   uint32_t NativeFunctions::eventsRegion(std::span<char> region)
+   {
+      indexerOf(*this).registerRegion(region.data(), static_cast<std::uint32_t>(region.size()));
+      return 0;
+   }
+
+   uint32_t NativeFunctions::eventsWait(std::span<char> region, uint32_t consumed)
+   {
+      auto result = indexerOf(*this).waitEvents(region.data(), consumed);
+      if (result == EventIndexer::finished)
+         transactionContext.blockContext.indexerFinished = true;
+      return static_cast<std::uint32_t>(result);
    }
 
    int32_t NativeFunctions::socketSubscribe(int32_t fd, std::span<const char> subscription)

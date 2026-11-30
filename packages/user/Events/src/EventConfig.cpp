@@ -78,7 +78,9 @@ EventNumber Events::event(EventDb db, psibase::MethodNumber type, std::vector<ch
 
 void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<IndexedEvent> batch)
 {
-   check(getSender() == AccountNumber{}, "wrong sender");
+   // The node's indexer (a node-local service: no account of the chain can
+   // have its name)
+   check(getSender() == AccountNumber{"x-index"}, "wrong sender");
    auto                events  = openEvents(EventDb::historyEvent, KvMode::write);
    const std::uint64_t firstId = (std::uint64_t{blockNum} << 32) | first;
    auto                id      = firstId;
