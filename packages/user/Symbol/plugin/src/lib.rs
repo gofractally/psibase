@@ -12,7 +12,7 @@ use psibase::define_trust;
 use psibase::services::tokens;
 
 use crate::errors::ErrorType;
-use crate::graphql::fetch_symbol_owner_nft;
+use crate::graphql::{fetch_assigned, fetch_free_symbols, fetch_symbol_owner_nft};
 
 mod errors;
 mod graphql;
@@ -25,11 +25,12 @@ define_trust! {
             - Purchase new symbols",
         High => "
         High trust grants the abilities of the Medium trust level, plus these abilities:
-            - Map symbols to tokens.",
+            - Map symbols to tokens.
+            - Put a symbol you hold on a token you own, and take it off.",
     }
     functions {
         Medium => [create],
-        High => [map_symbol],
+        High => [map_symbol, assign, unassign],
         Max => [sell_length, del_length],
     }
 }
@@ -84,6 +85,48 @@ impl Api for SymbolPlugin {
             symbol: symbol.parse().unwrap(),
         });
         add_action_to_transaction(<symbol::action_structs::mapSymbol as psio::interface::Method>::NAME, &map_args)
+    }
+
+    // What an account holds is public (who owns an NFT is), so this asks
+    // nobody's permission.
+    fn free_symbols(user: String) -> Result<Vec<String>, Error> {
+        let user: psibase::AccountNumber =
+            user.parse().map_err(|_| ErrorType::InvalidAccount(user.clone()))?;
+        Ok(fetch_free_symbols(user)?.into_iter().map(|held| held.symbol).collect())
+    }
+
+    fn assign(token_id: u32, symbol: String) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::assign)?;
+
+        let name: psibase::AccountNumber =
+            symbol.parse().map_err(|_| ErrorType::SymbolDoesNotExist)?;
+        let me = bindings::host::accounts::api::get_current_user().ok_or(ErrorType::NotSignedIn)?;
+        let held = fetch_free_symbols(me.parse().map_err(|_| ErrorType::InvalidAccount(me.clone()))?)?
+            .into_iter()
+            .find(|held| held.symbol == name.to_string())
+            .ok_or(ErrorType::SymbolNotHeld(symbol.clone()))?;
+        // Offered and not yet accepted: accepting it is the user's own
+        // act, and this is them doing it.
+        if held.offered {
+            bindings::nft::plugin::user::debit(held.nft, "".into())?;
+        }
+        bindings::nft::plugin::user::credit(
+            held.nft,
+            &symbol::SERVICE.to_string(),
+            "symbol for a token".into(),
+        )?;
+        let args = psio::to_pssz(&symbol::action_structs::assign { token_id, symbol: name });
+        add_action_to_transaction(<symbol::action_structs::assign as psio::interface::Method>::NAME, &args)
+    }
+
+    fn unassign(token_id: u32) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::unassign)?;
+
+        let held = fetch_assigned(token_id)?.ok_or(ErrorType::NoSymbolOnToken(token_id))?;
+        let args = psio::to_pssz(&symbol::action_structs::unassign { token_id });
+        add_action_to_transaction(<symbol::action_structs::unassign as psio::interface::Method>::NAME, &args)?;
+        // The symbol service offers the NFT back; the user takes it.
+        bindings::nft::plugin::user::debit(held.nft, "".into())
     }
 }
 
