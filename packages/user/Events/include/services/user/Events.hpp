@@ -44,6 +44,16 @@ namespace UserService
    /// [{"x":5,"y":7,"sum":12},{"x":6,"y":5,"sum":11}]
    /// ```
    ///
+   /// An event as the node's indexer hands it over: who emitted it, its
+   /// name and its packed argument list
+   struct IndexedEvent
+   {
+      psibase::AccountNumber service;
+      psibase::MethodNumber  type;
+      std::vector<char>      data;
+      PSIO_REFLECT(IndexedEvent, service, type, data)
+   };
+
    struct EventConfig : psibase::Service
    {
       static constexpr psibase::AccountNumber service{"events"};
@@ -94,6 +104,17 @@ namespace UserService
 
       /// Forwards to event-index::sync
       void sync();
+
+      /// History events of the block being built or validated, from the
+      /// node's indexer thread and nobody else (gofractally/psibase#2311):
+      /// the events a transaction that succeeded emitted with the
+      /// `emitEvent` host function, in order. `first` is the position of
+      /// the first of them among the block's history events. Each is
+      /// stored under the number `(blockNum << 32) | position` and
+      /// indexed. This runs beside the chain's thread, at most one
+      /// transaction behind it; the block waits for it before it is
+      /// finished, and what is written here is part of the block.
+      void deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<IndexedEvent> events);
    };
    PSIO_REFLECT(EventConfig,
                 method(init),
@@ -101,7 +122,8 @@ namespace UserService
                 method(event, db, type, rawData),
                 method(saveMerkle),
                 method(startBlock),
-                method(sync))
+                method(sync),
+                method(deliver, blockNum, first, events, maxDynamicData(0xffffffff)))
    PSIBASE_REFLECT_TABLES(EventConfig, EventConfig::Tables, EventConfig::WriteOnly)
 
    using Events = EventConfig;

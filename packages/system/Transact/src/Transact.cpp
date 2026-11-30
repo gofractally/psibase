@@ -223,9 +223,11 @@ namespace SystemService
       auto _                  = recurse();
       auto table              = Native::tables(KvMode::readWrite).open<ConfigTable>();
       auto config             = table.get({}).value_or(ConfigRow{});
-      // Every transaction emits one (TransactionApplied), this one too: a
-      // limit of none would leave no transaction that could raise it.
-      check(count >= 1, "a block must have room for one history event");
+      // Every block and every transaction emits history events of the
+      // system's own (the block's start, the transaction's `applied`, what
+      // it consumed), the one that changes this limit too: below this, no
+      // transaction could raise it again.
+      check(count >= 64, "a block must have room for 64 history events");
       config.maxHistoryEvents = count;
       // The node checks the range when the row is written.
       table.put(config);
@@ -948,8 +950,7 @@ namespace SystemService
    {
       if (appliedSenders.empty())
          return;
-      auto data = psio::to_pssz(TransactionApplied{.id = appliedId});
-      emitEvent(EventKind::history, transactionAppliedBit, appliedSenders, data);
+      Transact{}.emit().history().applied(Audience{std::move(appliedSenders)}, appliedId);
       appliedSenders.clear();
    }
 

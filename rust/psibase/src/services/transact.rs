@@ -396,6 +396,13 @@ mod service {
     fn blockStart(blockNum: crate::BlockNum, blockTime: crate::BlockTime) {
         unimplemented!()
     }
+
+    /// A transaction was applied: to the accounts its top-level actions
+    /// were sent as, and nobody else
+    #[event(history)]
+    fn applied(who: crate::Audience, id: crate::Checksum256) {
+        unimplemented!()
+    }
 }
 
 // TODO: inline functions in Transact.hpp

@@ -1122,3 +1122,129 @@ TEST_CASE("node-local sections of different threads on the same rows lose no upd
    SUCCEED();
 }
 
+
+// gofractally/psibase#2311: the history index of a block is built by a
+// thread of its own, with an engine write session of its own, while the
+// chain's thread builds the block's state. The chain's writer then stores
+// the tree the other session committed in the block's revision.
+namespace
+{
+   // On a thread of its own: `base`'s history database with `key` added,
+   // built with an owned writer.
+   ConstRevisionPtr indexOnOwnThread(SharedDatabase&  shared,
+                                     ConstRevisionPtr base,
+                                     std::string_view key,
+                                     std::string_view v)
+   {
+      ConstRevisionPtr   result;
+      std::exception_ptr error;
+      std::thread        thread(
+          [&]
+          {
+             try
+             {
+                auto     writer = shared.createWriter();
+                auto     owned  = shared.createOwnedWriter();
+                Database db(shared, base);
+                auto     session = db.startWrite(writer);
+                db.setOwnedWriter(DbId::writeOnly, owned);
+                put(db, DbId::writeOnly, v, key);
+                result = db.getModifiedRevision();
+             }
+             catch (...)
+             {
+                error = std::current_exception();
+             }
+          });
+      thread.join();
+      if (error)
+         std::rethrow_exception(error);
+      return result;
+   }
+
+   // A block on `base`: state written here, the index built on another
+   // thread meanwhile and adopted; this session's own change to the
+   // history database goes on top of the adopted tree.
+   ConstRevisionPtr blockWithIndex(SharedDatabase&    shared,
+                                   WriterPtr          writer,
+                                   ConstRevisionPtr   base,
+                                   const Checksum256& id,
+                                   std::string_view   name)
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      db.deferFold(DbId::writeOnly);
+      put(db, DbId::service, name, "state-" + std::string(name));
+      put(db, DbId::writeOnly, name, "chain-" + std::string(name));
+      auto index = indexOnOwnThread(shared, base, "event-" + std::string(name), name);
+      // Reading the block before it is finished sees this session's changes
+      REQUIRE(value(db, DbId::writeOnly, "chain-" + std::string(name)) == name);
+      db.adoptRoot(DbId::writeOnly, index);
+      return session.writeRevision(id);
+   }
+
+   void checkBlock(SharedDatabase&                 shared,
+                   ConstRevisionPtr                revision,
+                   std::vector<std::string_view>   present,
+                   std::vector<std::string_view>   absent)
+   {
+      Database db(shared, revision);
+      auto     session = db.startRead();
+      for (auto name : present)
+      {
+         INFO(name);
+         CHECK(value(db, DbId::service, "state-" + std::string(name)) == name);
+         CHECK(value(db, DbId::writeOnly, "event-" + std::string(name)) == name);
+         CHECK(value(db, DbId::writeOnly, "chain-" + std::string(name)) == name);
+      }
+      for (auto name : absent)
+      {
+         INFO(name);
+         CHECK(value(db, DbId::service, "state-" + std::string(name)) == "<missing>");
+         CHECK(value(db, DbId::writeOnly, "event-" + std::string(name)) == "<missing>");
+         CHECK(value(db, DbId::writeOnly, "chain-" + std::string(name)) == "<missing>");
+      }
+   }
+}  // namespace
+
+TEST_CASE("a tree committed by another thread's own session is stored in a revision",
+          "[storage][psitri][owned]")
+{
+   auto path = directory("owned-writer");
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+
+      auto one = blockWithIndex(shared, writer, shared.emptyRevision(), blockId(1), "one");
+      checkBlock(shared, one, {"one"}, {"two-a", "two-b"});
+
+      // Two blocks on one parent, each with an index of its own
+      auto twoA = blockWithIndex(shared, writer, one, blockId(2, 0), "two-a");
+      auto twoB = blockWithIndex(shared, writer, one, blockId(2, 1), "two-b");
+      checkBlock(shared, twoA, {"one", "two-a"}, {"two-b"});
+      checkBlock(shared, twoB, {"one", "two-b"}, {"two-a"});
+      // The parent is as it was
+      checkBlock(shared, one, {"one"}, {"two-a", "two-b"});
+
+      // One more on a fork: the index continues from a tree the chain's
+      // writer stored and the other session built
+      auto three = blockWithIndex(shared, writer, twoB, blockId(3, 1), "three");
+      checkBlock(shared, three, {"one", "two-b", "three"}, {"two-a"});
+      shared.setHead(*writer, three);
+   }
+   {
+      // From disk
+      SharedDatabase shared(path, config, psibase::storage::open_mode::read_only);
+      checkBlock(shared, shared.getHead(), {"one", "two-b", "three"}, {"two-a"});
+   }
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create);
+      auto           writer = shared.createWriter();
+      checkBlock(shared, shared.getRevision(*writer, blockId(2, 0)), {"one", "two-a"}, {"two-b"});
+      checkBlock(shared, shared.getRevision(*writer, blockId(3, 1)), {"one", "two-b", "three"},
+                 {"two-a"});
+      // And goes on after a restart
+      auto four = blockWithIndex(shared, writer, shared.getHead(), blockId(4, 1), "four");
+      checkBlock(shared, four, {"one", "two-b", "three", "four"}, {"two-a"});
+   }
+}

@@ -5,6 +5,7 @@
 
 namespace psibase
 {
+   class EventIndexer;
    struct WatchdogManager;
    struct Sockets;
    struct Mount;
@@ -43,6 +44,10 @@ namespace psibase
       // abort unwinds straight to the top and no caller runs again. It is
       // only worth the time where somebody will read the error.
       bool returnAborts = false;
+      // The chain's history indexer (gofractally/psibase#2311). Last, so that the
+      // members before it keep their places for those who list them. Null where
+      // history is not indexed. Used by the chain's thread only.
+      std::shared_ptr<EventIndexer> eventIndexer;
 
       void setNumMemories(size_t n)
       {

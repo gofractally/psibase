@@ -135,6 +135,17 @@ namespace UserService
    using IndexDirtyTable = psibase::Table<IndexDirtyRecord, IndexDirtyRecord::PrimaryKey{}>;
    PSIO_REFLECT_TYPENAME(IndexDirtyTable)
 
+   // A history event that is stored and has no index entries yet: its
+   // service had no schema when it arrived (it was installed in the same
+   // block). Tried again as later events arrive, for a while.
+   struct UnindexedRecord
+   {
+      std::uint64_t id;
+      PSIO_REFLECT(UnindexedRecord, id)
+   };
+   using UnindexedTable = psibase::Table<UnindexedRecord, &UnindexedRecord::id>;
+   PSIO_REFLECT_TYPENAME(UnindexedTable)
+
    using EventsTables =
        psibase::WriteOnlyTables<DbIndexStatusTable,
                                 void,  // The actual indexes are not a regular table
@@ -143,7 +154,8 @@ namespace UserService
                                 IndexDirtyTable,
                                 void,  // objective
                                 ServiceSchemaTable,
-                                SecondaryIndexTable>;
+                                SecondaryIndexTable,
+                                UnindexedTable>;
 
    constexpr std::uint16_t eventIndexesNum{1};
    // There are three copies of the list of secondary indexes:

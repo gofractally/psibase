@@ -1388,6 +1388,63 @@ namespace psibase::storage
       // mutating proxy method rejects the operation before touching storage.
       return std::shared_ptr<write_session>(new write_session(view));
    }
+   // Engine root 3: where an owned_writer commits what it builds. Nothing
+   // reads this root; a tree is reached from the revision it is stored in.
+   constexpr std::uint32_t ownedRootIndex = 3;
+   struct owned_writer::impl
+   {
+      std::shared_ptr<State>                 state;
+      std::shared_ptr<Engine::write_session> session;
+      std::thread::id                        owner;
+   };
+   owned_writer::owned_writer() = default;
+   owned_writer::~owned_writer()
+   {
+      // The session is closed while the engine is still open: this holds
+      // the state. (On the owning thread, by the contract.)
+      if (self)
+         self->session.reset();
+   }
+   void owned_writer::apply(shared_root& source, delta& changes)
+   {
+      if (!changes.self)
+         return;
+      if (std::this_thread::get_id() != self->owner)
+         throw std::runtime_error("an owned writer is used by the thread that made it");
+      auto& store   = *changes.self->store;
+      auto  pending = store.freeze();
+      if (pending.begin() == pending.end())
+         return;
+      auto& state = self->state;
+      state->writable();
+      if (source && source->state != state)
+         throw std::runtime_error("foreign storage root");
+      auto& session = *self->session;
+      auto  edit    = session.start_write_transaction(source ? session.adopt(source->tree)
+                                                             : session.create_temporary_tree());
+      for (auto it = pending.begin(), end = pending.end(); it != end; ++it)
+      {
+         accounting::check();
+         if (it.value().removed)
+            edit.remove(it.key());
+         else
+            edit.upsert(it.key(), it.value().value());
+      }
+      auto tree = edit.get_tree();
+      // Committed: an immutable tree from here on
+      session.set_root(ownedRootIndex, tree);
+      source = retain(state, session.share(std::move(tree)));
+   }
+   std::shared_ptr<owned_writer> database::start_owned_writer()
+   {
+      view->state->writable();
+      std::shared_ptr<owned_writer> result(new owned_writer);
+      result->self          = std::make_unique<owned_writer::impl>();
+      result->self->state   = view->state;
+      result->self->owner   = std::this_thread::get_id();
+      result->self->session = view->state->engine->start_write_session();
+      return result;
+   }
    std::shared_ptr<read_session> database::start_read_session()
    {
       return std::shared_ptr<read_session>(new read_session(view));

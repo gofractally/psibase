@@ -27,8 +27,9 @@ namespace
       std::vector<Seen> result;
       for (const auto& e : events)
       {
-         // The transaction service's own notices are another test's
-         if (e.service == blockEventService)
+         // Other services' events (the system's own history) are not
+         // this test's
+         if (e.service != UiEmitter::service)
             continue;
          REQUIRE(psio::validate_strict<UiEvent>(psio::pssz{}, e.event).ok());
          auto event = psio::from_pssz<UiEvent>(e.event);
@@ -132,7 +133,8 @@ TEST_CASE("code and site files announce their changes")
    {
       auto event = psio::from_pssz<UiEvent>(e.event);
       auto body  = event.body.decode();
-      if (e.service == blockEventService)
+      if (e.service != SystemService::SetCode::service &&
+          e.service != SystemService::Sites::service)
          continue;
       // Both are public UI events
       CHECK(body.type == (eventKindBit(EventKind::ui) | 1));
@@ -169,18 +171,60 @@ TEST_CASE("an applied transaction is announced to the accounts it was applied as
    REQUIRE(alice.to<UiEmitter>().fail("never").failed("as asked"));
    t.startBlock();
 
+   const auto appliedType = eventKindBit(EventKind::history) | transactionAppliedBit;
    std::vector<UiEvent> applied;
    for (const auto& e : t.takeEvents())
-      if (e.service == blockEventService)
+      if (e.service == blockEventService && e.kind == static_cast<std::uint32_t>(EventKind::history))
       {
-         CHECK(e.kind == static_cast<std::uint32_t>(EventKind::history));
-         applied.push_back(psio::from_pssz<UiEvent>(e.event));
+         auto event = psio::from_pssz<UiEvent>(e.event);
+         if (event.body.decode().type == appliedType)
+            applied.push_back(std::move(event));
       }
    REQUIRE(applied.size() == 1);
    auto body = applied[0].body.decode();
-   CHECK(body.type == (eventKindBit(EventKind::history) | transactionAppliedBit));
    // Private to the sender
    CHECK(std::get<EventReaders>(applied[0].audience).accounts ==
          std::vector<AccountNumber>{"alice"_a});
-   CHECK(psio::from_pssz<TransactionApplied>(body.data).id != Checksum256{});
+   // A history event's data: its name, then its arguments, of which the
+   // audience is the first
+   REQUIRE(body.data.size() > eventNameSize);
+   std::uint64_t name;
+   std::memcpy(&name, body.data.data(), eventNameSize);
+   CHECK(name == MethodNumber{"applied"}.value);
+   auto args = psio::from_pssz<std::tuple<Audience, Checksum256>>(
+       std::span<const char>{body.data}.subspan(eventNameSize));
+   CHECK(std::get<0>(args).readers == std::vector<AccountNumber>{"alice"_a});
+   CHECK(std::get<1>(args) != Checksum256{});
+}
+
+// The history index is built by a thread of each chain's own, which the
+// chain's blocks wait for. A chain that goes away with a block open tells
+// its indexer to let go, whether or not the indexer had taken the block up,
+// and other chains are not held up by it.
+TEST_CASE("a chain is destroyed with a block open while another goes on")
+{
+   DefaultTestChain a;
+   a.setAutoBlockStart(false);
+   a.startBlock();
+   a.takeEvents();
+   for (int round = 0; round < 3; ++round)
+   {
+      {
+         DefaultTestChain b;
+         b.setAutoBlockStart(false);
+         b.startBlock();
+         // Each of these is a transaction with history events of its own
+         b.addAccount(AccountNumber{"bob"});
+         a.addAccount(AccountNumber{round == 0 ? "carol" : round == 1 ? "dave" : "erin"});
+         if (round == 1)
+            b.startBlock();  // and one with a block that has just begun
+         // b is destroyed here, its block open
+      }
+      a.startBlock();
+      bool applied = false;
+      for (const auto& e : a.takeEvents())
+         applied = applied || (e.service == blockEventService &&
+                               e.kind == static_cast<std::uint32_t>(EventKind::history));
+      CHECK(applied);
+   }
 }

@@ -34,10 +34,10 @@ namespace TestService
 
       void init();
 
-      psibase::EventNumber foo(std::string s, int i);
+      void                 foo(std::string s, int i);
       void                 foo2(std::string s, int i);
       psibase::EventNumber emitMerkle(std::string s);
-      psibase::EventNumber emitFail(std::string s, int i);
+      void                 emitFail(std::string s, int i);
       void                 emitExample(ExampleRecord r);
 
       auto serveSys(psibase::HttpRequest request) -> std::optional<psibase::HttpReply>;
