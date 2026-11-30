@@ -1,4 +1,4 @@
-import { Coins, List, Settings, Wallet } from "lucide-react";
+import { Coins, List, Plus, Settings, Wallet } from "lucide-react";
 import { useMemo } from "react";
 import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router-dom";
 
@@ -6,11 +6,15 @@ import { siblingUrl } from "@psibase/common-lib";
 
 import { LiveIndicator } from "@/components/live-indicator";
 import { SignInCard } from "@/components/sign-in-card";
+import { TokenIcon } from "@/components/token-icon";
 import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
 
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useLiveWallet } from "@/hooks/use-live-wallet";
+import { useOwnedTokens } from "@/hooks/use-tokens";
 import { WalletContext, type WalletContextValue } from "@/hooks/use-wallet";
+import { formatAmount } from "@/lib/decimal";
+import { tokenName } from "@/lib/wallet";
 
 import { AccountMenu } from "@shared/components/account-menu";
 import { NetworkLogo } from "@shared/components/network-logo";
@@ -108,6 +112,60 @@ const TopNav = () => {
 };
 
 /**
+ * Under the user's tokens, the tokens they issue: each with how much of it
+ * is out, and the way to make another. They lead to Issue, where a token
+ * is minted and looked after.
+ */
+const Issued = ({ user }: { user: string }) => {
+    const owned = useOwnedTokens(user);
+    return (
+        <>
+            <h3 className="text-muted-foreground mx-5 mb-1 mt-2 text-xs font-semibold uppercase tracking-wider">
+                Tokens you issue
+            </h3>
+            <ul className="px-1.5 pb-4" data-testid="issued-tokens">
+                {(owned.data ?? []).map(({ token }) => (
+                    <li key={token.id}>
+                        <Link
+                            to="/issuer"
+                            data-testid="issued-row"
+                            data-token={token.id}
+                            className="hover:bg-muted/60 flex items-center gap-3 rounded-2xl px-3.5 py-2"
+                        >
+                            <TokenIcon
+                                tokenId={token.id}
+                                iconHash={token.iconHash}
+                                className="size-8 text-xs"
+                            />
+                            <span className="min-w-0 flex-1">
+                                <span className="block truncate text-sm font-semibold">
+                                    {tokenName(token.id)}
+                                </span>
+                                <span className="text-muted-foreground block truncate text-xs">
+                                    {formatAmount(token.issued)} of{" "}
+                                    {formatAmount(token.maxIssued)} issued
+                                </span>
+                            </span>
+                        </Link>
+                    </li>
+                ))}
+                <li>
+                    <Link
+                        to="/issuer"
+                        className="text-muted-foreground hover:bg-muted/60 hover:text-foreground flex items-center gap-3 rounded-2xl px-3.5 py-2 text-sm"
+                    >
+                        <span className="bg-muted flex size-8 items-center justify-center rounded-full">
+                            <Plus className="size-4" />
+                        </span>
+                        Create a token
+                    </Link>
+                </li>
+            </ul>
+        </>
+    );
+};
+
+/**
  * The left column of a wide window: what the phone's first screen shows
  * (the account, what waits, the tokens), always there, with the token
  * whose screen is open beside it marked.
@@ -131,7 +189,7 @@ const Sidebar = ({ user, wallet }: WalletContextValue) => {
                 <h3 className="text-muted-foreground mx-5 mb-1 mt-2 text-xs font-semibold uppercase tracking-wider">
                     Your tokens
                 </h3>
-                <div className="px-1.5 pb-4">
+                <div className="px-1.5 pb-2">
                     <TokenList
                         wallet={wallet}
                         user={user}
@@ -140,6 +198,7 @@ const Sidebar = ({ user, wallet }: WalletContextValue) => {
                         brief
                     />
                 </div>
+                <Issued user={user} />
             </div>
         </aside>
     );

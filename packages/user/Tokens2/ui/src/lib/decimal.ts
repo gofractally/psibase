@@ -41,6 +41,14 @@ export function normalizeAmount(
     return units === null ? null : fromUnits(units, precision);
 }
 
+/** The sum of decimal amounts of one token, written as that token writes it. */
+export function sumAmounts(amounts: string[], precision: number): string {
+    return fromUnits(
+        amounts.reduce((total, a) => total + (toUnits(a, precision) ?? 0n), 0n),
+        precision,
+    );
+}
+
 /** Whether a decimal string is zero ("0", "0.000"). */
 export function isZero(amount: string): boolean {
     return !/[1-9]/.test(amount);
