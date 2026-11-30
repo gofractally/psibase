@@ -1508,13 +1508,9 @@ namespace
       FoundSession      result;
       auto              rootHost = to<HttpServer>().rootHost(request.host);
 
-      // The service the request is made to: the subdomain, or the home
-      // page's for the root host itself
-      AccountNumber app = HttpServer::homepageService;
-      if (request.host.size() > rootHost.size() + 1 && request.host.ends_with(rootHost) &&
-          request.host[request.host.size() - rootHost.size() - 1] == '.')
-         app = AccountNumber{
-             std::string_view{request.host}.substr(0, request.host.size() - rootHost.size() - 1)};
+      // The service the request is made to. The home page's service is
+      // reached at more than one host (HttpServer::serviceOfHost).
+      AccountNumber app = to<HttpServer>().serviceOfHost(request.host);
 
       auto isValidJwt = [&](const LoginTokenData& decoded)
       {

@@ -126,6 +126,16 @@ namespace SystemService
       /// Returns the root host for a given host
       std::string rootHost(psio::pssz_view<std::string> host);
 
+      /// The service a host is the host OF: who a request to it is made
+      /// to, which is what a login token names (a token is for one app).
+      /// The subdomain's account, with one exception: the home page. It is
+      /// reached at the root host and at the host its own subdomain is
+      /// redirected to (the network's name, and after a rename the newest
+      /// name), and there it is still the home page's service: which host
+      /// a service is reached at is routing, not who it is. The empty
+      /// account for a host that is not of this network.
+      psibase::AccountNumber serviceOfHost(std::string host);
+
       /// Constructs a URL for a sibling subdomain under the same root host.
       /// If `keepTarget` is true, the original path and query are preserved;
       /// otherwise the URL points to the subdomain root.
@@ -162,6 +172,7 @@ namespace SystemService
                 method(serve, socket, req),
                 method(query, req),
                 method(rootHost, attr(host, utf8)),
+                method(serviceOfHost, attr(host, utf8)),
                 method(getSiblingUrl, req, socket, destination, keepTarget),
                 method(setRedirect, destination),
                 method(clearRedirect))
