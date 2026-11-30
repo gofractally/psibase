@@ -42,6 +42,42 @@ mod tests {
         Ok(())
     }
 
+    // gofractally/psibase#2311: an event may have more arguments than a
+    // tuple packs (12), and arguments with any names; it is stored and
+    // read back by its name.
+    #[psibase::test_case(packages("PsiMacroTest"))]
+    fn test_wide_event_is_stored_and_read_by_name(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        use basicwquery::Wrapper;
+
+        Wrapper::push(&chain).emitWide().get()?;
+        chain.finish_block();
+        chain.finish_block();
+
+        let reply: Value = chain.graphql(
+            Wrapper::SERVICE,
+            r#"query { wide { edges { node { a0 a1 a11 a12 a13 a14 a15 } } } }"#,
+        )?;
+        assert_eq!(
+            reply,
+            json!({ "data": { "wide": { "edges": [ { "node": {
+                "a0": 0, "a1": 1, "a11": 11, "a12": 12, "a13": 13, "a14": 14, "a15": "fifteen"
+            } } ] } } })
+        );
+        let reply: Value = chain.graphql(
+            Wrapper::SERVICE,
+            r#"query { told { edges { node { audience args } } } }"#,
+        )?;
+        assert_eq!(
+            reply,
+            json!({ "data": { "told": { "edges": [ { "node": {
+                "audience": "everybody", "args": 7
+            } } ] } } })
+        );
+        Ok(())
+    }
+
     #[should_panic]
     #[psibase::test_case(packages("PsiMacroTest"))]
     // Chain is inited with default service + whatever is listed in attribute ^^^ (comma-delimited list (case-sensitive))
