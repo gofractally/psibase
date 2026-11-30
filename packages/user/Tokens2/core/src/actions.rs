@@ -53,6 +53,9 @@ pub enum Action {
     RemoveIcon { token: Tid },
     /// The token the network charges in. The service itself, once.
     SetSysToken { token: Tid },
+    /// The symbol on a token; 0 for none. The symbol service only: it
+    /// owns symbols and says which token each is on.
+    SetSymbol { token: Tid, symbol: Account },
 }
 
 /// Runs one action as `sender`. `service` is the token service's own
@@ -86,6 +89,7 @@ pub fn execute<L: Ledger>(
         Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
         Action::SetSysToken { token } => set_sys_token(l, service, sender, *token),
+        Action::SetSymbol { token, symbol } => set_symbol(l, sender, *token, *symbol),
     }
 }
 
@@ -313,7 +317,7 @@ fn create<L: Ledger>(
     config.last_token = id;
     l.set_config(&config);
     let nft = l.nft_mint();
-    l.set_token(&Token { id, precision, flags: 0, nft, issued: 0, burned: 0, max_issued });
+    l.set_token(&Token { id, precision, flags: 0, nft, issued: 0, burned: 0, max_issued, symbol: 0 });
     // Ownership is offered to the creator: nobody is made an owner
     // without accepting it (the nft service decides whether that takes
     // an act of the creator's). The service itself holds what it mints.
@@ -483,10 +487,16 @@ fn transfer<L: Ledger>(
             Some(found) => {
                 if sender != to.trustee {
                     require(found.settings & setting::AUTO_DEPOSIT != 0, Error::NoDeposits)?;
-                    require(
-                        sender == to.beneficiary || found.settings & setting::THIRD_PARTY != 0,
-                        Error::NoDeposits,
-                    )?;
+                    if sender != to.beneficiary {
+                        require(found.settings & setting::THIRD_PARTY != 0, Error::NoDeposits)?;
+                        // As when one is opened: nobody is given something
+                        // they could withdraw of a token they reject.
+                        require(
+                            !claimable(found.settings)
+                                || w.peek(to.beneficiary).state != State::Reject,
+                            Error::Rejected,
+                        )?;
+                    }
                 }
                 Arrival::Escrow(*to, Some(found), found.settings)
             }
@@ -651,5 +661,16 @@ fn set_sys_token<L: Ledger>(l: &mut L, service: Account, sender: Account, token:
     config.sys_token = token;
     l.set_config(&config);
     l.emit(Audience::Public, Event::SysTokenSet { token });
+    Ok(None)
+}
+
+fn set_symbol<L: Ledger>(l: &mut L, sender: Account, token: Tid, symbol: Account) -> Result<Option<Tid>> {
+    require(sender == l.symbol_service(), Error::Unauthorized)?;
+    let mut t = get_token(l, token)?;
+    if t.symbol != symbol {
+        t.symbol = symbol;
+        l.set_token(&t);
+        l.emit(Audience::Public, Event::SymbolSet { token, symbol });
+    }
     Ok(None)
 }

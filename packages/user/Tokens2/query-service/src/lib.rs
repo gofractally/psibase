@@ -34,12 +34,6 @@ mod service {
     use tokens2::tables::tables::TokenTable;
     use tokens2_core::view;
 
-    /// The service that puts symbols on tokens.
-    const SYMBOL_SERVICE: AccountNumber = account!("symbol");
-    // The one table of the `symbol` service that is read here: which
-    // symbol is on which token.
-    use symbol::tables::AssignedTable;
-
     fn ledger() -> Chain {
         Chain::reader(tokens2::SERVICE)
     }
@@ -52,19 +46,8 @@ mod service {
         Ok(watch.into_iter().filter(|id| *id != 0).collect())
     }
 
-    /// The symbol the `symbol` service has on a token; empty for none.
-    /// Read from that service's table: a token's symbol is its to say,
-    /// and this package does not depend on it being installed.
-    fn symbol_of(token: u32) -> String {
-        AssignedTable::with_service(SYMBOL_SERVICE)
-            .get_index_pk()
-            .get(&token)
-            .map(|row| row.symbolId.to_string())
-            .unwrap_or_default()
-    }
-
     fn read_token(chain: &Chain, id: u32) -> Option<Token> {
-        view::read_token(chain, id).map(|info| Token::new(id, &info, symbol_of(id)))
+        view::read_token(chain, id).map(|info| Token::new(id, &info))
     }
 
     struct Query {
@@ -97,14 +80,14 @@ mod service {
         ) -> async_graphql::Result<WalletSnapshot> {
             self.check_user_auth(user)?;
             let watch = watch_set(watch)?;
-            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), user.value, 0, &watch), symbol_of))
+            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), user.value, 0, &watch)))
         }
 
         /// The same for a reader who is not signed in: the system token
         /// and the watched tokens. Public.
         async fn publicView(&self, watch: Option<Vec<u32>>) -> async_graphql::Result<WalletSnapshot> {
             let watch = watch_set(watch)?;
-            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), 0, 0, &watch), symbol_of))
+            Ok(WalletSnapshot::new(&view::snapshot(&ledger(), 0, 0, &watch)))
         }
 
         /// A token's public details.
@@ -114,8 +97,16 @@ mod service {
 
         /// The token a symbol is on, if it is on one. Public.
         async fn tokenBySymbol(&self, symbol: AccountNumber) -> Option<Token> {
-            let row = AssignedTable::with_service(SYMBOL_SERVICE).get_index_by_symbol().get(&symbol)?;
-            read_token(&ledger(), row.tokenId)
+            // No symbol is the account number 0, which every token
+            // without one has: it finds nothing.
+            if symbol.value == 0 {
+                return None;
+            }
+            let row = TokenTable::with_service(tokens2::SERVICE)
+                .get_index_by_symbol()
+                .range((symbol, 0)..=(symbol, u32::MAX))
+                .next()?;
+            read_token(&ledger(), row.id)
         }
 
         /// The public details of up to 100 tokens, in the order asked;

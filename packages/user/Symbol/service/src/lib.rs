@@ -344,6 +344,9 @@ pub mod tables {
             );
             Nft::call().debit(sym.ownerNft, "symbol in use".into());
             AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
+            // The token service keeps a token's symbol with the token, so
+            // that it is read and reported with it: it is told.
+            tokens2::Wrapper::call().setSymbol(token_id, Some(symbol));
             crate::events::emit(&crate::events::Event::Assigned { symbol: symbol.value, token: token_id });
             crate::Wrapper::emit().history().symEvent(symbol, owner, crate::service::ASSIGNED);
         }
@@ -359,6 +362,7 @@ pub mod tables {
                 "only the token's owner may take its symbol off",
             );
             AssignedTable::read_write().erase(&token_id);
+            tokens2::Wrapper::call().setSymbol(token_id, None);
             let sym = Symbol::get_assert(row.symbolId);
             Nft::call().credit(sym.ownerNft, owner, "symbol no longer in use".into());
             crate::events::emit(&crate::events::Event::Unassigned {

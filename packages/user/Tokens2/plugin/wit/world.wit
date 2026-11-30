@@ -111,24 +111,41 @@ interface types {
         restart: bool,
     }
 
-    /// One entry of an account's history.
+    /// What an entry of history did to the user's own balance.
+    enum balance-effect {
+        /// It was between other places: an escrow, somebody else's balance.
+        neither,
+        incoming,
+        outgoing,
+    }
+
+    /// One entry of an account's history. The ledger records where funds
+    /// went, not who moved them, and the entries say the same.
     record activity {
         /// Where this entry is, for `page`'s `after`.
         cursor: string,
         /// minted, burned, recalled; transferred (it landed); credited
         /// (sent, and it waits); debited (a waiting transfer was
         /// accepted); returned (a waiting transfer went back to its
-        /// sender); held (put into an escrow); released (taken out of
-        /// one); moved (between two escrows).
+        /// sender); held (from a balance into an escrow); released (from
+        /// an escrow into a balance); moved (between two escrows).
         kind: string,
         token-id: u32,
-        /// The accounts involved; `counterparty` may be empty. For
-        /// transferred, credited, debited and returned, `account` is the
-        /// sender and `counterparty` the receiver. For held, released and
-        /// moved, `account` is the custodian and `counterparty` the
-        /// account the tokens are held for.
+        /// The accounts involved; `counterparty` may be empty.
+        /// - transferred, credited, debited, returned: `account` is the
+        ///   sender and `counterparty` the receiver.
+        /// - held: `account` paid, and `custodian` holds it for
+        ///   `counterparty`.
+        /// - released: `account` received what `custodian` held for
+        ///   `counterparty`.
+        /// - moved: what `custodian` held for `account` it now holds for
+        ///   `counterparty`.
         account: string,
         counterparty: string,
+        /// The trustee of the escrow, for held, released and moved;
+        /// empty otherwise.
+        custodian: string,
+        effect: balance-effect,
         amount: string,
         memo: string,
         /// When, as an ISO-8601 time; empty if not known.
