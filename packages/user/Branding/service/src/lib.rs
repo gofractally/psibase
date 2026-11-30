@@ -61,6 +61,11 @@ mod service {
             HttpServer::call_as(account).clearRedirect();
         }
         Sites::call_as(account).setProxy(account!("homepage"));
+        // The home page's own subdomain leads to the network's current
+        // name. That is how the node knows which host is the home page's
+        // (HttpServer::serviceOfHost): a login token for the home page is
+        // good there and nowhere else.
+        HttpServer::call_as(account!("homepage")).setRedirect(account);
 
         let table = NetworkNameTable::new();
         if let Some(prev) = table.get_index_pk().get(&()) {

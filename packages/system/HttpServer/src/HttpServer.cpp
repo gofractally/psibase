@@ -819,6 +819,31 @@ namespace SystemService
       return to<XHttp>().rootHost(host);
    }
 
+   AccountNumber HttpServer::serviceOfHost(std::string host)
+   {
+      std::string root = to<XHttp>().rootHost(host);
+      if (iequal(host, root))
+         return homepageService;
+      if (!(host.size() > root.size() + 1 && host.ends_with(root) &&
+            host[host.size() - root.size() - 1] == '.'))
+         return {};
+      AccountNumber label{std::string_view{host}.substr(0, host.size() - root.size() - 1)};
+      // Where the home page's own subdomain is sent to, following renames.
+      // Only the home page: any account may redirect its subdomain, and
+      // that must not make its tokens good at somebody else's host.
+      AccountNumber at = homepageService;
+      for (int hops = 0; hops < 8; ++hops)
+      {
+         auto next = getRedirect(at);
+         if (!next)
+            break;
+         at = *next;
+      }
+      if (at != homepageService && label == at)
+         return homepageService;
+      return label;
+   }
+
    std::string HttpServer::getSiblingUrl(const psibase::HttpRequest& req,
                                          std::optional<std::int32_t> socket,
                                          AccountNumber               destination,
