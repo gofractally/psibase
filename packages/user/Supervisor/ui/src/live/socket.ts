@@ -58,9 +58,9 @@ export const createLiveSocket = (
     },
     /**
      * A token the node admits the socket with, and under which the block
-     * event is read: the guest's, or the user's for the block event's
-     * service. A node that requires identity closes a socket that asks as
-     * nobody. None: asked as nobody, which other nodes answer.
+     * event is read: the guest's, or the user's. A node that requires
+     * identity closes a socket that asks as nobody. None: asked as nobody,
+     * which other nodes answer.
      */
     admission: () => string | undefined = () => undefined,
 ) => {
