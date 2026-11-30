@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { siblingUrl } from "@psibase/common-lib";
+import { proxyUrl } from "@psibase/common-lib";
 
 import { useChainId } from "@shared/hooks/use-chain-id";
 import { createIdenticon } from "@shared/lib/create-identicon";
@@ -32,7 +32,7 @@ const SingleTokenIcon = ({
     // its own URL so browsers don't keep showing a replaced image.
     const iconUrl =
         tokenId !== undefined && iconHash && iconHash !== failedHash
-            ? siblingUrl(undefined, "tokens", `/icon/${tokenId}?v=${iconHash}`)
+            ? proxyUrl("tokens", `/icon/${tokenId}?v=${iconHash}`)
             : null;
 
     if (!iconUrl && (!chainId || tokenId === undefined)) {

@@ -10,8 +10,11 @@ namespace SystemService
    {
       std::int32_t           socket;
       psibase::AccountNumber owner;
+      // Set when the request came through another app's host
+      // (`/proxy/<service>/...`): its reply is filtered when it is sent.
+      std::optional<bool> proxied;
    };
-   PSIO_REFLECT(PendingRequestRow, socket, owner)
+   PSIO_REFLECT(PendingRequestRow, socket, owner, proxied)
    using PendingRequestTable = psibase::Table<PendingRequestRow, &PendingRequestRow::socket>;
    PSIO_REFLECT_TYPENAME(PendingRequestTable)
 

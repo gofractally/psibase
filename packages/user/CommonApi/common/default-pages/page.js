@@ -13,7 +13,9 @@ const links = {
 };
 
 const graphql = async (service, query) => {
-    const res = await fetch(siblingUrl(service, "/graphql"), {
+    // Asked through this page's own host: a page may not ask another
+    // app's host directly (gofractally/psibase#2328).
+    const res = await fetch(`/proxy/${service}/graphql`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query }),

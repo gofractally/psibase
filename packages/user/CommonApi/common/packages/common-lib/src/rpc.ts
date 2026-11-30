@@ -68,6 +68,69 @@ export function siblingUrl(
     return currentUrl.origin + computedPath;
 }
 
+const parentHost = (host: string) => host.split(".").slice(1).join(".");
+const hostLabel = (host: string) => host.split(".")[0];
+
+// The hosts a page may ask directly besides its own: the supervisor, which
+// every app embeds, and the node's own services (their names begin "x-").
+// Pages of those hosts may in turn ask any app's host.
+const askedDirectly = (label: string) =>
+    label === "supervisor" || label.startsWith("x-");
+
+/**
+ * The address at which this page asks another service of this network for
+ * something: through this page's own host,
+ * `https://<this app>.<root>/proxy/<service>/<path>`
+ * (gofractally/psibase#2328).
+ *
+ * A request made straight to another app's host carries that host's session
+ * or none, so it would be charged to the wrong account, and the node refuses
+ * it. Asked through its own host, the request is this app's user's, and the
+ * service that answers is told which app it came through.
+ *
+ * Use it for what a page loads from another service: queries, images,
+ * files. A link the visitor follows to another app is `siblingUrl`.
+ *
+ * Returned unchanged in meaning (the service's own host) for the supervisor
+ * and the node's own services, which are asked directly, and on their pages.
+ */
+export function proxyUrl(service: string, path?: string | null): string {
+    const computedPath = path ? `/${path.replace(/^\/+/, "")}` : ``;
+    if (
+        typeof window === "undefined" ||
+        askedDirectly(service) ||
+        askedDirectly(hostLabel(window.location.hostname)) ||
+        hostLabel(window.location.hostname) === service
+    ) {
+        return siblingUrl(null, service, path);
+    }
+    return `${window.location.origin}/proxy/${service}${computedPath}`;
+}
+
+/**
+ * `url` as this page must ask for it: unchanged, or through this page's own
+ * host when it names another app's host on this network (see `proxyUrl`).
+ */
+export function throughOwnHost(url: string): string {
+    try {
+        const target = new URL(url, window.location.href);
+        if (target.origin === window.location.origin) return url;
+        const own = window.location.hostname;
+        if (
+            parentHost(target.hostname) === "" ||
+            parentHost(target.hostname) !== parentHost(own) ||
+            target.port !== window.location.port ||
+            askedDirectly(hostLabel(target.hostname)) ||
+            askedDirectly(hostLabel(own))
+        ) {
+            return url;
+        }
+        return `${window.location.origin}/proxy/${hostLabel(target.hostname)}${target.pathname}${target.search}`;
+    } catch {
+        return url;
+    }
+}
+
 /**
  * Fetch options for a request to another host of this network.
  *
@@ -112,10 +175,9 @@ if (
     window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
         // A Request object carries its own credentials mode; leave it.
         if (typeof input === "string" || input instanceof URL) {
-            return nativeFetch(
-                input,
-                networkFetchOptions(String(input), init ?? {}),
-            );
+            // What a page asks of another app's host goes through its own.
+            const url = throughOwnHost(String(input));
+            return nativeFetch(url, networkFetchOptions(url, init ?? {}));
         }
         return nativeFetch(input, init);
     };
@@ -129,6 +191,7 @@ export async function throwIfError(response: Response) {
 }
 
 export async function get(url: string, options = {}) {
+    url = throughOwnHost(url);
     const res = await fetch(
         url,
         networkFetchOptions(url, { ...options, method: "GET" }),

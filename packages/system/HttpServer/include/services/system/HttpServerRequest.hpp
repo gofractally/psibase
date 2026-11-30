@@ -23,6 +23,17 @@ namespace SystemService::http_detail
                     [](const auto& header) { return header.matches("authorization"); });
    }
 
+   /// The header by which a service is told which app's page a request was
+   /// made through (gofractally/psibase#2328): the app whose host answered
+   /// `/proxy/<service>/...`. Only the node sets it. Whatever a request
+   /// carried under this name is removed before the request is routed.
+   inline constexpr std::string_view viaHeader = "X-Psibase-Via";
+
+   inline void stripViaHeader(psibase::HttpRequest& request)
+   {
+      std::erase_if(request.headers, [](const auto& header) { return header.matches(viaHeader); });
+   }
+
    /// Authorization is a CORS non-wildcard request header: '*' alone never
    /// authorizes it. Generic public preflight remains non-credentialed.
    inline std::vector<psibase::HttpHeader> defaultPreflightHeaders()

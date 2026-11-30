@@ -113,8 +113,34 @@ namespace SystemService
                                                      "Vary",
                                                      "X-Content-Type-Options"};
 
-      void sendReplyImpl(AccountNumber service, std::int32_t socket, HttpReply&& result)
+      // A reply to a request that reached its service through another app's
+      // host (`/proxy/<service>/...`, gofractally/psibase#2328) is delivered
+      // on that app's origin. The service that answers is not that app, so
+      // it may not set a cookie there, and it may not send the browser
+      // somewhere else in the app's name.
+      void filterProxiedReply(HttpReply& result)
       {
+         std::erase_if(result.headers, [](const auto& h) { return h.matches("Set-Cookie"); });
+         auto status = static_cast<std::uint16_t>(result.status);
+         if (status >= 300 && status < 400)
+         {
+            std::string_view msg = R"({"error":"the service answered with a redirect, which a proxied request does not follow"})";
+            auto             hdrs = allowCors();
+            hdrs.push_back({"Cache-Control", "no-store"});
+            result = HttpReply{.status      = HttpStatus::badGateway,
+                               .contentType = "application/json",
+                               .body        = std::vector(msg.begin(), msg.end()),
+                               .headers     = std::move(hdrs)};
+         }
+      }
+
+      void sendReplyImpl(AccountNumber  service,
+                         std::int32_t   socket,
+                         HttpReply&&    result,
+                         bool           proxied = false)
+      {
+         if (proxied)
+            filterProxiedReply(result);
          for (const auto& header : result.headers)
          {
             if (!std::ranges::binary_search(allowedHeaders, header.name))
@@ -132,7 +158,10 @@ namespace SystemService
          std::int32_t                              socket;
          psibase::AccountNumber                    owner;
          std::optional<std::vector<AccountNumber>> prevOwners;
-         PSIO_REFLECT(TempPendingRequestRow, socket, owner, prevOwners)
+         // Set when the request came through another app's host: the reply
+         // is filtered whenever it is sent (filterProxiedReply).
+         std::optional<bool> proxied;
+         PSIO_REFLECT(TempPendingRequestRow, socket, owner, prevOwners, proxied)
       };
       using TempPendingRequestTable =
           psibase::Table<TempPendingRequestRow, &TempPendingRequestRow::socket>;
@@ -150,7 +179,7 @@ namespace SystemService
          PSIBASE_SUBJECTIVE_TX
          {
             auto requests = HttpServer::Session{}.open<PendingRequestTable>();
-            requests.put({row->socket, row->owner});
+            requests.put({row->socket, row->owner, row->proxied});
             owned.remove(*row);
             to<XHttp>().autoClose(socket, false);
          }
@@ -172,7 +201,7 @@ namespace SystemService
          if (row && row->owner == sender)
          {
             requests.remove(*row);
-            owned.put({row->socket, row->owner});
+            owned.put({.socket = row->socket, .owner = row->owner, .proxied = row->proxied});
          }
          else
          {
@@ -185,13 +214,15 @@ namespace SystemService
 
    void HttpServer::sendReply(std::int32_t socket, HttpReply result)
    {
-      bool okay   = false;
-      auto sender = getSender();
-      auto owned  = Temporary{}.open<TempPendingRequestTable>();
+      bool okay    = false;
+      bool proxied = false;
+      auto sender  = getSender();
+      auto owned   = Temporary{}.open<TempPendingRequestTable>();
       if (auto row = owned.get(socket))
       {
          if (row->owner == sender)
          {
+            proxied = row->proxied.value_or(false);
             owned.remove(*row);
             okay = true;
          }
@@ -204,6 +235,7 @@ namespace SystemService
             auto row      = requests.get(socket);
             if (row && row->owner == sender)
             {
+               proxied = row->proxied.value_or(false);
                requests.remove(*row);
                to<XHttp>().autoClose(socket, true);
                okay = true;
@@ -214,7 +246,7 @@ namespace SystemService
       {
          abortMessage(sender.str() + " cannot send a response on socket " + std::to_string(socket));
       }
-      sendReplyImpl(sender, socket, std::move(result));
+      sendReplyImpl(sender, socket, std::move(result), proxied);
    }
 
    void HttpServer::giveSocket(std::int32_t socket, AccountNumber service)
@@ -355,6 +387,82 @@ namespace SystemService
          return false;
       }
 
+      // The host a browser says a request came from: the Origin header, or
+      // the origin part of Referer for requests that carry no Origin (an
+      // image, a script). A page's script can leave either out; it cannot
+      // set either to another origin.
+      std::optional<std::string_view> sourceHost(const HttpRequest& req)
+      {
+         auto hostOf = [](std::string_view url) -> std::optional<std::string_view>
+         {
+            auto pos = url.find("://");
+            if (pos == std::string_view::npos)
+               return std::nullopt;
+            auto host = url.substr(pos + 3);
+            host      = host.substr(0, host.find('/'));
+            host      = host.substr(0, host.find(':'));
+            if (host.empty())
+               return std::nullopt;
+            return host;
+         };
+         if (auto origin = req.getHeader("origin"))
+            if (auto host = hostOf(*origin))
+               return host;
+         if (auto referer = req.getHeader("referer"))
+            return hostOf(*referer);
+         return std::nullopt;
+      }
+
+      // A request made by a page of another subdomain of this network
+      // (gofractally/psibase#2328, 4.2). An app's page talks to its own
+      // host; what it wants of another service it asks for through its own
+      // host (`/proxy/<service>/...`), so that the request names the app's
+      // user and is recorded as made through that app. A request sent
+      // straight to another app's host carries that host's session or none.
+      //
+      // The browser says so: it labels every request with Sec-Fetch-Site,
+      // and a page's script can neither change nor remove the label. A
+      // request without the label was not made by a page (the command
+      // line tool, a script, another node) and is not what this is about:
+      // such a client has no session of the visitor's to misuse, and says
+      // who it is with a token of its own. Which subdomain the request
+      // came from is read from Origin, or Referer where there is no
+      // Origin; a page can leave those out, not set them to another's.
+      struct CrossSubdomain
+      {
+         bool             is = false;
+         std::string_view from;  // the other subdomain's label, when known
+      };
+      CrossSubdomain fromAnotherSubdomain(const HttpRequest& req, std::string_view root)
+      {
+         auto site = req.getHeader("sec-fetch-site");
+         if (!site || *site != "same-site")
+            return {};  // not a page; or this host's own page, another site, the address bar
+         std::string_view own = req.host;
+         own                  = own.substr(0, own.find(':'));
+         root                 = root.substr(0, root.find(':'));
+         auto source          = sourceHost(req);
+         if (!source)
+            return {.is = true};
+         if (iequal(*source, own))
+            return {};
+         if (iequal(*source, root))
+            return {.is = true};
+         if (source->size() > root.size() + 1 &&
+             iequal(source->substr(source->size() - root.size()), root) &&
+             (*source)[source->size() - root.size() - 1] == '.')
+            return {.is = true, .from = source->substr(0, source->size() - root.size() - 1)};
+         return {.is = true};
+      }
+
+      // The sources that may ask any app's host: the supervisor, which acts
+      // for the user in every app, and the node's own services (their names
+      // begin with "x-", which no ordinary account's can).
+      bool trustedSource(std::string_view label)
+      {
+         return iequal(label, "supervisor") || label.starts_with("x-") || label.starts_with("X-");
+      }
+
       // True when the request names an origin other than its own host.
       bool crossOrigin(const HttpRequest& req)
       {
@@ -415,10 +523,38 @@ namespace SystemService
 
       // Remove sensitive headers
       http_detail::stripAuthenticationHeaders(req);
+      http_detail::stripViaHeader(req);
 
       // Extract subdomain
       auto root        = to<XHttp>().rootHost(req.host);
       auto service_opt = getTargetService(req, root);
+
+      // No requests between app subdomains. A link from one app to another
+      // is a page navigation and is let through; so is the supervisor's
+      // frame, which every app embeds. Everything else a page asks of
+      // another app's host is refused: it goes through the page's own host.
+      if (service_opt && *service_opt != supervisorService)
+      {
+         auto cross = fromAnotherSubdomain(req, root);
+         if (cross.is && !trustedSource(cross.from))
+         {
+            auto dest     = req.getHeader("sec-fetch-dest");
+            bool topLevel = isNavigation(req) && (!dest || *dest == "document");
+            if (!topLevel)
+            {
+               std::string_view msg =
+                   R"({"error":"a page may not ask another app's host; use /proxy/<service>/ on its own host"})";
+               auto hdrs = allowCors();
+               hdrs.push_back({"Cache-Control", "no-store"});
+               sendReplyImpl(HttpServer::service, sock,
+                             {.status      = HttpStatus::forbidden,
+                              .contentType = "application/json",
+                              .body        = std::vector(msg.begin(), msg.end()),
+                              .headers     = std::move(hdrs)});
+               return;
+            }
+         }
+      }
 
       auto redirect = [&](const psibase::AccountNumber& subdomain)
       {
@@ -505,6 +641,55 @@ namespace SystemService
          return;
       }
 
+      // `/proxy/<other>/<path>`: another service, asked through this app's
+      // own host (gofractally/psibase#2328, 4.3). The request has passed
+      // everything above as a request to this app, so it carries this
+      // app's session and is this app's user's. It is handed to <other> as
+      // a request to <other>'s host for <path>, with that user and with
+      // the app it came through (viaHeader); <other> decides what that app
+      // may have. What the request is, is not looked at: a service
+      // answering a request cannot change chain state.
+      bool                       proxied     = false;
+      constexpr std::string_view proxyPrefix = "/proxy/";
+      if (std::string_view{req.target}.starts_with(proxyPrefix))
+      {
+         auto notFound = [&]
+         {
+            std::string_view msg = R"({"error":"no such service to ask through /proxy/"})";
+            sendReplyImpl(HttpServer::service, sock,
+                          {.status      = HttpStatus::notFound,
+                           .contentType = "application/json",
+                           .body        = std::vector(msg.begin(), msg.end()),
+                           .headers     = allowCors()});
+         };
+         std::string_view rest = std::string_view{req.target}.substr(proxyPrefix.size());
+         std::string_view name = rest.substr(0, rest.find_first_of("/?"));
+         std::string      path{rest.substr(name.size())};
+         if (path.empty() || path[0] != '/')
+            path.insert(path.begin(), '/');
+         AccountNumber other{name};
+         // Not the node's own services (they are not routed here), and not
+         // the paths every host answers for the platform itself: those
+         // set and end sessions and are a host's own.
+         if (name.empty() || other == AccountNumber{} || other.str() != name ||
+             name.starts_with("x-") || path.starts_with(HttpServer::commonApiPrefix) ||
+             path.starts_with(proxyPrefix))
+         {
+            notFound();
+            return;
+         }
+         // A service that only redirects (the home page's name) is asked
+         // where it is served.
+         if (auto dest = getRedirect(other))
+            other = *dest;
+         req.headers.push_back(
+             {std::string{http_detail::viaHeader}, service_opt->str()});
+         req.target = std::move(path);
+         req.host   = other.str() + "." + root;
+         service    = other;
+         proxied    = true;
+      }
+
       // First check the registered server
       auto                     registered = getServer(service);
       std::optional<HttpReply> result;
@@ -515,7 +700,9 @@ namespace SystemService
       auto checkServer = [&](psibase::AccountNumber srv)
       {
          server = srv;
-         owned.put({.socket = sock, .owner = server});
+         owned.put({.socket  = sock,
+                    .owner   = server,
+                    .proxied = proxied ? std::optional{true} : std::nullopt});
          return recurse().to<ServerInterface>(server).serveSys(req, std::optional{sock}, user);
       };
 
@@ -534,7 +721,7 @@ namespace SystemService
       {
          if (result)
          {
-            sendReplyImpl(server, sock, std::move(*result));
+            sendReplyImpl(server, sock, std::move(*result), proxied);
          }
          else if (req.method == "OPTIONS")
          {

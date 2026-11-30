@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { siblingUrl } from "@psibase/common-lib";
+import { proxyUrl } from "@psibase/common-lib";
 
 import { useBranding } from "@shared/hooks/use-branding";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
@@ -34,8 +34,7 @@ export const NetworkLogo = ({
     const [failedSrc, setFailedSrc] = useState<string>();
 
     const logoSrc = enableBranding
-        ? siblingUrl(
-              null,
+        ? proxyUrl(
               "branding",
               logoHash ? `/network_logo?v=${logoHash}` : "/network_logo",
           )
