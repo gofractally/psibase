@@ -32,6 +32,12 @@ const port = process.argv[2] ?? "8563";
 const A = process.argv[3] ?? `tka${rand()}`;
 const B = process.argv[4] ?? `tkb${rand()}`;
 const HISTORY_N = Number(process.env.HISTORY_N ?? "24");
+// The window the run is made in: a desk's, or with VIEW=phone a phone's.
+// The wallet is one page that fits either; step 3h.1 tries both whichever
+// this is.
+const DESK = { width: 1280, height: 1000 };
+const PHONE = { width: 390, height: 844 };
+const VIEW = process.env.VIEW === "phone" ? PHONE : DESK;
 const root = `psibase.localhost:${port}`;
 const APP = `https://tokens2.${root}`;
 const shots = process.env.SHOTS ?? "/tmp/tokens2-shots";
@@ -127,7 +133,7 @@ const watchPage = (p, page) => {
 
 const person = async (label) => {
     const context = await browser.newContext({
-        viewport: { width: 1280, height: 1000 },
+        viewport: VIEW,
         colorScheme: "dark",
     });
     // Told by every document of every frame (the script below): each
@@ -947,6 +953,58 @@ await step("3f.1", "the wallet has four places and none of them is for holding t
     await nav(page, "Wallet");
 });
 
+await step("3h.1", "one page for a desk and for a phone: wide, the four places are along the top and the token list stays beside whatever is open, with the open token marked; narrow, they are along the bottom and each screen has the window to itself; changing the width reloads nothing", b, async (page) => {
+    const loads = b.loads;
+    const bar = page.locator('[data-testid="tabbar"]');
+    const beside = page.locator('main aside[data-testid="your-tokens"]');
+    const fits = async (what) => {
+        const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        if (over > 0) throw new Error(`${what}: the page is ${over}px wider than the window`);
+    };
+    const wide = async () => {
+        await page.setViewportSize(DESK);
+        await page.locator('header [data-testid="tabbar"]').waitFor({ timeout: T });
+        if ((await bar.count()) !== 1) throw new Error("wide: the places are shown twice");
+        // The list is beside every place.
+        for (const place of ["Activity", "Issue", "Settings", "Wallet"]) {
+            await nav(page, place);
+            await beside.locator(`[data-testid="token-row"][data-token="${token}"]`).waitFor({ timeout: T });
+            await fits(`wide, ${place}`);
+        }
+        // On Wallet a token is open beside the list: the first, marked.
+        await beside.locator('[data-testid="token-row"]').first().and(page.locator('[aria-current="true"]')).waitFor({ timeout: T });
+        await main(page).locator('[data-testid="token-balance"]').waitFor({ timeout: T });
+        // Choosing a row opens that token beside the list, and marks it only.
+        await tokenRow(page, token).click();
+        await page.waitForURL(`${APP}/token/${token}`, { timeout: T });
+        await beside.locator(`[data-testid="token-row"][data-token="${token}"][aria-current="true"]`).waitFor({ timeout: T });
+        if ((await beside.locator('[aria-current="true"]').count()) !== 1) throw new Error("wide: more than one token is marked as open");
+        if (await main(page).getByRole("link", { name: "Wallet", exact: true }).count()) throw new Error("wide: a token's screen has a link back to a list that is beside it");
+    };
+    const narrow = async () => {
+        await page.setViewportSize(PHONE);
+        await page.locator('header [data-testid="tabbar"]').waitFor({ state: "detached", timeout: T });
+        await bar.waitFor({ timeout: T });
+        if ((await bar.count()) !== 1) throw new Error("narrow: the places are shown twice");
+        if (await page.locator("aside").count()) throw new Error("narrow: the list is beside the screen");
+        // A token's screen has the window to itself, with a way back.
+        await openToken(page, token);
+        if (await main(page).locator('[data-testid="token-row"]').count()) throw new Error("narrow: the list is on a token's screen");
+        await fits("narrow, a token");
+        await main(page).getByRole("link", { name: "Wallet", exact: true }).click();
+        await card(page, "Your tokens").locator(`[data-testid="token-row"][data-token="${token}"]`).waitFor({ timeout: T });
+        await fits("narrow, the list");
+    };
+    await wide();
+    const file = await snap(b, "desk");
+    await narrow();
+    const phone = await snap(b, "phone");
+    await page.setViewportSize(VIEW);
+    await nav(page, "Wallet");
+    if (b.loads !== loads) throw new Error(`the page was loaded again ${b.loads - loads} time(s)`);
+    return `${file}, ${phone}`;
+});
+
 // An account's own balance, and what one account holds for another, as
 // the service's actions name them.
 const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
@@ -1146,6 +1204,12 @@ if (!cli) {
         await nav(page, "Request");
         await see(page, "Make a link that opens the payer's wallet");
         const entry = main(page).getByLabel("Token symbol or number");
+        // Beside an open token (a wide window) the form starts with that
+        // token chosen; a token A does not hold is named by hand.
+        if (!(await entry.count())) {
+            await page.locator("#request-token").click();
+            await page.getByRole("option", { name: "Another token, or let them choose" }).click();
+        }
         await entry.fill(symbol);
         const found = main(page).locator('[data-testid="request-token-found"]');
         await found.getByText(`${NAME}, token #${sym}`).waitFor({ timeout: T });
@@ -1330,7 +1394,7 @@ if (!cli) {
 }
 
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
+    const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
     const page = await context.newPage();
     await page.goto(`${APP}/history`);
     await page.waitForLoadState("networkidle");
