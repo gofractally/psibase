@@ -3,7 +3,15 @@ import { type GuestSession } from "../guest-session";
 import { type Network } from "./device";
 import { type Unlocked } from "./passkey";
 
-export type View = "welcome" | "fallback" | "account" | "manage" | "working" | "done" | "unsupported";
+export type View =
+    | "welcome"
+    | "fallback"
+    | "account"
+    | "manage"
+    | "working"
+    | "done"
+    | "refused"
+    | "unsupported";
 
 export interface PageContext {
     session: GuestSession;

@@ -107,6 +107,10 @@ const readDestination = (): Destination => {
 
 const destination = readDestination();
 
+// The host the app's pages are at, which is the name the visitor sees. It
+// differs from `destination.app` for the home page (see `start`).
+let servedAt = destination.app;
+
 // "step=account": choose, create or recover an account.
 // "step=manage": the accounts on this browser and their owner-key actions.
 const step = query.get("step");
@@ -123,7 +127,16 @@ const go: PageContext["go"] = (next, extra = {}) => {
 
 // ------------------------------------------------------------------ views
 
-const views: View[] = ["welcome", "fallback", "account", "manage", "working", "done", "unsupported"];
+const views: View[] = [
+    "welcome",
+    "fallback",
+    "account",
+    "manage",
+    "working",
+    "done",
+    "refused",
+    "unsupported",
+];
 
 const show = (view: View) => {
     for (const v of views) $(`view-${v}`).hidden = v !== view;
@@ -462,6 +475,35 @@ const BOUNCE_WINDOW_MS = 8000;
 const returnedRecently = (): boolean => {
     const at = Number(window.sessionStorage.getItem(BOUNCE_KEY) ?? 0);
     return Date.now() - at < BOUNCE_WINDOW_MS;
+};
+
+// The one further attempt made when an app sends the visitor back although
+// the node honours this browser's session.
+const RETRY_KEY = `psibase.sign-in.retried.${destination.app}`;
+
+const retriedRecently = (): boolean => {
+    const at = Number(window.sessionStorage.getItem(RETRY_KEY) ?? 0);
+    return Date.now() - at < 4 * BOUNCE_WINDOW_MS;
+};
+
+/**
+ * The visitor is signed in and the app still sent them back. Nothing they
+ * can do with a passkey changes that, so none is asked for: the page says
+ * what happened and offers to try again or to go to their accounts.
+ */
+const showRefused = (account: string) => {
+    document.title = `Signed in · ${rootName}`;
+    $("refused-title").textContent = `You are signed in as ${account}`;
+    $("refused-detail").textContent =
+        `${servedAt}.${rootName} did not accept the sign-in and sent you back here. ` +
+        "Your passkey is not needed again.";
+    $("btn-refused-retry").onclick = () => {
+        window.sessionStorage.removeItem(BOUNCE_KEY);
+        window.sessionStorage.removeItem(RETRY_KEY);
+        window.location.reload();
+    };
+    $("btn-refused-accounts").onclick = () => go("manage");
+    show("refused");
 };
 
 /**
@@ -1276,6 +1318,7 @@ const start = async () => {
         const label = (origin: string) => new URL(origin).host.split(".")[0];
         const home = label(await resolveAppOrigin("homepage"));
         const served = label(await resolveAppOrigin(destination.app));
+        if (ACCOUNT_NAME.test(served)) servedAt = served;
         if (served === home) destination.app = "homepage";
         else if (ACCOUNT_NAME.test(served)) destination.app = served;
     }
@@ -1371,7 +1414,33 @@ const start = async () => {
             return;
         }
         if (returnedRecently()) {
-            // We already sent them back once and the app did not accept it.
+            // We sent them to the app and it sent them straight back: the
+            // app's host did not take the sign-in. Whether this browser's
+            // own session is at fault is asked of the node, not assumed.
+            // While the node honours it, a passkey would prove nothing new
+            // and is not asked for (gofractally/psibase#2326).
+            const account = accountFor(destination.app) || undefined;
+            if (window.location.protocol !== "http:" && (await sessionAccepted(session))) {
+                if (!account) {
+                    go("account");
+                    return;
+                }
+                if (!retriedRecently()) {
+                    // Once more, with a login made now: the one kept for
+                    // this app may be one the node no longer takes.
+                    window.sessionStorage.setItem(RETRY_KEY, String(Date.now()));
+                    working("Welcome back", `Opening ${destination.app}.${rootName}`);
+                    await logoutFor(destination.app).catch((e) => console.warn(e));
+                    try {
+                        await enterApp(session, account);
+                        return;
+                    } catch (e) {
+                        console.warn(e);
+                    }
+                }
+                showRefused(account);
+                return;
+            }
             clearGuestSession();
             renderWelcome();
             setNotice(
