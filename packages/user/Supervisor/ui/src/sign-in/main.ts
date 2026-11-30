@@ -38,6 +38,7 @@ import {
     dropPendingName,
     dropFromDevice,
     enteredAsSomeoneElse,
+    fetchRecord,
     forgetChoice,
     forgetAccount,
     heldAccounts,
@@ -950,6 +951,42 @@ const signIn = async () => {
                     `That password does not open ${name} with this passkey. Check the entry for ${name} in your password manager.`,
                 );
                 return;
+            }
+            // The passkey that was made for this very name at sign-up, on
+            // this chain, and the account's keys are not its: the name
+            // went to somebody else before the account was made, or the
+            // account was recovered since with a new passkey. It can never
+            // open the account again. A password manager that lists it
+            // beside the one that does gives nothing to tell the two
+            // apart, so it is taken out where the browser can. Only with
+            // the account's record in hand: no record yet could be the
+            // visitor's own creation still on its way. (A passkey that
+            // needs its password never gets here; the wrong password is
+            // the likelier reason, above.)
+            if (labelled && labelled.here && labelled.own && labelled.account === name) {
+                const record = await fetchRecord(siblingOrigin("auth-sig"), name, session.token).catch(
+                    () => undefined,
+                );
+                if (record) {
+                    const removed =
+                        canDiscardPasskey() &&
+                        (await discardPasskey(session.credentialId).then(
+                            () => true,
+                            () => false,
+                        ));
+                    if (window.localStorage.getItem(HAS_PASSKEY_KEY) === session.credentialId) {
+                        forgetPasskeyHint();
+                    }
+                    setNotice(
+                        `That passkey was made for ${name}, but it does not open ${name} any more` +
+                            (removed
+                                ? ", so your password manager was told to remove it."
+                                : "; you can delete it from your password manager.") +
+                            ` If you have another passkey for ${name}, choose that one.`,
+                    );
+                    offerOwnAccount(name);
+                    return;
+                }
             }
             // The device offered every passkey it has for this site and
             // another account's was picked: say whose, so the right one

@@ -273,7 +273,7 @@ export interface PasskeyLabel {
 // account over: `fresh` gives that passkey a user id of its own, so the one
 // that may still open the account is left alone.
 const CHAIN_PART = 32;
-const USER_ID = new RegExp(`^([a-z][a-z0-9-]{0,17})@([0-9a-f]{${CHAIN_PART}})(?:/[0-9a-f]{8})?$`);
+const USER_ID = new RegExp(`^([a-z][a-z0-9-]{0,17})@([0-9a-f]{${CHAIN_PART}})(/[0-9a-f]{8})?$`);
 
 export const userIdFor = (account: string, chainIdHex: string, fresh = false): Uint8Array =>
     new TextEncoder().encode(
@@ -281,11 +281,24 @@ export const userIdFor = (account: string, chainIdHex: string, fresh = false): U
             (fresh ? "/" + Array.from(randomBytes(4), (b) => b.toString(16).padStart(2, "0")).join("") : ""),
     );
 
-/** The account a passkey says it is for, and whether that is on this chain. */
+/**
+ * The account a passkey says it is for; whether that is on this chain
+ * (`here`); and whether it is the passkey that was made for the name at
+ * sign-up (`own`) rather than one made later to take the account over,
+ * which has a user id of its own and may still be waiting for the
+ * account's owner or recovery partner to give it the keys.
+ *
+ * What a passkey says is a label, never the test of whose it is: that is
+ * whether it derives the account's key on the chain. In particular a
+ * passkey carried over from before a chain was started again keeps its old
+ * user id, so afterwards it says `name@<old chain>` while it opens `name`
+ * on the new chain, and `here` is false for the account's real passkey.
+ * Use this only to describe a passkey that failed that test.
+ */
 export const accountOfUserId = (
     userId: Uint8Array | string | undefined,
     chainIdHex: string,
-): { account: string; here: boolean } | undefined => {
+): { account: string; here: boolean; own: boolean } | undefined => {
     if (!userId) return undefined;
     let text: string;
     try {
@@ -298,7 +311,11 @@ export const accountOfUserId = (
     }
     const found = USER_ID.exec(text);
     return found
-        ? { account: found[1], here: found[2] === chainIdHex.slice(0, CHAIN_PART) }
+        ? {
+              account: found[1],
+              here: found[2] === chainIdHex.slice(0, CHAIN_PART),
+              own: found[3] === undefined,
+          }
         : undefined;
 };
 

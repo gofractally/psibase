@@ -310,22 +310,30 @@ export const runAccountStep = async (ctx: PageContext) => {
     //   - it was made for the pending name in this sign-up (`pendingMade`),
     //     so it is not one carried over from before the chain was started
     //     again, nor an account's; and
-    //   - no account has that name, or the passkey itself was asked and
-    //     the account of that name is not its (`notTheirs`).
+    //   - no account has that name and the sign-up service has issued no
+    //     creation that could still make one, or the passkey itself was
+    //     asked and the account of that name is not its (`notTheirs`).
     // An account of that name may be the visitor's own, created from a
     // page that did not finish; then this passkey is the only way in to
-    // it. If the chain cannot be asked, nothing is thrown away.
+    // it. If the chain or the service cannot be asked, nothing is thrown
+    // away.
     const startOver = async (why?: { name: string; problem?: string }, notTheirs = false) => {
         const device = loadDevice();
         const made = device.pendingMade;
         let orphan = made && made === ctx.session.credentialId ? made : undefined;
         if (orphan && !notTheirs) {
-            const record = device.pendingName
-                ? await fetchRecord(net.siblingOrigin("auth-sig"), device.pendingName, net.token).catch(
-                      () => "unknown" as const,
-                  )
-                : ("unknown" as const);
-            if (record !== undefined) orphan = undefined;
+            const [record, status] = await Promise.all([
+                device.pendingName
+                    ? fetchRecord(net.siblingOrigin("auth-sig"), device.pendingName, net.token).catch(
+                          () => "unknown" as const,
+                      )
+                    : ("unknown" as const),
+                api<Status>("/status").catch(() => undefined),
+            ]);
+            // Kept unless no account has the name and none is on its way:
+            // a creation the sign-up service issued for this visitor may
+            // still land, and then this passkey is that account's.
+            if (record !== undefined || !status || status.link?.pending) orphan = undefined;
         }
         const removed =
             !!orphan &&
