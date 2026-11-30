@@ -566,21 +566,25 @@ export class Supervisor implements AppInterface {
                             ),
                         );
                         const user: string | undefined = current ?? undefined;
-                        // The token for `app`, the app named to this turn.
-                        // The user's, from signing in to that app here; for
-                        // an app that may know every user, made now if the
-                        // user never did.
-                        const token: string | undefined =
+                        // The user's token kept for an app they signed in
+                        // to on this device. A token is the user's at any
+                        // host (gofractally/psibase#2328), so which app it
+                        // was kept for only says where they signed in.
+                        const tokenKeptFor = (of: string): string | undefined =>
                             (user &&
-                                app &&
-                                (this.supervisorCall(
-                                    getCallArgs("host", "auth", "api", "get-active-query-token", [app, user]),
-                                ) ||
-                                    (KNOWS_EVERY_USER.has(app) &&
-                                        this.supervisorCall(
-                                            getCallArgs("host", "auth", "api", "get-service-query-token", [app, user]),
-                                        )))) ||
+                                this.supervisorCall(
+                                    getCallArgs("host", "auth", "api", "get-active-query-token", [of, user]),
+                                )) ||
                             undefined;
+                        // The token `app`, the app named to this turn, is
+                        // queried with: the user's, if they signed in to
+                        // that app here. An app that may know every user
+                        // is asked with the token of the page that asks,
+                        // where the user is signed in.
+                        const token: string | undefined = app
+                            ? (tokenKeptFor(app) ??
+                              (KNOWS_EVERY_USER.has(app) ? tokenKeptFor(caller) : undefined))
+                            : undefined;
                         const view = (method: string, params: unknown[]) => {
                             assertTruthy(app, "This turn names no app");
                             try {
@@ -625,18 +629,10 @@ export class Supervisor implements AppInterface {
                             }
                         };
                         // What the node admits the events socket with:
-                        // the guest's token, or else the user's for the
-                        // service whose event the block event is.
+                        // the guest's token, or else the user's, from the
+                        // page that asks.
                         const admission = (): string | undefined =>
-                            loadGuestSession()?.token ??
-                            ((user &&
-                                this.supervisorCall(
-                                    getCallArgs("host", "auth", "api", "get-service-query-token", [
-                                        "transact",
-                                        user,
-                                    ]),
-                                )) ||
-                                undefined);
+                            loadGuestSession()?.token ?? tokenKeptFor(caller);
                         const result = run({ caller, user, userKeys, token, admission, loadMs, view, askUser });
                         // The instances are disposed below: nothing may
                         // be left to run after this returns.

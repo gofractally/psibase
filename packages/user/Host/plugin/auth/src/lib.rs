@@ -22,55 +22,13 @@ use crate::bindings::{
 
 struct HostAuth;
 
-thread_local! {
-    /// True while a service's query token is being made.
-    static MAKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 const DB: Database = Database {
     mode: DbMode::NonTransactional,
     duration: StorageDuration::Persistent,
 };
 
-// "v2": a token made before tokens named their app is refused by the node
-// and must never be read back.
 fn bucket_id(user: &str) -> String {
-    format!("query_tokens_v2-{}", user)
-}
-
-// The tokens with which plugins query their own services as a user: each
-// (service, token, the time after which it is made again), all under one
-// key so that forgetting them is one deletion. They are the supervisor's,
-// kept apart from the apps the user signed in to: a token made because
-// some plugin queried its service does not make that service an app the
-// user is signed in to, and signing out of one app leaves them. Signing
-// out of everything, and forgetting the account, must forget them
-// (forget-service-tokens).
-fn service_bucket_id(user: &str) -> String {
-    format!("service_tokens_v2-{}", user)
-}
-const SERVICE_TOKENS_KEY: &str = "all";
-// The node's tokens last 30 days.
-const SERVICE_TOKEN_SECONDS: u64 = 29 * 24 * 60 * 60;
-
-type ServiceTokens = Vec<(String, String, u64)>;
-
-fn service_tokens(user: &str) -> ServiceTokens {
-    Bucket::new(DB, &service_bucket_id(user))
-        .get(SERVICE_TOKENS_KEY)
-        .and_then(|kept| psio::from_pssz::<ServiceTokens>(&kept).ok())
-        .unwrap_or_default()
-}
-
-fn set_service_tokens(user: &str, tokens: &ServiceTokens) {
-    Bucket::new(DB, &service_bucket_id(user)).set(SERVICE_TOKENS_KEY, &psio::to_pssz(tokens));
-}
-
-fn now_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    format!("query_tokens-{}", user)
 }
 
 fn post_to_app(app: &str, endpoint: &str, body: String) -> HttpRequest {
@@ -190,63 +148,6 @@ impl Api for HostAuth {
         Bucket::new(DB, &bucket_id(&user))
             .get(&app)
             .map(|t| psio::from_pssz::<String>(&t).unwrap())
-    }
-
-    fn get_service_query_token(service: String, user: String) -> Option<String> {
-        check_caller(
-            &["host", "supervisor"],
-            "get-service-query-token@host:auth/api",
-        );
-
-        let mut kept = service_tokens(&user);
-        let now = now_seconds();
-        if let Some((_, token, _)) = kept
-            .iter()
-            .find(|(of, _, until)| *of == service && *until > now)
-        {
-            return Some(token.clone());
-        }
-        // Making a token itself asks the node things (the root domain, the
-        // login), through the same path that asks for a token. Those
-        // requests need none and go out without one.
-        if MAKING.with(|m| m.replace(true)) {
-            return None;
-        }
-        let made = Transact::get_query_token(&service, &user);
-        MAKING.with(|m| m.set(false));
-        let token = match made {
-            Ok(token) => token,
-            Err(e) => {
-                // The query then goes out as nobody; this says why.
-                eprintln!(
-                    "host:auth: no query token for {} as {}: {}",
-                    service, user, e.message
-                );
-                return None;
-            }
-        };
-        kept.retain(|(of, _, until)| *of != service && *until > now);
-        kept.push((service, token.clone(), now + SERVICE_TOKEN_SECONDS));
-        set_service_tokens(&user, &kept);
-        Some(token)
-    }
-
-    fn drop_service_query_token(service: String, user: String) {
-        check_caller(
-            &["host", "supervisor"],
-            "drop-service-query-token@host:auth/api",
-        );
-        let mut kept = service_tokens(&user);
-        kept.retain(|(of, _, _)| *of != service);
-        set_service_tokens(&user, &kept);
-    }
-
-    fn forget_service_tokens(user: String) {
-        check_caller(
-            &["host", "supervisor"],
-            "forget-service-tokens@host:auth/api",
-        );
-        Bucket::new(DB, &service_bucket_id(&user)).delete(SERVICE_TOKENS_KEY);
     }
 }
 

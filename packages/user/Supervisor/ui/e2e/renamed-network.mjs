@@ -1,6 +1,8 @@
 // Passkey accounts end to end (gofractally/psibase#2275), in Chromium with
 // virtual passkeys and a stand-in sign-in provider.
-// Usage: node accounts.mjs <port> <nameA> <nameB>
+// Usage: node renamed-network.mjs <port> <nameA> <nameB>
+// It renames the network and cannot name it back (see the end): use a
+// chain that is thrown away afterwards.
 import { chromium } from "playwright-core";
 import os from "node:os";
 import path from "node:path";
@@ -188,5 +190,12 @@ try {
         const old = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=renamed1&path=/`, "renamed2", A);
         return `${landed}; by the first new name: ${old}; homepage -> ${redirectOf("homepage")}; renamed1 -> ${redirectOf("renamed1")}`;
     });
-} finally { console.log("restore:", rename("network")); }
+} finally {
+    // The name the chain started under cannot be given back: a name set
+    // by setNetworkName needs 8 characters, and "network" has 7. So this
+    // script leaves its chain renamed. Run it on a chain that is thrown
+    // away afterwards.
+    const out = rename("network");
+    console.log(out.startsWith("FAILED") ? "left renamed: the chain's first name cannot be set again (" + out.slice(0, 140) + ")" : "restored: " + out);
+}
 await browser.close();

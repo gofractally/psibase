@@ -32,8 +32,8 @@ export const HOME_PAGE_APP = "www";
 
 /**
  * The apps that may know every user without the user having opened them:
- * the supervisor makes the user's token for them itself (a signed login,
- * no prompt) when the home page shows them. Any other app is shown only
+ * when the home page shows them, they are asked as the user the home page
+ * is signed in as, with that page's token. Any other app is shown only
  * after the user signed in to it on this device. What such an app's plugin
  * tells the home page is still that plugin's decision.
  */
@@ -125,8 +125,8 @@ export type PageTurn = {
     token: string | undefined;
     /**
      * A token the node admits the events socket with, under which the
-     * block event is read: the guest's, or the user's for `transact`. It
-     * reads nothing of any app. May make that token (a signed login).
+     * block event is read: the guest's, or the user's from the page that
+     * asks.
      */
     admission: () => string | undefined;
     /** How long the plugins took to be ready for this turn, in ms. */

@@ -16,22 +16,6 @@ interface api {
 
     /// Privileged apps can get the query token to make calls on user's behalf
     get-active-query-token: func(app: string, user: string) -> option<string>;
-
-    /// The token with which a plugin of `service` queries its own server as
-    /// `user`. A token is accepted only by the service it was made for, so
-    /// one is made (a login signed with the user's key, with no prompt) the
-    /// first time a service's plugin needs it, and kept. Nothing if it
-    /// could not be made, for example because the key is not held here.
-    /// This is not the list of apps the user signed in to: no cookie is set.
-    get-service-query-token: func(service: string, user: string) -> option<string>;
-
-    /// The node refused the token kept for `service`: it is made again
-    /// the next time it is needed.
-    drop-service-query-token: func(service: string, user: string);
-
-    /// Forgets every service token kept for `user`: for signing out of
-    /// everything and for forgetting the account on this device.
-    forget-service-tokens: func(user: string);
 }
 
 world imports {
