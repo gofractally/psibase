@@ -4,6 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
 
+import { BuySymbol } from "@/components/buy-symbol";
+
 import QueryKey from "@/lib/query-keys";
 
 import {
@@ -126,7 +128,7 @@ export const TokenSymbol = ({
                         ? "Looking for the symbols you hold."
                         : free.isError
                           ? "The symbols you hold could not be read."
-                          : `This token is known as Token #${token.id}. You hold no symbol that is free to put on it.`}
+                          : `This token is known as Token #${token.id} until it has a symbol.`}
                 </p>
             ) : (
                 <>
@@ -163,6 +165,7 @@ export const TokenSymbol = ({
                     </p>
                 </>
             )}
+            <BuySymbol token={token} onDone={done} />
         </div>
     );
 };
