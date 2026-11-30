@@ -1,5 +1,7 @@
 #include <services/test/EmitEvents.hpp>
 
+#include <psibase/UiEvent.hpp>
+#include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/serveGraphQL.hpp>
 #include <services/system/HttpServer.hpp>
@@ -35,6 +37,11 @@ void EmitEvents::emitFail(std::string s, int i)
 {
    emit().history().e(s, i);
    abortMessage("die");
+}
+
+void EmitEvents::rawHistory(std::vector<char> data)
+{
+   emitEvent(EventKind::history, 1, std::span<const AccountNumber>{}, data);
 }
 
 void EmitEvents::emitExample(ExampleRecord r)

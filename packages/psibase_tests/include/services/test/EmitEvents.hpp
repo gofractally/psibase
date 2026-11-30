@@ -39,6 +39,9 @@ namespace TestService
       psibase::EventNumber emitMerkle(std::string s);
       void                 emitFail(std::string s, int i);
       void                 emitExample(ExampleRecord r);
+      /// Hands these bytes to the node as a history event, as they are: not
+      /// through an emitter, and so not necessarily an event of this service
+      void rawHistory(std::vector<char> data);
 
       auto serveSys(psibase::HttpRequest request) -> std::optional<psibase::HttpReply>;
    };
@@ -50,6 +53,7 @@ namespace TestService
                 method(emitMerkle, s),
                 method(emitFail, s, i),
                 method(emitExample, r),
+                method(rawHistory, data),
                 method(serveSys, request))
 
    PSIBASE_REFLECT_HISTORY_EVENTS(EmitEvents,  //

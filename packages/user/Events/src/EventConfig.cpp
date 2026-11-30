@@ -84,7 +84,14 @@ void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<In
    auto                id      = firstId;
    for (auto& event : batch)
       events.put(EventRecord{id++, event.service, event.type, std::move(event.data)});
-   to<EventIndex>().indexNew(firstId, static_cast<std::uint32_t>(batch.size()));
+   // A history event is one of its service's events: its name is in the
+   // service's schema. Bytes a service emitted as history under a name its
+   // schema does not have are not kept. (That is known for certain only
+   // once a later block is indexed: a schema set in the block that emits
+   // is not in view yet. A service that has no schema at all yet is the
+   // one case that is kept and indexed later.)
+   for (auto id : to<EventIndex>().indexNew(firstId, static_cast<std::uint32_t>(batch.size())))
+      events.erase(id);
 }
 
 Checksum256 Events::saveMerkle()

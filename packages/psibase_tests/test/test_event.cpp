@@ -203,6 +203,98 @@ TEST_CASE("test event in failed transaction")
    CHECK((ids[0] >> 32) == (ids[2] >> 32));
 }
 
+// A history event is one of its service's events. Bytes a service hands to
+// the node as history under a name its schema does not list are not kept;
+// while the service has no schema at all they are, and are looked at again.
+namespace
+{
+   // The history events of the test service that are stored: their names
+   std::vector<std::uint64_t> storedNames()
+   {
+      auto events = UserService::Events{}.openEvents(EventDb::historyEvent, KvMode::read);
+      std::vector<std::uint64_t> names;
+      for (auto row : events.getIndex<0>())
+         if (row.service == EmitEvents::service)
+            names.push_back(row.type.value);
+      return names;
+   }
+
+   // The data of a history event: a name, then bytes
+   std::vector<char> named(std::uint64_t name, std::string_view rest)
+   {
+      std::vector<char> data(8);
+      std::memcpy(data.data(), &name, 8);
+      data.insert(data.end(), rest.begin(), rest.end());
+      return data;
+   }
+}  // namespace
+
+TEST_CASE("a history event whose name its service's schema does not have is not kept")
+{
+   DefaultTestChain t;
+   auto             event_service =
+       t.from(t.addService(EmitEvents::service, "EmitEvents.wasm")).to<EmitEvents>();
+   // The service has a schema
+   REQUIRE(event_service.init().succeeded());
+   t.setAutoBlockStart(false);
+   t.startBlock();
+
+   const std::uint64_t garbage = 0x6567616272616721ull;
+   const auto          known   = MethodNumber{"e"}.value;
+   REQUIRE(event_service.foo("kept", 1).succeeded());
+   REQUIRE(event_service.rawHistory(named(garbage, "not an event of the service")).succeeded());
+   // Fewer bytes than a name: never stored at all
+   REQUIRE(event_service.rawHistory(std::vector<char>{'a', 'b', 'c'}).succeeded());
+   t.startBlock();
+   // Stored as it arrived: a schema set in the block that emits is not in
+   // view yet, so nothing is decided in that block
+   CHECK(storedNames() == std::vector<std::uint64_t>{known, garbage});
+
+   // A later block is indexed: the schema as it now is has no such event
+   REQUIRE(event_service.foo("later", 2).succeeded());
+   t.startBlock();
+   CHECK(storedNames() == std::vector<std::uint64_t>{known, known});
+
+   // And the ones it knows are read back by name
+   auto body = query(t, "query { foo2Events { edges { node { s i } cursor } } }");
+   auto read = psio::from_ijson<Foo2EventsRoot>(body);
+   REQUIRE(read.data.foo2Events.edges.size() == 2);
+   CHECK(read.data.foo2Events.edges[0].node.s == "kept");
+   CHECK(read.data.foo2Events.edges[1].node.s == "later");
+}
+
+TEST_CASE("history of a service that has no schema yet is kept and indexed when it has one")
+{
+   DefaultTestChain t;
+   auto             event_service =
+       t.from(t.addService(EmitEvents::service, "EmitEvents.wasm")).to<EmitEvents>();
+   t.setAutoBlockStart(false);
+   t.startBlock();
+
+   const std::uint64_t garbage = 0x6567616272616721ull;
+   const auto          known   = MethodNumber{"e"}.value;
+   // No schema: nothing says what is and is not an event of the service
+   REQUIRE(event_service.foo("early", 1).succeeded());
+   REQUIRE(event_service.rawHistory(named(garbage, "who knows")).succeeded());
+   t.startBlock();
+   REQUIRE(event_service.foo("still early", 2).succeeded());
+   t.startBlock();
+   CHECK(storedNames() == std::vector<std::uint64_t>{known, garbage, known});
+
+   // It gets one; when a later block is indexed the events it lists are
+   // indexed and what it does not list goes
+   REQUIRE(event_service.init().succeeded());
+   t.startBlock();
+   REQUIRE(event_service.foo("with a schema", 3).succeeded());
+   t.startBlock();
+   CHECK(storedNames() == std::vector<std::uint64_t>{known, known, known});
+   auto body = query(t, "query { foo2Events { edges { node { s i } cursor } } }");
+   auto read = psio::from_ijson<Foo2EventsRoot>(body);
+   REQUIRE(read.data.foo2Events.edges.size() == 3);
+   CHECK(read.data.foo2Events.edges[0].node.s == "early");
+   CHECK(read.data.foo2Events.edges[2].node.s == "with a schema");
+}
+
 TEST_CASE("graphql")
 {
    DefaultTestChain t;

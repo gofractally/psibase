@@ -76,10 +76,15 @@ namespace
       // Set when the last event was not indexed because its service has
       // no schema at all (yet)
       bool noSchema = false;
+      // Set when the last event was not indexed because its service has a
+      // schema and the schema lists no such event: bytes a service handed
+      // to emitEvent as history without their being one of its events
+      bool unknownName = false;
       bool operator()(EventTable& events, EventDb db, std::uint64_t eventNum)
       {
-         noSchema = false;
-         auto row = events.getView(eventNum);
+         noSchema    = false;
+         unknownName = false;
+         auto row    = events.getView(eventNum);
          if (!row)
             return false;
 
@@ -87,7 +92,8 @@ namespace
              cache.getSchemaType({}, db, (*row)->service(), (*row)->type());
          if (!type)
          {
-            noSchema = !cache.cache.contains((*row)->service().unpack());
+            noSchema    = !cache.cache.contains((*row)->service().unpack());
+            unknownName = !noSchema;
             return true;
          }
 
@@ -403,9 +409,11 @@ void EventIndex::sync()
    }
 }
 
-void EventIndex::indexNew(std::uint64_t first, std::uint32_t count)
+std::vector<std::uint64_t> EventIndex::indexNew(std::uint64_t first, std::uint32_t count)
 {
    check(getSender() == Events::service, "wrong sender");
+   // Events that are not to be kept (see below)
+   std::vector<std::uint64_t> refused;
    // The first events of a block: index requests made by earlier blocks
    // are taken up here, on the indexer's thread, where every event up to
    // the last block is in view and the ones of this block follow.
@@ -427,8 +435,22 @@ void EventIndex::indexNew(std::uint64_t first, std::uint32_t count)
    {
       if (++tried > 256 || row.id >= first)
          break;
-      if (!writer(events, EventDb::historyEvent, row.id) || !writer.noSchema ||
-          (row.id >> 32) + keepBlocks < (first >> 32))
+      // An event of this very block is looked at with the schemas this
+      // block began with, as it was when it arrived: nothing new to learn
+      const bool earlierBlock = (row.id >> 32) < (first >> 32);
+      if (!earlierBlock)
+         break;
+      if (!writer(events, EventDb::historyEvent, row.id))
+         done.push_back(row.id);
+      else if (writer.unknownName)
+      {
+         // Its service has a schema, as of a later block than the one
+         // that emitted it, and the schema knows no such history event:
+         // these are not an event of the service. It is not kept.
+         refused.push_back(row.id);
+         done.push_back(row.id);
+      }
+      else if (!writer.noSchema || (row.id >> 32) + keepBlocks < (first >> 32))
          done.push_back(row.id);
    }
    for (auto id : done)
@@ -438,9 +460,14 @@ void EventIndex::indexNew(std::uint64_t first, std::uint32_t count)
    {
       if (!writer(events, EventDb::historyEvent, id))
          abortMessage(std::format("Missing event {}", id));
-      if (writer.noSchema)
+      // No schema (the service was installed in this block, or the chain
+      // is booting), or a schema that does not list the event, which may
+      // be because the schema that does was set in this block: either way
+      // it is looked at again once a later block is being indexed.
+      if (writer.noSchema || writer.unknownName)
          unindexed.put({id});
    }
+   return refused;
 }
 
 void EventIndex::onBlock()
