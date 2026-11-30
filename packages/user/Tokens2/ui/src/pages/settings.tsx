@@ -25,7 +25,10 @@ export const SettingsPage = () => {
         <ul className="mt-1 space-y-1">
             {rows.map((b) => (
                 <li key={b.tokenId}>
-                    <Link to={`/token/${b.tokenId}`} className="hover:underline">
+                    <Link
+                        to={`/token/${b.tokenId}`}
+                        className="hover:underline"
+                    >
                         {tokenName(b.tokenId)}
                     </Link>
                 </li>
@@ -34,7 +37,7 @@ export const SettingsPage = () => {
     );
 
     return (
-        <PageContainer className="space-y-4 px-5 pt-1.5">
+        <PageContainer className="space-y-4 px-5 pt-1.5 lg:px-7 lg:pt-6">
             <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
             <Card>
                 <CardHeader>

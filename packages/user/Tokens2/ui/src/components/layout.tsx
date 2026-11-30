@@ -1,14 +1,16 @@
 import { Coins, List, Settings, Wallet } from "lucide-react";
 import { useMemo } from "react";
-import { Link, NavLink, Outlet } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
 
 import { LiveIndicator } from "@/components/live-indicator";
 import { SignInCard } from "@/components/sign-in-card";
+import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
 
+import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useLiveWallet } from "@/hooks/use-live-wallet";
-import { WalletContext } from "@/hooks/use-wallet";
+import { WalletContext, type WalletContextValue } from "@/hooks/use-wallet";
 
 import { AccountMenu } from "@shared/components/account-menu";
 import { NetworkLogo } from "@shared/components/network-logo";
@@ -16,52 +18,141 @@ import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { cn } from "@shared/lib/utils";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
-const TABS = [
+const PLACES = [
     { to: "/", label: "Wallet", Icon: Wallet },
     { to: "/history", label: "Activity", Icon: List },
     { to: "/issuer", label: "Issue", Icon: Coins },
     { to: "/settings", label: "Settings", Icon: Settings },
 ];
 
-/** The four places of the wallet, along the bottom. */
-const TabBar = ({ waiting }: { waiting: number }) => (
-    <nav
-        aria-label="Wallet"
-        data-testid="tabbar"
-        className="bg-card/95 sticky bottom-0 z-10 flex h-16 shrink-0 items-center justify-around border-t backdrop-blur"
-    >
-        {TABS.map(({ to, label, Icon }) => (
-            <NavLink
-                key={to}
-                to={to}
-                end={to === "/"}
-                className={({ isActive }) =>
-                    cn(
-                        "relative flex w-20 flex-col items-center gap-0.5 text-[11px]",
-                        isActive
-                            ? "text-foreground font-semibold"
-                            : "text-muted-foreground hover:text-foreground",
-                    )
-                }
-            >
-                <Icon className="size-5" />
-                {label}
-                {to === "/" && waiting > 0 && (
-                    <span
-                        aria-hidden
-                        title={`${waiting} waiting for you`}
-                        className="absolute right-4 top-0 size-2 rounded-full bg-amber-400"
-                    />
-                )}
-            </NavLink>
-        ))}
-    </nav>
-);
+/**
+ * Whether a link of the navigation is the place the visitor is in. A
+ * token's screen and the send, receive and request forms are reached from
+ * the Wallet place and belong to it.
+ */
+const useIsHere = () => {
+    const { pathname } = useLocation();
+    const elsewhere = PLACES.filter(({ to }) => to !== "/").find(
+        ({ to }) => pathname === to || pathname.startsWith(`${to}/`),
+    );
+    return (to: string) => (elsewhere ? elsewhere.to === to : to === "/");
+};
+
+/** The four places of the wallet, along the bottom of a phone. */
+const TabBar = ({ waiting }: { waiting: number }) => {
+    const isHere = useIsHere();
+    return (
+        <nav
+            aria-label="Wallet"
+            data-testid="tabbar"
+            className="bg-card/95 sticky bottom-0 z-10 flex h-16 shrink-0 items-center justify-around border-t backdrop-blur"
+        >
+            {PLACES.map(({ to, label, Icon }) => (
+                <NavLink
+                    key={to}
+                    to={to}
+                    end={to === "/"}
+                    className={() =>
+                        cn(
+                            "relative flex w-20 flex-col items-center gap-0.5 text-[11px]",
+                            isHere(to)
+                                ? "text-foreground font-semibold"
+                                : "text-muted-foreground hover:text-foreground",
+                        )
+                    }
+                >
+                    <Icon className="size-5" />
+                    {label}
+                    {to === "/" && waiting > 0 && (
+                        <span
+                            aria-hidden
+                            title={`${waiting} waiting for you`}
+                            className="absolute right-4 top-0 size-2 rounded-full bg-amber-400"
+                        />
+                    )}
+                </NavLink>
+            ))}
+        </nav>
+    );
+};
+
+/** The same four places, along the top of a wide window. */
+const TopNav = () => {
+    const isHere = useIsHere();
+    return (
+        <nav
+            aria-label="Wallet"
+            data-testid="tabbar"
+            className="flex items-center gap-1"
+        >
+            {PLACES.map(({ to, label, Icon }) => (
+                <NavLink
+                    key={to}
+                    to={to}
+                    end={to === "/"}
+                    className={() =>
+                        cn(
+                            "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm",
+                            isHere(to)
+                                ? "bg-muted text-foreground font-semibold"
+                                : "text-muted-foreground hover:text-foreground",
+                        )
+                    }
+                >
+                    <Icon className="size-4" />
+                    {label}
+                </NavLink>
+            ))}
+        </nav>
+    );
+};
 
 /**
- * The shell of every page: one column, as a phone shows it, with the
- * account and whether the wallet is live along the top and the wallet's
- * four places along the bottom.
+ * The left column of a wide window: what the phone's first screen shows
+ * (the account, what waits, the tokens), always there, with the token
+ * whose screen is open beside it marked.
+ */
+const Sidebar = ({ user, wallet }: WalletContextValue) => {
+    const rows = tokenRows(wallet, user);
+    const open = useMatch("/token/:id")?.params.id;
+    const home = useMatch("/") !== null;
+    // On the Wallet place with nothing chosen, the first token is shown.
+    const selected =
+        open !== undefined ? Number(open) : home ? rows[0]?.tokenId : undefined;
+    return (
+        <aside
+            className="bg-card/40 w-80 shrink-0 border-r"
+            data-testid="your-tokens"
+        >
+            {/* Stays in view while a long history beside it scrolls. */}
+            <div className="sticky top-0 max-h-svh overflow-y-auto pt-3">
+                <Summary wallet={wallet} user={user} rows={rows} />
+                <Banner wallet={wallet} user={user} />
+                <h3 className="text-muted-foreground mx-5 mb-1 mt-2 text-xs font-semibold uppercase tracking-wider">
+                    Your tokens
+                </h3>
+                <div className="px-1.5 pb-4">
+                    <TokenList
+                        wallet={wallet}
+                        user={user}
+                        rows={rows}
+                        selected={selected}
+                        brief
+                    />
+                </div>
+            </div>
+        </aside>
+    );
+};
+
+/**
+ * The shell of every page.
+ *
+ * On a phone: one column, with the account and whether the wallet is live
+ * along the top and the wallet's four places along the bottom. On a wide
+ * window: the four places along the top, the token list down the left,
+ * and whatever is open (a token, a form, Activity, Issue, Settings)
+ * beside it. One page that adapts; the screens are the same.
  *
  * It holds the one live wallet and gives it to the pages; a page is
  * rendered only for a signed-in user whose wallet has arrived, so nothing
@@ -70,6 +161,7 @@ const TabBar = ({ waiting }: { waiting: number }) => (
 export const Layout = () => {
     const { data: user, isPending } = useCurrentUser();
     const { wallet, status } = useLiveWallet(user);
+    const desktop = useIsDesktop();
 
     const value = useMemo(
         () => (user && wallet ? { user, wallet, status } : null),
@@ -82,8 +174,18 @@ export const Layout = () => {
     return (
         <WalletContext.Provider value={value}>
             <div className="bg-background flex min-h-svh justify-center">
-                <div className="flex min-h-svh w-full max-w-xl flex-col sm:border-x">
-                    <header className="flex h-12 shrink-0 items-center gap-3 px-5">
+                <div
+                    className={cn(
+                        "flex min-h-svh w-full flex-col sm:border-x",
+                        desktop ? "max-w-6xl" : "max-w-xl",
+                    )}
+                >
+                    <header
+                        className={cn(
+                            "flex shrink-0 items-center gap-3 px-5",
+                            desktop ? "h-14 border-b" : "h-12",
+                        )}
+                    >
                         <Link
                             to={siblingUrl()}
                             aria-label="Home"
@@ -91,16 +193,22 @@ export const Layout = () => {
                         >
                             <NetworkLogo />
                         </Link>
+                        {desktop && value && <TopNav />}
                         <span className="ml-auto">
                             {user && <LiveIndicator status={status} />}
                         </span>
                         <AccountMenu />
                     </header>
-                    <main className="flex flex-1 flex-col">
+                    <main
+                        className={cn(
+                            "flex flex-1",
+                            desktop && value ? "flex-row" : "flex-col",
+                        )}
+                    >
                         {isPending ? null : !user ? (
                             <SignInCard />
                         ) : !value ? (
-                            <div className="space-y-4 p-5">
+                            <div className="w-full space-y-4 p-5">
                                 <Skeleton className="h-24 w-full" />
                                 <Skeleton className="h-48 w-full" />
                                 {status === "reconnecting" && (
@@ -111,10 +219,15 @@ export const Layout = () => {
                                 )}
                             </div>
                         ) : (
-                            <Outlet />
+                            <>
+                                {desktop && <Sidebar {...value} />}
+                                <div className="flex min-w-0 flex-1 flex-col">
+                                    <Outlet />
+                                </div>
+                            </>
                         )}
                     </main>
-                    {value && <TabBar waiting={waiting} />}
+                    {value && !desktop && <TabBar waiting={waiting} />}
                 </div>
             </div>
         </WalletContext.Provider>

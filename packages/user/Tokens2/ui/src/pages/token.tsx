@@ -57,7 +57,16 @@ export const TokenPage = () => {
     const { id = "" } = useParams();
     const bySymbol = /^[A-Za-z]{3,7}$/.test(id);
     const found = useFoundToken(bySymbol ? id : "");
-    if (!bySymbol) return <TokenDetails />;
+    if (!bySymbol) {
+        // A screen of its own for each token: what was opened on one
+        // (its details) is not open on the next.
+        return (
+            <TokenScreen
+                key={id}
+                tokenId={/^[1-9]\d{0,9}$/.test(id) ? Number(id) : undefined}
+            />
+        );
+    }
     if (found.data) {
         return <Navigate to={`/token/${found.data.id}`} replace />;
     }
@@ -124,8 +133,8 @@ const Details = ({
                                 : state === "reject"
                                   ? `Nobody can send you ${name}.`
                                   : `What people send you of ${name} waits until you accept or decline it.`}{" "}
-                            Accepting a token is agreeing to its terms, so
-                            this is chosen for each token by itself.
+                            Accepting a token is agreeing to its terms, so this
+                            is chosen for each token by itself.
                         </p>
                     </div>
                     <Switch
@@ -144,9 +153,9 @@ const Details = ({
                     <div className="space-y-1">
                         <Label htmlFor="token-reject">Refuse this token</Label>
                         <p className="text-muted-foreground text-sm">
-                            A transfer of {name} to you fails, so that it
-                            never waits for you either. What you hold of it,
-                            and what already waits, is not touched.
+                            A transfer of {name} to you fails, so that it never
+                            waits for you either. What you hold of it, and what
+                            already waits, is not touched.
                         </p>
                     </div>
                     <Switch
@@ -217,10 +226,11 @@ const Details = ({
  * A token: its balance, the same three actions for this token, what is
  * waiting, what is held, then this token's history by day. Its details
  * and what happens when it is sent to the user sit behind the ⓘ.
+ *
+ * On a phone it is a screen of its own; on a wide window it is the pane
+ * beside the token list, with its head laid out across.
  */
-const TokenDetails = () => {
-    const { id } = useParams();
-    const tokenId = id && /^[1-9]\d{0,9}$/.test(id) ? Number(id) : undefined;
+export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
     const { user, wallet } = useWallet();
     const [open, setOpen] = useState(false);
 
@@ -241,36 +251,48 @@ const TokenDetails = () => {
     return (
         <div className="flex flex-1 flex-col">
             <Back />
-            <div className="px-5 pb-4 pt-2 text-center">
-                <TokenIcon
-                    tokenId={tokenId}
-                    iconHash={token.iconHash}
-                    className="mx-auto mb-2.5 size-16 text-2xl"
-                />
-                <div className="text-muted-foreground flex items-center justify-center gap-1.5 text-[13px]">
-                    <span data-testid="token-title">{name}</span>
-                    {token.symbol && <span>· Token #{tokenId}</span>}
-                    {tokenId === wallet.sysToken && (
-                        <span>· the token this network charges in</span>
-                    )}
-                    <button
-                        type="button"
-                        aria-label="Details and settings"
-                        aria-expanded={open}
-                        onClick={() => setOpen((was) => !was)}
-                        className="hover:text-foreground rounded-full"
-                    >
-                        <Info className="size-4" />
-                    </button>
+            <div className="lg:flex lg:items-center lg:gap-4 lg:px-2 lg:pt-5">
+                <div className="px-5 pb-4 pt-2 text-center lg:flex lg:min-w-0 lg:flex-1 lg:items-center lg:gap-4 lg:pb-3.5 lg:text-left">
+                    <TokenIcon
+                        tokenId={tokenId}
+                        iconHash={token.iconHash}
+                        className="mx-auto mb-2.5 size-16 text-2xl lg:mx-0 lg:mb-0 lg:shrink-0"
+                    />
+                    <div className="min-w-0">
+                        <div className="text-muted-foreground flex flex-wrap items-center justify-center gap-x-1.5 text-[13px] lg:justify-start">
+                            <span data-testid="token-title">{name}</span>
+                            {token.symbol && (
+                                <span className="whitespace-nowrap">
+                                    · Token #{tokenId}
+                                </span>
+                            )}
+                            {tokenId === wallet.sysToken && (
+                                <span className="whitespace-nowrap">
+                                    · the token this network charges in
+                                </span>
+                            )}
+                            <button
+                                type="button"
+                                aria-label="Details and settings"
+                                aria-expanded={open}
+                                onClick={() => setOpen((was) => !was)}
+                                className="hover:text-foreground rounded-full"
+                            >
+                                <Info className="size-4" />
+                            </button>
+                        </div>
+                        <div
+                            className="my-1 truncate text-3xl font-bold tabular-nums tracking-tight"
+                            data-testid="token-balance"
+                        >
+                            {formatAmount(balance ?? zeroOf(token))}
+                        </div>
+                    </div>
                 </div>
-                <div
-                    className="my-1 truncate text-3xl font-bold tabular-nums tracking-tight"
-                    data-testid="token-balance"
-                >
-                    {formatAmount(balance ?? zeroOf(token))}
+                <div className="lg:w-80 lg:shrink-0">
+                    <Actions tokenId={tokenId} />
                 </div>
             </div>
-            <Actions tokenId={tokenId} />
             {open && <Details token={token} balance={balance} />}
             <WaitingForYou wallet={wallet} user={user} tokenId={tokenId} />
             <AwaitingAcceptance wallet={wallet} user={user} tokenId={tokenId} />
