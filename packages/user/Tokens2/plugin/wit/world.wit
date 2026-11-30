@@ -210,6 +210,12 @@ interface transfer {
     /// escrow of type `kind` with this `tag` (empty for none), into the
     /// user's balance.
     withdraw: func(token-id: u32, custodian: string, kind: u8, tag: string, amount: string) -> result<_, error>;
+    /// Puts `amount` of the user's balance into what `custodian` holds
+    /// for the user, in its holding of type `kind`: a deposit at an
+    /// exchange, a payment a service will take its price from. It fails
+    /// unless the custodian takes deposits of that type. What is not
+    /// used shows as held for the user, to withdraw.
+    deposit: func(token-id: u32, custodian: string, kind: u8, amount: string, memo: string) -> result<_, error>;
     burn: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
 }
 
