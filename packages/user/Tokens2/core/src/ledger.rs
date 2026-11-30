@@ -43,6 +43,10 @@ pub struct Token {
     pub issued: Amount,
     pub burned: Amount,
     pub max_issued: Amount,
+    /// The symbol the symbol service has put on the token, as an account
+    /// number; 0 for none. This service keeps what it is told and decides
+    /// nothing about symbols.
+    pub symbol: Account,
 }
 
 /// Where funds are: `trustee.beneficiary[.kind[.tag]]`. The trustee holds
@@ -193,6 +197,8 @@ impl IconType {
 
 pub trait Ledger {
     // The service's tables.
+    /// The account of the service that says which symbol a token has.
+    fn symbol_service(&self) -> Account;
     fn config(&self) -> Config;
     fn set_config(&mut self, config: &Config);
     fn token(&self, id: Tid) -> Option<Token>;

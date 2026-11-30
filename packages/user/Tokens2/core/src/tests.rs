@@ -12,7 +12,7 @@ use crate::actions::Action;
 use crate::events::{self, Audience, Event, Kind};
 use crate::ledger::{Addr, IconType, Ledger};
 use crate::model::fuzz::{likely_action, random_action, Cast, Rng, SAVINGS, TRADING};
-use crate::model::{MemLedger, SERVICE};
+use crate::model::{MemLedger, SERVICE, SYMBOLS};
 use crate::view::{read_token, snapshot, View};
 use crate::{kind, setting, token_flag, Account, Amount, Error, State, Tid};
 use std::collections::BTreeSet;
@@ -29,6 +29,7 @@ const NOBODY: Account = 99; // does not exist
 const CAST: Cast = Cast {
     users: USERS,
     service: SERVICE,
+    symbols: SYMBOLS,
     exchange: EXCHANGE,
     vserver: VSERVER,
     nobody: NOBODY,
@@ -38,7 +39,7 @@ const CAST: Cast = Cast {
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
     l.accounts.extend(USERS);
-    l.accounts.extend([SERVICE, EXCHANGE, VSERVER]);
+    l.accounts.extend([SERVICE, SYMBOLS, EXCHANGE, VSERVER]);
     l.files.insert([1; 32], 1000);
     l.files.insert([2; 32], 32 * 1024);
     l.files.insert([3; 32], 32 * 1024 + 1);
@@ -237,8 +238,59 @@ fn an_account_that_rejects_a_token_is_not_given_escrows_of_it_that_it_could_with
     // Nobody can block themselves from being given fuel.
     send(&mut l, ALICE, t, own(ALICE), Addr::escrow(VSERVER, BOB, kind::FUEL), 5).unwrap();
     // And carol, who only asks, is given hers.
-    send(&mut l, ALICE, t, own(ALICE), Addr::escrow(EXCHANGE, CAROL, SAVINGS), 5).unwrap();
+    let carols = Addr::escrow(EXCHANGE, CAROL, SAVINGS);
+    send(&mut l, ALICE, t, own(ALICE), carols, 5).unwrap();
     assert_eq!(totals(&l, CAROL, t), (0, 0, 5));
+    // Until she rejects the token: then nobody adds to it either, though
+    // she and its trustee still can, and she can still take it home.
+    l.push(CAROL, &Action::SetState { token: t, state: State::Reject }).unwrap();
+    assert_eq!(send(&mut l, ALICE, t, own(ALICE), carols, 5), Err(Error::Rejected));
+    send(&mut l, CAROL, t, carols, own(CAROL), 2).unwrap();
+    send(&mut l, CAROL, t, own(CAROL), carols, 1).unwrap();
+    assert_eq!(totals(&l, CAROL, t), (1, 0, 4));
+    l.check(t);
+}
+
+#[test]
+fn an_account_that_now_rejects_a_token_still_settles_what_was_waiting() {
+    let (mut l, t) = world();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 30).unwrap();
+    let first = rested(&l);
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 7).unwrap();
+    let second = rested(&l);
+    // Bob rejects the token from now on. What already waits is untouched:
+    // he can still accept it, which is his own act...
+    l.push(BOB, &Action::SetState { token: t, state: State::Reject }).unwrap();
+    send(&mut l, BOB, t, first, own(BOB), 30).unwrap();
+    assert_eq!(l.own(BOB, t), 30);
+    // ...and alice, who now rejects it too, still gets back what he
+    // declines and what she cancels: she already held it.
+    l.push(ALICE, &Action::SetState { token: t, state: State::Reject }).unwrap();
+    send(&mut l, BOB, t, second, own(ALICE), 7).unwrap();
+    assert_eq!(rested(&l), own(ALICE));
+    assert_eq!((l.own(ALICE, t), totals(&l, ALICE, t).1), (970, 0));
+    l.check(t);
+}
+
+#[test]
+fn a_waiting_transfer_can_be_passed_on_without_being_accepted() {
+    let (mut l, t) = world();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 30).unwrap();
+    let from_alice = rested(&l);
+    // Bob sends it on to carol without taking it into his balance. It
+    // waits for carol with bob, who sent it, as the one holding it: he
+    // became a trustee without the funds ever being in his balance.
+    send(&mut l, BOB, t, from_alice, own(CAROL), 30).unwrap();
+    let from_bob = rested(&l);
+    assert_eq!((from_bob.trustee, from_bob.beneficiary), (BOB, CAROL));
+    assert_eq!(totals(&l, ALICE, t), (970, 0, 0));
+    assert_eq!(totals(&l, BOB, t), (0, 30, 0));
+    assert_eq!(totals(&l, CAROL, t), (0, 0, 30));
+    // Bob's view lists it among what he sent and can take back.
+    let bob = snapshot(&l, BOB, 1, &BTreeSet::new());
+    assert!(bob.escrows.contains_key(&(t, from_bob)));
+    send(&mut l, BOB, t, from_bob, own(BOB), 30).unwrap();
+    assert_eq!(l.own(BOB, t), 30);
     l.check(t);
 }
 
@@ -571,6 +623,46 @@ fn packed_events_carry_their_readers_and_read_back() {
     assert!(largest.data().len() <= events::MAX_EVENT_DATA, "{} bytes", largest.data().len());
 }
 
+#[test]
+fn a_tokens_symbol_is_what_the_symbol_service_says_and_everybody_is_told() {
+    let (mut l, t) = world();
+    let cfe = 0xCFE;
+    // Nobody else names a token: not its owner, not this service.
+    for sender in [ALICE, BOB, SERVICE] {
+        assert_eq!(l.push(sender, &Action::SetSymbol { token: t, symbol: cfe }), Err(Error::Unauthorized));
+    }
+    assert_eq!(l.push(SYMBOLS, &Action::SetSymbol { token: 99, symbol: cfe }), Err(Error::TokenNotFound));
+    l.take_events();
+
+    // A reader who holds the token, and one who is not signed in and
+    // watches it, both follow.
+    let mut holder = snapshot(&l, ALICE, 0, &BTreeSet::new());
+    let mut public = snapshot(&l, 0, 0, &BTreeSet::from([t]));
+    assert_eq!(holder.tokens[&t].symbol, 0);
+
+    l.push(SYMBOLS, &Action::SetSymbol { token: t, symbol: cfe }).unwrap();
+    assert_eq!(l.token(t).unwrap().symbol, cfe);
+    let emitted = l.take_events();
+    assert_eq!(emitted, vec![(Audience::Public, Event::SymbolSet { token: t, symbol: cfe })]);
+    for view in [&mut holder, &mut public] {
+        deliver(view, 1, &emitted, &l);
+        assert_eq!(view.tokens[&t].symbol, cfe);
+        assert_eq!(*view, snapshot(&l, view.me, 1, &view.watched));
+    }
+
+    // Saying the same again changes nothing and tells nobody.
+    l.push(SYMBOLS, &Action::SetSymbol { token: t, symbol: cfe }).unwrap();
+    assert!(l.take_events().is_empty());
+
+    // Taken off: the token is known by its number again.
+    l.push(SYMBOLS, &Action::SetSymbol { token: t, symbol: 0 }).unwrap();
+    let emitted = l.take_events();
+    assert_eq!(emitted, vec![(Audience::Public, Event::SymbolSet { token: t, symbol: 0 })]);
+    deliver(&mut holder, 2, &emitted, &l);
+    assert_eq!(holder.tokens[&t].symbol, 0);
+    l.check(t);
+}
+
 // ---- the invariant ----
 
 /// Gives a view the events of one block that its reader may read, through
@@ -688,7 +780,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
 fn query_plus_events_is_the_next_query() {
     let mut counts = std::collections::BTreeMap::new();
     let mut accepted = 0;
-    for seed in 1..=300 {
+    for seed in 1..=400 {
         accepted += run(seed * 0x9E37_79B9_7F4A_7C15, 200, &mut counts);
     }
     // The sequences must actually do things, not only be refused: every
@@ -697,7 +789,7 @@ fn query_plus_events_is_the_next_query() {
     assert!(accepted > 20_000, "only {accepted} actions were accepted");
     for kind in [
         "Create", "Mint", "Burn", "Recall", "Transfer", "SetState", "SetOffer", "SetTokenConf",
-        "SetIcon", "RemoveIcon", "SetSysToken",
+        "SetIcon", "RemoveIcon", "SetSysToken", "SetSymbol",
     ] {
         let n = counts.get(kind).copied().unwrap_or(0);
         assert!(n >= 20, "{kind} succeeded only {n} times: {counts:?}");
