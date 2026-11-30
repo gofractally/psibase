@@ -514,7 +514,7 @@ fn process_mod(
             let mut event_schema_init = quote! {};
             let mut gql_members = proc_macro2::TokenStream::new();
             let mut gql_dispatch = proc_macro2::TokenStream::new();
-            for (fn_index, event_opts) in fns {
+            for (event_index, (fn_index, event_opts)) in fns.into_iter().enumerate() {
                 if let Item::Fn(f) = &items[fn_index] {
                     let mut invoke_args = quote! {};
                     let mut invoke_struct_args = quote! {};
@@ -526,6 +526,7 @@ fn process_mod(
                         f,
                         &mut event_callers,
                         &invoke_args,
+                        event_index,
                     );
                     process_event_name(psibase_mod, &db, f, &mut event_structs);
                     process_event_schema(

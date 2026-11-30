@@ -1,6 +1,7 @@
 #include <atomic>
 #include <boost/filesystem/operations.hpp>
 #include <psibase/ActionContext.hpp>
+#include <psibase/EventIndexer.hpp>
 #include <psibase/FileStore.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/NativeAotCache.hpp>
@@ -443,6 +444,24 @@ struct test_chain
           this->db.directory() / "files" / std::to_string(nextFileStore++));
       state.shared_memory_cache.init(*sys);
       head = this->db.getHead();
+      // History is indexed as on a node: by a thread of the chain's own,
+      // which the block waits for (gofractally/psibase#2311). So a test
+      // that pushes a transaction and then asks for history gets it.
+      sys->eventIndexer = std::make_shared<psibase::EventIndexer>(
+          [this, sockets = sys->sockets]
+          {
+             auto ctx = std::make_unique<psibase::SystemContext>(
+                 psibase::SystemContext{this->db,
+                                        this->state.shared_wasm_cache,
+                                        {},
+                                        this->state.watchdogManager,
+                                        sockets});
+             ctx->trace = false;
+             return ctx;
+          });
+      // A test never waits for the indexer for ever: a mistake in the
+      // hand-off stops the test with a message that says which wait it was
+      sys->eventIndexer->waitLimit = std::chrono::seconds{120};
    }
 
    test_chain(::state&                         state,
@@ -528,6 +547,7 @@ struct test_chain
          blockContext->uiEvents = std::move(spareEvents);
       else
          blockContext->uiEvents = std::make_unique<psibase::UiEventBlock>(maxEvents);
+      blockContext->beginIndexing();
    }
 
    // The events of the blocks finished since takeEvents was last called

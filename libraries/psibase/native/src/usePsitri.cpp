@@ -327,6 +327,11 @@ namespace psibase
       return impl->trie->start_write_session();
    }
 
+   std::shared_ptr<storage::owned_writer> SharedDatabase::createOwnedWriter()
+   {
+      return impl->trie->start_owned_writer();
+   }
+
    void SharedDatabase::setHead(Writer& writer, ConstRevisionPtr revision)
    {
       return impl->setHead(writer, revision);
@@ -733,14 +738,28 @@ namespace psibase
       // transaction made the write, and a cancellation there fails that
       // transaction like any other storage call it makes. The fold that ends
       // a block runs from writeRevision(), outside any transaction.
-      void fold()
+      // A database whose changes stay aside until the revision is written
+      // (Database::deferFold): its tree is replaced by one another thread
+      // built, and these changes go on top of that.
+      std::array<bool, numChainDatabases> deferred = {};
+      // Databases whose trees are edited by a writer of this thread's own
+      // (Database::setOwnedWriter)
+      std::array<std::shared_ptr<storage::owned_writer>, numChainDatabases> owned;
+      void fold(bool all = false)
       {
          check((bool)writeSession, "writeSession is missing");
          for (std::size_t i = 0; i < numChainDatabases; ++i)
          {
             auto& changes = pending[i];
-            if (changes.empty())
+            if (changes.empty() || (deferred[i] && !all))
                continue;
+            if (owned[i])
+            {
+               check(frames.empty(), "an owned writer has no nested sessions");
+               owned[i]->apply(work.roots[i], changes);
+               changes.clear();
+               continue;
+            }
             for (auto& frame : frames)
             {
                writeSession->apply(frame.roots[i], changes, &frame.marks[i]);
@@ -752,7 +771,8 @@ namespace psibase
       }
       void endWrite()
       {
-         writing = false;
+         writing  = false;
+         deferred = {};
          frames.clear();
          for (auto& changes : pending)
             changes.clear();
@@ -843,7 +863,7 @@ namespace psibase
       {
          check((bool)writeSession, "writeSession is missing");
          check(writing && frames.empty(), "not final commit");
-         fold();
+         fold(true);
          auto rev = work.clone();
          shared.impl->writeRevision(*writeSession, blockId, *rev);
          baseRevision = std::move(rev);
@@ -875,7 +895,13 @@ namespace psibase
          if (!writing)
             return baseRevision;
          fold();
-         return work.clone();
+         auto result = work.clone();
+         // What is kept aside until the end is in the trees handed out
+         // all the same: applied to a copy, and kept.
+         for (std::size_t i = 0; i < numChainDatabases; ++i)
+            if (deferred[i] && !pending[i].empty())
+               writeSession->apply(result->roots[i], pending[i]);
+         return result;
       }
 
       void checkoutEmptySubjective()
@@ -1047,6 +1073,25 @@ namespace psibase
    ConstRevisionPtr Database::getBaseRevision()
    {
       return impl->baseRevision;
+   }
+
+   void Database::setOwnedWriter(DbId db, std::shared_ptr<storage::owned_writer> writer)
+   {
+      impl->owned[(int)db] = std::move(writer);
+   }
+
+   void Database::deferFold(DbId db)
+   {
+      check(impl->writing && impl->frames.empty(), "deferFold needs the top-level write session");
+      check(impl->pending[(int)db].empty(), "deferFold comes before the first write");
+      impl->deferred[(int)db] = true;
+   }
+
+   void Database::adoptRoot(DbId db, const ConstRevisionPtr& from)
+   {
+      check(impl->writing && impl->frames.empty(), "adoptRoot needs the top-level write session");
+      check(impl->deferred[(int)db], "adoptRoot needs deferFold");
+      impl->work.roots[(int)db] = from->roots[(int)db];
    }
 
    ConstRevisionPtr Database::getModifiedRevision()

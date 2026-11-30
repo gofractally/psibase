@@ -1,4 +1,5 @@
 #pragma once
+#include <psibase/UiEvent.hpp>
 #include <psibase/api.hpp>
 #include <psibase/block.hpp>
 #include <psibase/check.hpp>
@@ -14,6 +15,7 @@
 #include <psio/wire_type.hpp>
 
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <string>
 #include <tuple>
@@ -327,12 +329,72 @@ namespace psibase
                                          std::forward<Args>(args)...)})});
       }
 
+      // A history event (gofractally/psibase#2311) is handed to the node
+      // with the `emitEvent` host function: one copy into the block's
+      // buffer. A thread of the node's own stores and indexes it; nothing
+      // of that is done here, or in this transaction's time. Its data is
+      // its name followed by its packed arguments, written once into one
+      // buffer. It is streamed to the `Audience` that is its first
+      // argument, if it has one, and otherwise to nobody.
+      //
+      // (A merkle event is consensus and goes to the `events` service:
+      // MerkleEventProxy.)
+      template <std::size_t I, auto MemberPtr, typename... Args>
+      void call(Args&&... args) const
+      {
+         check(event_log == EventDb::historyEvent, "not a history event");
+         std::vector<char> data(eventNameSize);
+         const auto        name = methodNumber<I, MemberPtr>.value;
+         std::memcpy(data.data(), &name, eventNameSize);
+         const Audience* audience = firstAudience(args...);
+         psio::method_args_append_pssz<MethodClass<MemberPtr>, I>(data, std::forward<Args>(args)...);
+         // One bit for each of a service's events, by its place in the list
+         const std::uint64_t type = std::uint64_t{1} << (I % eventKindShift);
+         if (audience && audience->everyone)
+            emitPublicEvent(EventKind::history, type, data);
+         else if (audience)
+            emitEvent(EventKind::history, type, audience->readers, data);
+         else
+            emitEvent(EventKind::history, type, std::span<const AccountNumber>{}, data);
+      }
+
+     private:
+      static const Audience* firstAudience() { return nullptr; }
+      template <typename First, typename... Rest>
+      static const Audience* firstAudience(const First& first, const Rest&...)
+      {
+         if constexpr (std::is_same_v<std::remove_cvref_t<First>, Audience>)
+            return &first;
+         else
+            return nullptr;
+      }
+   };
+
+   /// Emits a merkle event: a call to the `events` service, which returns
+   /// the event's number.
+   struct MerkleEventProxy
+   {
+      explicit MerkleEventProxy(AccountNumber s) : sender(s) {}
+      AccountNumber sender;
+
       template <std::size_t I, auto MemberPtr, typename... Args>
       EventNumber call(Args&&... args) const
       {
-         auto action = pack<I, MemberPtr, Args...>(std::forward<Args>(args)...);
+         auto action = psio::to_pssz(LazyAction{
+             sender, AccountNumber{"events"}, MethodNumber{"event"},
+             psio::packed(std::tuple{EventDb::merkleEvent, methodNumber<I, MemberPtr>,
+                                     psio::method_args_packed<MethodClass<MemberPtr>, I>(
+                                         std::forward<Args>(args)...)})});
          return callPacked<EventNumber>(std::span<const char>{action}).unpack();
       }
+   };
+   template <typename T>
+   struct MerkleEventEmitter : public psio::reflect<T>::template proxy<MerkleEventProxy>
+   {
+      using Base = typename psio::reflect<T>::template proxy<MerkleEventProxy>;
+      MerkleEventEmitter() : Base{getReceiver()} {}
+      auto* operator->() const { return this; }
+      auto& operator*() const { return *this; }
    };
 
    /// Emits events
@@ -351,7 +413,7 @@ namespace psibase
    /// * `e.history().myEvent(a, s);`
    /// * `e.merkle().credit(from, to, amount);`
    ///
-   /// These functions return a `psibase::EventNumber`, aka `uint64_t`, which uniquely identifies the event. This number supports lookup; see [Service::events].
+   /// A history event returns nothing: it is handed to the node, which stores and indexes it on a thread of its own, and is streamed to the `psibase::Audience` that is its first argument if it has one. A merkle event returns its `psibase::EventNumber`.
    ///
    /// @hidebases
    template <typename T = void>
@@ -379,7 +441,7 @@ namespace psibase
       /// Emit Merkle events
       ///
       /// See [Emit Methods](#emit-methods)
-      auto merkle() const { return EventEmitter<typename T::Events::Merkle>(EventDb::merkleEvent); }
+      auto merkle() const { return MerkleEventEmitter<typename T::Events::Merkle>(); }
 
       /// Emit events from sender
       ///

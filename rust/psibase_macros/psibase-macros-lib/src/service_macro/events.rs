@@ -79,6 +79,7 @@ pub fn process_event_callers(
     f: &ItemFn,
     event_callers: &mut proc_macro2::TokenStream,
     invoke_args: &proc_macro2::TokenStream,
+    index: usize,
 ) {
     let name = &f.sig.ident;
     let name_str = name.to_string();
@@ -99,14 +100,48 @@ pub fn process_event_callers(
         .filter(|attr| matches!(attr.style, AttrStyle::Outer) && attr.meta.path().is_ident("doc"))
         .fold(quote! {}, |a, b| quote! {#a #b});
 
+    // An event whose first argument is an `Audience` says who it is
+    // streamed to.
+    let audience = match inputs.first() {
+        Some(syn::FnArg::Typed(first)) => {
+            let is_audience = match &*first.ty {
+                syn::Type::Path(path) => path
+                    .path
+                    .segments
+                    .last()
+                    .map_or(false, |segment| segment.ident == "Audience"),
+                _ => false,
+            };
+            match (&*first.pat, is_audience) {
+                (syn::Pat::Ident(name), true) => {
+                    let name = &name.ident;
+                    quote! { let audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::Some(::core::clone::Clone::clone(&#name)); }
+                }
+                _ => quote! { let audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; },
+            }
+        }
+        _ => quote! { let audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; },
+    };
+
     // The data of an event is the PSSZ of its argument record.
     *event_callers = quote! {
         #event_callers
 
         #outer_doc
-        pub fn #name(&self, #inputs) -> u64 {
+        pub fn #name(&self, #inputs) {
             #inner_doc
-            <#psibase_mod::services::events::Wrapper as #psibase_mod::ServiceWrapper>::call().event(self.event_log, #method_number, #psio_mod::to_pssz(&#args_mod::#name { #invoke_args }).into())
+            // A history event goes to the node with the emitEvent host
+            // function and is stored and indexed by a thread of the node's
+            // own; it is streamed to the Audience that is its first
+            // argument, if it has one. A merkle event is consensus and goes
+            // to the events service.
+            #audience
+            let args = #psio_mod::to_pssz(&#args_mod::#name { #invoke_args });
+            if self.event_log.is_history() {
+                #psibase_mod::emit_history_event(#index, #method_number, audience.as_ref(), &args);
+            } else {
+                <#psibase_mod::services::events::Wrapper as #psibase_mod::ServiceWrapper>::call().event(self.event_log, #method_number, args.into());
+            }
         }
     };
 }
