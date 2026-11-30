@@ -3,6 +3,22 @@ package symbol:plugin;
 interface api {
     use host:types/types.{error};
 
+    /// What it takes to buy a symbol now.
+    record price-quote {
+        /// It exists already: it cannot be bought.
+        taken: bool,
+        /// Symbols of this many letters are for sale, and this is one.
+        on-sale: bool,
+        /// The price of the moment, in the smallest unit of the token
+        /// `token-id`, as digits. It moves with demand.
+        price: string,
+        /// The network's token of the `tokens2` service, which the price
+        /// is in; 0 if the network has not named one.
+        token-id: u32,
+        /// The symbol service takes payment in that token.
+        open: bool,
+    }
+
     /// Creates a new symbol. An NFT representing ownership of this symbol will be credited to the creator account.
     ///
     /// Parameters:
@@ -31,6 +47,16 @@ interface api {
     /// Takes the symbol off a `tokens2` token the user owns, and takes
     /// the symbol's NFT back, so that it can be put on another token.
     unassign: func(token-id: u32) -> result<_, error>;
+
+    /// What `symbol` would cost to buy now, and whether it can be bought.
+    quote: func(symbol: string) -> result<price-quote, error>;
+
+    /// Buys `symbol` and puts it on a `tokens2` token the user owns, for
+    /// at most `max-price` (digits, in the smallest unit of the network's
+    /// token). The price is taken from what the user has paid in to the
+    /// symbol service (a deposit the wallet makes first, with the token
+    /// service's own plugin); what is left stays the user's to withdraw.
+    buy-for-token: func(token-id: u32, symbol: string, max-price: string) -> result<_, error>;
 }
 
 interface admin {

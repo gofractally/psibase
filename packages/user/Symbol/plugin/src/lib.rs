@@ -12,7 +12,7 @@ use psibase::define_trust;
 use psibase::services::tokens;
 
 use crate::errors::ErrorType;
-use crate::graphql::{fetch_assigned, fetch_free_symbols, fetch_symbol_owner_nft};
+use crate::graphql::{fetch_assigned, fetch_free_symbols, fetch_quote, fetch_symbol_owner_nft};
 
 mod errors;
 mod graphql;
@@ -26,11 +26,12 @@ define_trust! {
         High => "
         High trust grants the abilities of the Medium trust level, plus these abilities:
             - Map symbols to tokens.
-            - Put a symbol you hold on a token you own, and take it off.",
+            - Put a symbol you hold on a token you own, and take it off.
+            - Buy a symbol for a token you own, with what you have paid in to the symbol service.",
     }
     functions {
         Medium => [create],
-        High => [map_symbol, assign, unassign],
+        High => [map_symbol, assign, unassign, buy_for_token],
         Max => [sell_length, del_length],
     }
 }
@@ -117,6 +118,28 @@ impl Api for SymbolPlugin {
         )?;
         let args = psio::to_pssz(&symbol::action_structs::assign { token_id, symbol: name });
         add_action_to_transaction(<symbol::action_structs::assign as psio::interface::Method>::NAME, &args)
+    }
+
+    // A price is public.
+    fn quote(symbol: String) -> Result<bindings::exports::symbol::plugin::api::PriceQuote, Error> {
+        let quote = fetch_quote(&symbol.to_ascii_lowercase())?;
+        Ok(bindings::exports::symbol::plugin::api::PriceQuote {
+            taken: quote.taken,
+            on_sale: quote.on_sale,
+            price: quote.price,
+            token_id: quote.token,
+            open: quote.open,
+        })
+    }
+
+    fn buy_for_token(token_id: u32, symbol: String, max_price: String) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::buy_for_token)?;
+
+        let name: psibase::AccountNumber =
+            symbol.to_ascii_lowercase().parse().map_err(|_| ErrorType::SymbolDoesNotExist)?;
+        let max_price: u64 = max_price.parse().map_err(|_| ErrorType::InvalidPrice(max_price.clone()))?;
+        let args = psio::to_pssz(&symbol::action_structs::buyFor { token_id, symbol: name, max_price });
+        add_action_to_transaction(<symbol::action_structs::buyFor as psio::interface::Method>::NAME, &args)
     }
 
     fn unassign(token_id: u32) -> Result<(), Error> {

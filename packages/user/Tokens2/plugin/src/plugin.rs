@@ -336,6 +336,22 @@ impl Transfer for Tokens2Plugin {
     }
 
     #[psibase_plugin::authorized(High)]
+    fn deposit(
+        token_id: u32,
+        custodian: String,
+        kind: u8,
+        amount: String,
+        memo_text: String,
+    ) -> Result<(), Error> {
+        let me = me()?;
+        let to = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag: String::new() };
+        let amount = amount_of(token_id, &amount)?;
+        let memo_text = memo(memo_text)?;
+        Tokens2::add_to_tx().transfer(token_id, Address::own(me), to, amount, memo_text, vec![], false);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
     fn withdraw(token_id: u32, custodian: String, kind: u8, tag: String, amount: String) -> Result<(), Error> {
         let me = me()?;
         // The escrow as the wallet listed it: its tag is part of which

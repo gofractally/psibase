@@ -2,6 +2,10 @@
 
 pub mod events;
 
+/// The type of the escrow a buyer pays in to at this service, in the
+/// `tokens2` service: the first of the types a trustee names itself.
+pub const PAYMENT: u8 = 16;
+
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::{ComplexObject, SimpleObject};
@@ -69,6 +73,40 @@ pub mod tables {
                 );
                 Tokens::call().reject(billing_token, sender, "Dust return".try_into().unwrap())
             }
+        }
+
+        /// Takes the price of one symbol of this length from what `buyer`
+        /// has paid in to this service: its escrow of type `PAYMENT`
+        /// here, in the network's token of the `tokens2` service. Nothing
+        /// is pulled from a balance: the buyer deposited it, and what is
+        /// not spent stays theirs to withdraw. Gives the price.
+        pub fn charge(&self, buyer: AccountNumber, max_price: u64) -> u64 {
+            let token = tokens2::Wrapper::call().getSysToken();
+            assert!(token != 0, "the network has not named the token symbols are sold in");
+            let price = DiffAdjust::call().increment(self.nftId, 1);
+            assert!(
+                price <= max_price,
+                "{}",
+                format!("the price is now {price}, more than the {max_price} offered"),
+            );
+            if price > 0 {
+                let service = get_service();
+                tokens2::Wrapper::call().transfer(
+                    token,
+                    tokens2::Address {
+                        trustee: service,
+                        beneficiary: buyer,
+                        kind: crate::PAYMENT,
+                        tag: String::new(),
+                    },
+                    tokens2::Address::own(service),
+                    price,
+                    "symbol purchase".to_string(),
+                    Vec::new(),
+                    false,
+                );
+            }
+            price
         }
 
         pub fn delete(&self) {
@@ -351,6 +389,46 @@ pub mod tables {
             crate::Wrapper::emit().history().symEvent(symbol, owner, crate::service::ASSIGNED);
         }
 
+        /// Buys `symbol` for `buyer` and puts it on `token_id`, which
+        /// `buyer` must own, in one step. The price is taken from what
+        /// the buyer has paid in to this service (`SymbolLength::charge`).
+        ///
+        /// The symbol's NFT is never handed over and back: this service
+        /// mints it and keeps it, as it holds the NFT of every symbol
+        /// that is on a token. Taking the symbol off offers it to the
+        /// token's owner, as for any other.
+        pub fn buy(token_id: u32, symbol: AccountNumber, max_price: u64, buyer: AccountNumber) {
+            let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            assert_eq!(
+                Nft::call().getNft(token.nft).map(|n| n.owner),
+                Some(buyer),
+                "only the token's owner may give it a symbol",
+            );
+            assert!(Self::of_token(token_id).is_none(), "token already has a symbol");
+            assert!(Symbol::get(symbol).is_none(), "Symbol already exists");
+            let text = symbol.to_string();
+            assert!(
+                text.chars().all(|c| c.is_ascii_lowercase()),
+                "Symbol may only contain lowercase alphabetic characters",
+            );
+            SymbolLength::get(text.len() as u8)
+                .expect("Symbol length is not for sale")
+                .charge(buyer, max_price);
+
+            let sym = Symbol::new(symbol, Nft::call().mint(None));
+            sym.save();
+            crate::Wrapper::emit().history().symEvent(symbol, buyer, CREATED);
+            crate::events::emit(&crate::events::Event::Created {
+                symbol: symbol.value,
+                nft: sym.ownerNft,
+                recipient: get_service().value,
+            });
+            AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
+            tokens2::Wrapper::call().setSymbol(token_id, Some(symbol));
+            crate::events::emit(&crate::events::Event::Assigned { symbol: symbol.value, token: token_id });
+            crate::Wrapper::emit().history().symEvent(symbol, buyer, crate::service::ASSIGNED);
+        }
+
         /// Takes the symbol off `token_id` and offers its NFT to `owner`,
         /// who must own the token.
         pub fn unassign(token_id: u32, owner: AccountNumber) {
@@ -412,14 +490,55 @@ pub mod service {
 
     #[action]
     fn sellLength(length: u8, initial_price: Quantity, target: u32, floor_price: Quantity) {
-        Tokens::call()
-            .getSysToken()
-            .expect("system token must be defined");
+        // A price is in the network's token: of the `tokens2` service for
+        // `buyFor`, of the old `tokens` service for `create`. One of them
+        // has to exist for a price to mean anything.
+        let new_token = tokens2::Wrapper::call().getSysToken();
+        assert!(
+            new_token != 0 || Tokens::call().getSysToken().is_some(),
+            "system token must be defined",
+        );
         assert!(
             get_sender() == get_service(),
             "only symbols account can sell lengths",
         );
         SymbolLength::add(length, initial_price.value, target, floor_price.value);
+        if new_token != 0 {
+            open_sales(new_token);
+        }
+    }
+
+    /// Lets buyers pay in: offers, in the network's token of the
+    /// `tokens2` service, an escrow of type `PAYMENT` that anyone may
+    /// open for themselves, deposit into, and take back from in part.
+    fn open_sales(token: u32) {
+        // tokens2's escrow settings: 2 deposits land, 16 may leave in part.
+        const AUTO_DEPOSIT: u8 = 2;
+        const PARTIAL: u8 = 16;
+        tokens2::Wrapper::call().setOffer(token, crate::PAYMENT, Some(AUTO_DEPOSIT | PARTIAL));
+    }
+
+    /// Opens this service to payment in the network's token of the
+    /// `tokens2` service, where it was named after lengths were put on
+    /// sale. Anyone may call it; once open it changes nothing.
+    #[action]
+    fn openSales() {
+        let token = tokens2::Wrapper::call().getSysToken();
+        assert!(token != 0, "the network has not named the token symbols are sold in");
+        open_sales(token);
+    }
+
+    /// Buys a symbol and puts it on a `tokens2` token the sender owns.
+    ///
+    /// The sender first pays in: a transfer of the price, in the
+    /// network's token, from its balance to what this service holds for
+    /// it (`symbol.<sender>`, type `PAYMENT`), in this transaction or an
+    /// earlier one. The price of the moment, at most `max_price`, is
+    /// taken from there; what is left stays the sender's to withdraw.
+    /// The symbol is on the token from then on.
+    #[action]
+    fn buyFor(token_id: u32, symbol: AccountNumber, max_price: u64) {
+        Assigned::buy(token_id, symbol, max_price, get_sender());
     }
 
     #[action]

@@ -8,5 +8,6 @@ plugin_error! {
     InvalidAccount(name: String) => "Not an account name: {name}",
     NotSignedIn => "Sign in first",
     SymbolNotHeld(symbol: String) => "You do not hold the symbol {symbol}, or it is already on a token",
-    NoSymbolOnToken(token: u32) => "Token {token} has no symbol"
+    NoSymbolOnToken(token: u32) => "Token {token} has no symbol",
+    InvalidPrice(price: String) => "Not a price: {price}"
 }

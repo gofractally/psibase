@@ -41,6 +41,29 @@ namespace UserService
       std::optional<Mapping> getMapBySym(psibase::AccountNumber symbol);
       void                   delLength(uint8_t length);
 
+      // A symbol on a token of the `tokens2` service. The symbol service
+      // holds the symbol's NFT while it is on a token, and tells the token
+      // service, which keeps the symbol with the token.
+
+      /// Puts a symbol the sender owns on a token the sender owns. The
+      /// sender has offered the symbol's NFT to this service first.
+      void assign(uint32_t token_id, SID symbol);
+      /// Takes the symbol off a token the sender owns and offers its NFT
+      /// back.
+      void unassign(uint32_t token_id);
+      /// Creates a token for the sender with a symbol the sender owns, in
+      /// one action (through transact.runAs).
+      uint32_t newToken(SID symbol, uint8_t precision, uint64_t max_issued);
+      std::optional<SID>      getAssigned(uint32_t token_id);
+      std::optional<uint32_t> getTokenOf(SID symbol);
+
+      /// Opens this service to payment in the network's token of the
+      /// `tokens2` service. Anyone may call it.
+      void openSales();
+      /// Buys a symbol and puts it on a token the sender owns, for at most
+      /// `max_price`, out of what the sender has paid in to this service.
+      void buyFor(uint32_t token_id, SID symbol, uint64_t max_price);
+
       // clang-format off
       struct Events
       {
@@ -68,6 +91,13 @@ namespace UserService
       method(getByToken, token_id),
       method(getMapBySym, symbol),
       method(delLength, length),
+      method(assign, token_id, symbol),
+      method(unassign, token_id),
+      method(newToken, symbol, precision, max_issued),
+      method(getAssigned, token_id),
+      method(getTokenOf, symbol),
+      method(openSales),
+      method(buyFor, token_id, symbol, max_price),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Symbol,
       method(symEvent, symbol, actor, action),

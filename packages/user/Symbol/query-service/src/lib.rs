@@ -13,6 +13,25 @@ mod service {
     /// The most symbols one list returns.
     const MAX_LIST: usize = 100;
 
+    /// What it takes to buy a symbol now.
+    #[derive(SimpleObject)]
+    struct Quote {
+        /// It exists already: it cannot be bought.
+        taken: bool,
+        /// Symbols of this many letters are for sale, and this is one
+        /// (lower-case letters only).
+        on_sale: bool,
+        /// The price of the moment, in the smallest unit of `token`, as
+        /// digits. It moves with demand: a purchase names the most it
+        /// will pay.
+        price: String,
+        /// The network's token of the `tokens2` service, which the price
+        /// is in; 0 if the network has not named one.
+        token: u32,
+        /// The symbol service takes payment in that token.
+        open: bool,
+    }
+
     /// A symbol and the NFT that carries it.
     #[derive(SimpleObject)]
     struct HeldSymbol {
@@ -96,6 +115,27 @@ mod service {
                 })
                 .take(MAX_LIST)
                 .collect()
+        }
+
+        /// What `symbol` would cost to buy now with `buyFor`, and whether
+        /// it can be bought at all. Public.
+        async fn quote(&self, symbol: String) -> Quote {
+            let token = tokens2::Wrapper::call().getSysToken();
+            let open = token != 0
+                && tokens2::Wrapper::call()
+                    .getOffer(token, symbol::SERVICE, symbol::PAYMENT)
+                    .is_some();
+            let well_formed = !symbol.is_empty() && symbol.chars().all(|c| c.is_ascii_lowercase());
+            let length = well_formed.then(|| SymbolLength::get(symbol.len() as u8)).flatten();
+            let taken = well_formed
+                && symbol.parse::<AccountNumber>().ok().is_some_and(|name| Symbol::get(name).is_some());
+            Quote {
+                taken,
+                on_sale: length.is_some(),
+                price: length.map_or(0, |l| l.price().value).to_string(),
+                token,
+                open,
+            }
         }
 
         /// The symbol on a token of the `tokens2` service, with the NFT
