@@ -13,7 +13,7 @@
 //
 // The active key then goes into the supervisor's key store, the account is
 // added to the passkey's encrypted account list, and the owner key is wiped.
-import { rootHost } from "../guest-session";
+import { clearGuestSession, rootHost } from "../guest-session";
 import { accountKeys, publicKeyPem, sha256Hex } from "./account-keys";
 import {
     ANY_NAME_RULE,
@@ -29,6 +29,7 @@ import {
     keysFor,
     callPlugin,
     dropFromDevice,
+    dropPendingName,
     heldAccounts,
     notePasskey,
     loadDevice,
@@ -42,7 +43,8 @@ import {
 } from "./device";
 import { derHex, parsePrivateKey, signWith } from "./imported-key";
 import { pushSigned } from "./owner-tx";
-import { type Unlocked } from "./passkey";
+import { dropHeld } from "./held-root";
+import { type Unlocked, canDiscardPasskey, discardPasskey } from "./passkey";
 
 interface LinkInfo {
     provider: string;
@@ -296,15 +298,35 @@ export const runAccountStep = async (ctx: PageContext) => {
         list.hidden = false;
     };
 
+    // Leaves the sign-up that is in progress and goes back to the first
+    // screen. The passkey made for the name that was picked is of no use to
+    // anybody: the password manager is told so where the browser can.
+    const startOver = async () => {
+        const made = ctx.session.credentialId;
+        if (canDiscardPasskey()) await discardPasskey(made).catch((e) => console.warn(e));
+        dropPendingName();
+        await dropHeld();
+        clearGuestSession();
+        window.location.replace(
+            `${window.location.pathname}?app=${encodeURIComponent(ctx.app)}&path=${encodeURIComponent(ctx.path)}`,
+        );
+    };
+
     const showProviders = (status: Status) => {
+        // The name was picked on the first screen and its passkey made:
+        // this step is about that account, and says so.
+        const picked = loadDevice().pendingName;
         frame(
-            "Create your account",
-            "First, show you're a real person. We only keep your public handle, to give each person one account.",
+            picked ? `Create ${picked}` : "Create your account",
+            (picked ? `Your passkey for ${picked} is made. Now` : "First,") +
+                " show you're a real person. We only keep your public handle, to give each person one account.",
             2,
         );
         providerButtons(status, (p) => void startProvider(p, {}));
         links(
             guestLink,
+            // Another name is another account, with its own passkey.
+            { label: "Use a different name", run: () => void startOver() },
             { label: "Recover an account", run: () => ctx.go("account", { intent: "recover" }) },
             { label: "Import an account with its key", run: () => ctx.go("account", { intent: "import" }) },
         );
