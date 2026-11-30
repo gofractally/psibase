@@ -603,6 +603,8 @@ await step("3b.3", "B accepts; B's balance shows 25.5000, no reload; B is offere
     await card(page, "Your tokens").getByText("25.5000").waitFor({ timeout: T });
     await gone(page, "Waiting for you");
     await offer(page).waitFor({ timeout: T });
+    // The offer can be declined in plain words.
+    await offer(page).getByRole("button", { name: "Just this once" }).waitFor({ timeout: T });
     if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     return await snap(b, "balances-accepted");
 });

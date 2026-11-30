@@ -62,10 +62,13 @@ const Row = ({
  */
 const offerAlways = (tokenId: number) => {
     const name = tokenName(tokenId);
-    toast(`Always accept ${name} from now on?`, {
+    // The transfer is already accepted: this only asks about the future,
+    // and says so, with a plain way to say no.
+    toast(`Accepted. Always accept ${name} from now on?`, {
         description:
-            "What you are sent of it would go straight into your balance. You can change this on the token's page.",
+            "This transfer is in your balance either way. With always accept, what you are sent of it later goes straight in. You can change this on the token's page.",
         duration: 30000,
+        cancel: { label: "Just this once", onClick: () => undefined },
         action: {
             label: `Always accept ${name}`,
             onClick: () =>

@@ -186,7 +186,7 @@ const enter = async (page, url, name, host = new URL(url).host) => {
         const at = new URL(page.url());
         if (at.host === host && !(await visible("#signin"))) {
             await page.waitForTimeout(500);
-            if (new URL(page.url()).host === host) return;
+            if (new URL(page.url()).host === host) return did;
         }
         if (await visible(`#acct-list button:has-text("${name}")`)) {
             await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
@@ -301,9 +301,10 @@ await step("0c", "B has never opened the wallet on this device: the Tokens card 
 });
 
 let bWallet;
-await step("0d", "B opens the wallet in another tab: the account is chosen, nothing is created", b, async (page) => {
+await step("0d", "B opens the wallet in another tab and is in it as the account already signed in: no account is asked for, nothing is created", b, async (page) => {
     bWallet = await b.newPage();
-    await enter(bWallet, `${WALLET}/`, B);
+    const did = await enter(bWallet, `${WALLET}/`, B);
+    check(did.size === 0, `the sign-in page asked for: ${[...did].join(", ")}`);
     await see(bWallet, "Your tokens", 60000);
     await page.close();
 });
