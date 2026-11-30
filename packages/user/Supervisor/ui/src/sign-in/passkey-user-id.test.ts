@@ -11,18 +11,20 @@ describe("the account a passkey says it is for", () => {
         const id = userIdFor("alice", CHAIN);
         expect(text(id)).toBe("alice@00000002e6f59c720aa59533677bb8b1");
         expect(id.length).toBeLessThanOrEqual(64);
-        expect(accountOfUserId(id, CHAIN)).toEqual({ account: "alice", here: true });
+        expect(accountOfUserId(id, CHAIN)).toEqual({ account: "alice", here: true, own: true });
     });
     it("is read back from the form a used passkey gives it in", () => {
         expect(accountOfUserId(toB64Url(userIdFor("bob-2", CHAIN)), CHAIN)).toEqual({
             account: "bob-2",
             here: true,
+            own: true,
         });
     });
     it("says when the passkey is for another chain", () => {
         expect(accountOfUserId(userIdFor("alice", OTHER), CHAIN)).toEqual({
             account: "alice",
             here: false,
+            own: true,
         });
     });
     it("is the same for every passkey of a name, except one made to take the account over", () => {
@@ -32,7 +34,9 @@ describe("the account a passkey says it is for", () => {
         expect(text(fresh)).not.toBe(text(userIdFor("alice", CHAIN, true)));
         expect(fresh.length).toBeLessThanOrEqual(64);
         // It still says whose it is.
-        expect(accountOfUserId(fresh, CHAIN)).toEqual({ account: "alice", here: true });
+        // Made to take the account over, not at sign-up: it may be waiting
+        // for the account's keys, so it is never taken for a dead one.
+        expect(accountOfUserId(fresh, CHAIN)).toEqual({ account: "alice", here: true, own: false });
     });
     it("fits the longest name", () => {
         expect(userIdFor("a".repeat(18), CHAIN, true).length).toBeLessThanOrEqual(64);
