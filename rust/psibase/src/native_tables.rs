@@ -71,7 +71,7 @@ pub struct ConfigRow {
     #[psio(default = 8192)]
     pub maxUiEvents: u32,
     /// The most history events a block may emit.
-    #[psio(default = 8192)]
+    #[psio(default = 57344)]
     pub maxHistoryEvents: u32,
 }
 

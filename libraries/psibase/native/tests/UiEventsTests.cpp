@@ -267,6 +267,76 @@ TEST_CASE("dispatch: malformed events are sent to nobody", "[uievents]")
       CHECK(e.service == account("tokens"));
 }
 
+// A block of more than 65536 events is indexed with 32 bits: the width of
+// an index is the block's, the same for every selection of it, list or
+// bitmap, live or replayed.
+TEST_CASE("dispatch: a block of 65535, 65536 and 65537 events", "[uievents][wide]")
+{
+   for (std::uint32_t n : {65535u, 65536u, 65537u})
+   {
+      INFO("events in the block: " << n);
+      UiEventDispatcher dispatcher;
+      auto              few  = std::make_shared<TestSink>();
+      auto              many = std::make_shared<TestSink>();
+      dispatcher.subscribe(few, subscription(account("few"), {{account("tokens"), ~0ull}}));
+      dispatcher.subscribe(many, subscription(account("many"), {{account("tokens"), ~0ull}}));
+
+      auto block = makeBlock(1, n);
+      std::map<std::string, std::vector<std::uint32_t>> expected;
+      for (std::uint32_t i = 0; i < n; ++i)
+      {
+         std::vector<AccountNumber> audience;
+         // The first, the last two, and the ones either side of 2^16
+         if (i == 0 || i == 300 || i + 2 >= n || i == 65534)
+         {
+            audience.push_back(account("few"));
+            expected["few"].push_back(i);
+         }
+         if (i % 2 == 1 || i + 1 == n)
+         {
+            audience.push_back(account("many"));
+            expected["many"].push_back(i);
+         }
+         block->append(account("tokens"), EventKind::ui,
+                       packed({}, 1, std::to_string(i), false, audience));
+      }
+      REQUIRE(block->count() == n);
+      CHECK(UiSelection::indexBytes(n) == (n <= 65536 ? 2u : 4u));
+      dispatcher.dispatch(block);
+
+      auto check = [&](const TestSink& sink, const std::string& name, bool bitmap)
+      {
+         REQUIRE(sink.received.size() == 1);
+         CHECK(sink.wasBitmap[0] == bitmap);
+         std::vector<std::uint32_t> got;
+         for (const auto& e : sink.received[0].events)
+            got.push_back(static_cast<std::uint32_t>(std::stoul(text(e))));
+         CHECK(got == expected[name]);
+      };
+      check(*few, "few", false);
+      check(*many, "many", true);
+      // Exactly sized: the list's indexes at the block's width, and one
+      // bitmap
+      CHECK(block->selections.size() ==
+            UiSelection::listWords(static_cast<std::uint32_t>(expected["few"].size()), n) +
+                UiSelection::bitmapWords(n));
+
+      // A subscription that starts late is given the same block from what
+      // the node keeps: its selection is built apart, at the same width
+      auto late = std::make_shared<TestSink>();
+      auto lateBitmap = std::make_shared<TestSink>();
+      auto added = dispatcher.subscribe(late, subscription(account("few"), {{account("tokens"), ~0ull}}));
+      REQUIRE(added.size() == 1);
+      REQUIRE(dispatcher.replay(added[0], block));
+      check(*late, "few", false);
+      added = dispatcher.subscribe(lateBitmap,
+                                   subscription(account("many"), {{account("tokens"), ~0ull}}));
+      REQUIRE(added.size() == 1);
+      REQUIRE(dispatcher.replay(added[0], block));
+      check(*lateBitmap, "many", true);
+   }
+}
+
 TEST_CASE("dispatch: list or bitmap by how many are selected", "[uievents]")
 {
    UiEventDispatcher dispatcher;
@@ -583,7 +653,7 @@ TEST_CASE("kinds: one stream in the order emitted, the node says which kind", "[
    block->append(account("tokens"), EventKind::ui, packed({}, 0b10, "u2", true));
    // Not a kind
    block->append(account("tokens"), static_cast<EventKind>(7), packed({}, 0b01, "x", true));
-   CHECK(block->history() == std::vector<std::uint16_t>{1, 2});
+   CHECK(block->history() == std::vector<std::uint32_t>{1, 2});
    dispatcher.dispatch(block);
 
    auto names = [](const TestSink& sink)
@@ -609,7 +679,7 @@ TEST_CASE("kinds: one stream in the order emitted, the node says which kind", "[
    second->append(account("tokens"), EventKind::ui, packed({}, 1, "gone", true));
    second->append(account("tokens"), EventKind::history, packed({}, 1, "gone too", true));
    second->rollbackTo(1);
-   CHECK(second->history() == std::vector<std::uint16_t>{0});
+   CHECK(second->history() == std::vector<std::uint32_t>{0});
    CHECK(second->count() == 1);
 }
 
