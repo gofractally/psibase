@@ -132,6 +132,7 @@ fn the_wallet_shows_balances_totals_waiting_transfers_and_what_is_held() {
             token_id: t,
             amount: "5.00".into(),
             kind: TRADING,
+            tag: String::new(),
             withdrawable: true,
             whole_only: false,
         }]
@@ -145,6 +146,13 @@ fn the_wallet_shows_balances_totals_waiting_transfers_and_what_is_held() {
     assert_eq!((bob.held_for_me[0].custodian.as_str(), bob.held_for_me[0].withdrawable), ("vserver", false));
     // Nobody signed in sees no balances.
     assert!(wallet(&snapshot(&l, 0, 3, &BTreeSet::from([t]))).balances.is_empty());
+
+    // One of several escrows between the same two accounts is told apart
+    // by its tag, which is what a withdrawal has to name.
+    send(&mut l, "alice", Addr::tagged(n("exchange"), n("alice"), TRADING, 0x4d), t, 100, "");
+    let both = wallet(&snapshot(&l, n("alice"), 4, &BTreeSet::new()));
+    let held: Vec<(&str, &str)> = both.held_for_me.iter().map(|h| (h.tag.as_str(), h.amount.as_str())).collect();
+    assert_eq!(held, vec![("", "5.00"), ("0000000000000000000000000000004d", "1.00")]);
 }
 
 #[test]
@@ -284,35 +292,28 @@ fn history_names_each_movement_by_where_it_went() {
     let waiting = ("alice", "bob", kind::PENDING);
     let at_exchange = ("exchange", "alice", TRADING);
     let none = ("", "", 0);
-    // (kind, account, counterparty, custodian)
-    let said = |kind: u8, from, to| {
-        describe(kind, from, to).map(|d| (d.kind, d.account, d.counterparty, d.custodian))
-    };
-    let is = |kind: &'static str, account: &str, counterparty: &str, custodian: &str| {
-        Some((kind, account.to_string(), counterparty.to_string(), custodian.to_string()))
-    };
-    assert_eq!(said(2, none, own("alice")), is("minted", "alice", "", ""));
-    assert_eq!(said(3, own("alice"), none), is("burned", "alice", "", ""));
-    assert_eq!(said(4, own("bob"), none), is("recalled", "bob", "", ""));
-    assert_eq!(said(4, waiting, none), is("recalled", "alice", "bob", ""));
-    assert_eq!(said(5, own("alice"), own("bob")), is("transferred", "alice", "bob", ""));
-    assert_eq!(said(5, own("alice"), waiting), is("credited", "alice", "bob", ""));
-    assert_eq!(said(5, waiting, own("bob")), is("debited", "alice", "bob", ""));
-    assert_eq!(said(5, waiting, own("alice")), is("returned", "alice", "bob", ""));
-    // Into an escrow: who paid, whom it is for, who holds it. Alice
-    // deposits her own; the exchange sets its own aside for her; carol
-    // pays into what the exchange holds for alice.
-    assert_eq!(said(5, own("alice"), at_exchange), is("held", "alice", "alice", "exchange"));
-    assert_eq!(said(5, own("exchange"), at_exchange), is("held", "exchange", "alice", "exchange"));
-    assert_eq!(said(5, own("carol"), at_exchange), is("held", "carol", "alice", "exchange"));
-    // Out of one: who received, whose it was, who held it. To alice (a
-    // withdrawal), back to the exchange, and to carol.
-    assert_eq!(said(5, at_exchange, own("alice")), is("released", "alice", "alice", "exchange"));
-    assert_eq!(said(5, at_exchange, own("exchange")), is("released", "exchange", "alice", "exchange"));
-    assert_eq!(said(5, at_exchange, own("carol")), is("released", "carol", "alice", "exchange"));
-    // Between two: from what was held for alice to what is held for bob.
-    assert_eq!(said(5, at_exchange, ("exchange", "bob", TRADING)), is("moved", "alice", "bob", "exchange"));
-    assert_eq!(said(9, own("alice"), own("bob")), None);
+    let carol_waits = ("exchange", "carol", kind::PENDING);
+    assert_eq!(describe(2, none, own("alice")), Some("minted"));
+    assert_eq!(describe(3, own("alice"), none), Some("burned"));
+    assert_eq!(describe(4, own("bob"), none), Some("recalled"));
+    assert_eq!(describe(4, waiting, none), Some("recalled"));
+    assert_eq!(describe(5, own("alice"), own("bob")), Some("transferred"));
+    // Into a transfer that waits, from a balance or from an escrow.
+    assert_eq!(describe(5, own("alice"), waiting), Some("credited"));
+    assert_eq!(describe(5, at_exchange, carol_waits), Some("credited"));
+    // Out of one: to its receiver, back to its sender, or on to another.
+    assert_eq!(describe(5, waiting, own("bob")), Some("debited"));
+    assert_eq!(describe(5, waiting, own("alice")), Some("returned"));
+    assert_eq!(describe(5, waiting, own("carol")), Some("released"));
+    // Into an escrow, whoever paid, and out of one, whoever received.
+    for payer in ["alice", "exchange", "carol"] {
+        assert_eq!(describe(5, own(payer), at_exchange), Some("held"));
+        assert_eq!(describe(5, at_exchange, own(payer)), Some("released"));
+    }
+    // Between two, of one trustee or of two.
+    assert_eq!(describe(5, at_exchange, ("exchange", "bob", TRADING)), Some("moved"));
+    assert_eq!(describe(5, waiting, ("exchange", "bob", TRADING)), Some("moved"));
+    assert_eq!(describe(9, own("alice"), own("bob")), None);
 
     // What each did to one person's own balance: only what arrives in
     // it or leaves it counts.
@@ -348,6 +349,13 @@ fn history_names_each_movement_by_where_it_went() {
     assert_eq!(page.items.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), vec!["debited", "credited"]);
     // As bob reads it: it arrived when he accepted it, not when it was sent.
     assert_eq!(page.items.iter().map(|i| i.effect).collect::<Vec<_>>(), vec!["incoming", "neither"]);
+    // An entry carries both places as they were stored: alice held it for
+    // bob, and it went to bob's own balance.
+    let accepted = &page.items[0];
+    assert_eq!(
+        (accepted.from_holder.as_str(), accepted.from_owner.as_str(), accepted.to_holder.as_str(), accepted.to_owner.as_str()),
+        ("alice", "bob", "bob", "bob")
+    );
     assert_eq!((page.items[1].amount.as_str(), page.items[1].memo.as_str(), page.next.as_str()), ("25.50", "rent", "7"));
     assert_eq!(page.items[1].time, "2026-11-30T01:00:00Z");
 

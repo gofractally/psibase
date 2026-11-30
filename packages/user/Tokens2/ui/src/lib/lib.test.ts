@@ -117,147 +117,209 @@ describe("payment request links", () => {
 
 describe("describeActivity", () => {
     type Effect = "neither" | "incoming" | "outgoing";
+    /** A place: who held it, and for whom. One name: that account's balance. */
+    type Place = string | [holder: string, owner: string];
+    const place = (p: Place) => (typeof p === "string" ? [p, p] : p);
     const entry = (
         kind: string,
-        account: string,
-        counterparty = "",
-        custodian = "",
+        from: Place,
+        to: Place,
         effect: Effect = "neither",
-    ) => ({ kind, account, counterparty, custodian, effect, amount: "5.0000" });
+    ) => ({
+        kind,
+        fromHolder: place(from)[0],
+        fromOwner: place(from)[1],
+        toHolder: place(to)[0],
+        toOwner: place(to)[1],
+        effect,
+        amount: "5.0000",
+    });
+    const nowhere: Place = ["", ""];
+    /** As alice reads it. */
     const say = (...args: Parameters<typeof entry>) =>
         describeActivity(entry(...args), "alice");
+    const title = (...args: Parameters<typeof entry>) => say(...args).title;
 
     it("says who and which way", () => {
-        expect(say("transferred", "alice", "bob", "", "outgoing")).toEqual({
+        expect(say("transferred", "alice", "bob", "outgoing")).toEqual({
             title: "Sent to bob",
             effect: "out",
         });
-        expect(say("transferred", "bob", "alice", "", "incoming")).toEqual({
+        expect(say("transferred", "bob", "alice", "incoming")).toEqual({
             title: "Received from bob",
             effect: "in",
         });
-        expect(say("credited", "alice", "bob", "", "outgoing")).toEqual({
+        expect(say("minted", nowhere, "alice", "incoming").title).toBe("Minted");
+        expect(say("burned", "alice", nowhere, "outgoing").title).toBe("Burned");
+    });
+
+    it("words a transfer that waits from each side", () => {
+        // alice sent bob one that waits: alice holds it for bob.
+        const hers: Place = ["alice", "bob"];
+        expect(say("credited", "alice", hers, "outgoing")).toEqual({
             title: "Sent to bob, for them to accept",
             effect: "out",
         });
-        expect(say("credited", "bob", "alice")).toEqual({
-            title: "bob sent this, for you to accept",
-            effect: "none",
-        });
-        expect(say("debited", "bob", "alice", "", "incoming")).toEqual({
-            title: "Received from bob",
-            effect: "in",
-        });
-        expect(say("debited", "alice", "bob")).toEqual({
+        expect(say("debited", hers, "bob")).toEqual({
             title: "bob accepted your transfer",
             effect: "none",
         });
-        // A waiting transfer went back to alice, who sent it; and one
-        // bob sent alice went back to bob.
-        expect(say("returned", "alice", "bob", "", "incoming")).toEqual({
+        expect(say("returned", hers, "alice", "incoming")).toEqual({
             title: "Transfer to bob came back",
             effect: "in",
         });
-        expect(say("returned", "bob", "alice")).toEqual({
-            title: "Transfer from bob went back",
+        // bob sent alice one.
+        const his: Place = ["bob", "alice"];
+        expect(say("credited", "bob", his)).toEqual({
+            title: "bob sent this, for you to accept",
             effect: "none",
         });
-        expect(say("minted", "alice", "", "", "incoming").title).toBe("Minted");
-        expect(say("burned", "alice", "", "", "outgoing").title).toBe("Burned");
-        expect(say("recalled", "alice", "", "", "outgoing")).toEqual({
-            title: "Recalled by issuer",
-            effect: "out",
+        expect(say("debited", his, "alice", "incoming")).toEqual({
+            title: "Received from bob",
+            effect: "in",
         });
-        // From what alice held for bob, or had sent bob: not her balance.
-        expect(say("recalled", "alice", "bob").effect).toBe("none");
-        expect(say("recalled", "bob")).toEqual({
-            title: "Recalled from bob",
+        expect(say("returned", his, "bob")).toEqual({
+            title: "Transfer from bob went back",
             effect: "none",
         });
     });
 
-    it("takes the effect on the balance as the plugin gives it", () => {
-        // The same words, whatever it did: a transfer that waits and one
-        // paid out of an escrow read alike and differ in the balance.
-        expect(say("credited", "alice", "bob", "", "neither").effect).toBe(
-            "none",
+    it("does not tell a bystander that a transfer was sent to them", () => {
+        // The exchange pays carol out of what it holds for alice, and
+        // carol has yet to accept: alice is told because it was hers.
+        expect(
+            title("credited", ["exchange", "alice"], ["exchange", "carol"]),
+        ).toBe(
+            "exchange sent carol 5.0000 out of what it held for you, for them to accept",
+        );
+        // bob passes on, to carol, a transfer alice sent him that waited.
+        expect(title("credited", ["alice", "bob"], ["bob", "carol"])).toBe(
+            "bob sent carol 5.0000 out of what you held for them, for them to accept",
+        );
+    });
+
+    it("words a recall by where it was taken from", () => {
+        expect(say("recalled", "alice", nowhere, "outgoing")).toEqual({
+            title: "Recalled by issuer",
+            effect: "out",
+        });
+        expect(title("recalled", "bob", nowhere)).toBe("Recalled from bob");
+        // Not from a balance: nobody's balance moves.
+        expect(say("recalled", ["alice", "bob"], nowhere)).toEqual({
+            title: "The issuer recalled 5.0000 you held for bob",
+            effect: "none",
+        });
+        expect(title("recalled", ["exchange", "alice"], nowhere)).toBe(
+            "The issuer recalled 5.0000 that exchange held for you",
+        );
+        expect(title("recalled", ["exchange", "bob"], nowhere)).toBe(
+            "Recalled from what exchange held for bob",
         );
     });
 
     it("tells a deposit from each side", () => {
+        const hers: Place = ["exchange", "alice"];
         // alice deposits her own with the exchange.
-        expect(say("held", "alice", "alice", "exchange", "outgoing")).toEqual({
+        expect(say("held", "alice", hers, "outgoing")).toEqual({
             title: "Deposited with exchange",
             effect: "out",
         });
         // The exchange sets its own aside for alice.
-        expect(say("held", "exchange", "alice", "exchange")).toEqual({
+        expect(say("held", "exchange", hers)).toEqual({
             title: "exchange now holds 5.0000 for you",
             effect: "none",
         });
         // carol pays into what the exchange holds for alice.
-        expect(say("held", "carol", "alice", "exchange").title).toBe(
+        expect(title("held", "carol", hers)).toBe(
             "carol added 5.0000 to what exchange holds for you",
         );
         // alice pays into what the resource service holds for bob.
-        expect(say("held", "alice", "bob", "vserver", "outgoing")).toEqual({
+        expect(say("held", "alice", ["vserver", "bob"], "outgoing")).toEqual({
             title: "Paid into what vserver holds for bob",
             effect: "out",
         });
-        // alice is the custodian.
-        expect(say("held", "alice", "bob", "alice", "outgoing").title).toBe(
+        // alice is the one who holds.
+        const forBob: Place = ["alice", "bob"];
+        expect(title("held", "alice", forBob, "outgoing")).toBe(
             "You set aside 5.0000 as held for bob",
         );
-        expect(say("held", "bob", "bob", "alice").title).toBe(
+        expect(title("held", "bob", forBob)).toBe(
             "bob deposited 5.0000 with you",
         );
-        expect(say("held", "carol", "bob", "alice").title).toBe(
+        expect(title("held", "carol", forBob)).toBe(
             "carol added 5.0000 to what you hold for bob",
+        );
+        // And her own savings.
+        expect(title("held", "alice", ["alice", "alice"], "outgoing")).toBe(
+            "You set aside 5.0000 for yourself",
         );
     });
 
-    it("tells what left an escrow from each side", () => {
-        // Into alice's own balance: a withdrawal.
-        expect(say("released", "alice", "alice", "exchange", "incoming")).toEqual(
-            { title: "From what exchange held for you", effect: "in" },
-        );
-        // The exchange took it back.
-        expect(say("released", "exchange", "alice", "exchange")).toEqual({
-            title: "exchange took back 5.0000 it held for you",
+    it("says where what left an escrow went, and not who moved it", () => {
+        const hers: Place = ["exchange", "alice"];
+        // Into alice's own balance: a withdrawal, or a payout.
+        expect(say("released", hers, "alice", "incoming")).toEqual({
+            title: "From what exchange held for you",
+            effect: "in",
+        });
+        // Into the exchange's balance: it took it, or she gave it up.
+        expect(say("released", hers, "exchange")).toEqual({
+            title: "5.0000 that exchange held for you went to exchange's own balance",
             effect: "none",
         });
-        // What was held for alice went to carol; and what was held for
-        // bob came to alice.
-        expect(say("released", "carol", "alice", "exchange").title).toBe(
+        // What was held for alice went to carol; what was held for bob
+        // came to alice.
+        expect(title("released", hers, "carol")).toBe(
             "5.0000 that exchange held for you went to carol",
         );
-        expect(say("released", "alice", "bob", "exchange", "incoming")).toEqual({
+        expect(say("released", ["exchange", "bob"], "alice", "incoming")).toEqual({
             title: "Received from what exchange held for bob",
             effect: "in",
         });
-        // alice is the custodian.
-        expect(say("released", "alice", "bob", "alice", "incoming")).toEqual({
-            title: "You took back 5.0000 you held for bob",
+        // alice is the one who held.
+        const forBob: Place = ["alice", "bob"];
+        expect(say("released", forBob, "alice", "incoming")).toEqual({
+            title: "5.0000 you held for bob came back to your balance",
             effect: "in",
         });
-        expect(say("released", "bob", "bob", "alice").title).toBe(
+        expect(title("released", forBob, "bob")).toBe(
             "5.0000 you held for bob went to their balance",
         );
-        expect(say("released", "carol", "bob", "alice").title).toBe(
+        expect(title("released", forBob, "carol")).toBe(
             "5.0000 you held for bob went to carol",
+        );
+        expect(title("released", ["alice", "alice"], "alice", "incoming")).toBe(
+            "5.0000 you had set aside came back to your balance",
         );
     });
 
-    it("tells a move between two escrows from each side", () => {
-        expect(say("moved", "bob", "alice", "exchange")).toEqual({
-            title: "exchange moved 5.0000 into what it holds for you",
+    it("tells a move between two escrows, of one holder or of two", () => {
+        // One holder: an exchange fills a trade.
+        expect(say("moved", ["exchange", "bob"], ["exchange", "alice"])).toEqual({
+            title: "5.0000 that exchange held for bob is now held for you",
             effect: "none",
         });
-        expect(say("moved", "alice", "bob", "exchange").title).toBe(
+        expect(title("moved", ["exchange", "alice"], ["exchange", "bob"])).toBe(
             "5.0000 that exchange held for you is now held for bob",
         );
-        expect(say("moved", "bob", "carol", "alice").title).toBe(
-            "You moved 5.0000 you held for bob to what you hold for carol",
+        expect(title("moved", ["alice", "bob"], ["alice", "carol"])).toBe(
+            "5.0000 you held for bob is now held for carol",
+        );
+        expect(title("moved", ["exchange", "alice"], ["exchange", "alice"])).toBe(
+            "5.0000 that exchange held for you was moved between two escrows",
+        );
+        // Two holders: bob puts a transfer alice sent him, still waiting,
+        // into what the exchange holds for him. Each of the three reads
+        // something true.
+        const entryOf = entry("moved", ["alice", "bob"], ["exchange", "bob"]);
+        expect(describeActivity(entryOf, "alice").title).toBe(
+            "5.0000 you held for bob is now held by exchange for bob",
+        );
+        expect(describeActivity(entryOf, "bob").title).toBe(
+            "5.0000 that alice held for you is now held by exchange for you",
+        );
+        expect(describeActivity(entryOf, "exchange").title).toBe(
+            "5.0000 that alice held for bob is now held by you for bob",
         );
     });
 });

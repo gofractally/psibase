@@ -151,9 +151,18 @@ impl MemLedger {
             // An empty escrow is stored only if it is kept at zero.
             assert!(*amount > 0 || settings & crate::setting::KEEP_ZERO != 0, "{addr:?} is empty");
             // One with a tag, or one its beneficiary may not withdraw
-            // from, has a row; any other is in its beneficiary's record.
-            let in_row = self.state.rows.contains_key(&(token, *addr));
-            assert_eq!(in_row, !crate::ledger::is_inline(addr, *settings), "{addr:?} is in the wrong place");
+            // from, has a row. Any other is in its beneficiary's record,
+            // or, opened when that was full, in a row that keeps no memo
+            // or data, as the record would have kept none. (It is in one
+            // place only: `seen` above.)
+            let row = self.state.rows.get(&(token, *addr));
+            if crate::ledger::is_inline(addr, *settings) {
+                if let Some(row) = row {
+                    assert!(row.memo.is_empty() && row.data.is_empty(), "{addr:?} spilled with a memo");
+                }
+            } else {
+                assert!(row.is_some(), "{addr:?} is in the wrong place");
+            }
             if addr.is_pending() {
                 assert!(*settings == 0 && addr.tag != 0, "{addr:?}: a waiting transfer");
             }
