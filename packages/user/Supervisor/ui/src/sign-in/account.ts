@@ -33,9 +33,8 @@ import {
     notePasskey,
     loadDevice,
     loginFor,
-    recordAccount,
     recheckDevice,
-    refreshPasskeyLabel,
+    noteCredential,
     rememberOnDevice,
     sameKey,
     setCurrent,
@@ -237,9 +236,11 @@ export const runAccountStep = async (ctx: PageContext) => {
             list.append(button);
         });
         list.hidden = false;
+        // The passkey just made is this name's. Another name starts again
+        // on the first screen, where it gets its own.
         links(backLink, {
             label: "Use a different name",
-            run: () => (only ? showName(undefined, only) : showCreators(accounts)),
+            run: () => ctx.go("account", { intent: "new" }),
         });
     };
 
@@ -518,11 +519,8 @@ export const runAccountStep = async (ctx: PageContext) => {
             );
         }
         rememberOnDevice(entry, true);
-        // Without this a new device would not find the account by itself;
-        // it can still be found by name from "Recover an account".
-        await recordAccount(net, unlocked, entry).catch((e) => console.warn(e));
-        // The password manager now shows the passkey under the account's name.
-        await refreshPasskeyLabel();
+        // The passkey that made the keys is this account's passkey.
+        noteCredential(name, unlocked.credentialId);
         $("done-detail").textContent = `You're ${name} now`;
         ctx.show("done");
         await new Promise((r) => setTimeout(r, 900));

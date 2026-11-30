@@ -14,7 +14,7 @@ import {
     rootHost,
     saveGuestSession,
 } from "../guest-session";
-import { looksLikeWif } from "@psibase/common-lib";
+import { looksLikeWif, wifDecode } from "@psibase/common-lib";
 
 import { signText } from "./account-keys";
 import { ANY_NAME_RULE, NAME_RULE, type PageContext, type View } from "./context";
@@ -27,6 +27,7 @@ import {
     choiceFor,
     claimByName,
     clearDevice,
+    credentialFor,
     dropPendingName,
     dropFromDevice,
     enteredAsSomeoneElse,
@@ -39,9 +40,6 @@ import {
     loadDevice,
     loginFor,
     notePasskey,
-    notesToWrite,
-    refreshPasskeyLabel,
-    syncAccounts,
 } from "./device";
 import {
     Cancelled,
@@ -49,6 +47,7 @@ import {
     type PrfResult,
     Unsupported,
     type Unlocked,
+    accountOfUserId,
     canDiscardPasskey,
     canLookUpSilently,
     createPasskey,
@@ -58,6 +57,7 @@ import {
     fromB64Url,
     unlockWith,
     readPasskey,
+    userIdFor,
 } from "./passkey";
 
 // ---------------------------------------------------------------- helpers
@@ -260,10 +260,11 @@ const renderWelcome = () => {
                     `/prompt.html?classic=1&returnPath=${encodeURIComponent(destination.path)}`,
                 ),
         });
-    } else if (knownPasskey) {
-        // Someone else at this browser, or another of the visitor's passkeys.
-        setBelow(greeting ? `Not ${greeting}?` : "Not your passkey?", {
-            label: "Use a different passkey",
+    } else if (knownPasskey && greeting) {
+        // Someone else at this browser, or another of the visitor's
+        // accounts: each has its own passkey, found by its name.
+        setBelow(`Not ${greeting}?`, {
+            label: "Use a different account",
             run: () => {
                 forgetPasskeyHint();
                 nextMode = "auto";
@@ -272,15 +273,7 @@ const renderWelcome = () => {
             },
         });
     } else {
-        // A free name gets a new passkey. Someone who wants a further
-        // account under a passkey they already have says so here.
-        setBelow("", {
-            label: "I already have a passkey for this site",
-            run: () => {
-                nextMode = "existing";
-                void signIn("existing");
-            },
-        });
+        setBelow("");
     }
 
     if (destination.explicit) {
@@ -542,13 +535,23 @@ const loadRememberedCredential = (): Uint8Array | undefined => {
 // A new passkey is made under the name its holder picked, so the password
 // manager shows something they recognise. Until they have picked, making one
 // stops here and the name is asked for.
-let chosenLabel: (PasskeyLabel & { account: string; display?: string }) | undefined;
+let chosenLabel:
+    | (PasskeyLabel & { account: string; display?: string; fresh?: boolean })
+    | undefined;
 
-const newPasskey = () => {
+const bytesHex = (bytes: Uint8Array) =>
+    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+const newPasskey = async () => {
     if (!chosenLabel) throw new Error("Enter a username first.");
     working("Creating your passkey", "Follow the prompt from your device.");
-    return createPasskey(rootName, chosenLabel, () =>
-        working("One more touch", "Confirm once more to finish setting up."),
+    return createPasskey(
+        rootName,
+        chosenLabel,
+        () => working("One more touch", "Confirm once more to finish setting up."),
+        // The passkey says which account it is for. One made to take an
+        // account over never replaces a passkey that may still open it.
+        userIdFor(chosenLabel.account, bytesHex(await fetchChainId()), chosenLabel.fresh === true),
     );
 };
 
@@ -569,10 +572,16 @@ class NoPasskeyChosen extends Error {}
  * - Otherwise ask the browser for an existing passkey first. If none is
  *   chosen, the button becomes "Create a passkey".
  */
-const obtainPasskey = async (mode: Mode): Promise<PrfResult> => {
+const obtainPasskey = async (mode: Mode, credential?: Uint8Array): Promise<PrfResult> => {
     if (mode === "create") return newPasskey();
+    if (mode === "existing") {
+        // `credential` is the account's passkey if it is known; without
+        // it the device offers the passkeys it has for this site.
+        working("Checking your passkey", "Follow the prompt from your device.");
+        return readPasskey(credential);
+    }
     const remembered = loadRememberedCredential();
-    if (remembered || mode === "existing") {
+    if (remembered) {
         working("Checking your passkey", "Follow the prompt from your device.");
         return readPasskey(remembered);
     }
@@ -611,6 +620,7 @@ const fallbackShow = (mode: "keep" | "ask") => {
         mode === "keep"
             ? "Your passkey works together with this password: you need both to sign in. Make sure your password manager saves it."
             : `This passkey works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under your name. It is 52 characters and starts with K or L.`;
+    $("fb-lede").classList.remove("si-bad");
     show("fallback");
 };
 
@@ -682,6 +692,25 @@ onPasskeyWithoutSecret(async (evidence) => {
                 form.onsubmit = (e) => {
                     e.preventDefault();
                     const text = input.value;
+                    // The password is one this site made: 52 characters
+                    // that check themselves. Anything else is a slip (a
+                    // wrong entry filled in, a character lost in a copy),
+                    // said here, where it can be put right.
+                    let wellFormed = looksLikeWif(text.trim());
+                    try {
+                        if (wellFormed) wifDecode(text.trim());
+                    } catch {
+                        wellFormed = false;
+                    }
+                    if (!wellFormed) {
+                        const lede = $("fb-lede");
+                        lede.textContent = `That is not the password this site made for ${name.value || "this passkey"}. It is 52 characters and starts with K or L. Check the entry for ${name.value || window.location.hostname} in your password manager.`;
+                        lede.classList.add("si-bad");
+                        input.focus();
+                        input.select();
+                        return;
+                    }
+                    $("fb-lede").classList.remove("si-bad");
                     submittedToPasswordManager(input);
                     working("Signing you in", "Deriving your keys on this device.");
                     resolve(text);
@@ -815,57 +844,67 @@ const signIn = async (mode: Mode) => {
         // A new passkey is made under the name, so the password manager
         // shows it under something its holder recognises.
         chosenLabel = { account: name, name, displayName: name };
-        // An existing account is signed in to with a passkey its holder
-        // already has; a passkey is never created for a name that is taken.
-        // A free name is a new user: unless this browser remembers a
-        // passkey, or the visitor said they have one, a passkey is made
-        // for the name without looking for another first (#2316).
-        const prf = await obtainPasskey(
-            start.exists
-                ? "existing"
-                : mode === "auto" && !loadRememberedCredential()
-                  ? "create"
-                  : mode,
-        );
+        // Each account has a passkey of its own. An existing account is
+        // signed in to with its passkey: the one this browser knows opened
+        // it, or, on a browser that does not know, whichever the visitor
+        // picks from those they have (it is checked against the chain
+        // below). A passkey is never created for a name that is taken. A
+        // free name is a new account and gets a new passkey; the one
+        // exception is a name carried over from a chain that was started
+        // again, whose passkey this browser still has and uses once more.
+        const carried = loadDevice();
+        const reuse = !start.exists && carried.carriedPasskey === true && carried.pendingName === name;
+        const prf = start.exists
+            ? await obtainPasskey("existing", credentialFor(name))
+            : reuse
+              ? await obtainPasskey("existing", loadRememberedCredential())
+              : await obtainPasskey("create");
         working("Signing you in", "Deriving your keys on this device.");
         unlocked = await unlockWith(prf);
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
-        window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
-        notePasskey({ userId: unlocked.userId });
-        // The passkey says which accounts are this visitor's; bring their
-        // signing keys to this browser while the root is at hand.
-        try {
-            await syncAccounts(network(session), unlocked);
-        } catch (e) {
-            console.warn("Could not bring accounts to this browser", e);
-        }
-        // A passkey labelled by an earlier version of this page ("name +2")
-        // is relabelled with the account name alone.
-        void refreshPasskeyLabel().catch((e) => console.warn(e));
-        // The name that was typed is checked directly: this passkey
-        // controls it if it derives the account's key on the chain now,
-        // whether or not any list of the passkey's accounts mentions it.
+        // Which passkey this browser last used is noted only once it has
+        // opened an account or is about to make one: a passkey that turns
+        // out not to be the account's leaves nothing behind.
+        const rememberPasskey = () =>
+            window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
+        // The name that was typed is checked directly: this passkey is the
+        // account's if it derives the account's key on the chain now. That
+        // is the only test; the name a passkey carries is a label.
         let unusable = false;
-        if (start.exists && !heldAccounts().includes(name)) {
+        let opened = false;
+        if (start.exists) {
             try {
-                unusable = (await claimByName(network(session), unlocked, name)) === "not-usable";
+                const result = await claimByName(network(session), unlocked, name);
+                unusable = result === "not-usable";
+                opened = result === "held";
             } catch (e) {
                 console.warn("Could not check the account against the chain", e);
+                // Not checked. An account this browser already holds the
+                // signing key of is still signed in to.
+                opened = heldAccounts().includes(name);
             }
         }
         const held = heldAccounts();
+        // Which account the passkey says it is for, to name it if it was
+        // the wrong one.
+        const labelled = accountOfUserId(unlocked.userId, bytesHex(unlocked.chainId));
 
-        if (held.includes(name) || start.exists) unlocked.wipe();
+        if (start.exists) unlocked.wipe();
 
-        if (held.includes(name)) {
+        if (opened || unusable || !start.exists) rememberPasskey();
+
+        if (opened) {
             // Theirs: signed in, and this app is entered as it. They named
             // the account and proved it is theirs, so they are not then
             // asked which account to continue as. Only a visit that came
-            // for something else (the manage step, or creating, recovering
-            // or importing an account) goes on to that.
+            // for something else (the manage step, or recovering or
+            // importing an account) goes on to that. A visit that came to
+            // create another account and named one that exists is simply
+            // signed in to it.
             setCurrent(name);
-            if (step === "manage" || (accountStep && query.get("intent"))) {
+            const intent = query.get("intent");
+            if (step === "manage" || (accountStep && intent && intent !== "new")) {
                 const kept = new URLSearchParams(window.location.search);
                 kept.delete("failed");
                 window.location.replace(`${window.location.pathname}?${kept}`);
@@ -895,7 +934,14 @@ const signIn = async (mode: Mode) => {
                 );
                 return;
             }
-            setNotice(`${name} is taken, and this passkey does not control it.`);
+            // The device offered every passkey it has for this site and
+            // another account's was picked: say whose, so the right one
+            // can be picked.
+            setNotice(
+                labelled && labelled.here && labelled.account !== name
+                    ? `That is the passkey for ${labelled.account}. Choose the one named ${name}.`
+                    : `${name} is taken, and this passkey does not control it.`,
+            );
             offerOwnAccount(name);
             return;
         }
@@ -965,20 +1011,28 @@ const takeOverWith = async (name: string, intent: "recover" | "import") => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
-        chosenLabel = { account: name, name, displayName: name };
+        // Recovering an account is for someone whose passkey for it is
+        // gone: a new passkey is made for the account, one that replaces
+        // no other (`fresh`), and the recovery installs its keys. A key
+        // file needs no passkey of the account's: the passkey this browser
+        // last used gives the session, and one is made only if there is none.
+        chosenLabel = { account: name, name, displayName: name, fresh: true };
         let prf: PrfResult;
-        try {
-            prf = await obtainPasskey("auto");
-        } catch (e) {
-            if (!(e instanceof NoPasskeyChosen)) throw e;
+        if (intent === "recover") {
             prf = await newPasskey();
+        } else {
+            try {
+                prf = await obtainPasskey("auto");
+            } catch (e) {
+                if (!(e instanceof NoPasskeyChosen)) throw e;
+                prf = await newPasskey();
+            }
         }
         working("Signing you in", "Deriving your keys on this device.");
         unlocked = await unlockWith(prf);
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
         window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
-        notePasskey({ userId: unlocked.userId });
         unlocked.wipe();
         go("account", { intent, account: name });
     } catch (e) {
@@ -1002,7 +1056,7 @@ const pageContext = (session: GuestSession): PageContext => ({
     $,
     show,
     working,
-    unlock: async (why, detail, adding, creating) => {
+    unlock: async (why, detail, account, creating) => {
         if (creating) {
             // Creating the account the visitor just asked for: what their
             // passkey unlocked a page ago is still here (held-root.ts).
@@ -1013,14 +1067,15 @@ const pageContext = (session: GuestSession): PageContext => ({
             }
         }
         working(why, detail);
+        // The account's own passkey where this browser knows it; otherwise
+        // the one last signed in with, which is the new account's when one
+        // is being created and the one an account is being moved to when it
+        // is recovered or converted.
+        const known = !creating && account ? credentialFor(account) : undefined;
         const unlocked = await unlockWith(
-            await readPasskey(
-                loadRememberedCredential(),
-                false,
-                adding ? notesToWrite(adding) : undefined,
-            ),
+            await readPasskey(known ?? loadRememberedCredential()),
         );
-        if (unlocked.guest.publicKey !== session.publicKey) {
+        if (!known && unlocked.guest.publicKey !== session.publicKey) {
             unlocked.wipe();
             throw new Error(
                 "That is a different passkey from the one you signed in with.",
@@ -1211,6 +1266,19 @@ const start = async () => {
         const who = device.current ?? "No account yet";
         $("foot-id").textContent = device.displayName ? `${device.displayName} · ${who}` : who;
         forget.hidden = false;
+        // A new account always starts the same way, signed in or not: a
+        // name on the first screen, then a passkey of its own. Asking for
+        // "another account" without a name is asking for that screen.
+        if (query.get("intent") === "new" && !query.get("name")) {
+            renderWelcome();
+            $<HTMLInputElement>("start-name").value = "";
+            $("headline").textContent = "Another account";
+            $("lede").textContent =
+                "Pick a name for it. It gets a passkey of its own. Or enter the name of an account you already have, to sign in to it here.";
+            setButton(NEUTRAL_BUTTON);
+            setBelow("", { label: "Back", run: () => window.history.back() });
+            return;
+        }
         if (step === "manage") {
             const { runManageStep } = await import("./manage");
             await runManageStep(pageContext(session));

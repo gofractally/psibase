@@ -325,17 +325,14 @@ await step("i", "B makes a second account and is signed in as it: the wallet ope
     };
     await page.goto(`${signIn}?step=manage&app=www&path=/&account=${B}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    // A new account is always made the same way: a name on the first
+    // screen, a passkey of its own, then created by the account signed in.
     await page.click("text=Create another account");
-    await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: T });
-    await page.fill("#acct-name", B2);
-    await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
-    // The button is live a moment before the name check behind it is: it
-    // is pressed until the page moves on.
-    for (let i = 0; i < 6 && new URL(page.url()).host !== homeHost; ++i) {
-        if (await page.locator("#acct-create:not([disabled])").isVisible().catch(() => false))
-            await page.click("#acct-create").catch(() => undefined);
-        await page.waitForTimeout(4000);
-    }
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    await page.fill("#start-name", B2);
+    await page.waitForFunction(() => document.getElementById("btn-create-label")?.textContent?.trim() === "Sign up", null, { timeout: T });
+    await page.click("#btn-create");
+    await page.locator(`#acct-list button:has-text("with ${B}")`).click({ timeout: 60000 });
     await home("after creating the second account");
     await walletAs(B2);
     await page.goto(`${signIn}?step=account&app=www&path=/`);

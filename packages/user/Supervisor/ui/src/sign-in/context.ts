@@ -16,17 +16,18 @@ export interface PageContext {
     show: (view: View) => void;
     working: (title: string, detail?: string) => void;
     /**
-     * Asks for the passkey this browser signed in with. `adding` names an
-     * account the action is about to create or bring back: it is written
-     * into the passkey in the same prompt. The caller wipes the result when
-     * its action is finished.
-     */
-    /**
+     * Asks for a passkey. Each account has its own: `account` names the
+     * one the action is about, and its passkey is asked for if this browser
+     * knows which that is. Without `account`, or for one whose passkey is
+     * not known here (it is being brought to this browser), the passkey
+     * this browser last signed in with is asked for. The caller checks that
+     * what comes back opens the account, and wipes it when it is finished.
+     *
      * `creating`: this is the creation of the account the visitor asked for
      * on the first screen, which may use what their passkey unlocked there
      * instead of asking again.
      */
-    unlock: (why: string, detail?: string, adding?: string, creating?: boolean) => Promise<Unlocked>;
+    unlock: (why: string, detail?: string, account?: string, creating?: boolean) => Promise<Unlocked>;
     /**
      * Leaves for the app: as `account`, or as a guest. `signedIn` says the
      * account was just signed in to the app and need not be again.

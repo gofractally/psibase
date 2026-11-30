@@ -11,7 +11,9 @@ const A = process.argv[3] ?? "alicetest1";
 const B = process.argv[4] ?? "bobtester1";
 const A2 = process.argv[5] ?? A.slice(0, -1) + "z";
 const A3 = A.slice(0, -1) + "y";
-const app = "exchange";
+// The app the visitor is on their way to. It has to have a page on the
+// chain under test: set APP where "exchange" is not installed.
+const app = process.env.APP ?? "exchange";
 const root = `psibase.localhost:${port}`;
 const shots = process.env.SHOTS ?? "/tmp/pw-signin/shots";
 const exe = path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",

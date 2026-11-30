@@ -25,7 +25,6 @@ import {
     forgetAccount,
     keysFor,
     loadDevice,
-    recordAccount,
     rememberOnDevice,
 } from "./device";
 import { pushAsOwner } from "./owner-tx";
@@ -101,7 +100,7 @@ export const runManageStep = async (ctx: PageContext) => {
         let ownerSecret: Uint8Array | undefined;
         let message: string | void = undefined;
         try {
-            unlocked = await ctx.unlock("Confirm with your passkey", why);
+            unlocked = await ctx.unlock("Confirm with your passkey", why, name);
             const found = await keysFor(net, unlocked, name);
             if (!found || !found.ownsIt) {
                 throw new Error(
@@ -145,7 +144,6 @@ export const runManageStep = async (ctx: PageContext) => {
                 const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
                 await adoptFor("supervisor", name, privateKeyPem(next));
                 rememberOnDevice(entry, false);
-                await recordAccount(net, unlocked, entry).catch((e) => console.warn(e));
             } finally {
                 next.fill(0);
             }
@@ -211,6 +209,7 @@ export const runManageStep = async (ctx: PageContext) => {
             unlocked = await ctx.unlock(
                 "Confirm with your passkey",
                 `Exporting the signing key of ${name}.`,
+                name,
             );
             const found = await keysFor(net, unlocked, name);
             if (!found || !found.ownsIt) {
