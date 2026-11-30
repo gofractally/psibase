@@ -261,15 +261,55 @@ export interface PasskeyLabel {
     displayName: string;
 }
 
+// A passkey is for one account, and says which: its user id, which comes
+// back whenever the passkey is used, is the account's name and the chain it
+// is on ("alice@<first 16 bytes of the chain id, hex>"). So a passkey chosen
+// for the wrong name can be named, and one left over from a chain that was
+// started again is recognisable as such.
+//
+// A provider keeps one passkey per user id, so making a passkey for a name
+// that already has one REPLACES it. That is wanted when signing up (a name
+// that is free has at most an abandoned passkey) and never when taking an
+// account over: `fresh` gives that passkey a user id of its own, so the one
+// that may still open the account is left alone.
+const CHAIN_PART = 32;
+const USER_ID = new RegExp(`^([a-z][a-z0-9-]{0,17})@([0-9a-f]{${CHAIN_PART}})(?:/[0-9a-f]{8})?$`);
+
+export const userIdFor = (account: string, chainIdHex: string, fresh = false): Uint8Array =>
+    new TextEncoder().encode(
+        `${account}@${chainIdHex.slice(0, CHAIN_PART)}` +
+            (fresh ? "/" + Array.from(randomBytes(4), (b) => b.toString(16).padStart(2, "0")).join("") : ""),
+    );
+
+/** The account a passkey says it is for, and whether that is on this chain. */
+export const accountOfUserId = (
+    userId: Uint8Array | string | undefined,
+    chainIdHex: string,
+): { account: string; here: boolean } | undefined => {
+    if (!userId) return undefined;
+    let text: string;
+    try {
+        text =
+            typeof userId === "string"
+                ? new TextDecoder().decode(fromB64Url(userId))
+                : new TextDecoder().decode(userId);
+    } catch {
+        return undefined;
+    }
+    const found = USER_ID.exec(text);
+    return found
+        ? { account: found[1], here: found[2] === chainIdHex.slice(0, CHAIN_PART) }
+        : undefined;
+};
+
 /** Creates a new passkey, then reads its secret. */
 export const createPasskey = async (
     rootName: string,
     label: PasskeyLabel,
     onSecondTouch: () => void,
+    /** `userIdFor` the account; random where the account is not known. */
+    userId: Uint8Array = randomBytes(16),
 ): Promise<PrfResult> => {
-    // Random and fixed for the life of the passkey: it names nobody, and is
-    // what later renames and removals refer to.
-    const userId = randomBytes(16);
     const credential = (await credentialRequest(() =>
         navigator.credentials
         .create({
