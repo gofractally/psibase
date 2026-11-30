@@ -28,6 +28,7 @@ import {
     noteFor,
     notesOnChain,
     type Unlocked,
+    fromB64Url,
     relabelPasskey,
 } from "./passkey";
 
@@ -44,6 +45,12 @@ export interface DeviceEntry extends ListedAccount {
      * neither restore it elsewhere nor act as the account's owner.
      */
     source?: "imported";
+    /**
+     * The passkey that opened this account on this browser (its credential
+     * id, base64url): each account has a passkey of its own, and this is
+     * the one to ask for when the account is signed in to or changed here.
+     */
+    credentialId?: string;
 }
 
 export interface DeviceAccounts {
@@ -106,9 +113,13 @@ export const rememberOnDevice = (
     source?: "imported",
 ) => {
     const device = loadDevice();
+    // The account's passkey is known from when it was last used here; the
+    // facts in `entry` come from the chain and say nothing of it.
+    const credentialId = device.accounts.find((a) => a.name === entry.name)?.credentialId;
     saveDevice({
         ...device,
         accounts: withAccount(device.accounts, {
+            ...(credentialId ? { credentialId } : {}),
             ...entry,
             held,
             ...(source ? { source } : {}),
@@ -121,6 +132,26 @@ export const rememberOnDevice = (
 
 export const setCurrent = (name: string | undefined) =>
     saveDevice({ ...loadDevice(), current: name });
+
+/** Notes which passkey opened `name` here. Nothing if the account is not on this browser. */
+export const noteCredential = (name: string, credentialId: string) => {
+    const device = loadDevice();
+    if (!device.accounts.some((a) => a.name === name)) return;
+    saveDevice({
+        ...device,
+        accounts: device.accounts.map((a) => (a.name === name ? { ...a, credentialId } : a)),
+    });
+};
+
+/** The passkey that opened `name` on this browser, if it is known. */
+export const credentialFor = (name: string): Uint8Array | undefined => {
+    const id = loadDevice().accounts.find((a) => a.name === name)?.credentialId;
+    try {
+        return id ? fromB64Url(id) : undefined;
+    } catch {
+        return undefined;
+    }
+};
 
 export const dropFromDevice = (name: string) => {
     const device = loadDevice();
@@ -292,12 +323,12 @@ export const claimByName = async (
     const entry = { name, ownerSeq: found.keys.owner.seq, activeSeq: found.keys.active.seq };
     if (found.record.state !== "normal") {
         rememberOnDevice(entry, false, false);
+        noteCredential(name, unlocked.credentialId);
         return "not-usable";
     }
     await adoptFor("supervisor", name, found.keys.activePem);
     rememberOnDevice(entry, false);
-    // So that the next sign-in finds it without the name being typed.
-    await recordAccount(net, unlocked, entry).catch((e) => console.warn(e));
+    noteCredential(name, unlocked.credentialId);
     return "held";
 };
 
