@@ -34,16 +34,32 @@ SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 SERVICE = 'tokens2'
 RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 
-# The numbers of the service's events (tokens2-core, events.rs)
-PUBLIC_EVENTS = {0, 1, 2, 13, 14, 15, 16}
+# The numbers of the service's events (tokens2-core, events.rs): 0 token
+# created, 1 its flags set, 2 minted, 3 burned, 4 recalled, 5 transferred,
+# 6 supply, 7 icon set, 8 icon removed, 9 system token set, 10 a trustee's
+# offer set, 11 an account's state for a token set, 12 a token's symbol set.
+CREATED, FLAGS, MINTED, BURNED, RECALLED, TRANSFERRED, SUPPLY = 0, 1, 2, 3, 4, 5, 6
+OFFER, STATE = 10, 11
+EVENT_COUNT = 13
+PUBLIC_EVENTS = {0, 1, 6, 7, 8, 9, 10, 12}
 
-SNAPSHOT = '''sysToken userFlags
-  tokens { id precision flags nft issued burned maxIssued policy hooks iconHash }
-  balances { tokenId amount }
-  pending { creditor debitor tokenId amount }
-  balFlags { tokenId flags }
-  agreed
-  held { custodian account tokenId amount }'''
+# An account's state for a token, a kind of escrow, and an escrow's settings
+ASK, ACCEPT, REJECT = 0, 1, 2
+PENDING, SAVINGS, TRADING, LOCKED = 1, 16, 17, 18
+ONE_WAY, AUTO_DEPOSIT, THIRD_PARTY, KEEP_ZERO, PARTIAL = 1, 2, 4, 8, 16
+
+SNAPSHOT = '''sysToken
+  tokens { id precision flags nft issued burned maxIssued iconHash symbol }
+  holdings { tokenId own heldForOthers heldForMe state }
+  escrows { tokenId trustee beneficiary kind tag amount settings memo data }'''
+
+def own(account):
+    '''an account's own balance, as an address'''
+    return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': ''}
+
+def escrow(trustee, beneficiary, kind, tag=''):
+    '''what `trustee` holds for `beneficiary`'''
+    return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': tag}
 
 def websocket_url(node, path='/', service=None):
     url = urllib3.util.parse_url(node.url)
@@ -265,47 +281,103 @@ class TestTokens2Live(unittest.TestCase):
         await refused_on_socket(tokens['bob'])
         await refused_on_socket(None)
 
+        def move(sender, token, source, to, amount, memo='', ack=False):
+            return {'sender': sender, 'method': 'transfer', 'data': {
+                'token_id': token, 'from': source, 'to': to, 'amount': amount,
+                'memo': memo, 'data': '', 'requireAck': ack}}
+        def transfer(*args, **kwargs):
+            return push(**move(*args, **kwargs))
+        def refused_transfer(*args, **kwargs):
+            return refused(**move(*args, **kwargs))
+        def waiting(sender, receiver, token, memo):
+            '''the transfer with this memo that waits, as the receiver reads it'''
+            wallet = a.graphql(SERVICE, '{ wallet(user: "%s") { %s } }' % (receiver, SNAPSHOT),
+                               token=tokens[receiver])['wallet']
+            found = [e for e in wallet['escrows']
+                     if (e['trustee'], e['beneficiary'], e['kind'], e['tokenId'], e['memo'])
+                     == (sender, receiver, PENDING, token, memo)]
+            self.assertEqual(len(found), 1, wallet['escrows'])
+            self.assertEqual(len(found[0]['tag']), 32)
+            return escrow(sender, receiver, PENDING, found[0]['tag'])
+
         t = {'token_id': 1}
-        # Waits to be accepted; accepted in part; the rest taken back.
-        await push('alice', 'credit', {**t, 'debitor': 'bob', 'amount': 300, 'memo': 'rent'})
-        await push('bob', 'debit', {**t, 'creditor': 'alice', 'amount': 100, 'memo': 'thanks'})
-        await push('alice', 'uncredit', {**t, 'debitor': 'bob', 'amount': 50, 'memo': ''})
-        await push('bob', 'reject', {**t, 'creditor': 'alice', 'memo': 'too much'})
-        # Bob asks for credits to arrive directly; the next one does.
-        await push('bob', 'setAutoAcc', {**t, 'enabled': True})
-        await push('alice', 'credit', {**t, 'debitor': 'bob', 'amount': 700, 'memo': 'direct'})
-        # And back, which waits, because alice has not asked.
-        await push('bob', 'credit', {**t, 'debitor': 'alice', 'amount': 25, 'memo': 'change'})
-        # Custody: bob, as a custodian, sets 200 of his balance aside as
-        # held for alice, and takes 50 of it back. Alice has no authority
-        # over what is held for her.
-        await push('bob', 'hold', {**t, 'account': 'alice', 'amount': 200})
-        await refused('alice', 'release', {**t, 'account': 'alice', 'amount': 1})
-        await push('bob', 'release', {**t, 'account': 'alice', 'amount': 50})
-        await push('bob', 'setKeepZero', {**t, 'enabled': True})
-        # Supply: burn, recall from a balance, from what is held and from a pending amount
+        # Bob has said nothing about the token, so what he is sent waits:
+        # alice holds it for him. He accepts it, whole.
+        await transfer('alice', 1, own('alice'), own('bob'), 300, 'rent')
+        rent = waiting('alice', 'bob', 1, 'rent')
+        await refused_transfer('bob', 1, rent, own('bob'), 100)
+        await transfer('bob', 1, rent, own('bob'), 300, 'thanks')
+        # One alice takes back, and one bob sends back.
+        await transfer('alice', 1, own('alice'), own('bob'), 50, 'again')
+        await transfer('alice', 1, waiting('alice', 'bob', 1, 'again'), own('alice'), 50)
+        await transfer('alice', 1, own('alice'), own('bob'), 20, 'too much')
+        await transfer('bob', 1, waiting('alice', 'bob', 1, 'too much'), own('alice'), 20)
+        # Bob accepts the token; the next one lands, unless its sender
+        # asks him to acknowledge it.
+        await push('bob', 'setState', {**t, 'state': ACCEPT})
+        await transfer('alice', 1, own('alice'), own('bob'), 700, 'direct')
+        await transfer('alice', 1, own('alice'), own('bob'), 10, 'sign here', ack=True)
+        await transfer('bob', 1, waiting('alice', 'bob', 1, 'sign here'), own('bob'), 10)
+        # And back, which waits, because alice has not said she accepts it.
+        await transfer('bob', 1, own('bob'), own('alice'), 25, 'change')
+        # Nobody deposits into a transfer that waits.
+        await refused_transfer('bob', 1, own('bob'), waiting('bob', 'alice', 1, 'change'), 1)
+
+        # Escrows. Bob, as a trustee, sets 200 of his own aside for alice:
+        # with no offer it has the default settings, which let alice take
+        # it, whole. She cannot take part of it, and cannot add to it.
+        savings = escrow('bob', 'alice', SAVINGS)
+        await transfer('bob', 1, own('bob'), savings, 200)
+        await refused_transfer('alice', 1, savings, own('alice'), 1)
+        await refused_transfer('alice', 1, own('alice'), savings, 1)
+        # Bob offers one that anyone may open for themselves and take
+        # from in part: alice deposits, takes some back, and bob takes some.
+        trading = escrow('bob', 'alice', TRADING)
+        await refused_transfer('alice', 1, own('alice'), trading, 30)
+        await push('bob', 'setOffer', {**t, 'kind': TRADING, 'settings': AUTO_DEPOSIT | PARTIAL})
+        await transfer('alice', 1, own('alice'), trading, 30, 'deposit')
+        await transfer('alice', 1, trading, own('alice'), 10)
+        await transfer('bob', 1, trading, own('bob'), 5)
+        # And one its beneficiary cannot take from (as fuel is).
+        locked = escrow('bob', 'alice', LOCKED)
+        await push('bob', 'setOffer', {**t, 'kind': LOCKED,
+                                       'settings': ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | PARTIAL})
+        await transfer('alice', 1, own('alice'), locked, 15)
+        await refused_transfer('alice', 1, locked, own('alice'), 15)
+        # An escrow cannot acknowledge, and an offer cannot be of the
+        # type transfers wait in.
+        await refused_transfer('alice', 1, own('alice'), locked, 1, ack=True)
+        await refused('bob', 'setOffer', {**t, 'kind': PENDING, 'settings': 0})
+        # The offer is withdrawn; the escrow that is open keeps its settings.
+        await push('bob', 'setOffer', {**t, 'kind': LOCKED, 'settings': None})
+        await transfer('alice', 1, own('alice'), locked, 1)
+
+        # Supply: bob burns; alice, the owner, recalls from his balance,
+        # from what he holds for her, and from what he sent her that waits.
         await push('bob', 'burn', {**t, 'amount': 10, 'memo': 'gone'})
-        await push('alice', 'recall', {**t, 'from': 'bob', 'amount': 5, 'memo': 'back'})
-        await push('alice', 'recallHeld', {**t, 'custodian': 'bob', 'account': 'alice', 'amount': 5, 'memo': ''})
-        await push('alice', 'recallPend', {**t, 'creditor': 'bob', 'debitor': 'alice', 'amount': 5, 'memo': ''})
-        # The token itself
-        await push('alice', 'setTokenConf', {**t, 'index': 0, 'enabled': True})
-        await refused('bob', 'credit', {**t, 'debitor': 'alice', 'amount': 1, 'memo': ''})
-        await push('alice', 'setTokenConf', {**t, 'index': 0, 'enabled': False})
-        # A second token, which bob comes to hold while he is listening
+        await push('alice', 'recall', {**t, 'from': own('bob'), 'amount': 5, 'memo': 'back'})
+        await push('alice', 'recall', {**t, 'from': savings, 'amount': 5, 'memo': ''})
+        await push('alice', 'recall', {**t, 'from': waiting('bob', 'alice', 1, 'change'), 'amount': 5, 'memo': ''})
+        # A second token, which alice comes to hold while she is listening
         await push('bob', 'create', {'precision': 0, 'max_issued': 100})
         a.wait(new_block())
         await push('bob', 'mint', {'token_id': 2, 'amount': 40, 'memo': ''})
-        await push('bob', 'credit', {'token_id': 2, 'debitor': 'alice', 'amount': 4, 'memo': 'new'})
-        await push('alice', 'debit', {'token_id': 2, 'creditor': 'bob', 'amount': 4, 'memo': ''})
-        # Bob's setting for every token (17), and his settings for the
-        # first token removed (19): its credits wait again.
-        await push('bob', 'setKeepZero', {'token_id': 0, 'enabled': True})
-        await push('bob', 'delBalConf', t)
-        await push('alice', 'credit', {**t, 'debitor': 'bob', 'amount': 1, 'memo': 'waits again'})
+        await transfer('bob', 2, own('bob'), own('alice'), 4, 'new')
+        await transfer('alice', 2, waiting('bob', 'alice', 2, 'new'), own('alice'), 4)
+        # Bob asks again for the first token: what he is sent waits again.
+        # And he rejects his own second token from others: it fails.
+        await push('bob', 'setState', {**t, 'state': ASK})
+        await transfer('alice', 1, own('alice'), own('bob'), 1, 'waits again')
+        await push('bob', 'setState', {'token_id': 2, 'state': REJECT})
+        await refused_transfer('alice', 2, own('alice'), own('bob'), 1)
+        # The token itself: alice gives up recalling, for good.
+        await push('alice', 'setTokenConf', {**t, 'index': 0, 'enabled': True})
+        await refused('alice', 'recall', {**t, 'from': own('bob'), 'amount': 1, 'memo': ''})
+        await refused('alice', 'setTokenConf', {**t, 'index': 0, 'enabled': False})
         # Refused actions emit nothing.
         await refused('bob', 'mint', {**t, 'amount': 1, 'memo': ''})
-        await refused('alice', 'credit', {**t, 'debitor': 'bob', 'amount': 10**9, 'memo': ''})
+        await refused_transfer('alice', 1, own('alice'), own('bob'), 10**9)
+        await refused('bob', 'setState', {**t, 'state': 3})
 
         a.wait(new_block())
         a.wait(new_block())
@@ -319,40 +391,66 @@ class TestTokens2Live(unittest.TestCase):
         self.assertEqual(public.events(), nobody.events())
         # Both connections of one account are sent the same.
         self.assertEqual(bob.blocks, watcher.blocks)
-        # Each party of a transfer is sent it: 7 credited, 8 debited,
-        # 9 uncredited, 10 rejected, 6 transferred.
-        for index in (6, 7, 8, 9, 10):
-            self.assertIn(index, alice.events())
-            self.assertIn(index, bob.events())
-        # The custodian and the account the tokens are held for are each
-        # sent 11 held and 12 released, once, and nobody else is.
-        for index in (11, 12):
-            self.assertEqual(bob.events().count(index), 1)
-            self.assertEqual(alice.events().count(index), 1)
-            self.assertNotIn(index, public.events())
-        # Bob's settings, general (17) and for a token (18, removed 19), are his alone.
-        for index in (17, 18, 19):
-            self.assertIn(index, bob.events())
-            self.assertNotIn(index, alice.events())
-        # There are 20 events, numbered 0 to 19.
         for reader in readers:
-            self.assertTrue(all(index < 21 for index in reader.events()), reader.events())
-        # A burn tells the account (4) and tells everybody the totals (13).
-        self.assertIn(4, bob.events())
-        self.assertNotIn(4, alice.events())
-        self.assertIn(13, public.events())
-        # A recall (5) is sent to the account it was taken from, to the
-        # token's owner, and to the account the tokens were held for or
-        # were waiting for. There were three, each of bob's tokens and
-        # each by alice, the owner (from his balance, from what he held
-        # for alice, from what he had sent alice): both are sent all
-        # three, each once.
-        self.assertEqual(alice.events().count(5), 3)
-        self.assertEqual(bob.events().count(5), 3)
-        # What is held shows in both accounts' queries: 200 - 50 - 5.
-        for reader in (alice, bob):
-            self.assertEqual(reader.last['wallet']['held'],
-                             [{'custodian': 'bob', 'account': 'alice', 'tokenId': 1, 'amount': '145'}])
+            self.assertTrue(all(index < EVENT_COUNT for index in reader.events()), reader.events())
+        # Every movement is one event, sent to the accounts of the two
+        # addresses it moved between. All of them here were between alice
+        # and bob, so both were sent every one, and nobody else any.
+        moved = alice.events().count(TRANSFERRED)
+        self.assertEqual(moved, 19)
+        self.assertEqual(bob.events().count(TRANSFERRED), moved)
+        self.assertNotIn(TRANSFERRED, public.events())
+        # An account's state for a token is its own business.
+        self.assertEqual(bob.events().count(STATE), 3)
+        self.assertNotIn(STATE, alice.events())
+        # What a trustee offers is public: set twice, withdrawn once.
+        for reader in readers:
+            self.assertEqual(reader.events().count(OFFER), 3)
+        # Bob minted and burned: he is told, and everybody is told the
+        # totals. Alice did neither while she listened.
+        for index in (MINTED, BURNED):
+            self.assertEqual(bob.events().count(index), 1)
+            self.assertNotIn(index, alice.events())
+        self.assertIn(SUPPLY, public.events())
+        self.assertIn(CREATED, public.events())
+        self.assertIn(FLAGS, public.events())
+        # A recall is sent to the token's owner and to the accounts of the
+        # address it was taken from. There were three, each by alice, the
+        # owner, and each from bob (his balance, what he holds for her,
+        # what he sent her that waits): both are sent all three.
+        self.assertEqual(alice.events().count(RECALLED), 3)
+        self.assertEqual(bob.events().count(RECALLED), 3)
+        self.assertNotIn(RECALLED, public.events())
+        # An account's query lists what is held for it, and the transfers
+        # that wait either way. What a trustee holds for others, other
+        # than transfers it sent, is in its totals only: a trustee is a
+        # service and keeps its own books.
+        def escrows(reader):
+            return sorted((e['tokenId'], e['trustee'], e['beneficiary'], e['kind'], e['amount'], e['memo'])
+                          for e in reader.last['wallet']['escrows'])
+        waits = [
+            (1, 'bob', 'alice', PENDING, '20', 'change'),
+            (1, 'alice', 'bob', PENDING, '1', 'waits again'),
+        ]
+        self.assertEqual(escrows(alice), sorted(waits + [
+            (1, 'bob', 'alice', SAVINGS, '195', ''),
+            (1, 'bob', 'alice', TRADING, '15', ''),
+            (1, 'bob', 'alice', LOCKED, '16', ''),
+        ]))
+        self.assertEqual(escrows(bob), sorted(waits))
+        # Each account's own figures: what it can spend, and the totals
+        # of what it holds for others and of what it could take back.
+        def holding(reader, token):
+            (h,) = [h for h in reader.last['wallet']['holdings'] if h['tokenId'] == token]
+            return (h['own'], h['heldForOthers'], h['heldForMe'], h['state'])
+        # alice: 5000 - 300 - 700 - 10 (to bob) - 30 + 10 (trading) - 15 - 1
+        # (locked) - 1 (waits). What she could take back: savings, trading
+        # and the transfer that waits, not what is locked.
+        self.assertEqual(holding(alice, 1), ('3953', '1', '230', ASK))
+        # bob: 300 + 700 + 10 - 25 - 200 + 5 - 10 (burned) - 5 (recalled)
+        self.assertEqual(holding(bob, 1), ('775', '246', '1', ASK))
+        self.assertEqual(holding(alice, 2), ('4', '0', '0', ASK))
+        self.assertEqual(holding(bob, 2), ('36', '0', '0', REJECT))
 
         with open(RECORDING, 'w') as f:
             json.dump({'readers': [reader.record() for reader in readers]}, f)
