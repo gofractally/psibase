@@ -137,7 +137,10 @@ namespace UserService
 
    // A history event that is stored and has no index entries yet: its
    // service had no schema when it arrived (it was installed in the same
-   // block). Tried again as later events arrive, for a while.
+   // block), or had one that did not list it. Looked at again when a later
+   // block is indexed: indexed if the schema now has it, removed if the
+   // service has a schema that does not, and kept waiting for a while if
+   // the service still has none.
    struct UnindexedRecord
    {
       std::uint64_t id;
