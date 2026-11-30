@@ -228,9 +228,8 @@ class TestTokens2Live(unittest.TestCase):
         a.wait(new_block())
 
         transact = Transact(a)
-        # A token is for one app: these are for the token service, the
-        # only service these connections read as an account.
-        tokens = {name: transact.login(name, app=SERVICE) for name in ('alice', 'bob')}
+        # A token is the account's at any host (gofractally/psibase#2328).
+        tokens = {name: transact.login(name) for name in ('alice', 'bob')}
         url = websocket_url(a, '/subscribe', service='x-events')
         def connect():
             return websockets.unix_connect(a.socketpath, url)
