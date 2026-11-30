@@ -21,6 +21,9 @@
 //   - a passkey is one name's for good: if the name is taken while its owner
 //     is being verified, they start again, and no other name is created
 //     from that passkey;
+//   - a passkey is thrown away only when the chain says it opens nothing: a
+//     name that is "taken" may be the visitor's own account, made from a
+//     page that was cut off, and then the passkey signs them in to it;
 //   - after signing out the browser knows nothing of who was here.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
@@ -521,9 +524,11 @@ await step(f, `${F} is taken while its owner is at the unique-person step: they 
     }
     await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
     const said = await notice(page);
-    check(said.includes(`${F} was taken`) && said.includes("choose another name"), `the page said: "${said}"`);
+    check(said.includes(`${F} can't be used any more`) && said.includes("taken") && said.includes("choose another name"), `the page said: "${said}"`);
     check(!(await visible(page, "#acct-name-form")), "a form for another name is shown");
-    check(!new URL(page.url()).searchParams.has("taken"), "the reason stays in the address, to be said again on a reload");
+    // Said once, and not something an address can make the page say.
+    check(![...new URL(page.url()).searchParams.keys()].some((k) => k !== "app" && k !== "path"), `the address carries ${page.url()}`);
+    check(!(await page.evaluate(() => sessionStorage.getItem("psibase.sign-in.started-over.v1"))), "the reason is kept, to be said again on a reload");
     const left = await remembered(f);
     check(!left.session && !left.accounts?.pendingName && !left.accounts?.pendingMade, `left behind: ${JSON.stringify(left)}`);
     check(prompts(f).create === 0 && prompts(f).get === 0, `a passkey was asked for: ${JSON.stringify(prompts(f))}`);
@@ -545,6 +550,65 @@ await step(f, `${F} is taken while its owner is at the unique-person step: they 
     const owner = await record(f, F);
     check(owner?.partner === D2, `${F} changed hands: its partner is ${owner?.partner}`);
     return `"${said}"; the passkey made for ${F} is ${removed ? "gone from the device" : "still on the device"}; then ${F2}: ${did.join(", ")}, passkeys say ${now.map((k) => k.says).join(", ")}`;
+});
+
+// ============================= the visitor's own account, and a page cut off
+
+const g = await person("G", true);
+const G = `fh${rand()}1`;
+g.handle = `person-${rand()}`;
+
+await step(g, `${G} is created on the chain but the page is cut off before it finishes: coming back, the passkey is asked whose ${G} is, ${G} is signed in, and the passkey is kept`, async (page) => {
+    await toFirstScreen(page);
+    await page.fill("#start-name", G);
+    await buttonSays(page, "Sign up");
+    await page.click("#btn-create");
+    await page.waitForSelector("#acct-providers button", { timeout: T });
+    // From here the page cannot read accounts, so it submits its account
+    // and never learns that it landed.
+    const records = `${S}://auth-sig.${root}/graphql`;
+    await page.route(records, (route) => route.abort());
+    await page.click("#acct-providers button >> nth=0");
+    for (const end = Date.now() + 60000, done = { approved: false }; ; ) {
+        if (Date.now() > end) throw new Error(`${G} was not created`);
+        if (!done.approved && (await visible(page, "#login"))) {
+            done.approved = true;
+            await page.fill("#login", g.handle);
+            await page.click("#approve");
+        }
+        // (Read as somebody who is signed in: a stranger's request for a
+        // record is not answered.)
+        if (await record(d, G).catch(() => undefined)) break;
+        await page.waitForTimeout(300);
+    }
+    // The tab is closed. The account exists; this browser was not signed
+    // in to it and still has the name down as one it is about to create.
+    await page.goto("about:blank");
+    await page.unroute(records);
+    check((await sessionSub(g)) === undefined, `the app's session is ${await sessionSub(g)}`);
+    // The sign-up service has not noticed yet that the account landed, so
+    // all the page is told is that the name is taken.
+    const status = `${S}://x-signup.${root}/status`;
+    let asked = 0;
+    await page.route(status, async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        if (body.link) body.link.account = null;
+        body.accounts = [];
+        asked++;
+        await route.fulfill({ response, json: body });
+    });
+    g.log.length = 0;
+    await toFirstScreenOrStep(page);
+    await carryOn(g, G);
+    await page.unroute(status);
+    check(asked > 0, "the sign-up service was not asked");
+    check((await sessionSub(g)) === G, `the app's session is ${await sessionSub(g)}`);
+    const keys = await passkeys(g);
+    check(keys.length === 1 && keys[0].says === says(G), `the device's passkeys say ${keys.map((k) => k.says).join(", ") || "nothing"}`);
+    const made = prompts(g);
+    check(made.create === 0 && made.get === 1 && made.narrowed === 1, `prompts: ${JSON.stringify(made)}`);
+    return `signed in as ${G}; its passkey is still on the device; prompts: ${JSON.stringify(made)}`;
 });
 
 // =================================== a passkey that gives no secret (no PRF)
