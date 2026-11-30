@@ -916,11 +916,12 @@ if (!cli) {
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
     const move = (from, to, units, memo = "") =>
         asCustodian("transfer", { token_id: token, from, to, amount: units, memo, data: "", requireAck: false });
-    await step("3f.2", `a custodian, ${custodian}, says it accepts the token and is sent 7 by A, which lands`, a, async (page) => {
+    await step("3f.2", `a custodian, ${custodian}, says it accepts the token and is sent 11 by A, which lands`, a, async (page) => {
         cli.run(["create", "-i", custodian]);
         asCustodian("setState", { token_id: token, state: 1 });
-        await send(a, custodian, "7", "deposit");
-        bal.a -= 70000;
+        // What it will hold for B below: 5, then 3 and 1, then 2.
+        await send(a, custodian, "11", "deposit");
+        bal.a -= 110000;
         await nav(page, "Balances");
         await see(page, amount(bal.a));
         if (await card(page, "Awaiting acceptance").count()) throw new Error("it waits though the custodian accepts the token");
@@ -958,6 +959,35 @@ if (!cli) {
         await nav(page, "Balances");
         return text;
     });
+    // Two escrows between the same two accounts, of one type, are told
+    // apart by a tag: B takes the one B presses, and the other stays.
+    const TAG = "000000000000000000000000000000a1";
+    await liveStep("3f.4b", "the custodian holds 3 for B without a tag and 1 with one; B withdraws the tagged one, and exactly that one goes", b, async (page, { reloaded } = {}) => {
+        if (!reloaded) {
+            move(own(custodian), escrow(custodian, B, SAVINGS), 30000);
+            move(own(custodian), { ...escrow(custodian, B, SAVINGS), tag: TAG }, 10000);
+        }
+        const held = page.locator('[data-testid="held-for-you"]');
+        const rows = held.locator("li");
+        await rows.filter({ hasText: "3.0000" }).waitFor({ timeout: T });
+        const tagged = rows.filter({ hasText: "1.0000" });
+        await tagged.waitFor({ timeout: T });
+        if ((await rows.count()) !== 2) throw new Error(`${await rows.count()} rows are held for B, not 2`);
+        if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        const file = await snap(b, "held-two-of-a-kind");
+        await tagged.getByRole("button", { name: "Withdraw" }).click();
+        await toast(page, "It is in your balance");
+        bal.b += 10000;
+        await card(page, "Your tokens").getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
+        await tagged.waitFor({ state: "detached", timeout: T });
+        await rows.filter({ hasText: "3.0000" }).waitFor({ timeout: T });
+        // And the other, which has no tag.
+        await rows.filter({ hasText: "3.0000" }).getByRole("button", { name: "Withdraw" }).click();
+        bal.b += 30000;
+        await card(page, "Your tokens").getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
+        await held.waitFor({ state: "detached", timeout: T });
+        return file;
+    });
     await liveStep("3f.5", "the custodian holds 2 more in an escrow B may not take from (as fuel is): it is shown with no button", b, async (page, { reloaded } = {}) => {
         if (!reloaded) {
             asCustodian("setOffer", { token_id: token, kind: LOCKED, settings: ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | PARTIAL });
@@ -981,7 +1011,8 @@ if (!cli) {
         await page.locator('[data-testid="held-for-you"]').waitFor({ state: "detached", timeout: T });
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         await nav(page, "History");
-        await card(page, "History").getByText(`${custodian} took back 0.5000 it held for you`).waitFor({ timeout: T });
+        // The record says where it went, not who moved it.
+        await card(page, "History").getByText(`0.5000 that ${custodian} held for you went to ${custodian}'s own balance`).waitFor({ timeout: T });
         await nav(page, "Balances");
     });
 
