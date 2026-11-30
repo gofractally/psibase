@@ -215,9 +215,13 @@ namespace psibase
          // and header.
          check(row.maxBlockSize >= 1024, "maxBlockSize too small to make progress");
          check(row.maxBlockSize <= (8 << 20), "maxBlockSize too big to send to peers");
-         // A node indexes the events of a block, of every kind together,
-         // with 16 bits.
-         check(std::uint64_t{row.maxUiEvents} + row.maxHistoryEvents <= 65536,
+         // A node keeps a block's events, of every kind together, in one
+         // buffer whose offsets are 32 bits, reserved for every event at
+         // its largest (about 2.6 KB): 2^20 events is 2.7 GB of address
+         // space for a block's buffer, of which only what is emitted is
+         // ever memory. (The count itself is not the bound any more: a
+         // block of more than 65536 events is indexed with 32 bits.)
+         check(std::uint64_t{row.maxUiEvents} + row.maxHistoryEvents <= (1u << 20),
                "maxUiEvents and maxHistoryEvents too big");
       }
 

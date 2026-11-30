@@ -65,7 +65,7 @@ namespace psibase
       std::memcpy(dest + prefixSize, event.data(), event.size());
       end_ += static_cast<std::uint32_t>(prefixSize + event.size());
       if (kind == EventKind::history)
-         history_.push_back(static_cast<std::uint16_t>(count_));
+         history_.push_back(count_);
       ++count_;
       std::memcpy(base_ + std::size_t{count_} * 4, &end_, 4);
    }
@@ -279,7 +279,7 @@ namespace psibase
       if (!sink)
          return false;
       const auto                 n = block->count();
-      std::vector<std::uint16_t> picked;
+      std::vector<std::uint32_t> picked;
       for (std::uint32_t i = 0; i < n; ++i)
       {
          if (block->bodies[i].size == 0)
@@ -290,7 +290,7 @@ namespace psibase
          {
             if (wants(filter, service, event))
             {
-               picked.push_back(static_cast<std::uint16_t>(i));
+               picked.push_back(i);
                break;
             }
          }
@@ -302,12 +302,17 @@ namespace psibase
       const auto count  = static_cast<std::uint32_t>(picked.size());
       const bool bitmap = UiSelection::useBitmap(count, n);
       auto       data   = std::make_shared<std::vector<std::uint64_t>>(
-          bitmap ? UiSelection::bitmapWords(n) : UiSelection::listWords(count), 0);
+          bitmap ? UiSelection::bitmapWords(n) : UiSelection::listWords(count, n), 0);
       if (bitmap)
          for (auto i : picked)
             (*data)[i / 64] |= std::uint64_t{1} << (i % 64);
       else
-         std::memcpy(data->data(), picked.data(), picked.size() * 2);
+      {
+         const auto width = UiSelection::indexBytes(n);
+         auto       out   = reinterpret_cast<char*>(data->data());
+         for (std::size_t k = 0; k < picked.size(); ++k)
+            std::memcpy(out + k * width, &picked[k], width);
+      }
       return sink->uiEvents(block, UiSelection{data->data(), count, n, bitmap}, sub.sub, data);
    }
 
@@ -364,7 +369,7 @@ namespace psibase
          sub.last = event;
          if (sub.matches++ == 0)
             touched.push_back(entry.subscriber);
-         matches.push_back({entry.subscriber, static_cast<std::uint16_t>(event)});
+         matches.push_back({entry.subscriber, event});
       }
    }
 
@@ -373,8 +378,8 @@ namespace psibase
       prepare(*block);
       dispatching  = block->blockNum;
       const auto n = block->count();
-      // Selections index events with 16 bits
-      check(n <= 65536, "too many UI events in a block");
+      // How wide an index of a selection of this block is
+      const auto width = UiSelection::indexBytes(n);
       matches.clear();
       touched.clear();
       if (!topics.empty())
@@ -416,7 +421,8 @@ namespace psibase
          sub.bitmap = UiSelection::useBitmap(sub.matches, n);
          sub.cursor = words;
          sub.filled = 0;
-         words += sub.bitmap ? UiSelection::bitmapWords(n) : UiSelection::listWords(sub.matches);
+         words += sub.bitmap ? UiSelection::bitmapWords(n)
+                             : UiSelection::listWords(sub.matches, n);
       }
       block->selections.assign(words, 0);
       for (const auto& m : matches)
@@ -426,7 +432,8 @@ namespace psibase
          if (sub.bitmap)
             data[m.event / 64] |= std::uint64_t{1} << (m.event % 64);
          else
-            std::memcpy(reinterpret_cast<char*>(data) + std::size_t{sub.filled++} * 2, &m.event, 2);
+            std::memcpy(reinterpret_cast<char*>(data) + std::size_t{sub.filled++} * width,
+                        &m.event, width);
       }
 
       // Read-only from here
