@@ -23,7 +23,11 @@ namespace UserService
       /// Indexes `count` history events from `first` on, just stored by
       /// `events::deliver`, and tries again those of earlier blocks whose
       /// service had no schema yet when they arrived.
-      void indexNew(std::uint64_t first, std::uint32_t count);
+      /// Indexes `count` history events from `first` on, and earlier ones
+      /// that could not be indexed when they arrived. Returns the numbers
+      /// of stored events that are not events of their service (its schema
+      /// lists no history event of that name): the caller removes them.
+      std::vector<std::uint64_t> indexNew(std::uint64_t first, std::uint32_t count);
    };
    PSIO_REFLECT(EventIndex,
                 method(update, db, service, event),
