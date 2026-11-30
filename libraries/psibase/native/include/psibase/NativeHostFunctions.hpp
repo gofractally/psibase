@@ -64,7 +64,10 @@
    X(fileCommit)                        \
    X(fileRemove)                        \
    X(fileSize)                          \
-   X(fileRead)
+   X(fileRead)                          \
+   X(commandStart)                      \
+   X(commandStatus)                     \
+   X(commandRemove)
 
 // Everything an engine registers
 #define PSIBASE_ALL_HOST_FUNCTIONS(X) \

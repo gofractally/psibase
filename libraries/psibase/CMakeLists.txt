@@ -218,6 +218,7 @@ function(add suffix)
             native/src/LogSocket.cpp
             native/src/Mount.cpp
             native/src/FileStore.cpp
+            native/src/CommandRunner.cpp
             native/src/NativeFunctions.cpp
             native/src/PsizamPolicy.cpp
             native/src/NativeAotCache.cpp

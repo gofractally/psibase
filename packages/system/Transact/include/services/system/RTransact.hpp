@@ -312,6 +312,11 @@ namespace SystemService
           psio::pssz_view<psibase::SignedTransaction> transaction);
       // Handles transactions coming over P2P
       void recv(psio::pssz_view<psibase::SignedTransaction> transaction);
+      // A transaction a node-local service made and signed itself (with
+      // x-keys), queued as one that arrived over HTTP would be. Only for
+      // node-local services: an account whose name begins "x-" cannot exist
+      // on chain, so the sender is the node's own code.
+      void submit(psio::pssz_view<psibase::SignedTransaction> transaction);
       // Callbacks used to track successful/expired transactions
       void onTrx(const psibase::Checksum256& id, psio::pssz_view<psibase::TransactionTrace> trace);
       // Callback run when after signature verification
@@ -343,6 +348,7 @@ namespace SystemService
                 method(next),
                 method(preverify, transaction),
                 method(recv, transaction),
+                method(submit, transaction),
                 method(onTrx, id, trace),
                 method(onBlock),
                 method(onVerify, id, trace, token),

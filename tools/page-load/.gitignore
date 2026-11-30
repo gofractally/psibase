@@ -1,0 +1,3 @@
+node_modules
+# Raw per-request data is large (about 1 MB per run): kept locally, attached to the issue when needed.
+results/*.json

@@ -1,6 +1,14 @@
 # Minimal uploader for the node's file store: one file, 1 MiB parts.
-import hashlib, base64, sys, time, urllib.request
-host, path = sys.argv[1], sys.argv[2]
+# Usage: upload.py <store URL> <file> [CA certificate]
+#   e.g. upload.py https://x-ipfs.psibase.localhost:8443 big.bin ~/.psibase-dev-ca/ca.pem
+import hashlib, base64, os, socket, ssl, sys, time, urllib.request
+host, path = sys.argv[1].rstrip('/'), sys.argv[2]
+ca = sys.argv[3] if len(sys.argv) > 3 else os.environ.get('SSL_CERT_FILE')
+ctx = ssl.create_default_context(cafile=os.path.expanduser(ca)) if ca else None
+# Names under .localhost mean this machine, whatever the resolver says
+_resolve = socket.getaddrinfo
+def _local(name, *a, **k): return _resolve('127.0.0.1' if str(name).endswith('.localhost') else name, *a, **k)
+socket.getaddrinfo = _local
 PART = 1 << 20
 def vi(n):
     o = b''
@@ -9,9 +17,8 @@ def vi(n):
 def cid(codec, digest): return 'b' + base64.b32encode(bytes([1, codec, 0x12, 0x20]) + digest).decode().lower().rstrip('=')
 def req(method, url, data=None):
     r = urllib.request.Request(url, data=data, method=method)
-    r.add_header('Host', 'x-ipfs.psibase.localhost:8099')
     try:
-        with urllib.request.urlopen(r) as f: return f.status, f.read()
+        with urllib.request.urlopen(r, context=ctx) as f: return f.status, f.read()
     except urllib.error.HTTPError as e: return e.code, e.read()
 data = open(path, 'rb').read()
 t0 = time.time()

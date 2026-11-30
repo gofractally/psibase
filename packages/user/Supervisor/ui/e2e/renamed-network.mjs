@@ -93,18 +93,18 @@ const signUp = async (p, name) => {
     await step(p, `${name}: verifies with the provider and picks a name`, async (page) => {
         await page.goto(`${S}://supervisor.${root}/sign-in.html?step=account&app=${app}&path=/`);
         await page.waitForSelector("#acct-providers button", { timeout: 30000 });
+        // The name was given on the first screen and the provider has
+        // vouched: the account is made with no further question.
+        p.log.length = 0;
+        let asked = false;
+        page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 60000 }).then(() => (asked = true), () => {});
         await page.click("#acct-providers button >> nth=0");
         await provider(page, name);
-        await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-        const prefilled = await page.inputValue("#acct-name");
-        if (prefilled !== name) throw new Error(`name form holds "${prefilled}", expected the picked name`);
-        await page.waitForSelector("#acct-create:not([disabled])");
-        await snap(p, "name");
-        return "prefilled with the picked name";
+        await onApp(page);
+        if (asked) throw new Error("the name was asked for again after the provider step");
+        return "created without asking for the name again";
     });
     await step(p, `${name}: account is created with owner and active keys`, async (page) => {
-        p.log.length = 0;
-        await page.click("#acct-create");
         await onApp(page); await page.waitForLoadState("networkidle");
         const r = await record(p, name);
         const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;

@@ -65,5 +65,12 @@ namespace psibase
       std::int32_t  fileRemove(std::span<const char> name, std::uint32_t pending);
       std::uint32_t fileSize(std::span<const char> name, std::uint32_t pending);
       std::uint32_t fileRead(std::span<const char> name, std::uint64_t offset, std::uint32_t length);
+
+      // WebAssembly commands run for node-local services (CommandRunner)
+      std::int32_t  commandStart(std::span<const char> options,
+                                 std::span<const char> arguments,
+                                 std::uint64_t         timeLimitMs);
+      std::uint32_t commandStatus(std::uint64_t id, std::uint64_t offset, std::uint32_t length);
+      std::int32_t  commandRemove(std::uint64_t id);
    };  // NativeFunctions
 }  // namespace psibase

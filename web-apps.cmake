@@ -49,6 +49,7 @@ set(UI_PROJECTS
     user/Host/LoginPrompt/ui:HostLoginPrompt_js
     user/Evaluations/ui:Evaluations_js
     user/Fractals/ui:Fractals_js
+    user/Ipfs/ui:Ipfs_js
     user/FractalCore/ui:FractalCore_js
     user/TokenStream/ui:TokenStream_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js

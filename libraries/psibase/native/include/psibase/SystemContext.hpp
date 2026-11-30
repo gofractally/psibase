@@ -9,6 +9,7 @@ namespace psibase
    struct Sockets;
    struct Mount;
    class FileStore;
+   class CommandRunner;
    class UsageMeter;
 
    struct SystemContext
@@ -25,6 +26,9 @@ namespace psibase
       // Plain files kept by node-local services (gofractally/psibase#2312).
       // Null where there is no place for them.
       std::shared_ptr<FileStore> files;
+      // WebAssembly commands run for node-local services
+      // (gofractally/psibase#2320). Null where there is no file store.
+      std::shared_ptr<CommandRunner> commands;
 
       void setNumMemories(size_t n)
       {

@@ -18,6 +18,7 @@
             "user/Config/ui",
             "user/Explorer/ui",
             "user/Fractals/ui",
+            "user/Ipfs/ui",
             "user/FractalCore/ui",
             "user/TokenStream/ui",
             "user/Homepage/ui",

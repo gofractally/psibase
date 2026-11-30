@@ -1474,6 +1474,15 @@ void RTransact::recv(psio::pssz_view<SignedTransaction> trx)
    pushTransaction(id, trx, enforceAuth);
 }
 
+void RTransact::submit(psio::pssz_view<SignedTransaction> trx)
+{
+   check(getSender().str().starts_with("x-"), "Only a node-local service may submit");
+   auto packed      = trx.transaction().bytes();
+   auto id          = psibase::sha256(packed.data(), packed.size());
+   bool enforceAuth = validateTransaction(id, trx);
+   pushTransaction(id, trx, enforceAuth);
+}
+
 std::string RTransact::login(std::string rootHost)
 {
    auto sender = getSender();

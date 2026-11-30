@@ -33,12 +33,34 @@ namespace psibase::http
              boost::beast::bind_front_handler(
                  &http_session::on_write, derived_session().shared_from_this(), msg.need_eof()));
       }
+      // A file is written a piece at a time, and each piece that goes out
+      // puts the connection's timer back: the timer is for a peer that has
+      // stopped taking data, not for a file that is large or a line that is
+      // slow. (Written as one operation, a download that took longer than
+      // the idle timeout was cut off however fast it was moving.)
       void write_response(file_message_type&& msg) override
       {
-         boost::beast::http::async_write(
-             derived_session().stream, msg,
-             boost::beast::bind_front_handler(
-                 &http_session::on_write, derived_session().shared_from_this(), msg.need_eof()));
+         struct op
+         {
+            explicit op(file_message_type&& m) : msg(std::move(m)), serializer(msg) {}
+            file_message_type                                                           msg;
+            boost::beast::http::response_serializer<typename file_message_type::body_type> serializer;
+         };
+         write_file_some(std::make_shared<op>(std::move(msg)));
+      }
+      template <typename Op>
+      void write_file_some(std::shared_ptr<Op> p)
+      {
+         boost::beast::http::async_write_some(
+             derived_session().stream, p->serializer,
+             [self = derived_session().shared_from_this(), p](boost::beast::error_code ec,
+                                                             std::size_t              n) mutable
+             {
+                if (ec || p->serializer.is_done())
+                   return self->on_write(p->msg.need_eof(), ec, n);
+                self->start_socket_timer();
+                self->write_file_some(std::move(p));
+             });
       }
       void accept_websocket(request_type&&                                    request,
                             accept_p2p_websocket_t&&                          next,

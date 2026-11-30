@@ -937,6 +937,9 @@ export const runAccountStep = async (ctx: PageContext) => {
     // --------------------------------------------------------- wiring
 
     // Shows whatever comes next for this guest.
+    // Whether this visit has already tried to create the picked name by itself.
+    let createTried = false;
+
     const refresh = async () => {
         if (intent === "recover") return showRecoverName();
         if (intent === "import") return showImport(params.get("convert") === "1");
@@ -967,7 +970,26 @@ export const runAccountStep = async (ctx: PageContext) => {
         }
         if (intent === "new" && held.length && !status.link) return ownAccount();
         if (!status.open) return showClosed();
-        if (status.link) return showName(status.link);
+        if (status.link) {
+            // The provider has vouched and the visitor already said what to
+            // call the account: that was the whole question, so the account
+            // is made now, once per visit. If what the passkey unlocked is no
+            // longer kept, making it asks for the passkey; the form is shown
+            // only when the name cannot be used or creating failed.
+            const wanted = device.pendingName;
+            if (!createTried && wanted && NAME_RULE.test(wanted) && !wanted.endsWith("-")) {
+                createTried = true;
+                const free = await availability(wanted).catch(() => undefined);
+                if (free?.ok) {
+                    creator = undefined;
+                    return create(wanted);
+                }
+                showName(status.link);
+                if (free?.problem) notice(free.problem);
+                return;
+            }
+            return showName(status.link);
+        }
         if (status.providers.length === 0) return showClosed();
         return showProviders(status);
     };

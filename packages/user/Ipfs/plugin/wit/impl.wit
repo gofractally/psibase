@@ -1,0 +1,8 @@
+package ipfs:plugin;
+
+world impl {
+    include transact:plugin/imports;
+
+    export api;
+    export authorized;
+}

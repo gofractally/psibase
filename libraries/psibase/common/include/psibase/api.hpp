@@ -382,6 +382,31 @@ namespace psibase
       /// file. One call returns at most 8 MiB.
       PSIBASE_NATIVE(fileRead)
       uint32_t fileRead(const char* name, uint32_t nameLen, uint64_t offset, uint32_t length);
+
+      /// Starts a WebAssembly command (WASI) over a folder of this service's
+      /// files (gofractally/psibase#2320). `options` and `arguments` are
+      /// strings one after another, each ended by a zero byte: the runner's
+      /// options (which program, which folder, what to keep, clock, seed,
+      /// memory) and the command's own arguments. Returns 0 and sets result
+      /// to the command's number (8 little-endian bytes), or returns 1 and
+      /// sets result to why it was not started. Node-local services only.
+      PSIBASE_NATIVE(commandStart)
+      int32_t commandStart(const char* options,
+                           uint32_t    optionsLen,
+                           const char* arguments,
+                           uint32_t    argumentsLen,
+                           uint64_t    timeLimitMs);
+      /// Sets result to how a command is doing: state (1 byte: 0 running,
+      /// 1 finished, 2 failed), the size of its console output so far
+      /// (8 bytes), the length of the result text (4 bytes) and the text
+      /// (the runner's JSON when finished), then up to `length` bytes of
+      /// console output from `offset`. Returns the size, or -1 if this
+      /// service started no such command.
+      PSIBASE_NATIVE(commandStatus)
+      uint32_t commandStatus(uint64_t id, uint64_t offset, uint32_t length);
+      /// Stops a command if it is running and removes what it left behind.
+      PSIBASE_NATIVE(commandRemove)
+      int32_t commandRemove(uint64_t id);
    }  // namespace raw
 
    /// Get result

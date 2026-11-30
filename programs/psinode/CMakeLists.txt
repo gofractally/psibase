@@ -34,6 +34,13 @@ target_link_libraries(psibase-precompile psibase)
 target_link_directories(psibase-precompile PUBLIC ${ICU_LIBRARY_DIR})
 set_target_properties(psibase-precompile PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 
+# Runs one WASI command over a folder from the file store; see wasi_run.cpp.
+add_executable(psibase-wasi-run wasi_run.cpp)
+target_link_libraries(psibase-wasi-run psibase)
+target_link_directories(psibase-wasi-run PUBLIC ${ICU_LIBRARY_DIR})
+target_include_directories(psibase-wasi-run PRIVATE ../../packages/local/XIpfs/include)
+set_target_properties(psibase-wasi-run PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+
 find_package(Python COMPONENTS Interpreter)
 if(Python_Interpreter_FOUND)
     # These tests would otherwise fail one by one with ModuleNotFoundError.

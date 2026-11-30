@@ -1,3 +1,4 @@
+#include <psibase/CommandRunner.hpp>
 #include <psibase/FileStore.hpp>
 #include <psibase/NativeFunctions.hpp>
 
@@ -1183,6 +1184,93 @@ namespace psibase
       if (!data)
          return clearResult(*this);
       return setResult(*this, std::move(*data));
+   }
+
+   namespace
+   {
+      CommandRunner& commandsOf(NativeFunctions& self)
+      {
+         check(isSubjectiveContext(self),
+               "Commands are only available during subjective execution");
+         check(self.code.flags & ExecutionContext::isLocal,
+               "Service is not allowed to run commands");
+         auto& commands = self.transactionContext.blockContext.systemContext.commands;
+         check(!!commands, "This node does not run commands");
+         return *commands;
+      }
+
+      // Strings one after another, each ended by a zero byte.
+      std::vector<std::string> strings(std::span<const char> packed)
+      {
+         std::vector<std::string> out;
+         std::string              current;
+         for (char c : packed)
+         {
+            if (c == 0)
+            {
+               out.push_back(std::move(current));
+               current.clear();
+            }
+            else
+               current += c;
+         }
+         if (!current.empty())
+            out.push_back(std::move(current));
+         return out;
+      }
+
+      void putLe(std::vector<char>& out, std::uint64_t value, int bytes)
+      {
+         for (int i = 0; i < bytes; ++i)
+            out.push_back(static_cast<char>(value >> (8 * i)));
+      }
+   }  // namespace
+
+   // Returns 0 and sets result to the command's number (8 bytes,
+   // little-endian), or returns 1 and sets result to why it was not started.
+   std::int32_t NativeFunctions::commandStart(std::span<const char> options,
+                                              std::span<const char> arguments,
+                                              std::uint64_t         timeLimitMs)
+   {
+      std::string error;
+      auto id = commandsOf(*this).start(code.codeNum, strings(options), strings(arguments),
+                                        timeLimitMs, error);
+      std::vector<char> out;
+      if (!id)
+      {
+         out.assign(error.begin(), error.end());
+         setResult(*this, std::move(out));
+         return 1;
+      }
+      putLe(out, *id, 8);
+      setResult(*this, std::move(out));
+      return 0;
+   }
+
+   // Sets result to: state (1 byte: 0 running, 1 finished, 2 failed), the
+   // console's size so far (8 bytes), the length of the result text (4 bytes)
+   // and the text, then console bytes from `offset`. Returns -1 if the
+   // service has no such command.
+   std::uint32_t NativeFunctions::commandStatus(std::uint64_t id,
+                                                std::uint64_t offset,
+                                                std::uint32_t length)
+   {
+      constexpr std::uint32_t maxConsole = 1024 * 1024;
+      auto status = commandsOf(*this).status(code.codeNum, id, offset, std::min(length, maxConsole));
+      if (!status)
+         return clearResult(*this);
+      std::vector<char> out;
+      out.push_back(static_cast<char>(status->state));
+      putLe(out, status->consoleSize, 8);
+      putLe(out, status->result.size(), 4);
+      out.insert(out.end(), status->result.begin(), status->result.end());
+      out.insert(out.end(), status->console.begin(), status->console.end());
+      return setResult(*this, std::move(out));
+   }
+
+   std::int32_t NativeFunctions::commandRemove(std::uint64_t id)
+   {
+      return commandsOf(*this).remove(code.codeNum, id) ? 0 : -1;
    }
 
 }  // namespace psibase

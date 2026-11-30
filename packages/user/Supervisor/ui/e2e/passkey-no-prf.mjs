@@ -102,14 +102,13 @@ await step(a, "a passkey with no PRF: a free name, the password is shown once in
     return `"${title}"; password ${wif.slice(0, 4)}…, ${wif.length} characters; first screen's password field: ${unseen ? "not shown (" + unseen + ")" : "shown"}`;
 });
 await step(a, "the account is created after the provider check without asking for the password again", async (page) => {
+    let asked = false, named = false;
+    page.waitForSelector("#fb-ask:not([hidden])", { timeout: 60000 }).then(() => (asked = true), () => {});
+    page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 60000 }).then(() => (named = true), () => {});
     await page.click("#acct-providers button >> nth=0");
     await provider(page, A);
-    await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-    await page.waitForSelector("#acct-create:not([disabled])");
-    let asked = false;
-    page.waitForSelector("#fb-ask:not([hidden])", { timeout: 20000 }).then(() => (asked = true), () => {});
-    await page.click("#acct-create");
     await onApp(page);
+    if (named) throw new Error("the name was asked for again after the provider step");
     if (asked) throw new Error("the password was asked for a second time during sign-up");
     const left = await page.context().newPage();
     await left.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/`);

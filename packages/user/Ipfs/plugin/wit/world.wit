@@ -1,0 +1,85 @@
+package ipfs:plugin;
+
+/// The current user's home directory and jobs. The bytes of files are sent to
+/// and fetched from a provider's file store by the page; what is here is the
+/// chain's record.
+interface api {
+    use host:types/types.{error};
+
+    /// A directory the command sees read-only beside its own folder.
+    record mount {
+        /// Where the command finds it, e.g. `/sdk`
+        path: string,
+        /// Content id of the directory
+        root: string,
+        /// Size of everything under it, in bytes
+        size: u64,
+    }
+
+    /// What to run: one WebAssembly (WASI) command over a directory.
+    record job {
+        /// Content id of the program
+        wasm: string,
+        /// Size of the program in bytes
+        wasm-size: u64,
+        /// The command line; the first is the command's name
+        args: list<string>,
+        /// Environment, each NAME=VALUE
+        env: list<string>,
+        /// Content id of the directory the command sees; empty for none
+        root: string,
+        /// Size of everything under that directory, in bytes
+        root-size: u64,
+        /// Globs: which changed files are kept. Empty keeps every change.
+        keep: list<string>,
+        /// Most memory the command may use, in bytes
+        memory: u64,
+        /// Read-only directories beside the command's own, such as a
+        /// provider's tools
+        mounts: list<mount>,
+    }
+
+    /// The most the user will be billed for a job.
+    record budget {
+        /// Most run time, in milliseconds
+        max-run-ms: u64,
+        /// Most bytes the output may add to the input
+        max-growth: u64,
+        /// If given, the run is metered and ends at this much gas
+        max-gas: option<u64>,
+        /// The job is void if no result is posted within this many seconds
+        wait-seconds: u32,
+    }
+
+    /// Makes a directory the current user's home.
+    ///
+    /// * `root` - the directory's IPFS content id; empty gives the home up
+    /// * `size` - bytes of everything under it
+    set-home: func(root: string, size: u64) -> result<_, error>;
+
+    /// Reserves a run of `job` with `provider`, within `budget`. The provider
+    /// runs it when it can and posts the result; the job then appears,
+    /// finished, in the user's jobs.
+    reserve: func(provider: string, job: job, budget: budget) -> result<_, error>;
+
+    /// Gives up a job that expired without a result.
+    cancel: func(id: u64) -> result<_, error>;
+
+    /// Drops a finished job, and with it the job's hold on its program, its
+    /// input and its output.
+    release: func(id: u64) -> result<_, error>;
+}
+
+/// Interface that makes authorized queries to this app's http server.
+interface authorized {
+    use host:types/types.{error};
+
+    /// Executes a GraphQL query against this app's http server, as the
+    /// current user. Returns the result of the query as a string.
+    graphql: func(query: string) -> result<string, error>;
+}
+
+world imports {
+    import api;
+    import authorized;
+}
