@@ -12,8 +12,10 @@ import {
 } from "@/components/pending-transfers";
 import { Back, Panel } from "@/components/screen";
 import { TokenFacts } from "@/components/token-facts";
+import { TokenFigures } from "@/components/token-figures";
 import { TokenIcon } from "@/components/token-icon";
 
+import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { formatAmount, isZero } from "@/lib/decimal";
@@ -233,6 +235,7 @@ const Details = ({
 export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
     const { user, wallet } = useWallet();
     const [open, setOpen] = useState(false);
+    const desktop = useIsDesktop();
 
     // A token the wallet mentions is kept current with the wallet. Any
     // other is read once: its details are public.
@@ -293,6 +296,14 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     <Actions tokenId={tokenId} />
                 </div>
             </div>
+            {desktop && (
+                <TokenFigures
+                    wallet={wallet}
+                    user={user}
+                    token={token}
+                    onChange={() => setOpen(true)}
+                />
+            )}
             {open && <Details token={token} balance={balance} />}
             <WaitingForYou wallet={wallet} user={user} tokenId={tokenId} />
             <AwaitingAcceptance wallet={wallet} user={user} tokenId={tokenId} />
