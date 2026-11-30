@@ -48,6 +48,9 @@ namespace psibase
       // members before it keep their places for those who list them. Null where
       // history is not indexed. Used by the chain's thread only.
       std::shared_ptr<EventIndexer> eventIndexer;
+      // Set in the indexer thread's own context: the indexer whose block
+      // the node-local service running in it is indexing
+      EventIndexer* indexerPort = nullptr;
 
       void setNumMemories(size_t n)
       {

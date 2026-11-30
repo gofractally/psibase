@@ -98,7 +98,10 @@ namespace psibase
       std::uint64_t indexing = 0;  // EventIndexer's name for this block; 0: not indexed
       // Runs an action of the `events` service for the indexer (its own
       // BlockContext, on its own thread)
-      void execIndexerAction(Action&& action);
+      bool execIndexerAction(Action&& action);
+      // Set by the eventsWait host function when it tells the indexer the
+      // block is over
+      bool indexerFinished = false;
       // One event of the transaction that began at `transactionStart`.
       // Throws if the block cannot take it.
       void emitEvent(AccountNumber         service,
@@ -106,7 +109,10 @@ namespace psibase
                      std::span<const char> event,
                      const EventMark&      transactionStart);
       // Forgets what was emitted since the mark: the transaction failed.
-      void rollbackEvents(const EventMark& mark);
+      // `indexed`: where the indexer's region stood (indexedEvents) when
+      // the transaction began
+      void          rollbackEvents(const EventMark& mark, std::uint64_t indexed);
+      std::uint64_t indexedEvents() const;
       // The block is the head: its events, for UiEventHub::publish. Null if
       // none were kept.
       std::unique_ptr<UiEventBlock> takeUiEvents(const Checksum256& blockId);
