@@ -1186,7 +1186,18 @@ TEST_CASE("the indexer reads a block's history events in place, one transaction 
       expected.push_back(body);
    }
    {
-      // Not the block's yet: the indexer has been given none of it
+      // The indexer runs on its own thread: it is given a moment to take
+      // what was published ("first"), and then must hold nothing else.
+      // What was written since is not the block's yet.
+      for (int i = 0; i < 2000; ++i)
+      {
+         {
+            std::lock_guard l{reader->mutex};
+            if (!reader->seen.empty())
+               break;
+         }
+         std::this_thread::sleep_for(std::chrono::milliseconds{1});
+      }
       std::lock_guard l{reader->mutex};
       CHECK(reader->seen.size() == 1);
    }
