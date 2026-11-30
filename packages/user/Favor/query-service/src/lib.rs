@@ -6,12 +6,17 @@ mod service {
         Asset, AssetTable, BookAuth, BookAuthTab, CashQuote, CashQuoteTab, ClaimOffer,
         ClaimOfferTab, Connection, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
         ForwardOffer, ForwardOfferTab, FxOffer, FxOfferTab, Line, Pair, PairTable, PayAuth,
-        PayAuthTab, PayRequest, RequestTab, TokenRelayTable, VaultTokenTab, PPM_SCALE, RATE_SCALE,
+        PayAuthTab, PayRequest, RequestTab, TokenRelay, TokenRelayTable, VaultTokenTab, PPM_SCALE,
+        RATE_SCALE,
     };
     use psibase::services::tokens::{Decimal, Precision, Quantity, Wrapper as Tokens};
     use psibase::*;
     use serde::Deserialize;
     use serde_aux::field_attributes::deserialize_number_from_string;
+
+    /// Ends of the account range, for a prefix scan on a key that starts with one.
+    const FIRST_ACCOUNT: AccountNumber = AccountNumber::new(0);
+    const LAST_ACCOUNT: AccountNumber = AccountNumber::new(u64::MAX);
 
     fn time_sec(t: TimePointSec) -> i64 {
         t.seconds as i64
@@ -50,11 +55,14 @@ mod service {
         depleteOnDebit: bool,
         /// What the debtor owes the creditor for this directed pair/asset.
         exposure: Decimal,
-        /// When depleting; 0 on revolving lines.
+        /// Budget left on a depleting line. A revolving line keeps it equal to
+        /// `limit` and headroom ignores it. 0 on a reverse-claim-only row.
         remaining: Decimal,
-        /// Reverse claim plus line headroom (they already owe you).
+        /// What the debtor can draw now: the reverse claim plus the line's
+        /// headroom.
         capacity: Decimal,
-        /// Reverse claim included in `capacity` (they already owe you).
+        /// What the creditor already owes the debtor, included in `capacity`.
+        /// A draw unwinds it first and needs no line for that part.
         reverseClaim: Decimal,
         /// False when this row is a reverse-claim-only path edge.
         isLine: bool,
@@ -138,17 +146,15 @@ mod service {
 
     /// Every row with `account` on either side.
     fn pairs_involving(account: AccountNumber) -> Vec<Pair> {
-        let lo = AccountNumber::new(0);
-        let hi = AccountNumber::new(u64::MAX);
         let table = PairTable::with_service(favor::SERVICE);
         let mut rows: Vec<Pair> = table
             .get_index_pk()
-            .range((account, lo, 0)..=(account, hi, u16::MAX))
+            .range((account, FIRST_ACCOUNT, 0)..=(account, LAST_ACCOUNT, u16::MAX))
             .collect();
         rows.extend(
             table
                 .get_index_by_high()
-                .range((account, lo, 0)..=(account, hi, u16::MAX)),
+                .range((account, FIRST_ACCOUNT, 0)..=(account, LAST_ACCOUNT, u16::MAX)),
         );
         rows
     }
@@ -241,8 +247,6 @@ mod service {
     #[derive(SimpleObject)]
     struct FxOfferView {
         poster: AccountNumber,
-        /// Same as `poster` (old field name).
-        debtor: AccountNumber,
         fromAsset: u16,
         toAsset: u16,
         /// True when the quote applies to debt the poster is owed.
@@ -262,7 +266,6 @@ mod service {
         fn from(p: FxOffer) -> Self {
             Self {
                 poster: p.poster,
-                debtor: p.poster,
                 fromAsset: p.from_asset,
                 toAsset: p.to_asset,
                 posterIsCreditor: p.poster_is_creditor,
@@ -601,10 +604,15 @@ mod service {
             let me = self.user()?;
             let want_debtor = asDebtor.unwrap_or(true);
             let want_creditor = asCreditor.unwrap_or(true);
-            Ok(BookAuthTab::with_service(favor::SERVICE)
-                .get_index_pk()
-                .iter()
-                .filter(|a| a.debtor == me || a.creditor == me)
+            // The caller's grants by primary key, the ones to them by creditor.
+            let table = BookAuthTab::with_service(favor::SERVICE);
+            let span = (me, FIRST_ACCOUNT, 0)..=(me, LAST_ACCOUNT, u16::MAX);
+            let mut rows: Vec<BookAuth> = table.get_index_pk().range(span.clone()).collect();
+            rows.extend(table.get_index_by_creditor().range(span));
+            rows.sort_by_key(|a| (a.debtor.value, a.creditor.value, a.asset_id));
+            rows.dedup_by_key(|a| (a.debtor.value, a.creditor.value, a.asset_id));
+            Ok(rows
+                .into_iter()
                 .filter(|a| {
                     (want_debtor && a.debtor == account) || (want_creditor && a.creditor == account)
                 })
@@ -687,8 +695,7 @@ mod service {
             self.require(poster, "forwarding offers")?;
             Ok(ForwardOfferTab::with_service(favor::SERVICE)
                 .get_index_pk()
-                .iter()
-                .filter(|p| p.poster == poster)
+                .range((poster, FIRST_ACCOUNT, 0)..=(poster, LAST_ACCOUNT, u16::MAX))
                 .map(ForwardOfferView::from)
                 .collect())
         }
@@ -697,8 +704,7 @@ mod service {
         async fn claimOffers(&self, poster: AccountNumber) -> Vec<ClaimOfferView> {
             ClaimOfferTab::with_service(favor::SERVICE)
                 .get_index_pk()
-                .iter()
-                .filter(|p| p.poster == poster)
+                .range((poster, FIRST_ACCOUNT, 0, 0)..=(poster, LAST_ACCOUNT, u16::MAX, u8::MAX))
                 .map(ClaimOfferView::from)
                 .collect()
         }
@@ -717,10 +723,16 @@ mod service {
             let want_poster = asPoster.unwrap_or(true);
             let want_counter = asCounterparty.unwrap_or(true);
             let open_only = openOnly.unwrap_or(false);
-            Ok(RequestTab::with_service(favor::SERVICE)
-                .get_index_pk()
-                .iter()
-                .filter(|r| r.poster == me || r.counterparty == me)
+            // What the caller posted, plus what names them. Id order, no repeats.
+            let table = RequestTab::with_service(favor::SERVICE);
+            let span = (me, 0)..=(me, u32::MAX);
+            let mut rows: Vec<PayRequest> =
+                table.get_index_by_poster().range(span.clone()).collect();
+            rows.extend(table.get_index_by_counterparty().range(span));
+            rows.sort_by_key(|r| r.id);
+            rows.dedup_by_key(|r| r.id);
+            Ok(rows
+                .into_iter()
                 .filter(|r| {
                     (want_poster && r.poster == account)
                         || (want_counter && r.counterparty == account)
@@ -744,10 +756,15 @@ mod service {
         /// Only series the caller is a party to are returned.
         async fn payAuths(&self, account: AccountNumber) -> Result<Vec<PayAuthView>> {
             let me = self.user()?;
-            Ok(PayAuthTab::with_service(favor::SERVICE)
-                .get_index_pk()
-                .iter()
-                .filter(|row| row.payer == me || row.payee == me)
+            // Series the caller pays plus series that pay them. Id order, no repeats.
+            let table = PayAuthTab::with_service(favor::SERVICE);
+            let span = (me, 0)..=(me, u32::MAX);
+            let mut rows: Vec<PayAuth> = table.get_index_by_payer().range(span.clone()).collect();
+            rows.extend(table.get_index_by_payee().range(span));
+            rows.sort_by_key(|row| row.id);
+            rows.dedup_by_key(|row| row.id);
+            Ok(rows
+                .into_iter()
                 .filter(|row| row.payer == account || row.payee == account)
                 .map(PayAuthView::from)
                 .collect())
@@ -767,8 +784,7 @@ mod service {
             };
             CashQuoteTab::with_service(favor::SERVICE)
                 .get_index_pk()
-                .iter()
-                .filter(|q| q.poster == who)
+                .range((who, 0, 0, false)..=(who, u16::MAX, u32::MAX, true))
                 .map(CashQuoteView::from)
                 .collect()
         }
@@ -803,20 +819,15 @@ mod service {
             Ok(Decimal::new(balance, token_precision(tokenId)))
         }
 
-        /// FX quotes posted by `poster` (middle man / claim holder).
-        /// `debtor` is accepted as an alias of `poster`.
-        async fn fxOffers(
-            &self,
-            poster: Option<AccountNumber>,
-            debtor: Option<AccountNumber>,
-        ) -> Vec<FxOfferView> {
-            let Some(who) = poster.or(debtor) else {
+        /// FX quotes posted by `poster` (middle man / claim holder). Without
+        /// `poster` the answer is empty.
+        async fn fxOffers(&self, poster: Option<AccountNumber>) -> Vec<FxOfferView> {
+            let Some(who) = poster else {
                 return Vec::new();
             };
             FxOfferTab::with_service(favor::SERVICE)
                 .get_index_pk()
-                .iter()
-                .filter(|p| p.poster == who)
+                .range((who, 0, 0, false)..=(who, u16::MAX, u16::MAX, true))
                 .map(FxOfferView::from)
                 .collect()
         }
@@ -1010,21 +1021,29 @@ mod service {
 
         /// Constant-product Favor relays. Omit `owner` for every relay.
         async fn favorRelays(&self, owner: Option<AccountNumber>) -> Vec<FavorRelayView> {
-            FavorRelayTable::with_service(favor::SERVICE)
-                .get_index_pk()
-                .iter()
-                .filter(|r| owner.map(|o| r.owner == o).unwrap_or(true))
-                .map(FavorRelayView::from_row)
-                .collect()
+            let table = FavorRelayTable::with_service(favor::SERVICE);
+            let rows: Vec<FavorRelay> = match owner {
+                Some(o) => table
+                    .get_index_pk()
+                    .range((o, 0, 0)..=(o, u16::MAX, u16::MAX))
+                    .collect(),
+                None => table.get_index_pk().iter().collect(),
+            };
+            rows.into_iter().map(FavorRelayView::from_row).collect()
         }
 
         /// Favor↔token relays. Omit `owner` for every relay.
         /// `tokenReserve` is the pair sub-account `{owner}/{asset}/{token}`.
         async fn tokenRelays(&self, owner: Option<AccountNumber>) -> Vec<TokenRelayView> {
-            TokenRelayTable::with_service(favor::SERVICE)
-                .get_index_pk()
-                .iter()
-                .filter(|r| owner.map(|o| r.owner == o).unwrap_or(true))
+            let table = TokenRelayTable::with_service(favor::SERVICE);
+            let rows: Vec<TokenRelay> = match owner {
+                Some(o) => table
+                    .get_index_pk()
+                    .range((o, 0, 0)..=(o, u16::MAX, u32::MAX))
+                    .collect(),
+                None => table.get_index_pk().iter().collect(),
+            };
+            rows.into_iter()
                 .map(|r| {
                     // The Tokens tables are not ours to read, so ask Favor.
                     let tokens =

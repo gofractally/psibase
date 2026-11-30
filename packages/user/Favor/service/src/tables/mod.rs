@@ -186,6 +186,18 @@ pub mod tables {
         fn pk(&self) -> u32 {
             self.id
         }
+
+        /// Requests an account posted, for listing without a scan.
+        #[secondary_key(1)]
+        fn by_poster(&self) -> (AccountNumber, u32) {
+            (self.poster, self.id)
+        }
+
+        /// Requests that name an account, for listing without a scan.
+        #[secondary_key(2)]
+        fn by_counterparty(&self) -> (AccountNumber, u32) {
+            (self.counterparty, self.id)
+        }
     }
 
     /// Standing from→to quote posted by `poster`, for one debt direction.
@@ -377,6 +389,13 @@ pub mod tables {
         fn pk(&self) -> (AccountNumber, AccountNumber, u16) {
             (self.debtor, self.creditor, self.asset_id)
         }
+
+        /// Grants an account received, for listing without a scan. The
+        /// primary key already lists the grants an account made.
+        #[secondary_key(1)]
+        fn by_creditor(&self) -> (AccountNumber, AccountNumber, u16) {
+            (self.creditor, self.debtor, self.asset_id)
+        }
     }
 
     /// Repeating path payment. The payer signs once. A later `run` draws
@@ -404,6 +423,20 @@ pub mod tables {
         pub next_due: TimePointSec,
         /// A period may be paid only when its start is before this. 0 means no scheduled end.
         pub ends_at: TimePointSec,
+    }
+
+    impl PayAuth {
+        /// Series an account pays, for listing without a scan.
+        #[secondary_key(1)]
+        fn by_payer(&self) -> (AccountNumber, u32) {
+            (self.payer, self.id)
+        }
+
+        /// Series an account is paid by, for listing without a scan.
+        #[secondary_key(2)]
+        fn by_payee(&self) -> (AccountNumber, u32) {
+            (self.payee, self.id)
+        }
     }
 
     /// Constant-product curve between two Favor assets, posted by `owner`.

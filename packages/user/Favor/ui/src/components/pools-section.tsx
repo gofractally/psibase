@@ -9,16 +9,20 @@ import { QueryError } from "@/components/query-error";
 import { useAssetMap } from "@/hooks/use-assets";
 import {
     useFavorRelays,
+    useForwardOffers,
     useTokenPrecisionMap,
     useTokenRelays,
     useWalletBalance,
 } from "@/hooks/use-favor-data";
+import { DEFAULT_FORWARD } from "@/hooks/use-enable-forwarding";
 import {
     useRemoveRelay,
     useRemoveTokenRelay,
+    useSetGlobalForwardOffer,
     useSetRelay,
     useSetTokenRelay,
 } from "@/hooks/use-favor-mutations";
+import { liveGlobalForward } from "@/lib/account-groups";
 import { amountPlaceholder, displayAmount, humanToRaw } from "@/lib/amount";
 import {
     amountFieldValidator,
@@ -37,6 +41,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@shared/shadcn/ui/dialog";
+import { toast } from "@shared/shadcn/ui/sonner";
 import {
     Table,
     TableBody,
@@ -81,6 +86,42 @@ function IouPoolForm({
     onPosted: () => void;
 }) {
     const setRelay = useSetRelay();
+    const { data: forwardOffers } = useForwardOffers();
+    const setForward = useSetGlobalForwardOffer({ quiet: true });
+    // A swap through this pool draws on you in the currency it pays out, which
+    // needs a live global forward, and the pool pays out either currency.
+    // useAppForm keeps the first onSubmit, so it reads these through a ref.
+    const latest = useRef({ forwardOffers, setForward, symbolOf });
+    latest.current = { forwardOffers, setForward, symbolOf };
+    const withoutForwarding = (ids: number[]) => {
+        const offers = latest.current.forwardOffers;
+        if (!offers) return [];
+        const nowSec = Math.floor(Date.now() / 1000);
+        return ids.filter((id) => !liveGlobalForward(offers, id, nowSec));
+    };
+    const turnOnForwarding = async (ids: number[]) => {
+        const { setForward, symbolOf } = latest.current;
+        const turnedOn: string[] = [];
+        for (const id of withoutForwarding(ids)) {
+            const symbol = symbolOf(id).toUpperCase();
+            try {
+                await setForward.mutateAsync({
+                    assetId: id,
+                    ...DEFAULT_FORWARD,
+                });
+                turnedOn.push(symbol);
+            } catch {
+                toast.error(
+                    `Pool posted, but forwarding is off for ${symbol}. Swaps through your pool fail until you turn it on.`,
+                );
+            }
+        }
+        if (turnedOn.length > 0) {
+            toast.success(
+                `Forwarding is on for ${turnedOn.join(" and ")}, so swaps can pass through your pool. It starts with no fee.`,
+            );
+        }
+    };
     const form = useAppForm({
         defaultValues: {
             assetA: existing?.assetLo as number | undefined,
@@ -116,6 +157,7 @@ function IouPoolForm({
                     },
                 );
             });
+            await turnOnForwarding([value.assetA, value.assetB]);
             onPosted();
         },
     });
@@ -160,6 +202,11 @@ function IouPoolForm({
                         values.assetB !== undefined
                             ? precisionOf(values.assetB)
                             : 0;
+                    const forwardingOff = withoutForwarding(
+                        [values.assetA, values.assetB].filter(
+                            (id): id is number => id !== undefined,
+                        ),
+                    );
                     return (
                         <>
                             <div className="grid gap-4 sm:grid-cols-2">
@@ -275,6 +322,17 @@ function IouPoolForm({
                                     )}
                                 />
                             </div>
+                            {forwardingOff.length > 0 &&
+                            values.assetA !== values.assetB ? (
+                                <p className="text-muted-foreground text-sm">
+                                    Swaps pass through you, so forwarding has to
+                                    be on in both currencies. It is off for{" "}
+                                    {forwardingOff
+                                        .map((id) => symbolOf(id).toUpperCase())
+                                        .join(" and ")}
+                                    . Posting turns it on with no fee.
+                                </p>
+                            ) : null}
                             <form.AppForm>
                                 <form.SubmitButton
                                     labels={

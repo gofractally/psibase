@@ -103,7 +103,6 @@ const zTokenRelay = z.object({
 
 const zFxOffer = z.object({
     poster: z.string(),
-    debtor: z.string().optional(),
     fromAsset: z.number(),
     toAsset: z.number(),
     posterIsCreditor: z.boolean(),

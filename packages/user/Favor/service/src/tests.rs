@@ -3039,6 +3039,177 @@ mod tests {
         Ok(())
     }
 
+    /// The request, pay-auth and book-auth listings read two indexes each, one
+    /// per side. Every row an account is on appears once, in key order, and
+    /// nothing between two other accounts leaks.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_listings_cover_both_sides_once_in_order(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let bob = account!("bob");
+        let carol = account!("carol");
+        for a in [alice, bob, carol] {
+            chain.new_account(a).unwrap();
+        }
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let ids = |reply: &serde_json::Value, pointer: &str| -> Vec<u64> {
+            assert_eq!(gql_error(reply), "(no error)", "{reply}");
+            reply
+                .pointer(pointer)
+                .and_then(|v| v.as_array())
+                .unwrap_or_else(|| panic!("no {pointer}: {reply}"))
+                .iter()
+                .map(|row| row["id"].as_u64().unwrap())
+                .collect()
+        };
+
+        // Requests: alice posts to bob and to anyone, bob posts to alice, carol
+        // posts to bob.
+        let post = |poster: AccountNumber, to: AccountNumber| -> u64 {
+            u64::from(
+                Wrapper::push_from(&chain, poster)
+                    .st_req(
+                        PayRequest::INVOICE,
+                        to,
+                        usd,
+                        Quantity::new(100),
+                        "m".into(),
+                        never(),
+                    )
+                    .get()
+                    .unwrap(),
+            )
+        };
+        let a_to_bob = post(alice, bob);
+        let bob_to_a = post(bob, alice);
+        let carol_to_bob = post(carol, bob);
+        let a_open = post(alice, AccountNumber::new(0));
+        let requests = |who: AccountNumber, account: &str, extra: &str| {
+            favor_gql_as(
+                &chain,
+                who,
+                &format!(r#"{{ requests(account: "{account}"{extra}) {{ id }} }}"#),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            ids(&requests(alice, "alice", ""), "/data/requests"),
+            vec![a_to_bob, bob_to_a, a_open]
+        );
+        assert_eq!(
+            ids(&requests(bob, "bob", ""), "/data/requests"),
+            vec![a_to_bob, bob_to_a, carol_to_bob]
+        );
+        assert_eq!(
+            ids(
+                &requests(alice, "alice", ", asCounterparty: false"),
+                "/data/requests"
+            ),
+            vec![a_to_bob, a_open]
+        );
+        assert_eq!(
+            ids(
+                &requests(alice, "alice", ", asPoster: false"),
+                "/data/requests"
+            ),
+            vec![bob_to_a]
+        );
+        // Between alice and bob only. Carol's request to bob is not alice's.
+        assert_eq!(
+            ids(&requests(alice, "bob", ""), "/data/requests"),
+            vec![a_to_bob, bob_to_a]
+        );
+
+        // Repeating payments: alice pays bob, bob pays alice, carol pays bob.
+        let start = chain_seconds(&chain);
+        let a_pays = u64::from(schedule(&chain, alice, bob, usd, 100, 1_000, 100, start, 0));
+        let b_pays = u64::from(schedule(&chain, bob, alice, usd, 100, 1_000, 100, start, 0));
+        let c_pays = u64::from(schedule(&chain, carol, bob, usd, 100, 1_000, 100, start, 0));
+        let pay_auths = |who: AccountNumber, account: &str| {
+            favor_gql_as(
+                &chain,
+                who,
+                &format!(r#"{{ payAuths(account: "{account}") {{ id }} }}"#),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            ids(&pay_auths(alice, "alice"), "/data/payAuths"),
+            vec![a_pays, b_pays]
+        );
+        assert_eq!(
+            ids(&pay_auths(bob, "bob"), "/data/payAuths"),
+            vec![a_pays, b_pays, c_pays]
+        );
+        assert_eq!(
+            ids(&pay_auths(alice, "bob"), "/data/payAuths"),
+            vec![a_pays, b_pays]
+        );
+        assert_eq!(
+            ids(&pay_auths(bob, "carol"), "/data/payAuths"),
+            vec![c_pays]
+        );
+
+        // Book-auths: each one is a debtor's grant to a creditor.
+        for (debtor, creditor, asset) in [
+            (alice, bob, usd),
+            (alice, bob, aud),
+            (bob, alice, usd),
+            (carol, bob, usd),
+        ] {
+            Wrapper::push_from(&chain, debtor)
+                .st_bk_ath(creditor, asset, Quantity::new(1_000), never())
+                .get()?;
+        }
+        let grants =
+            |who: AccountNumber, account: &str, extra: &str| -> Vec<(String, String, u64)> {
+                let reply = favor_gql_as(
+                &chain,
+                who,
+                &format!(
+                    r#"{{ bookAuths(account: "{account}"{extra}) {{ debtor creditor assetId }} }}"#
+                ),
+            )
+            .unwrap();
+                assert_eq!(gql_error(&reply), "(no error)", "{reply}");
+                reply
+                    .pointer("/data/bookAuths")
+                    .and_then(|v| v.as_array())
+                    .unwrap()
+                    .iter()
+                    .map(|r| {
+                        (
+                            r["debtor"].as_str().unwrap().to_string(),
+                            r["creditor"].as_str().unwrap().to_string(),
+                            r["assetId"].as_u64().unwrap(),
+                        )
+                    })
+                    .collect()
+            };
+        let row = |d: &str, c: &str, asset: u16| (d.to_string(), c.to_string(), u64::from(asset));
+        let (low, high) = if usd < aud { (usd, aud) } else { (aud, usd) };
+        let mut alice_to_bob = vec![row("alice", "bob", low), row("alice", "bob", high)];
+        alice_to_bob.sort();
+        let mut everything = alice_to_bob.clone();
+        everything.push(row("bob", "alice", usd));
+        everything.sort();
+        assert_eq!(grants(alice, "alice", ""), everything);
+        assert_eq!(grants(alice, "alice", ", asCreditor: false"), alice_to_bob);
+        assert_eq!(
+            grants(alice, "alice", ", asDebtor: false"),
+            vec![row("bob", "alice", usd)]
+        );
+        // Carol's grant to bob is bob's to see, and not alice's.
+        assert_eq!(grants(bob, "carol", ""), vec![row("carol", "bob", usd)]);
+        assert!(!grants(alice, "bob", "")
+            .iter()
+            .any(|(debtor, _, _)| debtor == "carol"));
+        Ok(())
+    }
+
     /// John runs an AUD/USD pool and forwards only for people he knows. Isabelle
     /// swaps AUD for USD through it. John lined her in AUD, which is how she
     /// pays him. She lined John in USD, which is how he pays her. John has no
@@ -3089,6 +3260,58 @@ mod tests {
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, aud), quote.amount_in);
         assert_eq!(exp(&chain, isabelle, john, usd), quote.amount_out);
+        Ok(())
+    }
+
+    /// A swap through a pool draws on the owner in the currency it pays out, so
+    /// the owner needs a live global forward there. The currency paid in needs
+    /// none. A pool pays out either way, so it needs both.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_pool_swap_needs_forwarding_in_the_currency_it_pays_out(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let john = account!("john");
+        let isabelle = account!("isabelle");
+        chain.new_account(john).unwrap();
+        chain.new_account(isabelle).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        for (creditor, debtor, asset) in [(john, isabelle, aud), (isabelle, john, usd)] {
+            Wrapper::push_from(&chain, creditor)
+                .st_crd_lne(debtor, asset, Quantity::new(100_000), false)
+                .get()?;
+        }
+        post_relay(&chain, john, usd, aud);
+
+        // Isabelle pays AUD and receives USD.
+        let swap = |chain: &psibase::Chain| {
+            let route = seal(
+                chain,
+                isabelle,
+                vec![hop(john, aud), hop(isabelle, usd)],
+                Quantity::new(1_000),
+            );
+            pay_error(chain, isabelle, route, 1_000, 1)
+        };
+        let err = swap(&chain);
+        assert!(
+            err.contains("ForwardOffer not found"),
+            "no forwarding: {err}"
+        );
+
+        // Forwarding the currency paid in is not enough.
+        Wrapper::push_from(&chain, john)
+            .st_glb_fwd(aud, Quantity::new(0), 0, never(), false)
+            .get()?;
+        let err = swap(&chain);
+        assert!(err.contains("ForwardOffer not found"), "AUD only: {err}");
+
+        // The currency paid out is what the swap needs.
+        Wrapper::push_from(&chain, john)
+            .st_glb_fwd(usd, Quantity::new(0), 0, never(), false)
+            .get()?;
+        assert_eq!(swap(&chain), "(no error: path_pay succeeded)");
         Ok(())
     }
 
