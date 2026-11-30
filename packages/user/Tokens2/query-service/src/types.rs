@@ -22,16 +22,14 @@ pub struct Token {
     pub issued: String,
     pub burned: String,
     pub max_issued: String,
-    /// The policy's account name; empty for none.
-    pub policy: String,
-    /// `tokens2_core::hook` bits.
-    pub hooks: u32,
     /// Hex sha-256 of the icon, or null.
     pub icon_hash: Option<String>,
+    /// The symbol the `symbol` service has on this token; empty for none.
+    pub symbol: String,
 }
 
 impl Token {
-    pub fn new(id: u32, info: &TokenInfo) -> Token {
+    pub fn new(id: u32, info: &TokenInfo, symbol: String) -> Token {
         Token {
             id,
             precision: info.precision,
@@ -40,9 +38,8 @@ impl Token {
             issued: info.issued.to_string(),
             burned: info.burned.to_string(),
             max_issued: info.max_issued.to_string(),
-            policy: name(info.policy),
-            hooks: info.hooks,
             icon_hash: info.icon.as_ref().map(|hash| psio::to_hex(hash)),
+            symbol,
         }
     }
 }
@@ -57,97 +54,89 @@ pub struct OwnedToken {
     pub ownership_pending: bool,
 }
 
+/// The reader's own figures for one token.
 #[derive(SimpleObject)]
-pub struct Balance {
+pub struct Holding {
     pub token_id: u32,
-    pub amount: String,
+    /// What the reader can spend itself.
+    pub own: String,
+    /// The total of every escrow the reader is the trustee of.
+    pub held_for_others: String,
+    /// The total of the escrows the reader may withdraw from.
+    pub held_for_me: String,
+    /// 0 ask, 1 accept, 2 reject.
+    pub state: u8,
 }
 
+/// An escrow the reader is the beneficiary of, or a transfer it sent that
+/// still waits.
 #[derive(SimpleObject)]
-pub struct Pending {
-    pub creditor: String,
-    pub debitor: String,
+pub struct Escrow {
     pub token_id: u32,
+    pub trustee: String,
+    pub beneficiary: String,
+    /// 0 none, 1 a transfer that waits, 2 fuel; from 16 up, the trustee's.
+    pub kind: u8,
+    /// Empty, or 32 hex digits.
+    pub tag: String,
     pub amount: String,
-}
-
-#[derive(SimpleObject)]
-pub struct BalFlags {
-    pub token_id: u32,
-    pub flags: u8,
-}
-
-/// Tokens `custodian` holds for `account`.
-#[derive(SimpleObject)]
-pub struct Held {
-    pub custodian: String,
-    pub account: String,
-    pub token_id: u32,
-    pub amount: String,
+    /// `tokens2_core::setting` bits.
+    pub settings: u8,
+    pub memo: String,
+    /// Hex of the pjson the opening transfer carried.
+    pub data: String,
 }
 
 /// One reader's view of the ledger, as of the block the query was run at.
 #[derive(SimpleObject)]
 pub struct WalletSnapshot {
     pub sys_token: u32,
-    /// `tokens2_core::user_flag` bits.
-    pub user_flags: u8,
     pub tokens: Vec<Token>,
-    pub balances: Vec<Balance>,
-    pub pending: Vec<Pending>,
-    pub bal_flags: Vec<BalFlags>,
-    /// The tokens whose terms the reader has agreed to.
-    pub agreed: Vec<u32>,
-    /// What others hold for the reader, and what the reader holds for
-    /// others.
-    pub held: Vec<Held>,
+    pub holdings: Vec<Holding>,
+    pub escrows: Vec<Escrow>,
 }
 
 impl WalletSnapshot {
-    pub fn new(view: &View) -> WalletSnapshot {
+    pub fn new(view: &View, symbol: impl Fn(u32) -> String) -> WalletSnapshot {
         WalletSnapshot {
             sys_token: view.sys_token,
-            user_flags: view.user_flags,
-            tokens: view.tokens.iter().map(|(id, info)| Token::new(*id, info)).collect(),
-            balances: view
-                .balances
+            tokens: view.tokens.iter().map(|(id, info)| Token::new(*id, info, symbol(*id))).collect(),
+            holdings: view
+                .holdings
                 .iter()
-                .map(|(token, amount)| Balance { token_id: *token, amount: amount.to_string() })
-                .collect(),
-            pending: view
-                .pending
-                .iter()
-                .map(|((creditor, debitor, token), amount)| Pending {
-                    creditor: name(*creditor),
-                    debitor: name(*debitor),
+                .map(|(token, h)| Holding {
                     token_id: *token,
-                    amount: amount.to_string(),
+                    own: h.own.to_string(),
+                    held_for_others: h.held_for_others.to_string(),
+                    held_for_me: h.held_for_me.to_string(),
+                    state: h.state as u8,
                 })
                 .collect(),
-            bal_flags: view
-                .bal_flags
+            escrows: view
+                .escrows
                 .iter()
-                .map(|(token, flags)| BalFlags { token_id: *token, flags: *flags })
-                .collect(),
-            agreed: view.agreed.iter().copied().collect(),
-            held: view
-                .held
-                .iter()
-                .map(|((custodian, account, token), amount)| Held {
-                    custodian: name(*custodian),
-                    account: name(*account),
+                .map(|((token, addr), e)| Escrow {
                     token_id: *token,
-                    amount: amount.to_string(),
+                    trustee: name(addr.trustee),
+                    beneficiary: name(addr.beneficiary),
+                    kind: addr.kind,
+                    tag: tokens2::tag_text(addr.tag),
+                    amount: e.amount.to_string(),
+                    settings: e.settings,
+                    memo: e.memo.clone(),
+                    data: psio::to_hex(&e.data),
                 })
                 .collect(),
         }
     }
 }
 
-/// A stored `activity` event of the token service. `kind` is the number
-/// of the event in `tokens2_core::events`; `b` may be the empty account.
-/// For tokens held and released, `a` is the custodian and `b` the account
-/// they are held for.
+/// A stored `activity` event of the token service: one movement. `kind`
+/// is the number of the event in `tokens2_core::events`. `a` and `b` are
+/// the trustee and beneficiary of the address the funds left, `c` and `d`
+/// of the address they are at, with the two addresses' types; an address
+/// that does not apply is empty accounts. `tag` names a transfer that
+/// waited, in the entry that made it and the one that ended it.
 #[derive(Deserialize, SimpleObject)]
 pub struct Activity {
     #[serde(deserialize_with = "deserialize_number_from_string")]
@@ -156,6 +145,13 @@ pub struct Activity {
     pub kind: u8,
     pub a: AccountNumber,
     pub b: AccountNumber,
+    pub c: AccountNumber,
+    pub d: AccountNumber,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    pub from_kind: u8,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    pub to_kind: u8,
+    pub tag: String,
     /// The stored integer, as digits.
     #[serde(deserialize_with = "deserialize_string_from_number")]
     pub amount: String,

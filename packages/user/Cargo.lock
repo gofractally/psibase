@@ -3376,6 +3376,7 @@ dependencies = [
  "ryu",
  "serde",
  "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3717,6 +3718,7 @@ dependencies = [
  "serde",
  "serde-aux",
  "serde_json",
+ "symbol",
  "tokens2",
  "tokens2-core",
 ]
@@ -4697,44 +4699,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
-name = "tok-fee"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "tok-fee-pkg",
- "tokens2",
- "tokens2-core",
- "tokens2-pkg",
-]
-
-[[package]]
-name = "tok-fee-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "tok-fee",
-]
-
-[[package]]
-name = "tok-policy"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "token-stream"
 version = "0.29.0"
 dependencies = [
@@ -4861,7 +4825,6 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
- "tok-policy",
  "tokens2-core",
  "tokens2-pkg",
 ]
@@ -5908,6 +5871,12 @@ name = "writeable"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea2f10b9bb0928dfb1b42b65e1f9e36f7f54dbdf08457afefb38afcdec4fa2bb"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yoke"

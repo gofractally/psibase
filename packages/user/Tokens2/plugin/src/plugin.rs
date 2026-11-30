@@ -20,9 +20,9 @@ use psibase::AccountNumber;
 use psibase_plugin::host::server;
 use psibase_plugin::{trust::*, *};
 use std::collections::BTreeMap;
-use tokens2::Wrapper as Tokens2;
+use tokens2::{Address, Wrapper as Tokens2};
 use tokens2_core::view::{TokenInfo, View};
-use tokens2_core::{token_flag, user_flag};
+use tokens2_core::{kind, State};
 
 use logic::HOME_PAGE_APP;
 
@@ -39,9 +39,9 @@ impl TrustConfig for Tokens2Plugin {
             ],
             high: &[
                 "Seeing your token balances, pending transfers, tokens held for you, settings and history",
-                "Sending, accepting, declining, cancelling and burning your tokens",
-                "Choosing which tokens arrive without your acceptance",
-                "Minting and recalling tokens you own, and changing their settings and policy",
+                "Sending, accepting, declining, cancelling, withdrawing and burning your tokens",
+                "Choosing which tokens arrive without your acceptance, and which are refused",
+                "Minting and recalling tokens you own, and changing their settings",
             ],
         }
     }
@@ -116,24 +116,20 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
     types::TokenInfo {
         id: details.id,
         precision: details.precision,
-        untransferable: details.untransferable,
+        symbol: details.symbol,
         unrecallable: details.unrecallable,
-        policy_locked: details.policy_locked,
         issued: details.issued,
         burned: details.burned,
         max_issued: details.max_issued,
-        policy: details.policy,
-        policy_overrides: details.policy_overrides,
         icon_hash: details.icon_hash,
     }
 }
 
-fn held(line: logic::HeldLine) -> types::Held {
-    types::Held {
-        custodian: line.custodian,
-        account: line.account,
-        token_id: line.token_id,
-        amount: line.amount,
+fn token_state(state: State) -> types::TokenState {
+    match state {
+        State::Ask => types::TokenState::Ask,
+        State::Accept => types::TokenState::Accept,
+        State::Reject => types::TokenState::Reject,
     }
 }
 
@@ -147,7 +143,13 @@ fn wallet(view: &View) -> types::Wallet {
         balances: data
             .balances
             .into_iter()
-            .map(|line| types::Balance { token_id: line.token_id, amount: line.amount })
+            .map(|line| types::Balance {
+                token_id: line.token_id,
+                amount: line.amount,
+                held_for_me: line.held_for_me,
+                held_for_others: line.held_for_others,
+                state: token_state(line.state),
+            })
             .collect(),
         pending: data
             .pending
@@ -157,21 +159,23 @@ fn wallet(view: &View) -> types::Wallet {
                 creditor: line.creditor,
                 debitor: line.debitor,
                 amount: line.amount,
+                memo: line.memo,
+                tag: line.tag,
             })
             .collect(),
-        keep_zero: data.keep_zero,
-        token_settings: data
-            .token_settings
+        held_for_me: data
+            .held_for_me
             .into_iter()
-            .map(|line| types::TokenSetting {
+            .map(|line| types::Held {
+                custodian: line.custodian,
+                account: line.account,
                 token_id: line.token_id,
-                auto_accept: line.auto_accept,
-                keep_zero: line.keep_zero,
+                amount: line.amount,
+                kind: line.kind,
+                withdrawable: line.withdrawable,
+                whole_only: line.whole_only,
             })
             .collect(),
-        agreed: data.agreed,
-        held_for_me: data.held_for_me.into_iter().map(held).collect(),
-        holding: data.holding.into_iter().map(held).collect(),
     }
 }
 
@@ -275,45 +279,67 @@ impl home::Guest for Tokens2Plugin {
     }
 }
 
+/// The transfer `tag` that `creditor` sent and `debitor` has not accepted.
+fn waiting(creditor: AccountNumber, debitor: AccountNumber, tag: &str) -> Result<Address, Error> {
+    Ok(Address { trustee: creditor, beneficiary: debitor, kind: kind::PENDING, tag: logic::pending_tag(tag)? })
+}
+
+fn me() -> Result<AccountNumber, Error> {
+    account(&current_user()?)
+}
+
 impl Transfer for Tokens2Plugin {
     #[psibase_plugin::authorized(High)]
-    fn send(token_id: u32, to: String, amount: String, memo_text: String) -> Result<(), Error> {
+    fn send(
+        token_id: u32,
+        to: String,
+        amount: String,
+        memo_text: String,
+        require_ack: bool,
+    ) -> Result<(), Error> {
         let (to, memo_text) = (account(&to)?, memo(memo_text)?);
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().credit(token_id, to, amount, memo_text);
+        let from = Address::own(me()?);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(to), amount, memo_text, vec![], require_ack);
         Ok(())
     }
 
+    // Accepting is the receiver moving the waiting transfer into its own
+    // balance; declining is the receiver sending it back; cancelling is
+    // the sender taking it back. Each moves all of it.
     #[psibase_plugin::authorized(High)]
-    fn accept(
-        token_id: u32,
-        creditor: String,
-        amount: String,
-        memo_text: String,
-    ) -> Result<(), Error> {
-        let (creditor, memo_text) = (account(&creditor)?, memo(memo_text)?);
+    fn accept(token_id: u32, creditor: String, tag: String, amount: String) -> Result<(), Error> {
+        let me = me()?;
+        let from = waiting(account(&creditor)?, me, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().debit(token_id, creditor, amount, memo_text);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), amount, String::new(), vec![], false);
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
-    fn decline(token_id: u32, creditor: String, memo_text: String) -> Result<(), Error> {
-        let (creditor, memo_text) = (account(&creditor)?, memo(memo_text)?);
-        Tokens2::add_to_tx().reject(token_id, creditor, memo_text);
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(High)]
-    fn cancel(
-        token_id: u32,
-        debitor: String,
-        amount: String,
-        memo_text: String,
-    ) -> Result<(), Error> {
-        let (debitor, memo_text) = (account(&debitor)?, memo(memo_text)?);
+    fn decline(token_id: u32, creditor: String, tag: String, amount: String) -> Result<(), Error> {
+        let creditor = account(&creditor)?;
+        let from = waiting(creditor, me()?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().uncredit(token_id, debitor, amount, memo_text);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(creditor), amount, String::new(), vec![], false);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn cancel(token_id: u32, debitor: String, tag: String, amount: String) -> Result<(), Error> {
+        let me = me()?;
+        let from = waiting(me, account(&debitor)?, &tag)?;
+        let amount = amount_of(token_id, &amount)?;
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), amount, String::new(), vec![], false);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn withdraw(token_id: u32, custodian: String, kind: u8, amount: String) -> Result<(), Error> {
+        let me = me()?;
+        let from = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag: String::new() };
+        let amount = amount_of(token_id, &amount)?;
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), amount, String::new(), vec![], false);
         Ok(())
     }
 
@@ -328,20 +354,13 @@ impl Transfer for Tokens2Plugin {
 
 impl Settings for Tokens2Plugin {
     #[psibase_plugin::authorized(High)]
-    fn set_keep_zero(enabled: bool) -> Result<(), Error> {
-        Tokens2::add_to_tx().setKeepZero(0, enabled);
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(High)]
-    fn set_token_auto_accept(token_id: u32, enabled: bool) -> Result<(), Error> {
-        Tokens2::add_to_tx().setAutoAcc(token_id, enabled);
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(High)]
-    fn clear_token_settings(token_id: u32) -> Result<(), Error> {
-        Tokens2::add_to_tx().delBalConf(token_id);
+    fn set_token_state(token_id: u32, state: types::TokenState) -> Result<(), Error> {
+        let state = match state {
+            types::TokenState::Ask => State::Ask,
+            types::TokenState::Accept => State::Accept,
+            types::TokenState::Reject => State::Reject,
+        };
+        Tokens2::add_to_tx().setState(token_id, state as u8);
         Ok(())
     }
 }
@@ -375,18 +394,16 @@ impl Issuer for Tokens2Plugin {
     fn recall(token_id: u32, from: String, amount: String, memo_text: String) -> Result<(), Error> {
         let (from, memo_text) = (account(&from)?, memo(memo_text)?);
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().recall(token_id, from, amount, memo_text);
+        Tokens2::add_to_tx().recall(token_id, Address::own(from), amount, memo_text);
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
     fn set_flag(token_id: u32, flag: types::TokenFlag, enabled: bool) -> Result<(), Error> {
-        let bit = match flag {
-            types::TokenFlag::Untransferable => token_flag::UNTRANSFERABLE,
-            types::TokenFlag::Unrecallable => token_flag::UNRECALLABLE,
-            types::TokenFlag::PolicyLocked => token_flag::POLICY_LOCKED,
+        let index = match flag {
+            types::TokenFlag::Unrecallable => 0,
         };
-        Tokens2::add_to_tx().setTokenConf(token_id, bit.trailing_zeros() as u8, enabled);
+        Tokens2::add_to_tx().setTokenConf(token_id, index, enabled);
         Ok(())
     }
 
@@ -414,16 +431,6 @@ impl Issuer for Tokens2Plugin {
         Tokens2::add_to_tx().removeIcon(token_id);
         Ok(())
     }
-
-    #[psibase_plugin::authorized(High)]
-    fn set_policy(token_id: u32, policy: String) -> Result<(), Error> {
-        let policy = match policy.trim() {
-            "" => AccountNumber::new(0),
-            name => account(name)?,
-        };
-        Tokens2::add_to_tx().setPolicy(token_id, policy);
-        Ok(())
-    }
 }
 
 impl Queries for Tokens2Plugin {
@@ -432,6 +439,21 @@ impl Queries for Tokens2Plugin {
         let json = server::post_graphql_get_json(&logic::token_query(token_id))?;
         Ok(logic::token_from_json(&json)?
             .map(|(id, info)| token_info(logic::token_details(id, &info))))
+    }
+
+    #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
+    fn find_token(name: String) -> Result<Option<types::TokenInfo>, Error> {
+        let found = match logic::token_name(&name)? {
+            logic::TokenName::Number(id) => {
+                let json = server::post_graphql_get_json(&logic::token_query(id))?;
+                logic::token_from_json(&json)?
+            }
+            logic::TokenName::Symbol(symbol) => {
+                let json = server::post_graphql_get_json(&logic::token_by_symbol_query(&symbol))?;
+                logic::token_by_symbol_from_json(&json)?
+            }
+        };
+        Ok(found.map(|(id, info)| token_info(logic::token_details(id, &info))))
     }
 
     #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]

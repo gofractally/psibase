@@ -3,38 +3,21 @@
 
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
-use crate::ledger::{Config, HookCall, HookResult, IconType, Ledger, LedgerRead, Token};
-use crate::{hook, Account, Amount, Hash, Nid, Result, Tid};
+use crate::ledger::{claimable, Addr, Config, IconType, Ledger, LedgerRead, Record, Row, Token};
+use crate::{Account, Amount, Hash, Nid, Result, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The token service's own account in the model.
 pub const SERVICE: Account = 1;
-
-/// What a model policy does when asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Policy {
-    /// Refuses any hooked action that `blocked` sends or is the other
-    /// party of. Asks to be told of `hooks`.
-    Veto { hooks: u32, blocked: Account },
-    /// Overrides credit: one part in `one_in` of the amount goes to
-    /// `treasury`, the rest straight to the receiver.
-    Fee { treasury: Account, one_in: Amount },
-    /// Answers "skip" to credits without having the capability.
-    BadSkip,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
     pub config: Config,
     pub tokens: BTreeMap<Tid, Token>,
     pub icons: BTreeMap<Tid, Hash>,
-    pub balances: BTreeMap<(Account, Tid), Amount>,
-    pub pending: BTreeMap<(Account, Account, Tid), Amount>,
-    pub user_flags: BTreeMap<Account, u8>,
-    pub bal_flags: BTreeMap<(Account, Tid), u8>,
-    pub agreed: BTreeSet<(Account, Tid)>,
-    /// (custodian, account, token)
-    pub held: BTreeMap<(Account, Account, Tid), Amount>,
+    pub records: BTreeMap<(Account, Tid), Record>,
+    /// Escrows with rows of their own.
+    pub rows: BTreeMap<(Tid, Addr), Row>,
     pub nfts: BTreeMap<Nid, Account>,
     pub links: BTreeMap<Tid, (IconType, Hash)>,
 }
@@ -47,9 +30,22 @@ pub struct MemLedger {
     pub state: State,
     pub accounts: BTreeSet<Account>,
     pub files: BTreeMap<Hash, u32>,
-    pub policies: BTreeMap<Account, Policy>,
     /// Events of the block being built, in the order emitted.
     pub events: Vec<(Audience, Event)>,
+    /// The id of the transaction being run: each `push` is one.
+    pub transaction: u64,
+    /// Where a waiting transfer's tag comes from. A test that plays
+    /// against a real chain puts the chain's own tags here, in order.
+    pub tags: Vec<u128>,
+    /// What counts as valid `data`. The chain asks psio whether it is
+    /// pjson; this crate does not have psio, so by default anything that
+    /// does not start with 0xff is taken to be. A test that plays against
+    /// a real chain puts the real check here.
+    pub valid_data: fn(&[u8]) -> bool,
+}
+
+fn stand_in_for_pjson(data: &[u8]) -> bool {
+    data.first() != Some(&0xff)
 }
 
 impl Default for MemLedger {
@@ -59,10 +55,23 @@ impl Default for MemLedger {
             state: State::default(),
             accounts: BTreeSet::new(),
             files: BTreeMap::new(),
-            policies: BTreeMap::new(),
             events: Vec::new(),
+            transaction: 0,
+            tags: Vec::new(),
+            valid_data: stand_in_for_pjson,
         }
     }
+}
+
+/// What a waiting transfer's tag is in the model: a hash of the
+/// transaction and of what the transfer is about. Not the chain's.
+pub fn model_tag(transaction: u64, about: &[u8]) -> u128 {
+    let mut h: u128 = 0x6c62272e07bb014262b821756295c58d ^ u128::from(transaction);
+    for b in about {
+        h ^= u128::from(*b);
+        h = h.wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    h | 1
 }
 
 impl MemLedger {
@@ -72,6 +81,7 @@ impl MemLedger {
         let before = self.state.clone();
         let emitted = self.events.len();
         let service = self.service;
+        self.transaction += 1;
         let result = execute(self, service, sender, action);
         if result.is_err() {
             self.state = before;
@@ -85,19 +95,86 @@ impl MemLedger {
         std::mem::take(&mut self.events)
     }
 
-    /// `issued - burned` and what every holder has, which must agree.
-    pub fn circulation(&self, token: Tid) -> (Amount, Amount) {
+    pub fn own(&self, account: Account, token: Tid) -> Amount {
+        self.state.records.get(&(account, token)).map_or(0, |r| r.own)
+    }
+
+    /// What is at an address: a balance, or an escrow wherever it lives.
+    pub fn at(&self, token: Tid, addr: &Addr) -> Amount {
+        if addr.is_own() {
+            return self.own(addr.trustee, token);
+        }
+        self.escrows(token).into_iter().find(|(a, _, _)| a == addr).map_or(0, |(_, amount, _)| amount)
+    }
+
+    /// Every escrow of a token, from the records and from the rows:
+    /// (address, amount, settings).
+    pub fn escrows(&self, token: Tid) -> Vec<(Addr, Amount, u8)> {
+        let mut all = Vec::new();
+        for ((account, t), record) in &self.state.records {
+            if *t == token {
+                for e in &record.claimable {
+                    all.push((Addr::escrow(e.trustee, *account, e.kind), e.amount, e.settings));
+                }
+            }
+        }
+        for ((t, addr), row) in &self.state.rows {
+            if *t == token {
+                all.push((*addr, row.amount, row.settings));
+            }
+        }
+        all
+    }
+
+    /// What must hold of a token at every moment. Panics with what broke.
+    pub fn check(&self, token: Tid) {
         let t = &self.state.tokens[&token];
-        let held: Amount = self
-            .state
-            .balances
-            .iter()
-            .filter(|(key, _)| key.1 == token)
-            .map(|(_, amount)| *amount)
-            .chain(self.state.pending.iter().filter(|(key, _)| key.2 == token).map(|(_, a)| *a))
-            .chain(self.state.held.iter().filter(|(key, _)| key.2 == token).map(|(_, a)| *a))
-            .sum();
-        (t.issued - t.burned, held)
+        assert!(t.issued <= t.max_issued && t.burned <= t.issued, "token {token}: {t:?}");
+        let escrows = self.escrows(token);
+        let mut for_others: BTreeMap<Account, Amount> = BTreeMap::new();
+        let mut for_me: BTreeMap<Account, Amount> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut total: Amount = 0;
+        for (addr, amount, settings) in &escrows {
+            assert!(seen.insert(*addr), "token {token}: {addr:?} is stored twice");
+            assert!(!addr.is_own(), "token {token}: a balance is stored as an escrow");
+            total += amount;
+            *for_others.entry(addr.trustee).or_default() += amount;
+            if claimable(*settings) {
+                *for_me.entry(addr.beneficiary).or_default() += amount;
+            }
+            // An empty escrow is stored only if it is kept at zero.
+            assert!(*amount > 0 || settings & crate::setting::KEEP_ZERO != 0, "{addr:?} is empty");
+            // One with a tag, or one its beneficiary may not withdraw
+            // from, has a row; any other is in its beneficiary's record.
+            let in_row = self.state.rows.contains_key(&(token, *addr));
+            assert_eq!(in_row, !crate::ledger::is_inline(addr, *settings), "{addr:?} is in the wrong place");
+            if addr.is_pending() {
+                assert!(*settings == 0 && addr.tag != 0, "{addr:?}: a waiting transfer");
+            }
+        }
+        for ((account, tok), record) in &self.state.records {
+            if *tok != token {
+                continue;
+            }
+            assert!(!record.is_empty(), "an empty record of {account} is stored");
+            total += record.own;
+            assert_eq!(
+                record.held_for_others,
+                for_others.remove(account).unwrap_or(0),
+                "token {token}: what {account} holds for others"
+            );
+            assert_eq!(
+                record.held_for_me,
+                for_me.remove(account).unwrap_or(0),
+                "token {token}: what is held for {account}"
+            );
+        }
+        // Whoever has an escrow, as either side, has a record.
+        assert!(for_others.values().all(|a| *a == 0), "token {token}: trustees without records {for_others:?}");
+        assert!(for_me.values().all(|a| *a == 0), "token {token}: beneficiaries without records {for_me:?}");
+        // Nothing is made or lost by moving it.
+        assert_eq!(total, t.issued - t.burned, "token {token}: supply");
     }
 }
 
@@ -123,61 +200,24 @@ impl Ledger for MemLedger {
             None => self.state.icons.remove(&token),
         };
     }
-    fn balance(&self, account: Account, token: Tid) -> Option<Amount> {
-        self.state.balances.get(&(account, token)).copied()
+    fn record(&self, account: Account, token: Tid) -> Option<Record> {
+        self.state.records.get(&(account, token)).cloned()
     }
-    fn set_balance(&mut self, account: Account, token: Tid, amount: Option<Amount>) {
-        match amount {
-            Some(amount) => self.state.balances.insert((account, token), amount),
-            None => self.state.balances.remove(&(account, token)),
+    fn set_record(&mut self, account: Account, token: Tid, record: Option<&Record>) {
+        match record {
+            Some(record) => self.state.records.insert((account, token), record.clone()),
+            None => self.state.records.remove(&(account, token)),
         };
     }
-    fn pending(&self, creditor: Account, debitor: Account, token: Tid) -> Amount {
-        self.state.pending.get(&(creditor, debitor, token)).copied().unwrap_or(0)
+    fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
+        self.state.rows.get(&(token, *addr)).cloned()
     }
-    fn set_pending(&mut self, creditor: Account, debitor: Account, token: Tid, amount: Amount) {
-        if amount == 0 {
-            self.state.pending.remove(&(creditor, debitor, token));
-        } else {
-            self.state.pending.insert((creditor, debitor, token), amount);
-        }
-    }
-    fn user_flags(&self, account: Account) -> u8 {
-        self.state.user_flags.get(&account).copied().unwrap_or(0)
-    }
-    fn set_user_flags(&mut self, account: Account, flags: u8) {
-        if flags == 0 {
-            self.state.user_flags.remove(&account);
-        } else {
-            self.state.user_flags.insert(account, flags);
-        }
-    }
-    fn bal_flags(&self, account: Account, token: Tid) -> Option<u8> {
-        self.state.bal_flags.get(&(account, token)).copied()
-    }
-    fn set_bal_flags(&mut self, account: Account, token: Tid, flags: Option<u8>) {
-        match flags {
-            Some(flags) => self.state.bal_flags.insert((account, token), flags),
-            None => self.state.bal_flags.remove(&(account, token)),
+    fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>) {
+        match row {
+            Some(row) => self.state.rows.insert((token, *addr), row.clone()),
+            None => self.state.rows.remove(&(token, *addr)),
         };
     }
-    fn agreed(&self, account: Account, token: Tid) -> bool {
-        self.state.agreed.contains(&(account, token))
-    }
-    fn set_agreed(&mut self, account: Account, token: Tid) {
-        self.state.agreed.insert((account, token));
-    }
-    fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount {
-        self.state.held.get(&(custodian, account, token)).copied().unwrap_or(0)
-    }
-    fn set_held(&mut self, custodian: Account, account: Account, token: Tid, amount: Amount) {
-        if amount == 0 {
-            self.state.held.remove(&(custodian, account, token));
-        } else {
-            self.state.held.insert((custodian, account, token), amount);
-        }
-    }
-
     fn account_exists(&self, account: Account) -> bool {
         self.accounts.contains(&account)
     }
@@ -185,13 +225,12 @@ impl Ledger for MemLedger {
         self.state.nfts.get(&nft).copied()
     }
     fn nft_mint(&mut self) -> Nid {
-        let id = self.state.nfts.keys().next_back().copied().unwrap_or(0) + 1;
+        let id = self.state.nfts.len() as Nid + 1;
         self.state.nfts.insert(id, self.service);
         id
     }
     fn nft_credit(&mut self, nft: Nid, to: Account, _token: Tid) {
-        // The real nft service waits for `to` to accept; the model hands
-        // it over at once.
+        // The model's accounts accept an NFT at once.
         self.state.nfts.insert(nft, to);
     }
     fn file_size(&self, hash: &Hash) -> Option<u32> {
@@ -203,89 +242,43 @@ impl Ledger for MemLedger {
     fn unlink_icon(&mut self, token: Tid) {
         self.state.links.remove(&token);
     }
-    fn policy_hooks(&mut self, policy: Account, _token: Tid) -> u32 {
-        match self.policies.get(&policy) {
-            Some(Policy::Veto { hooks, .. }) => *hooks,
-            Some(Policy::Fee { .. }) => hook::CREDIT | hook::OVERRIDE,
-            Some(Policy::BadSkip) => hook::CREDIT,
-            None => 0,
+    fn data_ok(&self, data: &[u8]) -> bool {
+        (self.valid_data)(data)
+    }
+    fn pending_tag(&mut self, about: &[u8]) -> u128 {
+        if self.tags.is_empty() {
+            model_tag(self.transaction, about)
+        } else {
+            self.tags.remove(0)
         }
     }
-    fn call_policy(&mut self, policy: Account, call: &HookCall) -> HookResult {
-        match self.policies.get(&policy).cloned() {
-            Some(Policy::Veto { blocked, .. }) => {
-                if call.sender == blocked || call.other == blocked {
-                    HookResult::Abort
-                } else {
-                    HookResult::Continue
-                }
-            }
-            Some(Policy::Fee { treasury, one_in }) => {
-                let fee = if call.sender == treasury || call.other == treasury {
-                    0
-                } else {
-                    call.amount / one_in
-                };
-                let parts = [(treasury, fee), (call.other, call.amount - fee)];
-                for (to, amount) in parts {
-                    if amount == 0 {
-                        continue;
-                    }
-                    let action = Action::PolicyMove {
-                        token: call.token,
-                        from: call.sender,
-                        to,
-                        amount,
-                        memo: call.text.clone(),
-                    };
-                    if execute(self, self.service, policy, &action).is_err() {
-                        return HookResult::Abort;
-                    }
-                }
-                HookResult::Skip
-            }
-            Some(Policy::BadSkip) => HookResult::Skip,
-            None => HookResult::Continue,
-        }
-    }
-
     fn emit(&mut self, audience: Audience, event: Event) {
         self.events.push((audience, event));
     }
 }
 
 impl LedgerRead for MemLedger {
-    fn balances_of(&self, account: Account) -> Vec<(Tid, Amount)> {
+    fn records_of(&self, account: Account) -> Vec<(Tid, Record)> {
         self.state
-            .balances
+            .records
             .range((account, 0)..=(account, Tid::MAX))
-            .map(|(key, amount)| (key.1, *amount))
+            .map(|(key, record)| (key.1, record.clone()))
             .collect()
     }
-    fn pending_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)> {
+    fn rows_for(&self, beneficiary: Account) -> Vec<(Tid, Addr, Row)> {
         self.state
-            .pending
+            .rows
             .iter()
-            .filter(|(key, _)| key.0 == account || key.1 == account)
-            .map(|(key, amount)| (key.0, key.1, key.2, *amount))
+            .filter(|(key, _)| key.1.beneficiary == beneficiary)
+            .map(|(key, row)| (key.0, key.1, row.clone()))
             .collect()
     }
-    fn bal_flags_of(&self, account: Account) -> Vec<(Tid, u8)> {
+    fn pending_from(&self, trustee: Account) -> Vec<(Tid, Addr, Row)> {
         self.state
-            .bal_flags
-            .range((account, 0)..=(account, Tid::MAX))
-            .map(|(key, flags)| (key.1, *flags))
-            .collect()
-    }
-    fn agreed_of(&self, account: Account) -> Vec<Tid> {
-        self.state.agreed.range((account, 0)..=(account, Tid::MAX)).map(|key| key.1).collect()
-    }
-    fn held_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)> {
-        self.state
-            .held
+            .rows
             .iter()
-            .filter(|(key, _)| key.0 == account || key.1 == account)
-            .map(|(key, amount)| (key.0, key.1, key.2, *amount))
+            .filter(|(key, _)| key.1.is_pending() && key.1.trustee == trustee && key.1.beneficiary != trustee)
+            .map(|(key, row)| (key.0, key.1, row.clone()))
             .collect()
     }
 }
@@ -295,22 +288,27 @@ impl LedgerRead for MemLedger {
 pub mod fuzz {
     use super::MemLedger;
     use crate::actions::Action;
-    use crate::events::Source;
-    use crate::ledger::{IconType, Ledger};
-    use crate::{Account, Amount, Tid};
+    use crate::ledger::{Addr, IconType};
+    use crate::{kind, setting, Account, Amount, State, Tid};
 
     /// The accounts a sequence is played by.
     pub struct Cast {
         pub users: [Account; 4],
         pub service: Account,
-        /// What `SetPolicy` is tried with; 0 is "none".
-        pub policies: [Account; 5],
-        /// A policy account that also sends policy-only actions.
-        pub fee: Account,
-        pub treasury: Account,
+        /// Plays an exchange: offers two-way escrows of type `TRADING`.
+        pub exchange: Account,
+        /// Plays the resource service: offers fuel.
+        pub vserver: Account,
         /// An account that does not exist.
         pub nobody: Account,
+        /// Some `data` that is valid.
+        pub data: &'static [u8],
     }
+
+    /// The type the model's exchange offers.
+    pub const TRADING: u8 = kind::FIRST_FREE;
+    /// A type nobody offers.
+    pub const SAVINGS: u8 = kind::FIRST_FREE + 1;
 
     pub struct Rng(pub u64);
     impl Rng {
@@ -328,111 +326,185 @@ pub mod fuzz {
         }
     }
 
+    fn memo(r: &mut Rng) -> String {
+        match r.below(8) {
+            0 => "x".repeat(81),
+            1 => String::new(),
+            2 => "für dich ☕".to_string(),
+            n => format!("m{n}"),
+        }
+    }
+
+    fn data(r: &mut Rng, c: &Cast) -> Vec<u8> {
+        match r.below(12) {
+            0 => vec![0xff, 1, 2],
+            1 => vec![7; 257],
+            2 | 3 => c.data.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn amount(r: &mut Rng) -> Amount {
+        match r.below(10) {
+            0 => 0,
+            1 => 1_000_000_000,
+            n => n * 3,
+        }
+    }
+
+    fn account(r: &mut Rng, c: &Cast) -> Account {
+        match r.below(12) {
+            0 => c.nobody,
+            1 => c.exchange,
+            2 => c.vserver,
+            _ => r.pick(&c.users),
+        }
+    }
+
+    /// Any address: mostly ones that mean something.
+    fn address(r: &mut Rng, c: &Cast) -> Addr {
+        let a = account(r, c);
+        match r.below(10) {
+            0..=3 => Addr::own(a),
+            4 => Addr::escrow(c.exchange, a, TRADING),
+            5 => Addr::escrow(c.vserver, a, kind::FUEL),
+            6 => Addr::escrow(a, account(r, c), SAVINGS),
+            7 => Addr::tagged(a, account(r, c), r.pick(&[TRADING, SAVINGS, kind::PENDING]), 7),
+            8 => Addr::escrow(a, account(r, c), kind::NONE),
+            _ => Addr { trustee: a, beneficiary: account(r, c), kind: r.below(20) as u8, tag: r.below(3) as u128 },
+        }
+    }
+
+    /// An action that may well be refused.
     pub fn random_action(r: &mut Rng, c: &Cast, tokens: &[Tid]) -> (Account, Action) {
-        let [alice, bob, carol, dave] = c.users;
-        let sender = r.pick(&[alice, bob, carol, dave, alice, bob, c.service, c.fee]);
-        let other = r.pick(&[alice, bob, carol, dave, c.treasury, c.nobody]);
+        let sender = if r.below(10) == 0 { r.pick(&[c.service, c.exchange, c.vserver]) } else { r.pick(&c.users) };
         let token = if r.below(20) == 0 { 99 } else { r.pick(tokens) };
-        let amount = r.pick(&[0, 1, 1, 2, 3, 5, 8, 13, 40, 1000]);
-        let memo = r.pick(&["", "rent", "thanks"]).to_string();
-        let index = r.below(4) as u8;
-        let third = r.pick(&c.users);
-        let enabled = r.below(2) == 0;
-        let action = match r.below(40) {
-            0..=9 => Action::Credit { token, to: other, amount, memo },
-            10..=13 => Action::Debit { token, from: other, amount, memo },
-            14..=15 => Action::Uncredit { token, to: other, amount, memo },
-            16..=17 => Action::Reject { token, from: other, memo },
-            18..=19 => Action::Mint { token, amount: amount * 10, memo },
-            20 => Action::Burn { token, amount, memo },
-            21..=23 => Action::Recall {
+        let action = match r.below(24) {
+            0 => Action::Create { precision: r.below(20) as u8, max_issued: 1_000_000 },
+            1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
+            3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
+            4 | 5 => Action::Recall { token, from: address(r, c), amount: amount(r), memo: memo(r) },
+            6 => Action::SetState { token, state: r.pick(&[State::Ask, State::Accept, State::Reject]) },
+            7 => Action::SetOffer {
                 token,
-                from: other,
-                source: r.pick(&[Source::Balance, Source::Held(third), Source::Pending(third)]),
-                amount,
-                memo,
+                kind: r.pick(&[TRADING, SAVINGS, kind::FUEL, kind::PENDING, kind::NONE]),
+                settings: match r.below(4) {
+                    0 => None,
+                    1 => Some(r.below(64) as u8),
+                    2 => Some(setting::EXCHANGE),
+                    _ => Some(setting::FUEL),
+                },
             },
-            24..=26 => Action::Hold { token, account: other, amount },
-            27..=29 => Action::Release { token, account: other, amount },
-            30 => Action::SetKeepZero { token: 0, enabled },
-            31 => Action::SetKeepZero { token, enabled },
-            32 => Action::SetAutoAccept { token, enabled },
-            33 => Action::DelBalConf { token },
-            34 => Action::SetTokenConf { token, index, enabled: enabled || r.below(3) > 0 },
-            35 => Action::SetIcon { token, hash: [r.below(4) as u8; 32], kind: IconType::Webp },
-            36 => Action::RemoveIcon { token },
-            37 => Action::SetSysToken { token },
-            38 => Action::SetPolicy { token, policy: r.pick(&c.policies) },
-            _ => r.pick(&[
-                Action::PolicyMove { token, from: sender, to: other, amount, memo: String::new() },
-                Action::PolicyMint { token, to: other, amount, memo: String::new() },
-                Action::PolicyBurn { token, from: other, amount, memo: String::new() },
-                Action::Create { precision: 2, max_issued: 500 },
-            ]),
+            8 => Action::SetTokenConf { token, index: r.below(3) as u8, enabled: r.below(2) == 0 },
+            9 => Action::SetIcon {
+                token,
+                hash: [r.below(4) as u8; 32],
+                kind: r.pick(&[IconType::Png, IconType::Jpeg, IconType::Webp]),
+            },
+            10 => Action::RemoveIcon { token },
+            11 => Action::SetSysToken { token },
+            _ => Action::Transfer {
+                token,
+                from: if r.below(3) == 0 { address(r, c) } else { Addr::own(sender) },
+                to: address(r, c),
+                amount: amount(r),
+                memo: memo(r),
+                data: data(r, c),
+                require_ack: r.below(6) == 0,
+            },
         };
         (sender, action)
     }
 
-    /// An action chosen by looking at the ledger, so that it usually
-    /// succeeds: random arguments alone are refused too often to reach the
-    /// deeper states.
+    /// An action chosen from what the ledger holds, so that it is likely
+    /// to be accepted: a transfer out of something that has funds, by
+    /// someone who may move them.
     pub fn likely_action(r: &mut Rng, c: &Cast, l: &MemLedger) -> Option<(Account, Action)> {
-        let [alice, bob, carol, dave] = c.users;
-        let memo = r.pick(&["", "ok"]).to_string();
-        let small = |r: &mut Rng, most: Amount| 1 + r.below(most.min(9));
-        match r.below(8) {
-            0 | 1 => {
-                let rows: Vec<_> = l.state.pending.iter().map(|(k, v)| (*k, *v)).collect();
-                if rows.is_empty() {
-                    return None;
-                }
-                let ((creditor, debitor, token), amount) = r.pick(&rows);
-                let amount = small(r, amount);
-                Some(match r.below(4) {
-                    0 | 1 => (debitor, Action::Debit { token, from: creditor, amount, memo }),
-                    2 => (creditor, Action::Uncredit { token, to: debitor, amount, memo }),
-                    _ => {
-                        let owner = l.nft_owner(l.token(token)?.nft)?;
-                        (owner, Action::Recall { token, from: creditor, source: Source::Pending(debitor), amount, memo })
-                    }
-                })
-            }
-            2 | 3 => {
-                let rows: Vec<_> = l.state.held.iter().map(|(k, v)| (*k, *v)).collect();
-                if rows.is_empty() {
-                    return None;
-                }
-                let ((custodian, account, token), amount) = r.pick(&rows);
-                let amount = small(r, amount);
-                Some(if r.below(3) > 0 {
-                    (custodian, Action::Release { token, account, amount })
+        // Only tokens there is some of: a sequence creates many that are
+        // never minted.
+        let tokens: Vec<Tid> =
+            l.state.tokens.values().filter(|t| t.issued > t.burned).map(|t| t.id).collect();
+        if tokens.is_empty() {
+            return None;
+        }
+        let token = r.pick(&tokens);
+        let escrows: Vec<_> = l.escrows(token).into_iter().filter(|(_, amount, _)| *amount > 0).collect();
+        let choice = match r.below(10) {
+            // With nothing in any escrow yet, start by sending something.
+            0..=3 if escrows.is_empty() => 4,
+            n => n,
+        };
+        match choice {
+            // Out of an escrow: accepted, sent back, withdrawn, released.
+            0..=3 => {
+                let (from, have, settings) = r.pick(&escrows);
+                // Mostly by someone who may: the trustee, or the
+                // beneficiary of an escrow that can be withdrawn from.
+                let sender = if settings & setting::ONE_WAY != 0 || r.below(3) == 0 {
+                    from.trustee
                 } else {
-                    let owner = l.nft_owner(l.token(token)?.nft)?;
-                    (owner, Action::Recall { token, from: custodian, source: Source::Held(account), amount, memo })
-                })
+                    from.beneficiary
+                };
+                let whole = settings & setting::PARTIAL == 0 || r.below(2) == 0;
+                let to = match r.below(4) {
+                    0 => Addr::own(from.trustee),
+                    1 => Addr::own(r.pick(&c.users)),
+                    _ => Addr::own(sender),
+                };
+                Some((
+                    sender,
+                    Action::Transfer {
+                        token,
+                        from,
+                        to,
+                        amount: if whole { have } else { 1 + r.below(have) },
+                        memo: String::new(),
+                        data: Vec::new(),
+                        require_ack: false,
+                    },
+                ))
             }
-            _ => {
-                let rows: Vec<_> = l.state.balances.iter().filter(|(_, v)| **v > 0).map(|(k, v)| (*k, *v)).collect();
-                if rows.is_empty() {
+            // Out of a balance.
+            4..=8 => {
+                let holders: Vec<_> = l
+                    .state
+                    .records
+                    .iter()
+                    .filter(|((_, t), record)| *t == token && record.own > 0)
+                    .map(|((account, _), record)| (*account, record.own))
+                    .collect();
+                if holders.is_empty() {
                     return None;
                 }
-                let ((account, token), amount) = r.pick(&rows);
-                let amount = small(r, amount);
-                let t = l.token(token)?;
-                let to = r.pick(&[alice, bob, carol, dave]);
-            // A token without a policy: the policy-only actions are
-            // tried by an account that exists and is not its policy.
-            let policy = if t.policy != 0 { t.policy } else { c.fee };
-                Some(match r.below(6) {
-                    0 | 1 => (account, Action::Credit { token, to, amount, memo }),
-                    2 => (account, Action::Hold { token, account: to, amount }),
-                    3 => (l.nft_owner(t.nft)?, Action::Recall { token, from: account, source: Source::Balance, amount, memo }),
-                    4 => (policy, Action::PolicyMove { token, from: account, to, amount, memo }),
-                    _ => (policy, r.pick(&[
-                        Action::PolicyBurn { token, from: account, amount, memo: String::new() },
-                        Action::PolicyMint { token, to, amount, memo: String::new() },
-                    ])),
-                })
+                let (sender, have) = r.pick(&holders);
+                let others: Vec<Account> = c.users.iter().copied().filter(|u| *u != sender).collect();
+                let to = match r.below(8) {
+                    0 => Addr::escrow(c.exchange, sender, TRADING),
+                    1 => Addr::escrow(c.vserver, r.pick(&c.users), kind::FUEL),
+                    2 => Addr::escrow(sender, r.pick(&others), SAVINGS),
+                    _ => Addr::own(r.pick(&others)),
+                };
+                Some((
+                    sender,
+                    Action::Transfer {
+                        token,
+                        from: Addr::own(sender),
+                        to,
+                        amount: 1 + r.below(have.min(50)),
+                        memo: "likely".into(),
+                        data: if r.below(4) == 0 { c.data.to_vec() } else { Vec::new() },
+                        require_ack: r.below(8) == 0,
+                    },
+                ))
+            }
+            // The owner recalls from wherever there is something.
+            _ => {
+                let owner = l.state.nfts.get(&l.state.tokens[&token].nft).copied()?;
+                if escrows.is_empty() {
+                    return None;
+                }
+                let (from, have, _) = r.pick(&escrows);
+                Some((owner, Action::Recall { token, from, amount: 1 + r.below(have), memo: String::new() }))
             }
         }
     }
