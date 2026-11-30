@@ -577,6 +577,9 @@ namespace psibase
              else
                 delete b;
           }};
+      // The consumers that hold up the chain, for a bounded time
+      for (const auto& consumer : consumers)
+         consumer->waitForRoom(consumerBound);
       post([self = shared_from_this(), shared = std::move(shared)]
            {
               if (self->haveLast && shared->previous != self->lastId)
@@ -585,6 +588,8 @@ namespace psibase
                  // another fork
                  self->recent.clear();
                  self->dispatcher.reset(shared->blockNum - 1);
+                 for (const auto& consumer : self->consumers)
+                    consumer->head(shared->blockNum - 1, shared->previous);
               }
               self->haveLast = true;
               self->lastNum  = shared->blockNum;
@@ -593,6 +598,9 @@ namespace psibase
               if (self->recent.size() == keepBlocks)
                  self->recent.erase(self->recent.begin());
               self->recent.push_back(shared);
+              // Checked, and written by nobody from here on
+              for (const auto& consumer : self->consumers)
+                 consumer->push(shared);
            });
    }
 
@@ -609,7 +617,81 @@ namespace psibase
               self->lastId   = blockId;
               self->recent.clear();
               self->dispatcher.reset(blockNum);
+              for (const auto& consumer : self->consumers)
+                 consumer->head(blockNum, blockId);
            });
+   }
+
+   void UiEventHub::addConsumer(std::shared_ptr<EventConsumerQueue> consumer)
+   {
+      consumers.push_back(std::move(consumer));
+   }
+
+   void EventConsumerQueue::push(std::shared_ptr<const UiEventBlock> block)
+   {
+      std::lock_guard l{mutex};
+      if (stopped || behind)
+         return;
+      Item item{.kind = Item::block, .blockNum = block->blockNum, .blockId = block->blockId};
+      item.events = std::move(block);
+      items.push_back(std::move(item));
+      ready.notify_one();
+   }
+
+   void EventConsumerQueue::head(BlockNum blockNum, const Checksum256& blockId)
+   {
+      std::lock_guard l{mutex};
+      if (stopped)
+         return;
+      // Blocks after the new head that the consumer has not taken yet are
+      // not given to it at all
+      while (!items.empty() && items.back().kind == Item::block &&
+             items.back().blockNum > blockNum)
+         items.pop_back();
+      items.push_back(Item{.kind = Item::head, .blockNum = blockNum, .blockId = blockId});
+      room.notify_all();
+      ready.notify_one();
+   }
+
+   bool EventConsumerQueue::waitForRoom(std::chrono::milliseconds bound)
+   {
+      std::unique_lock l{mutex};
+      if (stopped || behind)
+         return !behind;
+      if (room.wait_for(l, bound, [&] { return stopped || items.size() < limit; }))
+         return true;
+      // The chain goes on without it. What it holds it still gets.
+      behind = true;
+      return false;
+   }
+
+   std::optional<EventConsumerQueue::Item> EventConsumerQueue::pop()
+   {
+      std::unique_lock l{mutex};
+      ready.wait(l, [&] { return stopped || !items.empty() || behind; });
+      if (stopped)
+         return std::nullopt;
+      if (items.empty())
+      {
+         // Caught up with what it was given: it is told what it missed
+         // and is given blocks again
+         behind = false;
+         return Item{.kind = Item::missed, .blockNum = lastGiven};
+      }
+      auto item = std::move(items.front());
+      items.pop_front();
+      lastGiven = item.blockNum;
+      room.notify_all();
+      return item;
+   }
+
+   void EventConsumerQueue::stop()
+   {
+      std::lock_guard l{mutex};
+      stopped = true;
+      items.clear();
+      room.notify_all();
+      ready.notify_all();
    }
 
    void UiEventHub::subscribe(std::shared_ptr<UiEventSink> sink, UiSubscription subscription)

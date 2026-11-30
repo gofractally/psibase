@@ -4,6 +4,7 @@
 # delivers to the WebSockets that subscribed and may see the event.
 
 import asyncio
+import time
 import json
 import struct
 from dataclasses import dataclass
@@ -399,6 +400,55 @@ class TestUiEvents(unittest.TestCase):
             await push('pub', {'bit': 0, 'text': 'public'})
             block, sub, texts = await events(ws)
             self.assertEqual((sub, texts), (5, ['public']))
+
+    @testutil.psinode_test
+    def test_history_consumer(self, cluster):
+        # The history index: a node-local service the node gives each
+        # block's history events to, on a thread of its own
+        (a,) = cluster.complete(*testutil.generate_names(1), extra_args=['--event-consumer', 'x-history'])
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XHistory'])
+        a.wait(new_block())
+        transact = Transact(a)
+
+        def stored(after=0):
+            with a.get('/events', service='x-history', params={'after': after, 'limit': 1000}) as reply:
+                reply.raise_for_status()
+                return reply.json()
+        def status():
+            with a.get('/status', service='x-history') as reply:
+                reply.raise_for_status()
+                return reply.json()
+        def of_emitter(events):
+            return [e for e in events if e['service'] == EMITTER]
+
+        start = a.get_block_header()['blockNum']
+        transact.push_action('alice', EMITTER, 'hist', {'bit': 0, 'audience': ['alice', 'bob'], 'text': 'kept'})
+        # A UI event is not history, and a failed transaction emitted nothing
+        transact.push_action('alice', EMITTER, 'pub', {'bit': 0, 'text': 'not kept'})
+        with self.assertRaises(Exception):
+            transact.push_action('alice', EMITTER, 'fail', {'text': 'never'})
+        # Both kinds from one transaction: the history ones, in order
+        transact.push_action('alice', EMITTER, 'mixed', {})
+        a.wait(new_block())
+        a.wait(new_block())
+        time.sleep(1)
+
+        mine = of_emitter(stored(start))
+        self.assertEqual([bytes.fromhex(e['data']).decode() for e in mine], ['kept', 'b', 'd'])
+        self.assertEqual(mine[0]['readers'], ['alice', 'bob'])
+        self.assertFalse(mine[0]['isPublic'])
+        # History kind, the event's own bit
+        self.assertEqual(int(mine[0]['type']) >> 56, 2)
+        # Every transaction is in the index too, to the account it was applied as
+        applied = [e for e in stored(start) if e['service'] == 'transact']
+        self.assertGreaterEqual(len(applied), 3)
+        self.assertTrue(all(e['readers'] == ['alice'] for e in applied))
+        # The index follows the chain
+        s = status()
+        self.assertGreaterEqual(s['blockNum'], mine[-1]['blockNum'])
+        self.assertEqual(s['missedAfter'], 0)
 
     @testutil.psinode_test
     async def test_identity_gate(self, cluster):

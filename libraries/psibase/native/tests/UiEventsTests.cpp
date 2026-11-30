@@ -951,3 +951,80 @@ TEST_CASE("the block event is the last message of its block on a socket", "[uiev
    auto event = psio::from_pssz<BlockEvent>(last.events[0].data);
    CHECK(event.blockNum == 3);
 }
+
+// The feed of a node-local consumer (the history index): blocks that became
+// the head, taken by another thread. The chain waits for room, for a bound.
+TEST_CASE("consumer queue: blocks in order, a change of head, falling behind", "[uievents]")
+{
+   using Item = EventConsumerQueue::Item;
+   using namespace std::chrono_literals;
+   EventConsumerQueue queue{3};
+   auto               give = [&](BlockNum num)
+   {
+      std::shared_ptr<const UiEventBlock> block = makeBlock(num);
+      queue.push(block);
+   };
+
+   // In the order given
+   CHECK(queue.waitForRoom(0ms));
+   give(1);
+   give(2);
+   auto item = queue.pop();
+   REQUIRE(item);
+   CHECK(item->kind == Item::block);
+   CHECK(item->blockNum == 1);
+   CHECK(item->events->blockNum == 1);
+   item = queue.pop();
+   REQUIRE(item);
+   CHECK(item->blockNum == 2);
+
+   // The chain switched forks: later blocks that were not taken are never
+   // given, and the consumer is told where the head is
+   give(3);
+   give(4);
+   give(5);
+   Checksum256 id{};
+   id[0] = 7;
+   queue.head(3, id);
+   item = queue.pop();
+   REQUIRE(item);
+   CHECK((item->kind == Item::block && item->blockNum == 3));
+   item = queue.pop();
+   REQUIRE(item);
+   CHECK(item->kind == Item::head);
+   CHECK(item->blockNum == 3);
+   CHECK(item->blockId == id);
+   CHECK(!item->events);
+
+   // No room, and the bound passes: the chain goes on without it
+   give(4);
+   give(5);
+   give(6);
+   CHECK(!queue.waitForRoom(1ms));
+   // Nothing is added while it is behind, and the chain does not wait again
+   give(7);
+   CHECK(!queue.waitForRoom(1000ms));
+   // It still gets what it held, then is told what it missed
+   for (BlockNum num = 4; num <= 6; ++num)
+   {
+      item = queue.pop();
+      REQUIRE(item);
+      CHECK((item->kind == Item::block && item->blockNum == num));
+   }
+   item = queue.pop();
+   REQUIRE(item);
+   CHECK(item->kind == Item::missed);
+   CHECK(item->blockNum == 6);
+   // And is given blocks again
+   CHECK(queue.waitForRoom(0ms));
+   give(8);
+   item = queue.pop();
+   REQUIRE(item);
+   CHECK((item->kind == Item::block && item->blockNum == 8));
+
+   // Stopping ends a consumer that is waiting, and nothing more is taken
+   give(9);
+   queue.stop();
+   CHECK(!queue.pop());
+   CHECK(queue.waitForRoom(0ms));
+}
