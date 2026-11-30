@@ -12,6 +12,8 @@ const QueryKey = {
         ["history", user, tokenId] as const,
     ownedTokens: (user: OptionalUser) => ["ownedTokens", user] as const,
     token: (tokenId: number | undefined) => ["token", tokenId] as const,
+    /** The symbols a user holds that are on no token. */
+    freeSymbols: (user: OptionalUser) => ["freeSymbols", user] as const,
     /** A token as a person named it: a symbol or a number, lower case. */
     tokenNamed: (name: string) => ["tokenNamed", name] as const,
 } as const satisfies Record<string, QueryKeyGenerator>;

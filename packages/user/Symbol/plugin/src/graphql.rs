@@ -59,3 +59,48 @@ impl TryFrom<String> for SymbolOwnerRes {
         Ok(response_root)
     }
 }
+
+/// A symbol and the NFT that carries it, as the query service gives it.
+#[derive(Serialize, Deserialize)]
+pub struct HeldSymbol {
+    pub symbol: String,
+    pub nft: u32,
+    pub offered: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FreeSymbolsData {
+    free_symbols: Vec<HeldSymbol>,
+}
+
+#[derive(Deserialize)]
+struct AssignedData {
+    assigned: Option<HeldSymbol>,
+}
+
+#[derive(Deserialize)]
+struct Answer<T> {
+    data: T,
+}
+
+fn answer<T: for<'a> Deserialize<'a>>(query: &str) -> Result<T, Error> {
+    let response = CommonServer::post_graphql_get_json(query)?;
+    let parsed: Answer<T> = serde_json::from_str(&response)
+        .map_err(|e| ErrorType::QueryResponseParseError(e.to_string()))?;
+    Ok(parsed.data)
+}
+
+/// The symbols `user` could put on a token: held or offered, on no token.
+pub fn fetch_free_symbols(user: AccountNumber) -> Result<Vec<HeldSymbol>, Error> {
+    let data: FreeSymbolsData =
+        answer(&format!(r#"query {{ freeSymbols(user: "{user}") {{ symbol nft offered }} }}"#))?;
+    Ok(data.free_symbols)
+}
+
+/// The symbol on a `tokens2` token, if it has one.
+pub fn fetch_assigned(token_id: u32) -> Result<Option<HeldSymbol>, Error> {
+    let data: AssignedData =
+        answer(&format!(r#"query {{ assigned(tokenId: {token_id}) {{ symbol nft offered }} }}"#))?;
+    Ok(data.assigned)
+}

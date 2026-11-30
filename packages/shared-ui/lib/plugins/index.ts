@@ -8,6 +8,7 @@ import { callPluginFunction } from "./lib/call-plugin-function";
 import { Plugin as NameMarket } from "./namemarket";
 import { Plugin as Packages } from "./packages";
 import { Plugin as Profiles } from "./profiles";
+import { Plugin as Symbol } from "./symbol";
 import { Plugin as TokenSwap } from "./token-swap";
 import { Plugin as Tokens } from "./tokens";
 import { Plugin as Tokens2 } from "./tokens2";
@@ -20,6 +21,7 @@ const tokenSwap = new TokenSwap("token-swap");
 const tokens = new Tokens("tokens");
 const tokens2 = new Tokens2("tokens2");
 const profiles = new Profiles("profiles");
+const symbol = new Symbol("symbol");
 
 const invite = new AuthorizedGraphqlPlugin("invite");
 const producers = new AuthorizedGraphqlPlugin("producers");
@@ -42,6 +44,7 @@ export {
     tokens,
     tokens2,
     profiles,
+    symbol,
     vserver,
     invite,
     producers,

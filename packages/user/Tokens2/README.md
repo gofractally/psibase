@@ -191,7 +191,9 @@ A token is known by its number, and by a symbol if the `symbol` service has put 
 - The plugin gives the symbol with every token (`token-info.symbol`), names tokens by it in notices and on the home page's card, and takes either form wherever a person names a token (`queries.find-token`: `3`, `#3`, `cfe`).
 - The wallet shows the symbol in capitals wherever it names a token, and "Token #3" for one that has none. It takes a symbol on Receive, in the address `/token/<symbol>`, and in a payment link (`token=cfe`). Links it makes carry the number, which never changes.
 
-Not built: putting a symbol on a token from the wallet's own Create & manage page. A symbol is bought through `symbol`, which still bills in the old `tokens` service.
+- A token's owner puts a symbol they hold on the token, and takes it off, on the wallet's Create & manage page. That is the symbol service's act, so the page calls the symbol service's plugin (`assign`, `unassign`, `free-symbols`), which hands the symbol's NFT over through the NFT app's plugin. The first time, the user is asked twice: whether the wallet may use the symbol app for them, and whether the symbol app may use the NFT app. Only the app the user is in, or an app it names, may ask such a question, so the wallet names the symbol app (`perms`' `set-allowed-callers`).
+
+Not built: buying a symbol in the new token. `symbol` still bills in the old `tokens` service, and has no page of its own; on a development chain the symbol service gives one away (`tools/tokens2-demo/symbol.sh`).
 
 ## Icons
 
@@ -224,7 +226,7 @@ Not built: a request page that shows the requesting app's own description of wha
 | The page's own logic | `ui/src/lib/*.test.ts` (vitest) | Amounts, payment links, the wording of every kind of history entry from each side, which tokens are listed and which can be sent |
 | On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; every movement is sent to the accounts of both addresses; an account's state is its alone; a recall is sent to the owner and the accounts of the address. Each connection sends its query on the socket and nothing else; the test records, for each, the socket's answer with its block, every block of events after it, and a query made over HTTP once the chain is quiet |
 | The recording, through the plugin | `plugin/tests/replay.rs` | For every recorded connection, the first query with the recorded events applied by the plugin's own code is the last query |
-| In a browser | `ui/e2e/wallet.mjs` (Chromium, two people with passkeys, a local chain) | Sign-up, create and mint, send and accept with its memo shown, always accept or just this once, a transfer that asks for acknowledgement, a token refused, history by page, a request link, a trustee (an account driven from the command line) holding funds for one of the two in an escrow they withdraw from and in one they cannot, a token with a symbol named by it everywhere and found by it, and that nothing private is shown signed out |
+| In a browser | `ui/e2e/wallet.mjs` (Chromium, two people with passkeys, a local chain) | Sign-up, create and mint, send and accept with its memo shown, always accept or just this once, a transfer that asks for acknowledgement, a token refused, history by page, a request link, a trustee (an account driven from the command line) holding funds for one of the two in an escrow they withdraw from and in one they cannot, a token with a symbol named by it everywhere and found by it, an owner putting a symbol on their own token and taking it off while another holder's open wallet follows, and that nothing private is shown signed out |
 
 Run the native tests from `packages/user` with the host target, since the workspace builds for wasm by default:
 
@@ -240,5 +242,4 @@ The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2
 - History through the node's own index, and the standard emitter with the audience as its first argument.
 - The dependents of `tokens` ported (the resource service, credentials, invites, the boot recipe), and the rename to `tokens`.
 - The plugin's `helpers` for other apps (balances, the system token), and a page for another app's payment request.
-- A symbol put on a token from the wallet.
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.

@@ -911,7 +911,7 @@ const pushed = (actions, service, method) => {
     return found;
 };
 if (!cli) {
-    console.log("SKIP 3f.2-3f.6, 3s.1-3s.5 a custodian holds tokens for B, and a token with a symbol: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
+    console.log("SKIP 3f.2-3f.6, 3s.1-3s.7 a custodian holds tokens for B, and tokens with symbols: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
 } else {
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
     const move = (from, to, units, memo = "") =>
@@ -1127,6 +1127,64 @@ if (!cli) {
         await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
         b.loads = 0;
         return file;
+    });
+
+    // A token's owner puts a symbol they hold on their own token, on
+    // Create & manage, through the symbol service's own plugin. The
+    // symbol service gives A one (what it otherwise sells).
+    const mine = `r${rand()}`;
+    const MINE = mine.toUpperCase();
+    const symbolRow = (page) => main(page).locator(`[data-testid="owned-token"][data-token="${token}"] [data-testid="token-symbol"]`);
+    /**
+     * Presses a button of the token's Symbol row until its toast shows.
+     * Another app's plugin acting for the user is the user's to allow, so
+     * the first time the page is sent to be asked, comes back, and the
+     * button is pressed again. Returns what was asked.
+     */
+    const press = async (p, button, done) => {
+        const page = p.page;
+        const asked = [];
+        for (let round = 0; round < 5; round++) {
+            await nav(page, "Balances");
+            await nav(page, "Create & manage");
+            await symbolRow(page).getByRole("button", { name: button }).click();
+            const shown = page.locator("[data-sonner-toast]").filter({ hasText: done }).first();
+            // Whichever happens: the toast, or the page leaving to ask. A
+            // wait that fails says nothing (the toast's does when the
+            // page leaves), so only the clock ends this without either.
+            const never = new Promise(() => {});
+            const outcome = await Promise.race([
+                shown.waitFor({ timeout: 45000 }).then(() => "done", () => never),
+                page.waitForURL((u) => u.host !== `tokens2.${root}`, { timeout: 45000 }).then(() => "asked", () => never),
+                new Promise((resolve) => setTimeout(() => resolve("nothing"), 46000)),
+            ]);
+            if (outcome === "done") return asked;
+            if (outcome === "nothing") throw new Error(`"${button}" neither finished nor asked for permission`);
+            asked.push(...(await throughPrompts(p)));
+            await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: 60000 });
+        }
+        throw new Error("still being asked after five rounds: " + asked.join(", "));
+    };
+    await nav(b.page, "Balances");
+    await step("3s.6", `A is given the symbol ${mine} and puts it on A's own token on Create & manage; B, who holds the token, sees it called ${MINE} without a reload`, a, async (page) => {
+        cli.push([{ sender: "symbol", service: "symbol", method: "admin_create", data: { symbol: mine, recipient: A } }]);
+        const asked = await press(a, "Put on this token", "The token has its symbol");
+        await symbolRow(page).getByText(MINE, { exact: true }).waitFor({ timeout: T });
+        await symbolRow(page).getByRole("button", { name: "Take it off" }).waitFor({ timeout: T });
+        const file = await snap(a, "symbol-put-on");
+        await card(b.page, "Your tokens").getByRole("link", { name: new RegExp(`\\b${MINE}\\b`) }).waitFor({ timeout: T });
+        if (b.loads) throw new Error(`B's page was loaded again ${b.loads} time(s)`);
+        await snap(b, "symbol-seen-live");
+        a.loads = 0;
+        return `${asked.length ? "A was asked: " + asked.join(", ") : "A was not asked for permission"}; ${file}`;
+    });
+    await step("3s.7", "A takes the symbol off: for B the token is called by its number again, live, and A holds the symbol to put on another", a, async (page) => {
+        const asked = await press(a, "Take it off", "The symbol is off the token");
+        await symbolRow(page).getByRole("button", { name: "Put on this token" }).waitFor({ timeout: T });
+        await card(b.page, "Your tokens").getByRole("link", { name: new RegExp(`Token #${token}\\b`) }).waitFor({ timeout: T });
+        if (b.loads) throw new Error(`B's page was loaded again ${b.loads} time(s)`);
+        a.loads = 0;
+        return asked.length ? "A was asked: " + asked.join(", ") : "A was not asked for permission";
     });
 }
 
