@@ -1,15 +1,17 @@
 //! The ledger the rules run against, as this service's tables and its
-//! calls to `accounts`, `nft`, `sites` and a token's policy.
+//! calls to `accounts`, `nft`, `sites` and `transact`.
 
-use tok_policy as policy;
 use crate::tables::tables::*;
 use psibase::services::accounts::Wrapper as Accounts;
 use psibase::services::nft::Wrapper as Nfts;
 use psibase::services::sites::Wrapper as Sites;
+use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use tokens2_core::events::{self, Audience, Event, Kind};
-use tokens2_core::ledger::{Config, HookCall, HookResult, IconType, Ledger, LedgerRead, Token};
-use tokens2_core::{Account, Amount, Hash, Nid, Tid};
+use tokens2_core::ledger::{
+    Addr, Config, IconType, Inline, Ledger, LedgerRead, Offer, Record, Row, Token,
+};
+use tokens2_core::{kind, Account, Hash, Nid, State, Tid};
 
 /// The tables of `service`. A query service reads another account's
 /// tables and never writes.
@@ -28,6 +30,14 @@ fn icon_path(token: Tid) -> String {
     path
 }
 
+fn halves(tag: u128) -> (u64, u64) {
+    ((tag >> 64) as u64, tag as u64)
+}
+
+fn whole(hi: u64, lo: u64) -> u128 {
+    (u128::from(hi) << 64) | u128::from(lo)
+}
+
 macro_rules! table {
     ($self:ident, $table:ident) => {
         if $self.writable {
@@ -36,6 +46,39 @@ macro_rules! table {
             $table::with_service($self.service)
         }
     };
+}
+
+fn record_of(row: RecordRow) -> Record {
+    Record {
+        own: row.own,
+        held_for_others: row.held_for_others,
+        held_for_me: row.held_for_me,
+        state: State::from_u8(row.state).unwrap_or_default(),
+        claimable: row
+            .claimable
+            .iter()
+            .map(|e| Inline { trustee: e.trustee.value, kind: e.kind, amount: e.amount, settings: e.settings })
+            .collect(),
+        offers: row.offers.iter().map(|o| Offer { kind: o.kind, settings: o.settings }).collect(),
+    }
+}
+
+fn escrow_addr(row: &EscrowRow) -> Addr {
+    Addr {
+        trustee: row.trustee.value,
+        beneficiary: row.beneficiary.value,
+        kind: row.kind,
+        tag: whole(row.tag_hi, row.tag_lo),
+    }
+}
+
+fn pending_addr(row: &PendingRow) -> Addr {
+    Addr {
+        trustee: row.trustee.value,
+        beneficiary: row.beneficiary.value,
+        kind: kind::PENDING,
+        tag: whole(row.tag_hi, row.tag_lo),
+    }
 }
 
 impl Chain {
@@ -67,8 +110,6 @@ impl Ledger for Chain {
             issued: r.issued,
             burned: r.burned,
             max_issued: r.max_issued,
-            policy: r.policy.value,
-            hooks: r.hooks,
         })
     }
     fn set_token(&mut self, t: &Token) {
@@ -80,8 +121,6 @@ impl Ledger for Chain {
             issued: t.issued,
             burned: t.burned,
             max_issued: t.max_issued,
-            policy: acct(t.policy),
-            hooks: t.hooks,
         };
         table!(self, TokenTable).put(&row).unwrap();
     }
@@ -95,74 +134,91 @@ impl Ledger for Chain {
             None => table.erase(&token),
         }
     }
-    fn balance(&self, account: Account, token: Tid) -> Option<Amount> {
-        table!(self, BalanceTable).get_index_pk().get(&(acct(account), token)).map(|r| r.amount)
+    fn record(&self, account: Account, token: Tid) -> Option<Record> {
+        table!(self, RecordTable).get_index_pk().get(&(acct(account), token)).map(record_of)
     }
-    fn set_balance(&mut self, account: Account, token: Tid, amount: Option<Amount>) {
-        let table = table!(self, BalanceTable);
-        match amount {
-            Some(amount) => table.put(&BalanceRow { account: acct(account), token, amount }).unwrap(),
+    fn set_record(&mut self, account: Account, token: Tid, record: Option<&Record>) {
+        let table = table!(self, RecordTable);
+        match record {
+            Some(r) => table
+                .put(&RecordRow {
+                    account: acct(account),
+                    token,
+                    own: r.own,
+                    held_for_others: r.held_for_others,
+                    held_for_me: r.held_for_me,
+                    state: r.state as u8,
+                    claimable: r
+                        .claimable
+                        .iter()
+                        .map(|e| InlineEscrow {
+                            trustee: acct(e.trustee),
+                            kind: e.kind,
+                            amount: e.amount,
+                            settings: e.settings,
+                        })
+                        .collect(),
+                    offers: r.offers.iter().map(|o| OfferRow { kind: o.kind, settings: o.settings }).collect(),
+                })
+                .unwrap(),
             None => table.erase(&(acct(account), token)),
         }
     }
-    fn pending(&self, creditor: Account, debitor: Account, token: Tid) -> Amount {
-        table!(self, PendingTable)
-            .get_index_pk()
-            .get(&(acct(creditor), acct(debitor), token))
-            .map_or(0, |r| r.amount)
-    }
-    fn set_pending(&mut self, creditor: Account, debitor: Account, token: Tid, amount: Amount) {
-        let table = table!(self, PendingTable);
-        if amount == 0 {
-            table.erase(&(acct(creditor), acct(debitor), token));
+    fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
+        let (hi, lo) = halves(addr.tag);
+        if addr.is_pending() {
+            table!(self, PendingTable)
+                .get_index_pk()
+                .get(&(acct(addr.beneficiary), acct(addr.trustee), token, hi, lo))
+                .map(|r| Row { amount: r.amount, settings: 0, memo: r.memo, data: r.data })
         } else {
-            let row = PendingRow { creditor: acct(creditor), debitor: acct(debitor), token, amount };
-            table.put(&row).unwrap();
+            table!(self, EscrowTable)
+                .get_index_pk()
+                .get(&(acct(addr.beneficiary), acct(addr.trustee), addr.kind, token, hi, lo))
+                .map(|r| Row { amount: r.amount, settings: r.settings, memo: r.memo, data: r.data })
         }
     }
-    fn user_flags(&self, account: Account) -> u8 {
-        table!(self, UserConfTable).get_index_pk().get(&acct(account)).map_or(0, |r| r.flags)
-    }
-    fn set_user_flags(&mut self, account: Account, flags: u8) {
-        let table = table!(self, UserConfTable);
-        if flags == 0 {
-            table.erase(&acct(account));
+    fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>) {
+        let (tag_hi, tag_lo) = halves(addr.tag);
+        let (beneficiary, trustee) = (acct(addr.beneficiary), acct(addr.trustee));
+        if addr.is_pending() {
+            let table = table!(self, PendingTable);
+            match row {
+                Some(r) => table
+                    .put(&PendingRow {
+                        beneficiary,
+                        trustee,
+                        token,
+                        tag_hi,
+                        tag_lo,
+                        amount: r.amount,
+                        memo: r.memo.clone(),
+                        data: r.data.clone(),
+                    })
+                    .unwrap(),
+                None => table.erase(&(beneficiary, trustee, token, tag_hi, tag_lo)),
+            }
         } else {
-            table.put(&UserConfRow { account: acct(account), flags }).unwrap();
+            let table = table!(self, EscrowTable);
+            match row {
+                Some(r) => table
+                    .put(&EscrowRow {
+                        beneficiary,
+                        trustee,
+                        kind: addr.kind,
+                        token,
+                        tag_hi,
+                        tag_lo,
+                        amount: r.amount,
+                        settings: r.settings,
+                        memo: r.memo.clone(),
+                        data: r.data.clone(),
+                    })
+                    .unwrap(),
+                None => table.erase(&(beneficiary, trustee, addr.kind, token, tag_hi, tag_lo)),
+            }
         }
     }
-    fn bal_flags(&self, account: Account, token: Tid) -> Option<u8> {
-        table!(self, BalConfTable).get_index_pk().get(&(acct(account), token)).map(|r| r.flags)
-    }
-    fn set_bal_flags(&mut self, account: Account, token: Tid, flags: Option<u8>) {
-        let table = table!(self, BalConfTable);
-        match flags {
-            Some(flags) => table.put(&BalConfRow { account: acct(account), token, flags }).unwrap(),
-            None => table.erase(&(acct(account), token)),
-        }
-    }
-    fn agreed(&self, account: Account, token: Tid) -> bool {
-        table!(self, AgreedTable).get_index_pk().get(&(acct(account), token)).is_some()
-    }
-    fn set_agreed(&mut self, account: Account, token: Tid) {
-        table!(self, AgreedTable).put(&AgreedRow { account: acct(account), token }).unwrap();
-    }
-    fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount {
-        table!(self, HeldTable)
-            .get_index_pk()
-            .get(&(acct(custodian), acct(account), token))
-            .map_or(0, |r| r.amount)
-    }
-    fn set_held(&mut self, custodian: Account, account: Account, token: Tid, amount: Amount) {
-        let table = table!(self, HeldTable);
-        if amount == 0 {
-            table.erase(&(acct(custodian), acct(account), token));
-        } else {
-            let row = HeldRow { custodian: acct(custodian), account: acct(account), token, amount };
-            table.put(&row).unwrap();
-        }
-    }
-
     fn account_exists(&self, account: Account) -> bool {
         Accounts::call().exists(acct(account))
     }
@@ -186,28 +242,28 @@ impl Ledger for Chain {
     fn unlink_icon(&mut self, token: Tid) {
         Sites::call().remove(icon_path(token).into());
     }
-    fn policy_hooks(&mut self, policy: Account, token: Tid) -> u32 {
-        policy::Wrapper::call_to(acct(policy)).tokHooks(token)
+    fn data_ok(&self, data: &[u8]) -> bool {
+        psio::pjson::validate(data).is_ok()
     }
-    fn call_policy(&mut self, policy: Account, call: &HookCall) -> HookResult {
-        let answer = policy::Wrapper::call_to(acct(policy)).tokHook(
-            call.hook,
-            call.token,
-            acct(call.sender),
-            acct(call.other),
-            call.amount,
-            call.text.clone(),
-        );
-        match answer {
-            0 => HookResult::Continue,
-            2 => HookResult::Skip,
-            _ => HookResult::Abort,
-        }
+    fn pending_tag(&mut self, about: &[u8]) -> u128 {
+        // The id of the transaction is the hash of its packed form. There
+        // is no cheaper way to learn it than asking for the transaction,
+        // which is why this is paid only by a transfer that waits and
+        // never by one that lands.
+        let transaction = psio::to_pssz(&Transact::call().getTransaction());
+        let id = psibase::sha256(&transaction);
+        let mut material = Vec::with_capacity(32 + about.len());
+        material.extend_from_slice(&id);
+        material.extend_from_slice(about);
+        let hash = psibase::sha256(&material);
+        let tag = u128::from_le_bytes(hash[..16].try_into().unwrap());
+        // 0 means "no tag".
+        tag.max(1)
     }
-
     fn emit(&mut self, audience: Audience, event: Event) {
         // Stored, so that history can be paged through later. This goes
-        // when the node's own history index exists (gofractally/psibase#2311).
+        // when the node's own history index is fed from the events it is
+        // given (gofractally/psibase#2311).
         if event.kind() == Kind::History {
             crate::stored::record(&event);
         }
@@ -220,46 +276,47 @@ impl Ledger for Chain {
 }
 
 impl LedgerRead for Chain {
-    fn balances_of(&self, account: Account) -> Vec<(Tid, Amount)> {
+    fn records_of(&self, account: Account) -> Vec<(Tid, Record)> {
         let a = acct(account);
-        table!(self, BalanceTable)
+        table!(self, RecordTable)
             .get_index_pk()
             .range((a, 0)..=(a, u32::MAX))
-            .map(|r| (r.token, r.amount))
+            .map(|r| (r.token, record_of(r)))
             .collect()
     }
-    fn pending_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)> {
-        let a = acct(account);
-        let lo = AccountNumber::new(0);
-        let hi = AccountNumber::new(u64::MAX);
-        let table = table!(self, PendingTable);
-        let row = |r: PendingRow| (r.creditor.value, r.debitor.value, r.token, r.amount);
-        let mut rows: Vec<_> =
-            table.get_index_pk().range((a, lo, 0)..=(a, hi, u32::MAX)).map(row).collect();
-        rows.extend(table.get_index_by_debitor().range((a, lo, 0)..=(a, hi, u32::MAX)).map(row));
-        rows
-    }
-    fn bal_flags_of(&self, account: Account) -> Vec<(Tid, u8)> {
-        let a = acct(account);
-        table!(self, BalConfTable)
+    fn rows_for(&self, beneficiary: Account) -> Vec<(Tid, Addr, Row)> {
+        let b = acct(beneficiary);
+        let (lo, hi) = (AccountNumber::new(0), AccountNumber::new(u64::MAX));
+        let mut rows: Vec<(Tid, Addr, Row)> = table!(self, EscrowTable)
             .get_index_pk()
-            .range((a, 0)..=(a, u32::MAX))
-            .map(|r| (r.token, r.flags))
-            .collect()
-    }
-    fn agreed_of(&self, account: Account) -> Vec<Tid> {
-        let a = acct(account);
-        table!(self, AgreedTable).get_index_pk().range((a, 0)..=(a, u32::MAX)).map(|r| r.token).collect()
-    }
-    fn held_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)> {
-        let a = acct(account);
-        let lo = AccountNumber::new(0);
-        let hi = AccountNumber::new(u64::MAX);
-        let table = table!(self, HeldTable);
-        let row = |r: HeldRow| (r.custodian.value, r.account.value, r.token, r.amount);
-        let mut rows: Vec<_> =
-            table.get_index_pk().range((a, lo, 0)..=(a, hi, u32::MAX)).map(row).collect();
-        rows.extend(table.get_index_by_account().range((a, lo, 0)..=(a, hi, u32::MAX)).map(row));
+            .range((b, lo, 0, 0, 0, 0)..=(b, hi, u8::MAX, u32::MAX, u64::MAX, u64::MAX))
+            .map(|r| {
+                let addr = escrow_addr(&r);
+                (r.token, addr, Row { amount: r.amount, settings: r.settings, memo: r.memo, data: r.data })
+            })
+            .collect();
+        rows.extend(
+            table!(self, PendingTable)
+                .get_index_pk()
+                .range((b, lo, 0, 0, 0)..=(b, hi, u32::MAX, u64::MAX, u64::MAX))
+                .map(|r| {
+                    let addr = pending_addr(&r);
+                    (r.token, addr, Row { amount: r.amount, settings: 0, memo: r.memo, data: r.data })
+                }),
+        );
         rows
+    }
+    fn pending_from(&self, trustee: Account) -> Vec<(Tid, Addr, Row)> {
+        let t = acct(trustee);
+        let (lo, hi) = (AccountNumber::new(0), AccountNumber::new(u64::MAX));
+        table!(self, PendingTable)
+            .get_index_by_trustee()
+            .range((t, lo, 0, 0, 0)..=(t, hi, u32::MAX, u64::MAX, u64::MAX))
+            .filter(|r| r.beneficiary != t)
+            .map(|r| {
+                let addr = pending_addr(&r);
+                (r.token, addr, Row { amount: r.amount, settings: 0, memo: r.memo, data: r.data })
+            })
+            .collect()
     }
 }

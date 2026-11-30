@@ -1,15 +1,23 @@
 //! What the rules need: the service's own tables, a few questions to other
 //! services, and somewhere to put events. On chain this is the database
-//! and calls to `accounts`, `nft`, `sites` and a token's policy; in tests
-//! it is a few maps.
+//! and calls to `accounts`, `nft` and `sites`; in tests it is a few maps.
 //!
-//! Absent means zero. A balance, a pending amount and an amount
-//! held that are not stored are 0, and storing 0 removes the row
-//! (except a balance whose owner asked to keep empty rows). No query and
-//! no event shows whether a row exists.
+//! Storage (gofractally/psibase#2325, section 10) is not fully normalized,
+//! on purpose. An account has one **balance record** per token, which
+//! holds what it can spend, the totals of what it holds for others and of
+//! what is held for it, its state for the token, the escrows it may
+//! withdraw from that have no tag, and the offers it makes as a trustee.
+//! Escrows that do not belong in the beneficiary's record have a **row**
+//! each: those the beneficiary may not withdraw from (their changes never
+//! move the beneficiary's total) and those with a tag (there can be
+//! thousands for one beneficiary).
+//!
+//! Absent means zero and default: a record or a row that is not stored is
+//! empty, and one that becomes empty and default is removed. No query and
+//! no event shows whether one exists.
 
 use crate::events::{Audience, Event};
-use crate::{Account, Amount, Hash, Nid, Tid};
+use crate::{kind, setting, Account, Amount, Hash, Nid, State, Tid};
 
 /// The one row of service-wide settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -35,39 +43,126 @@ pub struct Token {
     pub issued: Amount,
     pub burned: Amount,
     pub max_issued: Amount,
-    /// The service asked before the hooked actions; 0 for none.
-    pub policy: Account,
-    /// `hook` bits: which actions ask, and whether it may override.
-    pub hooks: u32,
 }
 
-/// An action about to happen, as its token's policy is told of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookCall {
-    /// Which action: exactly one `hook` action bit.
-    pub hook: u32,
-    pub token: Tid,
-    /// Who sent the action.
-    pub sender: Account,
-    /// The other account of the action, or 0: the receiver of a credit,
-    /// the creditor of a debit, the account recalled from, the account
-    /// tokens are held for.
-    pub other: Account,
-    pub amount: Amount,
-    /// The memo; empty for holding and releasing.
-    pub text: String,
+/// Where funds are: `trustee.beneficiary[.kind[.tag]]`. The trustee holds
+/// them for the beneficiary. With trustee and beneficiary the same
+/// account, no type and no tag, it is that account's own balance. An
+/// address names an escrow of whichever token the action is about: one
+/// escrow holds one token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Addr {
+    pub trustee: Account,
+    pub beneficiary: Account,
+    /// `kind`: the escrow's type; 0 for none.
+    pub kind: u8,
+    /// 16 bytes that tell escrows of one trustee, beneficiary and type
+    /// apart; 0 for none.
+    pub tag: u128,
 }
 
-/// A policy's answer.
+impl Addr {
+    /// An account's own balance.
+    pub const fn own(account: Account) -> Addr {
+        Addr { trustee: account, beneficiary: account, kind: kind::NONE, tag: 0 }
+    }
+    pub const fn escrow(trustee: Account, beneficiary: Account, kind: u8) -> Addr {
+        Addr { trustee, beneficiary, kind, tag: 0 }
+    }
+    pub const fn tagged(trustee: Account, beneficiary: Account, kind: u8, tag: u128) -> Addr {
+        Addr { trustee, beneficiary, kind, tag }
+    }
+    pub const fn is_own(&self) -> bool {
+        self.trustee == self.beneficiary && self.kind == kind::NONE && self.tag == 0
+    }
+    pub const fn is_pending(&self) -> bool {
+        self.kind == kind::PENDING
+    }
+    /// The accounts of the address: one, or two.
+    pub fn parties(&self) -> Vec<Account> {
+        if self.trustee == self.beneficiary {
+            vec![self.trustee]
+        } else {
+            vec![self.trustee, self.beneficiary]
+        }
+    }
+}
+
+/// Whether the beneficiary of an escrow with these settings may withdraw:
+/// such an escrow counts in what is held for the beneficiary.
+pub const fn claimable(settings: u8) -> bool {
+    settings & setting::ONE_WAY == 0
+}
+
+/// Whether an escrow lives in its beneficiary's balance record: it may be
+/// withdrawn from and has no tag. Any other has a row of its own.
+pub const fn is_inline(addr: &Addr, settings: u8) -> bool {
+    addr.tag == 0 && claimable(settings)
+}
+
+/// An escrow kept in its beneficiary's record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookResult {
-    /// Do the action as usual.
-    Continue = 0,
-    /// Refuse the action.
-    Abort = 1,
-    /// Do nothing more: the policy has done what it wanted done, through
-    /// the policy-only actions. Needs the override capability.
-    Skip = 2,
+pub struct Inline {
+    pub trustee: Account,
+    pub kind: u8,
+    pub amount: Amount,
+    pub settings: u8,
+}
+
+/// "Anyone may open an escrow of this type, in this token, for any
+/// beneficiary, with these settings."
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offer {
+    pub kind: u8,
+    pub settings: u8,
+}
+
+/// One account's record for one token.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Record {
+    /// What the account can spend itself.
+    pub own: Amount,
+    /// The total of every escrow it is the trustee of.
+    pub held_for_others: Amount,
+    /// The total of the escrows it is the beneficiary of and may withdraw
+    /// from. With `own`, the most it could bring under its sole control.
+    pub held_for_me: Amount,
+    /// What it does with deposits of this token to its own balance.
+    pub state: State,
+    /// The escrows it may withdraw from that have no tag: at most one per
+    /// trustee and type.
+    pub claimable: Vec<Inline>,
+    /// What it offers as a trustee for this token: at most one per type.
+    pub offers: Vec<Offer>,
+}
+
+impl Record {
+    /// Nothing in it: it need not be stored.
+    pub fn is_empty(&self) -> bool {
+        self.own == 0
+            && self.held_for_others == 0
+            && self.held_for_me == 0
+            && self.state == State::Ask
+            && self.claimable.is_empty()
+            && self.offers.is_empty()
+    }
+    pub fn offer(&self, kind: u8) -> Option<u8> {
+        self.offers.iter().find(|o| o.kind == kind).map(|o| o.settings)
+    }
+    pub fn inline(&self, trustee: Account, kind: u8) -> Option<&Inline> {
+        self.claimable.iter().find(|e| e.trustee == trustee && e.kind == kind)
+    }
+}
+
+/// An escrow with a row of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Row {
+    pub amount: Amount,
+    pub settings: u8,
+    /// The memo and data of the transfer that opened it. For a transfer
+    /// that waits, this is how the receiver sees what it is for.
+    pub memo: String,
+    pub data: Vec<u8>,
 }
 
 /// The kinds of image an icon may be.
@@ -104,31 +199,16 @@ pub trait Ledger {
     fn set_token(&mut self, token: &Token);
     fn icon(&self, token: Tid) -> Option<Hash>;
     fn set_icon(&mut self, token: Tid, hash: Option<Hash>);
-    /// `None`: no row, which is a balance of 0.
-    fn balance(&self, account: Account, token: Tid) -> Option<Amount>;
-    /// `None` removes the row.
-    fn set_balance(&mut self, account: Account, token: Tid, amount: Option<Amount>);
-    fn pending(&self, creditor: Account, debitor: Account, token: Tid) -> Amount;
-    /// 0 removes the row.
-    fn set_pending(&mut self, creditor: Account, debitor: Account, token: Tid, amount: Amount);
-    fn user_flags(&self, account: Account) -> u8;
-    /// 0 removes the row.
-    fn set_user_flags(&mut self, account: Account, flags: u8);
-    /// `None`: the account has no setting for this token and its
-    /// settings for all tokens apply.
-    fn bal_flags(&self, account: Account, token: Tid) -> Option<u8>;
-    fn set_bal_flags(&mut self, account: Account, token: Tid, flags: Option<u8>);
-    /// Whether the account has agreed to the token's terms. It is a
-    /// fact, not a setting: once true it stays true.
-    fn agreed(&self, account: Account, token: Tid) -> bool;
-    fn set_agreed(&mut self, account: Account, token: Tid);
-    /// What `custodian` holds for `account`: tokens the custodian
-    /// controls and has set aside as owed to that account.
-    fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount;
-    /// 0 removes the row.
-    fn set_held(&mut self, custodian: Account, account: Account, token: Tid, amount: Amount);
+    /// `None`: no record, which is an empty one.
+    fn record(&self, account: Account, token: Tid) -> Option<Record>;
+    /// `None` removes it.
+    fn set_record(&mut self, account: Account, token: Tid, record: Option<&Record>);
+    /// An escrow that has a row of its own. `None`: no such row.
+    fn row(&self, token: Tid, addr: &Addr) -> Option<Row>;
+    /// `None` removes it.
+    fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>);
 
-    // Other services.
+    // Other services, and the transaction.
     fn account_exists(&self, account: Account) -> bool;
     fn nft_owner(&self, nft: Nid) -> Option<Account>;
     /// A new NFT, held by this service.
@@ -141,27 +221,25 @@ pub trait Ledger {
     /// keeps it stored whatever its uploader does.
     fn link_icon(&mut self, token: Tid, kind: IconType, hash: &Hash);
     fn unlink_icon(&mut self, token: Tid);
-    /// Asks a policy which actions of this token it wants to be asked
-    /// about, and whether it overrides.
-    fn policy_hooks(&mut self, policy: Account, token: Tid) -> u32;
-    /// Asks a policy about an action.
-    fn call_policy(&mut self, policy: Account, call: &HookCall) -> HookResult;
+    /// Whether `data` is valid pjson.
+    fn data_ok(&self, data: &[u8]) -> bool;
+    /// The tag of a transfer that waits: 16 bytes of a hash of the id of
+    /// the transaction being run and `about`, never 0. The same for the
+    /// same transaction and the same `about`, different otherwise.
+    fn pending_tag(&mut self, about: &[u8]) -> u128;
 
     /// Emits an event to its readers.
     fn emit(&mut self, audience: Audience, event: Event);
 }
 
 /// One account's rows, for the query that starts a view. Every list is
-/// one account's and is bounded by what that account holds.
+/// one account's and is bounded by what that account has.
 pub trait LedgerRead: Ledger {
-    fn balances_of(&self, account: Account) -> Vec<(Tid, Amount)>;
-    /// Pending amounts the account is either side of.
-    fn pending_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)>;
-    fn bal_flags_of(&self, account: Account) -> Vec<(Tid, u8)>;
-    /// The tokens whose terms the account has agreed to.
-    fn agreed_of(&self, account: Account) -> Vec<Tid>;
-    /// Amounts held that the account is either side of: what it holds
-    /// for others, and what others hold for it. (custodian, account,
-    /// token, amount)
-    fn held_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)>;
+    /// The account's balance records.
+    fn records_of(&self, account: Account) -> Vec<(Tid, Record)>;
+    /// The escrows with rows of their own that the account is the
+    /// beneficiary of.
+    fn rows_for(&self, beneficiary: Account) -> Vec<(Tid, Addr, Row)>;
+    /// The transfers the account sent that are still waiting.
+    fn pending_from(&self, trustee: Account) -> Vec<(Tid, Addr, Row)>;
 }
