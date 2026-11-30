@@ -4,10 +4,11 @@ import { useLocation } from "react-router-dom";
 import { MemoField, memoTooLong } from "@/components/memo-field";
 import { TokenSelect } from "@/components/token-select";
 
+import { useFoundToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { isZero, normalizeAmount } from "@/lib/decimal";
 import { buildRequestLink } from "@/lib/request-link";
-import { tokenOf } from "@/lib/wallet";
+import { TOKEN_NAME_PATTERN, tokenName, tokenOf } from "@/lib/wallet";
 
 import { CopyButton } from "@shared/components/copy-button";
 import { PageContainer } from "@shared/components/page-container";
@@ -21,8 +22,6 @@ import {
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
-const OTHER = /^[1-9]\d{0,9}$/;
-
 export const Receive = () => {
     const { user, wallet } = useWallet();
     const location = useLocation();
@@ -32,15 +31,32 @@ export const Receive = () => {
             : undefined;
 
     const [tokenId, setTokenId] = useState<number | undefined>(preset);
-    // A token the user does not hold yet is named by its number.
+    // A token the user does not hold yet is named by its symbol or its
+    // number, and looked up: the link carries the number.
     const [otherToken, setOtherToken] = useState("");
+    const other = otherToken.trim();
+    const found = useFoundToken(tokenId === undefined ? other : "");
+    const otherOk = other === "" || TOKEN_NAME_PATTERN.test(other);
     const [amount, setAmount] = useState("");
     const [memo, setMemo] = useState("");
 
-    const token =
-        tokenId ?? (OTHER.test(otherToken) ? Number(otherToken) : undefined);
+    const token = tokenId ?? (otherOk ? found.data?.id : undefined);
     const precision =
-        token === undefined ? undefined : tokenOf(wallet, token)?.precision;
+        token === undefined
+            ? undefined
+            : (tokenOf(wallet, token)?.precision ?? found.data?.precision);
+    const otherError =
+        tokenId !== undefined || other === ""
+            ? null
+            : !otherOk
+              ? "Enter a token's symbol or its number."
+              : found.isError
+                ? "That token could not be looked up."
+                : found.data === null
+                  ? "There is no such token."
+                  : null;
+    const looking =
+        tokenId === undefined && other !== "" && otherOk && found.isPending;
 
     // With a token whose decimal places are known, the amount is written
     // as that token writes it; otherwise it goes as typed, and the payer's
@@ -69,7 +85,11 @@ export const Receive = () => {
         }
     }
 
-    const valid = amountError === null && !memoTooLong(memo);
+    const valid =
+        amountError === null &&
+        otherError === null &&
+        !looking &&
+        !memoTooLong(memo);
     const link = buildRequestLink(window.location.origin, {
         to: user,
         token,
@@ -123,13 +143,30 @@ export const Receive = () => {
                         />
                         {tokenId === undefined && (
                             <Input
-                                aria-label="Token number"
+                                aria-label="Token symbol or number"
                                 value={otherToken}
                                 onChange={(e) => setOtherToken(e.target.value)}
-                                inputMode="numeric"
-                                placeholder="Token number (optional)"
+                                placeholder="Token symbol or number (optional)"
                                 autoComplete="off"
+                                autoCapitalize="none"
+                                spellCheck={false}
                             />
+                        )}
+                        {otherError && (
+                            <p className="text-destructive text-sm">
+                                {otherError}
+                            </p>
+                        )}
+                        {tokenId === undefined && found.data && otherOk && (
+                            <p
+                                className="text-muted-foreground text-sm"
+                                data-testid="request-token-found"
+                            >
+                                {tokenName(found.data.id)}
+                                {found.data.symbol
+                                    ? `, token #${found.data.id}`
+                                    : ""}
+                            </p>
                         )}
                     </div>
                     <div className="space-y-1.5">
