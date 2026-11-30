@@ -113,8 +113,8 @@ const CreateToken = ({ user }: { user: string }) => {
                 <CardDescription>
                     You will own it: only you can mint it and set its rules,
                     once you accept its ownership below. It gets the next free
-                    number, and is known by that until you put a symbol you
-                    hold on it.
+                    number, and is known by that until you put a symbol you hold
+                    on it.
                 </CardDescription>
             </CardHeader>
             <CardContent>
@@ -515,7 +515,7 @@ export const Issuer = () => {
     const owned = useOwnedTokens(user);
 
     return (
-        <PageContainer className="space-y-5 px-5 pt-1.5">
+        <PageContainer className="space-y-5 px-5 pt-1.5 lg:px-7 lg:pt-6">
             <div>
                 <h1 className="text-3xl font-bold tracking-tight">Issue</h1>
                 <div className="text-muted-foreground text-[13px]">

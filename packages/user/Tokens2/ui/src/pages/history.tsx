@@ -15,7 +15,7 @@ export const History = () => {
     const { user, wallet } = useWallet();
     return (
         <div className="flex flex-1 flex-col">
-            <div className="px-5 pb-3.5 pt-1.5">
+            <div className="px-5 pb-3.5 pt-1.5 lg:px-7 lg:pt-6">
                 <h1 className="text-3xl font-bold tracking-tight">Activity</h1>
                 <div className="text-muted-foreground text-[13px]">
                     Every token, newest first
