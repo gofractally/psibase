@@ -103,6 +103,14 @@ mod service {
         unimplemented!()
     }
 
+    /// The service a host is the host of: the subdomain's account, or the
+    /// home page's service at the root host and at the host the home
+    /// page's subdomain is redirected to.
+    #[action]
+    fn serviceOfHost(host: String) -> AccountNumber {
+        unimplemented!()
+    }
+
     /// Constructs a URL for a sibling subdomain under the same root host.
     /// If `keepTarget` is true, the original path and query are preserved;
     /// otherwise the URL points to the subdomain root.
