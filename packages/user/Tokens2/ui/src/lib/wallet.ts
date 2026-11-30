@@ -24,8 +24,19 @@ export const noteTokens = (tokens: readonly TokenInfo[]) => {
     for (const token of tokens) symbols.set(token.id, token.symbol);
 };
 
-/** Whether this page has been told about the token. */
-export const knowsToken = (tokenId: number) => symbols.has(tokenId);
+// The tokens the live wallet mentions. Their symbols are kept current by
+// the wallet's events; the symbol of any other token is only as fresh as
+// the last time it was read.
+let followed = new Set<number>();
+
+/** Notes the tokens of a wallet as it arrives. */
+export const noteWalletTokens = (tokens: readonly TokenInfo[]) => {
+    followed = new Set(tokens.map((token) => token.id));
+    noteTokens(tokens);
+};
+
+/** Whether the live wallet keeps this token's symbol current. */
+export const followsToken = (tokenId: number) => followed.has(tokenId);
 
 export const tokenName = (tokenId: number) => {
     const symbol = symbols.get(tokenId);
