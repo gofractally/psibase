@@ -12,7 +12,8 @@ use darling::ast::NestedMeta;
 use darling::{Error, FromMeta};
 use dispatch::{add_unknown_action_check_to_dispatch_body, process_dispatch_body};
 use events::{
-    parse_event_attr, process_event_callers, process_event_name, process_event_schema, EventType,
+    event_record, parse_event_attr, process_event_callers, process_event_name,
+    process_event_schema, EventType,
 };
 use graphql::{process_gql_union, process_gql_union_member};
 use indexmap::IndexMap;
@@ -272,12 +273,18 @@ fn process_mod(
             let unique_trait = unique_ident(trait_name);
             let unique_module_name = unique_module.to_string();
             let interface_name = format!("{}.{}", options.name, suffix);
-            let mut event_psio_fns = Vec::new();
+            // The argument record of each event. It is declared here and
+            // not through `#[psio::interface]`: an interface ties each
+            // argument list to the tuple of its parameter types, and PSIO
+            // packs tuples of at most 12, which an event need not fit in.
+            // The record is the same one the interface would declare (same
+            // derives, same schema name, named arguments), so the schema of
+            // an event does not depend on which of the two wrote it.
+            let mut event_records = Vec::new();
             let mut all_have_params = true;
             for (fn_index, _) in fns {
-                if let Item::Fn(f) = &mut items[*fn_index] {
+                if let Item::Fn(f) = &items[*fn_index] {
                     all_have_params &= !f.sig.inputs.is_empty();
-                    event_psio_fns.push(psio_interface_fn(f));
                 }
             }
             let gql_derive = if options.gql && all_have_params {
@@ -285,19 +292,38 @@ fn process_mod(
             } else {
                 quote! {}
             };
+            for (fn_index, _) in fns {
+                if let Item::Fn(f) = &mut items[*fn_index] {
+                    event_records.push(event_record(
+                        f,
+                        &psio_attr,
+                        &psio_crate,
+                        &interface_name,
+                        &gql_derive,
+                        options.gql && all_have_params,
+                        psibase_mod,
+                    ));
+                }
+            }
             let psio_doc = format!(
-                "The {} events of \"{}\" as a PSIO interface: `{}::args::<event>` is the \
-                 argument record of an event.",
+                "The {} events of \"{}\": `{}::args::<event>` is the argument record of an event.",
                 suffix, options.name, module_name
             );
             items.push(parse_quote! {
                 #[doc = #psio_doc]
                 #[allow(non_snake_case, non_camel_case_types)]
-                #[#psio_attr::interface(name = #interface_name, module = #unique_module_name, crate = #psio_crate, derive(Debug, Clone, #psio_attr::Serde #gql_derive))]
-                pub trait #unique_trait {
-                    #(#event_psio_fns)*
+                pub mod #unique_module {
+                    #[allow(unused_imports)]
+                    use super::*;
+                    /// The argument record of each event.
+                    pub mod args {
+                        #[allow(unused_imports)]
+                        use super::super::*;
+                        #(#event_records)*
+                    }
                 }
             });
+            let _ = (&unique_trait, &unique_module_name);
             let _ = trait_ident;
             items.push(parse_quote! {
                 /// The events of this kind as a PSIO interface.
