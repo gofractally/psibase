@@ -267,7 +267,6 @@ const renderWelcome = () => {
             label: "Use a different account",
             run: () => {
                 forgetPasskeyHint();
-                nextMode = "auto";
                 $<HTMLInputElement>("start-name").value = "";
                 renderWelcome();
             },
@@ -831,9 +830,7 @@ const network = (session: GuestSession): Network => ({
     token: session.token,
 });
 
-let nextMode: Mode = "auto";
-
-const signIn = async (mode: Mode) => {
+const signIn = async () => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
@@ -972,12 +969,11 @@ const signIn = async (mode: Mode) => {
                 offerOwnAccount(wanted.name);
                 return;
             }
-            nextMode = "create";
             ++labelSeq; // The label below stands until the name changes.
             setButton("Create a passkey");
             setBelow("No passkey was used. New here? Create one.", {
                 label: "Look again",
-                run: () => void signIn("existing"),
+                run: () => void signIn(),
             });
             return;
         }
@@ -1190,7 +1186,6 @@ const start = async () => {
     const onNameChange = () => {
         // What a password manager filled in is corrected where it stands.
         if (/\s\+\d+$/.test(startName.value)) startName.value = cleanName(startName.value);
-        nextMode = "auto";
         void labelButtonForName(300);
     };
     startName.addEventListener("input", onNameChange);
@@ -1198,9 +1193,7 @@ const start = async () => {
 
     $("start-form").addEventListener("submit", (e) => {
         e.preventDefault();
-        const mode = nextMode;
-        nextMode = "auto";
-        void signIn(mode);
+        void signIn();
     });
 
     // Find where the app is served today before doing anything for it. A
@@ -1232,7 +1225,6 @@ const start = async () => {
         verifiedHolder = {};
         wanted = undefined;
         chosenLabel = undefined;
-        nextMode = "auto";
         renderWelcome();
         // A passkey that never became an account is only clutter in the
         // password manager; offer to take it out.
