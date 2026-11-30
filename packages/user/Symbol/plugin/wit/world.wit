@@ -16,6 +16,21 @@ interface api {
     /// * `token-id` - The token ID to map the symbol to
     /// * `symbol` - The symbol to map
     map-symbol: func(token-id: u32, symbol: string) -> result<_, error>;
+
+    /// The symbols `user` could put on a token of the `tokens2` service:
+    /// those it holds, or has been offered, that are on no token.
+    free-symbols: func(user: string) -> result<list<string>, error>;
+
+    /// Puts a symbol the user holds on a `tokens2` token the user owns.
+    /// One transaction: the symbol's NFT is accepted if it was only
+    /// offered, then offered to the symbol service, which takes it and
+    /// holds it while the symbol is on the token. The token is known by
+    /// the symbol from then on, wherever it is named.
+    assign: func(token-id: u32, symbol: string) -> result<_, error>;
+
+    /// Takes the symbol off a `tokens2` token the user owns, and takes
+    /// the symbol's NFT back, so that it can be put on another token.
+    unassign: func(token-id: u32) -> result<_, error>;
 }
 
 interface admin {

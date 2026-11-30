@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { AmountDialog } from "@/components/amount-dialog";
 import { TokenFacts } from "@/components/token-facts";
 import { TokenIcon } from "@/components/token-icon";
+import { TokenSymbol } from "@/components/token-symbol";
 
 import { useOwnedTokens } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
@@ -112,7 +113,8 @@ const CreateToken = ({ user }: { user: string }) => {
                 <CardDescription>
                     You will own it: only you can mint it and set its rules,
                     once you accept its ownership below. It gets the next free
-                    number; there are no names or symbols.
+                    number, and is known by that until you put a symbol you
+                    hold on it.
                 </CardDescription>
             </CardHeader>
             <CardContent>
@@ -434,6 +436,8 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                             : "Give up recalling, for good"}
                     </Button>
                 </div>
+
+                <TokenSymbol token={token} user={user} onDone={refresh} />
 
                 <IconUpload token={token} onDone={refresh} />
             </CardContent>

@@ -2,10 +2,26 @@
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::*;
+    use psibase::services::nft::Wrapper as Nft;
     use psibase::{services::tokens::TID, *};
     use serde::Deserialize;
     use serde_aux::prelude::*;
-    use symbol::tables::{Mapping, Symbol, SymbolLength};
+    use symbol::tables::{Assigned, Mapping, Symbol, SymbolLength, SymbolTable};
+
+    /// How many symbols a search for what an account holds looks at.
+    const HOLDER_SCAN: usize = 2000;
+    /// The most symbols one list returns.
+    const MAX_LIST: usize = 100;
+
+    /// A symbol and the NFT that carries it.
+    #[derive(SimpleObject)]
+    struct HeldSymbol {
+        symbol: AccountNumber,
+        nft: u32,
+        /// The NFT has been offered to the account and is not accepted
+        /// yet: it is theirs to accept.
+        offered: bool,
+    }
 
     #[derive(Deserialize, SimpleObject)]
     #[graphql(complex)]
@@ -45,6 +61,49 @@ mod service {
         /// Fetch a mapping of a symbol by token ID
         async fn mapping(&self, token_id: TID) -> Option<Mapping> {
             Mapping::get(token_id)
+        }
+
+        /// The symbols `user` could put on a token of the `tokens2`
+        /// service: those whose NFT it owns, or has been offered, that
+        /// are on no token. At most 100. Public: who owns an NFT is.
+        ///
+        /// Whoever holds a symbol's NFT owns the symbol, and that is the
+        /// `nft` service's to say, so it is asked about each symbol in
+        /// turn; only the first 2000 symbols are looked at. (An action
+        /// of `nft` listing an account's NFTs of one issuer would make
+        /// this one call.)
+        async fn free_symbols(&self, user: AccountNumber) -> Vec<HeldSymbol> {
+            let nfts = Nft::call();
+            SymbolTable::read()
+                .get_index_pk()
+                .iter()
+                .take(HOLDER_SCAN)
+                .filter(|s| {
+                    Assigned::of_symbol(s.symbolId).is_none()
+                        && Mapping::get_by_symbol(s.symbolId).is_none()
+                })
+                .filter_map(|s| {
+                    // A symbol mapped the old way has no NFT any more.
+                    let owner = nfts.getNft(s.ownerNft)?.owner;
+                    let offered = if owner == user {
+                        false
+                    } else if nfts.getCredRecord(s.ownerNft).map(|c| c.debitor) == Some(user) {
+                        true
+                    } else {
+                        return None;
+                    };
+                    Some(HeldSymbol { symbol: s.symbolId, nft: s.ownerNft, offered })
+                })
+                .take(MAX_LIST)
+                .collect()
+        }
+
+        /// The symbol on a token of the `tokens2` service, with the NFT
+        /// the symbol service holds for it; null if the token has none.
+        async fn assigned(&self, token_id: u32) -> Option<HeldSymbol> {
+            let row = Assigned::of_token(token_id)?;
+            let symbol = Symbol::get(row.symbolId)?;
+            Some(HeldSymbol { symbol: symbol.symbolId, nft: symbol.ownerNft, offered: false })
         }
 
         /// Returns a paginated subset of all historical events (that haven't yet been pruned
