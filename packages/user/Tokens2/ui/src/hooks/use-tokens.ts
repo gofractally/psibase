@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import QueryKey from "@/lib/query-keys";
 import { zOwnedToken, zTokenInfo } from "@/lib/schemas";
-import { TOKEN_NAME_PATTERN, knowsToken, noteTokens } from "@/lib/wallet";
+import { TOKEN_NAME_PATTERN, followsToken, noteTokens } from "@/lib/wallet";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
 
@@ -51,14 +51,17 @@ export const useFoundToken = (name: string) => {
 };
 
 /**
- * Learns the symbols of tokens the wallet does not mention (a history
+ * Reads the symbols of tokens the wallet does not mention (a history
  * entry of a token the user no longer holds), so that they are named as
- * every other token is. A token that cannot be read keeps its number.
+ * every other token is. They are read each time: a symbol can be taken
+ * off a token and put on another, and nothing tells this page when that
+ * happens to a token outside the wallet. A token that cannot be read
+ * keeps the name it had.
  */
 export const nameTokens = async (tokenIds: readonly number[]) => {
-    const unknown = [...new Set(tokenIds)].filter((id) => !knowsToken(id));
+    const others = [...new Set(tokenIds)].filter((id) => !followsToken(id));
     await Promise.all(
-        unknown.map((id) => fetchToken(id).catch(() => undefined)),
+        others.map((id) => fetchToken(id).catch(() => undefined)),
     );
 };
 
