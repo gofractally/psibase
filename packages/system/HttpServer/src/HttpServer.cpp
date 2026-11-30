@@ -819,30 +819,6 @@ namespace SystemService
       return to<XHttp>().rootHost(host);
    }
 
-   AccountNumber HttpServer::serviceOfHost(std::string host)
-   {
-      std::string root = to<XHttp>().rootHost(host);
-      if (iequal(host, root))
-         return homepageService;
-      if (!(host.size() > root.size() + 1 && host.ends_with(root) &&
-            host[host.size() - root.size() - 1] == '.'))
-         return {};
-      AccountNumber label{std::string_view{host}.substr(0, host.size() - root.size() - 1)};
-      // The home page's host is the network's name. The service that
-      // names the network says which that is; until it has, it is where
-      // the home page's own subdomain is redirected (as installed). Only
-      // these: any account may redirect its subdomain or proxy a site,
-      // and that must not make a token good at another's host.
-      AccountNumber home;
-      if (auto row = Tables(HttpServer::service, KvMode::read).open<HomepageHostTable>().get({}))
-         home = row->host;
-      else if (auto next = getRedirect(homepageService))
-         home = *next;
-      if (home != AccountNumber{} && label == home)
-         return homepageService;
-      return label;
-   }
-
    std::string HttpServer::getSiblingUrl(const psibase::HttpRequest& req,
                                          std::optional<std::int32_t> socket,
                                          AccountNumber               destination,
@@ -883,13 +859,6 @@ namespace SystemService
           .account     = sender,
           .destination = destination,
       });
-   }
-
-   void HttpServer::setHomepageHost(AccountNumber host)
-   {
-      check(getSender() == AccountNumber{"branding"}, "Only the service that names the network");
-      check(!host.subaccount(), "Subaccounts do not have domain names");
-      Tables{getReceiver()}.open<HomepageHostTable>().put(HomepageHostRow{.host = host});
    }
 
    void HttpServer::clearRedirect()

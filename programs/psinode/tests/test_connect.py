@@ -44,7 +44,7 @@ class TestConnect(unittest.TestCase):
         # For now, p2p always uses the hostname psibase.localhost for local sockets.
         # This means the token also needs to use psibase.localhost.
         a.url = "http://psibase.localhost/"
-        token = Transact(a).login('a', app='x-peers')
+        token = Transact(a).login('a')
         with b.post('/authorization', service='x-peers', json={"url": a.socketpath, "token": token}) as reply:
             reply.raise_for_status()
 
