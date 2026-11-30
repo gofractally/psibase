@@ -70,7 +70,9 @@ const sessionSub = async (p, host = app) => {
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
 const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await page.waitForLoadState("networkidle"); await page.waitForTimeout(500); };
+// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
+const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
 const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
 const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
@@ -106,23 +108,16 @@ const signUp = async (p, name) => {
         const creds = (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials;
         return `short name: ${hint}; passkeys on the device: ${creds.length}`;
     });
-    await step(p, `${name}: verifies with the provider and the name is the one typed`, async (page) => {
+    await step(p, `${name}: verifies with the provider, and the account is created under the name typed without asking again, with owner and active keys`, async (page) => {
+        p.log.length = 0;
         await page.click("#acct-providers button >> nth=0");
         await provider(page, name);
-        await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-        const prefilled = await page.inputValue("#acct-name");
-        if (prefilled !== name) throw new Error(`name form holds "${prefilled}", expected the picked name`);
-        await page.waitForSelector("#acct-create:not([disabled])");
-        await snap(p, "name");
-        return "prefilled with the picked name";
-    });
-    await step(p, `${name}: account is created with owner and active keys`, async (page) => {
-        p.log.length = 0;
-        await page.click("#acct-create");
-        await onApp(page); await page.waitForLoadState("networkidle");
+        await onApp(page); await idle(page);
         const r = await record(p, name);
         const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
         const puts = p.log.filter((l) => l.includes("LIST_PUT")).length;
+        // What the passkey unlocked on the first screen is still held: no second prompt.
+        if (prompts !== 0) throw new Error(`the passkey was asked for ${prompts} more time(s)`);
         return `${await expectSub(p, name)}; state ${r.state}, partner ${r.partner}, seqs ${r.owner.seq}/${r.active.seq}; passkey prompts ${prompts}; writes to the node's list ${puts}`;
     });
 };
@@ -135,7 +130,12 @@ await signUp(a, A);
 const keyFile = `/tmp/pw-signin/export/${A}.active.pem`;
 const wifFile = `/tmp/pw-signin/export/${A}.active.wif`;
 fs.mkdirSync("/tmp/pw-signin/export", { recursive: true });
-const cli = (args) => { try { return execFileSync("/tmp/gate-chain/psibase-sock", [args[0], "-a", "http://psibase.localhost/", ...args.slice(1)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { return "FAILED: " + (e.stderr || e.message).trim().split("\n").slice(-2).join(" | "); } };
+// The command-line client, pointed at the node under test through its socket.
+//   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
+//   CHAIN_DIR  the node's directory, which holds its `socket`
+const psibase = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
+const chainDir = process.env.CHAIN_DIR ?? "/tmp/tokens2-chain-c";
+const cli = (args) => { try { return execFileSync(psibase, [args[0], "-a", "http://psibase.localhost/", "--proxy", `unix:${chainDir}/socket`, ...args.slice(1)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { return "FAILED: " + (e.stderr || e.message).trim().split("\n").slice(-2).join(" | "); } };
 const actions = (bio) => { const f = `/tmp/pw-signin/export/${A}-actions.json`; fs.writeFileSync(f, JSON.stringify([{ sender: A, service: "profiles", method: "setProfile", data: { display_name: "Exported " + A, bio } }])); return f; };
 const profile = async () => { const r = await a.context.request.post(`${S}://profiles.${root}/graphql`, { headers: { "Content-Type": "application/graphql" }, data: `{ profile(account: "${A}") { displayName bio } }` }); return JSON.stringify((await r.json()).data); };
 

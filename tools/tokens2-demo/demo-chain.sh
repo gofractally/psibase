@@ -4,7 +4,8 @@
 #   demo-chain.sh [port] [chain-dir]        (default 8593, /tmp/tokens2-chain-d)
 #
 # Boots a development chain (tools/page-load/boot-chain.sh), installs the
-# event socket, the wallet and the home page, points sign-up at the local
+# node's history indexer (first, so that what the packages after it emit is
+# indexed), the event socket, the wallet and the home page, points sign-up at the local
 # stand-in for GitHub if it is running, and makes one token with a symbol,
 # PSI, held by the account `psibank`, which the command line acts as.
 # `give.sh <account>` sends an account some of it.
@@ -25,7 +26,7 @@ rm -rf "$CHAIN"
 bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -4
 cd "$BUILD"
 P() { ./rust/release/psibase "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
-P install --package-source share/psibase/packages --local -y XEvents 2>&1 | tail -1
+P install --package-source share/psibase/packages --local -y XIndex XEvents 2>&1 | tail -1
 P install --package-source share/psibase/packages -y Tokens2 Www 2>&1 | tail -1
 
 # Sign-up: through the local stand-in for GitHub (demo/local-node/oauth-stub.py,
