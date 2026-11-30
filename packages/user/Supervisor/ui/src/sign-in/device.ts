@@ -158,6 +158,26 @@ export const choiceFor = (app: string): string | undefined => {
     return entry && entry.held !== false ? choice : undefined;
 };
 
+/**
+ * The apps that are entered as the current user without asking: the
+ * network's own wallet. (The same apps the home page shows without the
+ * user having opened them: live/home-page.ts KNOWS_EVERY_USER.) Any other
+ * app is entered as an account only after the visitor chose one for it.
+ */
+const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set(["tokens2", "tokens"]);
+
+/**
+ * The account `app` is entered as: the choice made for it; for an app
+ * entered as the current user, the account this browser is signed in as,
+ * if it holds its key. "" for a guest, undefined: the visitor is to choose.
+ */
+export const accountFor = (app: string): string | undefined => {
+    const choice = choiceFor(app);
+    if (choice !== undefined || !ENTERED_AS_CURRENT_USER.has(app)) return choice;
+    const { current } = loadDevice();
+    return current && heldAccounts().includes(current) ? current : undefined;
+};
+
 export const rememberChoice = (app: string, account: string | undefined) => {
     const device = loadDevice();
     saveDevice({ ...device, apps: { ...device.apps, [app]: account ?? "" } });
