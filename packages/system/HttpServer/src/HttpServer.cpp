@@ -797,18 +797,17 @@ namespace SystemService
             host[host.size() - root.size() - 1] == '.'))
          return {};
       AccountNumber label{std::string_view{host}.substr(0, host.size() - root.size() - 1)};
-      // Where the home page's own subdomain is sent to, following renames.
-      // Only the home page: any account may redirect its subdomain, and
-      // that must not make its tokens good at somebody else's host.
-      AccountNumber at = homepageService;
-      for (int hops = 0; hops < 8; ++hops)
-      {
-         auto next = getRedirect(at);
-         if (!next)
-            break;
-         at = *next;
-      }
-      if (at != homepageService && label == at)
+      // The home page's host is the network's name. The service that
+      // names the network says which that is; until it has, it is where
+      // the home page's own subdomain is redirected (as installed). Only
+      // these: any account may redirect its subdomain or proxy a site,
+      // and that must not make a token good at another's host.
+      AccountNumber home;
+      if (auto row = Tables(HttpServer::service, KvMode::read).open<HomepageHostTable>().get({}))
+         home = row->host;
+      else if (auto next = getRedirect(homepageService))
+         home = *next;
+      if (home != AccountNumber{} && label == home)
          return homepageService;
       return label;
    }
@@ -853,6 +852,13 @@ namespace SystemService
           .account     = sender,
           .destination = destination,
       });
+   }
+
+   void HttpServer::setHomepageHost(AccountNumber host)
+   {
+      check(getSender() == AccountNumber{"branding"}, "Only the service that names the network");
+      check(!host.subaccount(), "Subaccounts do not have domain names");
+      Tables{getReceiver()}.open<HomepageHostTable>().put(HomepageHostRow{.host = host});
    }
 
    void HttpServer::clearRedirect()

@@ -144,6 +144,13 @@ mod service {
     fn clearRedirect() {
         unimplemented!()
     }
+
+    /// Says at which subdomain the home page is served: the network's
+    /// name. Only the service that names the network (`branding`) may.
+    #[action]
+    fn setHomepageHost(host: AccountNumber) {
+        unimplemented!()
+    }
 }
 
 #[test]
