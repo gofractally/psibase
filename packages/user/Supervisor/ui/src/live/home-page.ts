@@ -30,6 +30,15 @@ import { networkNamePromise, serviceFromOrigin } from "../utils";
  */
 export const HOME_PAGE_APP = "www";
 
+/**
+ * The apps that may know every user without the user having opened them:
+ * the supervisor makes the user's token for them itself (a signed login,
+ * no prompt) when the home page shows them. Any other app is shown only
+ * after the user signed in to it on this device. What such an app's plugin
+ * tells the home page is still that plugin's decision.
+ */
+export const KNOWS_EVERY_USER: ReadonlySet<string> = new Set(["tokens2"]);
+
 /** The interface an app's plugin exports for the feed (host:home/view). */
 export const VIEW_PLUGIN = "plugin";
 // TODO: match `host:home/view` by its fully qualified name once the loader
