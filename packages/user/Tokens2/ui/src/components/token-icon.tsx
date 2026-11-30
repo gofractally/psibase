@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { tokenSymbol } from "@/lib/wallet";
+
 import { cn } from "@shared/lib/utils";
 
 interface Props {
@@ -11,7 +13,8 @@ interface Props {
 
 /**
  * A token's icon, from this app's own site. Without one (or if it does
- * not load): a circle in the token's own colour with its number.
+ * not load): a disc in the token's own colour with the first letter of
+ * its symbol, or its number if it has no symbol.
  */
 export const TokenIcon = ({ tokenId, iconHash, className }: Props) => {
     const [failed, setFailed] = useState<string | null>(null);
@@ -40,7 +43,7 @@ export const TokenIcon = ({ tokenId, iconHash, className }: Props) => {
             className={cn(base, "text-xs font-semibold text-white")}
             style={{ backgroundColor: `hsl(${hue} 55% 40%)` }}
         >
-            {tokenId}
+            {tokenSymbol(tokenId).charAt(0).toUpperCase() || tokenId}
         </span>
     );
 };
