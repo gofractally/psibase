@@ -81,6 +81,9 @@ fn pending_addr(row: &PendingRow) -> Addr {
     }
 }
 
+/// The service that owns symbols and says which token each is on.
+pub const SYMBOL_SERVICE: AccountNumber = psibase::account!("symbol");
+
 impl Chain {
     /// This service's own tables, inside an action.
     pub fn own() -> Chain {
@@ -93,6 +96,9 @@ impl Chain {
 }
 
 impl Ledger for Chain {
+    fn symbol_service(&self) -> Account {
+        SYMBOL_SERVICE.value
+    }
     fn config(&self) -> Config {
         let row = table!(self, SettingsTable).get_index_pk().get(&()).unwrap_or_default();
         Config { last_token: row.last_token, sys_token: row.sys_token }
@@ -110,6 +116,7 @@ impl Ledger for Chain {
             issued: r.issued,
             burned: r.burned,
             max_issued: r.max_issued,
+            symbol: r.symbol.value,
         })
     }
     fn set_token(&mut self, t: &Token) {
@@ -121,6 +128,7 @@ impl Ledger for Chain {
             issued: t.issued,
             burned: t.burned,
             max_issued: t.max_issued,
+            symbol: AccountNumber::new(t.symbol),
         };
         table!(self, TokenTable).put(&row).unwrap();
     }
