@@ -3,9 +3,11 @@ import type { Held, Wallet } from "@/lib/schemas";
 import { ChevronDown } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { formatAmount } from "@/lib/decimal";
+import { formatAmount, isZero } from "@/lib/decimal";
 import { tokenName, tokenOf } from "@/lib/wallet";
 
+import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
+import { Button } from "@shared/shadcn/ui/button";
 import {
     Card,
     CardContent,
@@ -21,36 +23,48 @@ import {
 
 import { TokenIcon } from "./token-icon";
 
-// Custody balances: tokens one account holds for another, recorded by
-// the token service. Nothing here can be acted on from a wallet: the
-// custodian (normally a service) holds and releases in its own code.
+// Escrows: tokens one account (the trustee, normally a service) holds
+// for another. Some the user may take back themselves (a deposit at an
+// exchange); some only the trustee moves (fuel).
+
+/** The type of escrow the resource service holds fuel in. */
+const FUEL = 2;
+
+/** What an escrow is called: fuel is fuel, the rest is "held". */
+export const heldLabel = (held: Held) =>
+    held.kind === FUEL ? `Fuel, held by ${held.custodian}` : `Held by ${held.custodian}`;
 
 const Row = ({
     wallet,
-    held,
+    tokenId,
+    amount,
     text,
+    children,
 }: {
     wallet: Wallet;
-    held: Held;
+    tokenId: number;
+    amount: string;
     text: string;
+    children?: React.ReactNode;
 }) => (
-    <li className="flex items-center gap-3 py-3">
+    <li className="flex flex-wrap items-center gap-3 py-3">
         <TokenIcon
-            tokenId={held.tokenId}
-            iconHash={tokenOf(wallet, held.tokenId)?.iconHash}
+            tokenId={tokenId}
+            iconHash={tokenOf(wallet, tokenId)?.iconHash}
         />
         <div className="min-w-0 flex-1">
             <div className="font-medium tabular-nums">
-                {formatAmount(held.amount)}{" "}
+                {formatAmount(amount)}{" "}
                 <Link
-                    to={`/token/${held.tokenId}`}
+                    to={`/token/${tokenId}`}
                     className="text-muted-foreground font-normal hover:underline"
                 >
-                    {tokenName(held.tokenId)}
+                    {tokenName(tokenId)}
                 </Link>
             </div>
-            <div className="text-muted-foreground truncate text-sm">{text}</div>
+            <div className="text-muted-foreground text-sm">{text}</div>
         </div>
+        {children}
     </li>
 );
 
@@ -65,44 +79,73 @@ export function byCustodian(rows: Held[]): [string, Held[]][] {
     return [...groups];
 }
 
-/** What custodians hold for the user. Shown only when there is any. */
+/** What others hold for the user. Shown only when there is any. */
 export const HeldForYou = ({ wallet }: { wallet: Wallet }) => {
-    if (wallet.heldForMe.length === 0) return null;
+    const withdraw = usePluginFunctionMutation(tokens2.transfer.withdraw, {
+        toast: {
+            loading: "Withdrawing",
+            success: "It is in your balance",
+            error: "Could not withdraw",
+        },
+    });
+    const rows = wallet.heldForMe.filter((held) => !isZero(held.amount));
+    if (rows.length === 0) return null;
     return (
         <Card data-testid="held-for-you">
             <CardHeader>
                 <CardTitle>Held for you</CardTitle>
                 <CardDescription>
-                    Tokens that are yours and that someone else holds.
+                    Tokens someone else holds for you. Some you can take back
+                    yourself; some, like fuel, only their holder moves.
                 </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
-                {byCustodian(wallet.heldForMe).map(([custodian, rows]) => (
-                    <div key={custodian}>
-                        <ul className="divide-y">
-                            {rows.map((held) => (
-                                <Row
-                                    key={held.tokenId}
-                                    wallet={wallet}
-                                    held={held}
-                                    text={`by ${custodian}`}
-                                />
-                            ))}
-                        </ul>
-                        <p className="text-muted-foreground text-sm">
-                            {custodian} holds these for you. To get them back,
-                            ask {custodian}.
-                        </p>
-                    </div>
-                ))}
+            <CardContent>
+                <ul className="divide-y">
+                    {rows.map((held) => (
+                        <Row
+                            key={`${held.custodian}/${held.kind}/${held.tokenId}`}
+                            wallet={wallet}
+                            tokenId={held.tokenId}
+                            amount={held.amount}
+                            text={
+                                held.withdrawable
+                                    ? heldLabel(held)
+                                    : `${heldLabel(held)}. Only ${held.custodian} can move it.`
+                            }
+                        >
+                            {held.withdrawable && (
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={withdraw.isPending}
+                                    onClick={() =>
+                                        withdraw.mutate([
+                                            held.tokenId,
+                                            held.custodian,
+                                            held.kind,
+                                            held.amount,
+                                        ])
+                                    }
+                                >
+                                    Withdraw
+                                </Button>
+                            )}
+                        </Row>
+                    ))}
+                </ul>
             </CardContent>
         </Card>
     );
 };
 
-/** What the user, as a custodian, holds for others. Read-only. */
+/**
+ * What the user holds for others, as totals: transfers they sent that
+ * still wait are listed where they can be cancelled; anything else this
+ * account is trustee of is moved by its own code. Read-only.
+ */
 export const HoldingForOthers = ({ wallet }: { wallet: Wallet }) => {
-    if (wallet.holding.length === 0) return null;
+    const rows = wallet.balances.filter((b) => !isZero(b.heldForOthers));
+    if (rows.length === 0) return null;
     return (
         <Collapsible data-testid="holding-for-others">
             <CollapsibleTrigger className="text-muted-foreground flex items-center gap-1 text-sm">
@@ -114,20 +157,21 @@ export const HoldingForOthers = ({ wallet }: { wallet: Wallet }) => {
                     <CardHeader>
                         <CardTitle>You hold for others</CardTitle>
                         <CardDescription>
-                            Tokens this account set aside as held for other
-                            accounts. They are not part of your balance. A
-                            service that holds tokens releases them in its own
-                            code; there is nothing to do here.
+                            The total of each token this account holds for
+                            other accounts: transfers you sent that are not yet
+                            accepted, and anything it holds as a trustee. It
+                            is not part of your balance.
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
                         <ul className="divide-y">
-                            {wallet.holding.map((held) => (
+                            {rows.map((b) => (
                                 <Row
-                                    key={`${held.account}/${held.tokenId}`}
+                                    key={b.tokenId}
                                     wallet={wallet}
-                                    held={held}
-                                    text={`for ${held.account}`}
+                                    tokenId={b.tokenId}
+                                    amount={b.heldForOthers}
+                                    text="held for others"
                                 />
                             ))}
                         </ul>

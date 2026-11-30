@@ -8,6 +8,7 @@ import {
     retryDelayMs,
 } from "@/lib/live-socket";
 import { type Wallet, zLiveView } from "@/lib/schemas";
+import { noteTokens } from "@/lib/wallet";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
 import SharedQueryKey from "@shared/lib/query-keys";
@@ -96,7 +97,22 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                 });
                 throw new Error("wallet of another account");
             }
+            // Before anything is drawn from it: tokens are named by the
+            // symbols these details carry.
+            noteTokens(view.wallet.tokens);
             return view;
+        };
+
+        // A wallet that cannot be shown is tried again, and the reason
+        // is in the console for whoever looks: the page itself only says
+        // that it is trying.
+        const explained = async <T,>(what: string, call: () => Promise<T>) => {
+            try {
+                return await call();
+            } catch (error) {
+                console.warn(`The wallet could not be ${what}:`, error);
+                throw error;
+            }
         };
 
         const connect = () => {
@@ -104,21 +120,25 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
             let stop: (() => void) | undefined;
 
             const session = new LiveSession<Wallet>({
-                open: async (answer, block) =>
-                    check(
-                        await callPluginFunction(tokens2.live.open, [
-                            answer,
-                            block,
-                            WATCH,
-                        ]),
+                open: (answer, block) =>
+                    explained("opened from the node's answer", async () =>
+                        check(
+                            await callPluginFunction(tokens2.live.open, [
+                                answer,
+                                block,
+                                WATCH,
+                            ]),
+                        ),
                     ),
-                apply: async (state, block, bodies) =>
-                    check(
-                        await callPluginFunction(tokens2.live.apply, [
-                            state,
-                            block,
-                            bodies,
-                        ]),
+                apply: (state, block, bodies) =>
+                    explained(`brought up to block ${block}`, async () =>
+                        check(
+                            await callPluginFunction(tokens2.live.apply, [
+                                state,
+                                block,
+                                bodies,
+                            ]),
+                        ),
                     ),
                 onWallet: (wallet) => {
                     if (ended || disposed) return;

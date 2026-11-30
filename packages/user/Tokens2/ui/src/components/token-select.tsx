@@ -1,7 +1,7 @@
-import type { Wallet } from "@/lib/schemas";
+import type { Balance, Wallet } from "@/lib/schemas";
 
 import { formatAmount } from "@/lib/decimal";
-import { tokenName, tokenOf } from "@/lib/wallet";
+import { listedBalances, tokenName, tokenOf } from "@/lib/wallet";
 
 import {
     Select,
@@ -16,6 +16,8 @@ import { TokenIcon } from "./token-icon";
 interface Props {
     id?: string;
     wallet: Wallet;
+    /** The tokens to choose among; the user's listed tokens if not given. */
+    balances?: Balance[];
     value: number | undefined;
     onChange: (tokenId: number | undefined) => void;
     /** A first choice that stands for no token ("All tokens"). */
@@ -29,6 +31,7 @@ const NONE = "none";
 export const TokenSelect = ({
     id,
     wallet,
+    balances = listedBalances(wallet),
     value,
     onChange,
     noneLabel,
@@ -43,7 +46,7 @@ export const TokenSelect = ({
         </SelectTrigger>
         <SelectContent>
             {noneLabel && <SelectItem value={NONE}>{noneLabel}</SelectItem>}
-            {wallet.balances.map((b) => (
+            {balances.map((b) => (
                 <SelectItem key={b.tokenId} value={String(b.tokenId)}>
                     <span className="flex items-center gap-2">
                         <TokenIcon

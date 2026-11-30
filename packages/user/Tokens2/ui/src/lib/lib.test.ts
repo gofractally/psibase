@@ -13,7 +13,15 @@ import {
 } from "./decimal";
 import { activityChanged, mergeHead } from "./history-merge";
 import { buildRequestLink, parseRequest } from "./request-link";
-import { zWallet } from "./schemas";
+import { type Wallet, zWallet } from "./schemas";
+import {
+    TOKEN_NAME_PATTERN,
+    listedBalances,
+    noteTokens,
+    spendable,
+    stateOf,
+    tokenName,
+} from "./wallet";
 
 describe("amounts", () => {
     it("reads what a person types", () => {
@@ -96,43 +104,67 @@ describe("payment request links", () => {
         ).toEqual({});
         expect(parseRequest(new URLSearchParams({ token: "0" }))).toEqual({});
     });
+
+    it("takes a token named by its symbol", () => {
+        expect(parseRequest(new URLSearchParams({ token: "CFE" }))).toEqual({
+            symbol: "cfe",
+        });
+        // Not a symbol (two letters, or a digit in it) and not a number.
+        expect(parseRequest(new URLSearchParams({ token: "ab" }))).toEqual({});
+        expect(parseRequest(new URLSearchParams({ token: "cf3" }))).toEqual({});
+    });
 });
 
 describe("describeActivity", () => {
-    const entry = (kind: string, account: string, counterparty = "") => ({
-        kind,
-        account,
-        counterparty,
-        amount: "5.0000",
-    });
+    type Effect = "neither" | "incoming" | "outgoing";
+    const entry = (
+        kind: string,
+        account: string,
+        counterparty = "",
+        custodian = "",
+        effect: Effect = "neither",
+    ) => ({ kind, account, counterparty, custodian, effect, amount: "5.0000" });
+    const say = (...args: Parameters<typeof entry>) =>
+        describeActivity(entry(...args), "alice");
 
     it("says who and which way", () => {
-        const say = (kind: string, a: string, b = "") =>
-            describeActivity(entry(kind, a, b), "alice");
-        expect(say("transferred", "alice", "bob")).toEqual({
+        expect(say("transferred", "alice", "bob", "", "outgoing")).toEqual({
             title: "Sent to bob",
             effect: "out",
         });
-        expect(say("transferred", "bob", "alice")).toEqual({
+        expect(say("transferred", "bob", "alice", "", "incoming")).toEqual({
             title: "Received from bob",
             effect: "in",
         });
-        expect(say("credited", "alice", "bob")).toEqual({
+        expect(say("credited", "alice", "bob", "", "outgoing")).toEqual({
             title: "Sent to bob, for them to accept",
             effect: "out",
         });
-        expect(say("credited", "bob", "alice").effect).toBe("none");
-        expect(say("debited", "bob", "alice")).toEqual({
+        expect(say("credited", "bob", "alice")).toEqual({
+            title: "bob sent this, for you to accept",
+            effect: "none",
+        });
+        expect(say("debited", "bob", "alice", "", "incoming")).toEqual({
             title: "Received from bob",
             effect: "in",
         });
-        expect(say("debited", "alice", "bob").effect).toBe("none");
-        expect(say("uncredited", "alice", "bob").effect).toBe("in");
-        expect(say("rejected", "alice", "bob").effect).toBe("in");
-        expect(say("rejected", "bob", "alice").effect).toBe("none");
-        expect(say("minted", "alice").title).toBe("Minted");
-        expect(say("burned", "alice").title).toBe("Burned");
-        expect(say("recalled", "alice")).toEqual({
+        expect(say("debited", "alice", "bob")).toEqual({
+            title: "bob accepted your transfer",
+            effect: "none",
+        });
+        // A waiting transfer went back to alice, who sent it; and one
+        // bob sent alice went back to bob.
+        expect(say("returned", "alice", "bob", "", "incoming")).toEqual({
+            title: "Transfer to bob came back",
+            effect: "in",
+        });
+        expect(say("returned", "bob", "alice")).toEqual({
+            title: "Transfer from bob went back",
+            effect: "none",
+        });
+        expect(say("minted", "alice", "", "", "incoming").title).toBe("Minted");
+        expect(say("burned", "alice", "", "", "outgoing").title).toBe("Burned");
+        expect(say("recalled", "alice", "", "", "outgoing")).toEqual({
             title: "Recalled by issuer",
             effect: "out",
         });
@@ -144,27 +176,89 @@ describe("describeActivity", () => {
         });
     });
 
-    it("tells holding and releasing from each side", () => {
-        const say = (kind: string, a: string, b = "") =>
-            describeActivity(entry(kind, a, b), "alice");
-        // The custodian: its own balance moves.
-        expect(say("held", "alice", "bob")).toEqual({
-            title: "You set aside 5.0000 as held for bob",
+    it("takes the effect on the balance as the plugin gives it", () => {
+        // The same words, whatever it did: a transfer that waits and one
+        // paid out of an escrow read alike and differ in the balance.
+        expect(say("credited", "alice", "bob", "", "neither").effect).toBe(
+            "none",
+        );
+    });
+
+    it("tells a deposit from each side", () => {
+        // alice deposits her own with the exchange.
+        expect(say("held", "alice", "alice", "exchange", "outgoing")).toEqual({
+            title: "Deposited with exchange",
             effect: "out",
         });
-        expect(say("released", "alice", "bob")).toEqual({
-            title: "You released 5.0000 you held for bob",
-            effect: "in",
-        });
-        // The depositor: told, and their balance does not move.
-        expect(say("held", "exchange", "alice")).toEqual({
+        // The exchange sets its own aside for alice.
+        expect(say("held", "exchange", "alice", "exchange")).toEqual({
             title: "exchange now holds 5.0000 for you",
             effect: "none",
         });
-        expect(say("released", "exchange", "alice")).toEqual({
-            title: "exchange released 5.0000 it held for you",
+        // carol pays into what the exchange holds for alice.
+        expect(say("held", "carol", "alice", "exchange").title).toBe(
+            "carol added 5.0000 to what exchange holds for you",
+        );
+        // alice pays into what the resource service holds for bob.
+        expect(say("held", "alice", "bob", "vserver", "outgoing")).toEqual({
+            title: "Paid into what vserver holds for bob",
+            effect: "out",
+        });
+        // alice is the custodian.
+        expect(say("held", "alice", "bob", "alice", "outgoing").title).toBe(
+            "You set aside 5.0000 as held for bob",
+        );
+        expect(say("held", "bob", "bob", "alice").title).toBe(
+            "bob deposited 5.0000 with you",
+        );
+        expect(say("held", "carol", "bob", "alice").title).toBe(
+            "carol added 5.0000 to what you hold for bob",
+        );
+    });
+
+    it("tells what left an escrow from each side", () => {
+        // Into alice's own balance: a withdrawal.
+        expect(say("released", "alice", "alice", "exchange", "incoming")).toEqual(
+            { title: "From what exchange held for you", effect: "in" },
+        );
+        // The exchange took it back.
+        expect(say("released", "exchange", "alice", "exchange")).toEqual({
+            title: "exchange took back 5.0000 it held for you",
             effect: "none",
         });
+        // What was held for alice went to carol; and what was held for
+        // bob came to alice.
+        expect(say("released", "carol", "alice", "exchange").title).toBe(
+            "5.0000 that exchange held for you went to carol",
+        );
+        expect(say("released", "alice", "bob", "exchange", "incoming")).toEqual({
+            title: "Received from what exchange held for bob",
+            effect: "in",
+        });
+        // alice is the custodian.
+        expect(say("released", "alice", "bob", "alice", "incoming")).toEqual({
+            title: "You took back 5.0000 you held for bob",
+            effect: "in",
+        });
+        expect(say("released", "bob", "bob", "alice").title).toBe(
+            "5.0000 you held for bob went to their balance",
+        );
+        expect(say("released", "carol", "bob", "alice").title).toBe(
+            "5.0000 you held for bob went to carol",
+        );
+    });
+
+    it("tells a move between two escrows from each side", () => {
+        expect(say("moved", "bob", "alice", "exchange")).toEqual({
+            title: "exchange moved 5.0000 into what it holds for you",
+            effect: "none",
+        });
+        expect(say("moved", "alice", "bob", "exchange").title).toBe(
+            "5.0000 that exchange held for you is now held for bob",
+        );
+        expect(say("moved", "bob", "carol", "alice").title).toBe(
+            "You moved 5.0000 you held for bob to what you hold for carol",
+        );
     });
 });
 
@@ -215,20 +309,21 @@ describe("mergeHead", () => {
 });
 
 describe("activityChanged", () => {
-    const wallet = (amount: string, keepZero = false) => ({
-        balances: [{ tokenId: 1, amount }],
+    const wallet = (amount: string, state = "ask", heldForMe = "0") => ({
+        balances: [{ tokenId: 1, amount, heldForMe, heldForOthers: "0", state }],
         pending: [],
         heldForMe: [] as unknown[],
-        holding: [],
-        keepZero,
     });
 
     it("sees a balance change and ignores a setting", () => {
         expect(activityChanged(wallet("1"), wallet("2"))).toBe(true);
-        expect(activityChanged(wallet("1"), wallet("1", true))).toBe(false);
+        expect(activityChanged(wallet("1"), wallet("1", "accept"))).toBe(false);
     });
 
     it("sees a change in what is held for the user", () => {
+        expect(activityChanged(wallet("1"), wallet("1", "ask", "5"))).toBe(
+            true,
+        );
         const held = {
             ...wallet("1"),
             heldForMe: [
@@ -240,28 +335,79 @@ describe("activityChanged", () => {
 });
 
 describe("the wallet a plugin answers with", () => {
-    const answer = (agreed: unknown) => ({
+    const token = (id: number, symbol: string) => ({
+        id,
+        precision: 4,
+        symbol,
+        unrecallable: false,
+        issued: "100.0000",
+        burned: "0.0000",
+        maxIssued: "1000.0000",
+        iconHash: "",
+    });
+    const balance = (tokenId: number, amount: string, state: string) => ({
+        tokenId,
+        amount,
+        heldForMe: "0.0000",
+        heldForOthers: "0.0000",
+        state,
+    });
+    const answer = (balances: unknown[]) => ({
         user: "alice",
         block: 7,
         sysToken: 0,
-        tokens: [],
-        balances: [],
+        tokens: [token(1, "cfe"), token(2, "")],
+        balances,
         pending: [],
-        keepZero: false,
-        tokenSettings: [],
-        agreed,
         heldForMe: [],
-        holding: [],
     });
-    // A plugin's `list<u32>` reaches the page as a Uint32Array. The page
-    // works with an array (`includes`), so the schema makes it one.
-    it("has its list of agreed tokens as an array, though it arrives typed", () => {
-        expect(zWallet.parse(answer(new Uint32Array([3, 9]))).agreed).toEqual([3, 9]);
-        expect(zWallet.parse(answer([3])).agreed).toEqual([3]);
-        expect(zWallet.parse(answer(new Uint32Array())).agreed).toEqual([]);
+    const parse = (balances: unknown[]): Wallet =>
+        zWallet.parse(answer(balances));
+
+    it("says what the user does with each token", () => {
+        const wallet = parse([
+            balance(1, "5.0000", "accept"),
+            balance(2, "0.0000", "reject"),
+        ]);
+        expect(stateOf(wallet, 1)).toBe("accept");
+        expect(stateOf(wallet, 2)).toBe("reject");
+        // No record of a token: its transfers wait to be accepted.
+        expect(stateOf(wallet, 3)).toBe("ask");
     });
-    it("is refused without that list", () => {
-        expect(zWallet.safeParse(answer(undefined)).success).toBe(false);
-        expect(zWallet.safeParse(answer("3")).success).toBe(false);
+
+    it("is refused with a state the page does not know", () => {
+        expect(
+            zWallet.safeParse(answer([balance(1, "5.0000", "maybe")])).success,
+        ).toBe(false);
+    });
+
+    it("lists the tokens the user has or chose to accept, and sends only what they have", () => {
+        const wallet = parse([
+            balance(1, "5.0000", "ask"),
+            // Chosen, none yet: listed, nothing to send.
+            balance(2, "0.0000", "accept"),
+            // Only something waiting, and only a refusal: neither is listed.
+            { ...balance(3, "0.0000", "ask"), heldForMe: "2.0000" },
+            balance(4, "0.0000", "reject"),
+        ]);
+        expect(listedBalances(wallet).map((b) => b.tokenId)).toEqual([1, 2]);
+        expect(spendable(wallet).map((b) => b.tokenId)).toEqual([1]);
+    });
+
+    it("names a token by its symbol where it has one, by its number where not", () => {
+        noteTokens(parse([]).tokens);
+        expect(tokenName(1)).toBe("CFE");
+        expect(tokenName(2)).toBe("Token #2");
+        // Never told about it.
+        expect(tokenName(77)).toBe("Token #77");
+    });
+
+    it("knows what a person may type for a token", () => {
+        for (const ok of ["3", "#3", "cfe", "CFE", "abcdefg"]) {
+            expect(TOKEN_NAME_PATTERN.test(ok)).toBe(true);
+        }
+        for (const bad of ["", "0", "ab", "abcdefgh", "cf3", "#cfe", "3 "]) {
+            expect(TOKEN_NAME_PATTERN.test(bad)).toBe(false);
+        }
     });
 });
