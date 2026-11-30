@@ -22,6 +22,7 @@ import { AppInterface } from "./app-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
 import {
+    KNOWS_EVERY_USER,
     NeedsUser,
     NotAllowed,
     PERMISSIONS_SERVICE,
@@ -566,12 +567,19 @@ export class Supervisor implements AppInterface {
                         );
                         const user: string | undefined = current ?? undefined;
                         // The token for `app`, the app named to this turn.
+                        // The user's, from signing in to that app here; for
+                        // an app that may know every user, made now if the
+                        // user never did.
                         const token: string | undefined =
                             (user &&
                                 app &&
-                                this.supervisorCall(
+                                (this.supervisorCall(
                                     getCallArgs("host", "auth", "api", "get-active-query-token", [app, user]),
-                                )) ||
+                                ) ||
+                                    (KNOWS_EVERY_USER.has(app) &&
+                                        this.supervisorCall(
+                                            getCallArgs("host", "auth", "api", "get-service-query-token", [app, user]),
+                                        )))) ||
                             undefined;
                         const view = (method: string, params: unknown[]) => {
                             assertTruthy(app, "This turn names no app");
