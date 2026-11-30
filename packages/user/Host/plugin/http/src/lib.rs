@@ -19,9 +19,48 @@ struct HostHttp;
 
 // A plugin's query goes to its own service and carries the token made for
 // that service: the node accepts a token only at the service it names.
+fn current_user() -> Option<String> {
+    host::accounts::api::get_current_user()
+}
+
 fn get_auth_token(service: &str) -> Option<String> {
-    let current_user = host::accounts::api::get_current_user()?;
-    HostAuth::get_service_query_token(service, &current_user)
+    HostAuth::get_service_query_token(service, &current_user()?)
+}
+
+// Sends a request of `app`'s plugin to `app`'s own service. It carries the
+// user's token made for that service: the node accepts a token only at the
+// service it names. A token the node refuses is dropped, so that the next
+// request makes a new one.
+fn send(
+    app: &str,
+    method: &str,
+    endpoint: String,
+    first_header: (&str, &str),
+    body: Option<BridgeTypes::BodyTypes>,
+) -> Result<BridgeTypes::HttpResponse, Error> {
+    let auth_token = get_auth_token(app);
+    let bearer = auth_token.as_ref().map(|t| format!("Bearer {}", t));
+    let headers = match &bearer {
+        None => make_headers(&[first_header]),
+        Some(bearer) => make_headers(&[first_header, ("Authorization", bearer)]),
+    };
+    let res = HttpRequest {
+        uri: format!("{}/{}", CallContext::get_app_url(app), endpoint),
+        method: method.to_string(),
+        headers,
+        body,
+    }
+    .send();
+    let refused = match &res {
+        Ok(res) => res.status == 401,
+        Err(e) => e.message.contains("401"),
+    };
+    if refused && auth_token.is_some() {
+        if let Some(user) = current_user() {
+            HostAuth::drop_service_query_token(app, &user);
+        }
+    }
+    Ok(res?)
 }
 
 fn do_post(
@@ -30,42 +69,11 @@ fn do_post(
     content: BodyTypes,
 ) -> Result<BridgeTypes::HttpResponse, Error> {
     let (ty, content) = content.get_content();
-
-    let auth_token = get_auth_token(&app);
-    let headers = if auth_token.is_none() {
-        make_headers(&[("Content-Type", &ty)])
-    } else {
-        make_headers(&[
-            ("Content-Type", &ty),
-            ("Authorization", &format!("Bearer {}", auth_token.unwrap())),
-        ])
-    };
-    Ok(HttpRequest {
-        uri: format!("{}/{}", CallContext::get_app_url(&app), endpoint),
-        method: "POST".to_string(),
-        headers,
-        body: Some(content),
-    }
-    .send()?)
+    send(&app, "POST", endpoint, ("Content-Type", &ty), Some(content))
 }
 
 fn do_get(app: String, endpoint: String) -> Result<BridgeTypes::HttpResponse, Error> {
-    let auth_token = get_auth_token(&app);
-    let headers = if auth_token.is_none() {
-        make_headers(&[("Accept", "application/json")])
-    } else {
-        make_headers(&[
-            ("Accept", "application/json"),
-            ("Authorization", &format!("Bearer {}", auth_token.unwrap())),
-        ])
-    };
-    Ok(HttpRequest {
-        uri: format!("{}/{}", CallContext::get_app_url(&app), endpoint),
-        method: "GET".to_string(),
-        headers,
-        body: None,
-    }
-    .send()?)
+    send(&app, "GET", endpoint, ("Accept", "application/json"), None)
 }
 
 fn assert_active_app_caller(context: &str) -> String {

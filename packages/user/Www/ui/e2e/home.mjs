@@ -291,35 +291,20 @@ if (
     process.exit(1);
 }
 
-await step("0c", "B has never used the wallet on this device: the Tokens card says so in plain words and offers Retry, Open and Remove", b, async (page) => {
+await step("0c", "B has never opened the wallet on this device: the Tokens card fills in all the same (Tokens may know every user), with no prompt and no visit to the wallet", b, async (page) => {
     const card = tokensCard(page);
-    await card.and(page.locator('[data-state="failed"]')).waitFor({ timeout: 60000 });
+    await card.and(page.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
     const text = (await card.innerText()).replace(/\s+/g, " ");
-    check(/You have not used Tokens on this device yet/.test(text), `the card says: ${text}`);
-    for (const name of ["Retry", "Remove Tokens"]) check(await card.getByRole("button", { name }).isVisible(), `no ${name} button`);
-    check((await card.getByRole("link", { name: "Open" }).getAttribute("href")) === `${WALLET}/`, "Open does not lead to the wallet");
-    return `"${text}"; ${await shot(page, "00-B-first-visit-tokens-not-used-yet")}`;
+    check(!/not used Tokens|not available/i.test(text), `the card says: ${text}`);
+    check((await page.locator("#status").getAttribute("data-connection")) === "live", "the strip is not Live");
+    return `"${text.slice(0, 120)}"; ${await shot(page, "00-B-first-visit-tokens-filled")}`;
 });
 
 let bWallet;
-await step("0d", "B opens the wallet once in another tab (the account is chosen, nothing is created); back on the home page Retry fills the card in", b, async (page) => {
+await step("0d", "B opens the wallet in another tab: the account is chosen, nothing is created", b, async (page) => {
     bWallet = await b.newPage();
     await enter(bWallet, `${WALLET}/`, B);
     await see(bWallet, "Your tokens", 60000);
-    // Retry is for this one app: the feed is not asked for again, so the
-    // strip never leaves Live.
-    await page.evaluate(() => {
-        window.__left = [];
-        new MutationObserver(() => {
-            const now = document.getElementById("status").dataset.connection;
-            if (now !== "live") window.__left.push(now);
-        }).observe(document.getElementById("status"), { attributes: true });
-    });
-    check((await page.locator("#status").getAttribute("data-connection")) === "live", "the strip is not Live before Retry");
-    await tokensCard(page).getByRole("button", { name: "Retry" }).click();
-    await tokensCard(page).and(page.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
-    const left = await page.evaluate(() => window.__left);
-    check(left.length === 0, `the strip left Live during Retry: ${left}`);
     await page.close();
 });
 
