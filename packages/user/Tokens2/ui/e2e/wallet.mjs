@@ -980,6 +980,18 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
         await beside.locator(`[data-testid="token-row"][data-token="${token}"][aria-current="true"]`).waitFor({ timeout: T });
         if ((await beside.locator('[aria-current="true"]').count()) !== 1) throw new Error("wide: more than one token is marked as open");
         if (await main(page).getByRole("link", { name: "Wallet", exact: true }).count()) throw new Error("wide: a token's screen has a link back to a list that is beside it");
+        // Under the token's head, its figures: how what B is sent arrives
+        // (B accepts this token automatically), and nothing said to be
+        // waiting or held while nothing is.
+        const figures = main(page).locator('[data-testid="token-figures"]');
+        await figures.getByText("Goes straight into your balance").waitFor({ timeout: T });
+        const said = (await figures.innerText()).toLowerCase();
+        for (const word of ["waiting", "held"]) if (said.includes(word)) throw new Error(`wide: the token's figures say "${word}" with nothing ${word}`);
+        // Its "Change" opens where that is changed.
+        await figures.getByRole("button", { name: "Change" }).click();
+        await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: T });
+        // Under the list, the way to the tokens the account issues.
+        await beside.locator('[data-testid="issued-tokens"]').getByRole("link", { name: "Create a token" }).waitFor({ timeout: T });
     };
     const narrow = async () => {
         await page.setViewportSize(PHONE);
@@ -987,6 +999,7 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
         await bar.waitFor({ timeout: T });
         if ((await bar.count()) !== 1) throw new Error("narrow: the places are shown twice");
         if (await page.locator("aside").count()) throw new Error("narrow: the list is beside the screen");
+        if (await page.locator('[data-testid="token-figures"], [data-testid="issued-tokens"]').count()) throw new Error("narrow: parts of the wide layout are on the page");
         // A token's screen has the window to itself, with a way back.
         await openToken(page, token);
         if (await main(page).locator('[data-testid="token-row"]').count()) throw new Error("narrow: the list is on a token's screen");

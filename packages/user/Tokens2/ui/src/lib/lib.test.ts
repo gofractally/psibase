@@ -9,6 +9,7 @@ import {
     isZero,
     largestAmount,
     normalizeAmount,
+    sumAmounts,
     toUnits,
 } from "./decimal";
 import { activityChanged, mergeHead } from "./history-merge";
@@ -67,6 +68,17 @@ describe("amounts", () => {
         expect(exampleAmount(4)).toBe("1,250.5000");
         expect(isZero("0.0000")).toBe(true);
         expect(isZero("0.0100")).toBe(false);
+    });
+
+    it("adds amounts of one token exactly, and writes the sum as the token does", () => {
+        expect(sumAmounts(["0.1000", "0.2000"], 4)).toBe("0.3000");
+        expect(sumAmounts(["25.5000", "4.0000", "0.0001"], 4)).toBe("29.5001");
+        expect(sumAmounts(["3", "4"], 0)).toBe("7");
+        expect(sumAmounts([], 2)).toBe("0.00");
+        // More than a double holds exactly.
+        expect(sumAmounts(["9007199254740993.01", "0.01"], 2)).toBe(
+            "9007199254740993.02",
+        );
     });
 
     it("counts a memo in bytes", () => {
@@ -151,8 +163,12 @@ describe("describeActivity", () => {
             title: "Received from bob",
             effect: "in",
         });
-        expect(say("minted", nowhere, "alice", "incoming").title).toBe("Minted");
-        expect(say("burned", "alice", nowhere, "outgoing").title).toBe("Burned");
+        expect(say("minted", nowhere, "alice", "incoming").title).toBe(
+            "Minted",
+        );
+        expect(say("burned", "alice", nowhere, "outgoing").title).toBe(
+            "Burned",
+        );
     });
 
     it("words a transfer that waits from each side", () => {
@@ -274,7 +290,9 @@ describe("describeActivity", () => {
         expect(title("released", hers, "carol")).toBe(
             "5.0000 that exchange held for you went to carol",
         );
-        expect(say("released", ["exchange", "bob"], "alice", "incoming")).toEqual({
+        expect(
+            say("released", ["exchange", "bob"], "alice", "incoming"),
+        ).toEqual({
             title: "Received from what exchange held for bob",
             effect: "in",
         });
@@ -297,7 +315,9 @@ describe("describeActivity", () => {
 
     it("tells a move between two escrows, of one holder or of two", () => {
         // One holder: an exchange fills a trade.
-        expect(say("moved", ["exchange", "bob"], ["exchange", "alice"])).toEqual({
+        expect(
+            say("moved", ["exchange", "bob"], ["exchange", "alice"]),
+        ).toEqual({
             title: "5.0000 that exchange held for bob is now held for you",
             effect: "none",
         });
@@ -307,7 +327,9 @@ describe("describeActivity", () => {
         expect(title("moved", ["alice", "bob"], ["alice", "carol"])).toBe(
             "5.0000 you held for bob is now held for carol",
         );
-        expect(title("moved", ["exchange", "alice"], ["exchange", "alice"])).toBe(
+        expect(
+            title("moved", ["exchange", "alice"], ["exchange", "alice"]),
+        ).toBe(
             "5.0000 that exchange held for you was moved between two escrows",
         );
         // Two holders: bob puts a transfer alice sent him, still waiting,
@@ -374,7 +396,9 @@ describe("mergeHead", () => {
 
 describe("activityChanged", () => {
     const wallet = (amount: string, state = "ask", heldForMe = "0") => ({
-        balances: [{ tokenId: 1, amount, heldForMe, heldForOthers: "0", state }],
+        balances: [
+            { tokenId: 1, amount, heldForMe, heldForOthers: "0", state },
+        ],
         pending: [],
         heldForMe: [] as unknown[],
     });
@@ -391,7 +415,12 @@ describe("activityChanged", () => {
         const held = {
             ...wallet("1"),
             heldForMe: [
-                { custodian: "exchange", account: "alice", tokenId: 1, amount: "5" },
+                {
+                    custodian: "exchange",
+                    account: "alice",
+                    tokenId: 1,
+                    amount: "5",
+                },
             ],
         };
         expect(activityChanged(wallet("1"), held)).toBe(true);

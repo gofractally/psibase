@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { TokenIcon } from "@/components/token-icon";
 
-import { formatAmount, fromUnits, isZero, toUnits } from "@/lib/decimal";
+import { formatAmount, fromUnits, isZero, sumAmounts } from "@/lib/decimal";
 import { listedBalances, tokenName, tokenOf } from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
@@ -19,13 +19,6 @@ export type Row = {
     /** The total others hold for them, and who, if it is one holder. */
     held?: { amount: string; by?: string };
 };
-
-/** Adds decimal amounts of one token. */
-const sum = (amounts: string[], precision: number) =>
-    fromUnits(
-        amounts.reduce((total, a) => total + (toUnits(a, precision) ?? 0n), 0n),
-        precision,
-    );
 
 /**
  * The user's tokens: those they have some of or chose to accept, and any
@@ -51,7 +44,7 @@ export function tokenRows(wallet: Wallet, user: string): Row[] {
             };
             const waits = incoming.filter((p) => p.tokenId === tokenId);
             if (waits.length) {
-                row.waiting = sum(
+                row.waiting = sumAmounts(
                     waits.map((p) => p.amount),
                     precision,
                 );
@@ -60,7 +53,7 @@ export function tokenRows(wallet: Wallet, user: string): Row[] {
             if (holds.length) {
                 const holders = new Set(holds.map((h) => h.custodian));
                 row.held = {
-                    amount: sum(
+                    amount: sumAmounts(
                         holds.map((h) => h.amount),
                         precision,
                     ),
