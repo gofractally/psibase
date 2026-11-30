@@ -176,7 +176,7 @@ const TokenDetails = () => {
                             <ul className="divide-y">
                                 {heldForMe.map((h) => (
                                     <li
-                                        key={`${h.custodian}/${h.kind}`}
+                                        key={`${h.custodian}/${h.kind}/${h.tag}`}
                                         className="flex justify-between gap-4 py-1.5 text-sm"
                                     >
                                         <span className="truncate">

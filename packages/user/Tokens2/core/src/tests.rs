@@ -663,6 +663,47 @@ fn a_tokens_symbol_is_what_the_symbol_service_says_and_everybody_is_told() {
     l.check(t);
 }
 
+#[test]
+fn a_record_that_is_full_of_escrows_refuses_nobody() {
+    let (mut l, t) = world();
+    l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 50).unwrap();
+
+    // Alice, as a trustee, offers sixteen types that stay when empty, and
+    // opens and empties one of each in bob's name. It costs her nothing:
+    // she has her unit back each time. Bob's record is full of them.
+    for k in 0..crate::MAX_INLINE as u8 {
+        let kind = kind::FIRST_FREE + 2 + k;
+        let hers = Addr::escrow(ALICE, BOB, kind);
+        l.push(ALICE, &Action::SetOffer { token: t, kind, settings: Some(setting::KEEP_ZERO) }).unwrap();
+        send(&mut l, ALICE, t, own(ALICE), hers, 1).unwrap();
+        send(&mut l, ALICE, t, hers, own(ALICE), 1).unwrap();
+    }
+    assert_eq!(l.record(BOB, t).unwrap().claimable.len(), crate::MAX_INLINE);
+    assert_eq!(totals(&l, BOB, t), (50, 0, 0));
+    l.take_events();
+
+    // Bob's own deposit at the exchange still opens: in a row of its own,
+    // which behaves as it would have in the record.
+    let mut view = snapshot(&l, BOB, 0, &BTreeSet::new());
+    let trading = Addr::escrow(EXCHANGE, BOB, TRADING);
+    send(&mut l, BOB, t, own(BOB), trading, 5).unwrap();
+    assert_eq!(l.record(BOB, t).unwrap().claimable.len(), crate::MAX_INLINE);
+    let row = l.row(t, &trading).expect("the escrow has a row");
+    assert_eq!((row.amount, row.settings, row.memo.as_str()), (5, setting::EXCHANGE, ""));
+    assert_eq!(totals(&l, BOB, t), (45, 0, 5));
+    // More goes in, and part comes out.
+    send(&mut l, BOB, t, own(BOB), trading, 3).unwrap();
+    send(&mut l, BOB, t, trading, own(BOB), 2).unwrap();
+    assert_eq!(l.row(t, &trading).unwrap().amount, 6);
+    assert_eq!(totals(&l, BOB, t), (44, 0, 6));
+    // And what bob's page shows follows it, event by event.
+    let emitted = l.take_events();
+    deliver(&mut view, 1, &emitted, &l);
+    assert_eq!(view, snapshot(&l, BOB, 1, &BTreeSet::new()));
+    l.check(t);
+}
+
 // ---- the invariant ----
 
 /// Gives a view the events of one block that its reader may read, through

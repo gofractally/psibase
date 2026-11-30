@@ -157,7 +157,6 @@ pub enum Error {
     NoAckHere,
     BadSettings,
     BadState,
-    TooManyEscrows,
     TooManyOffers,
 }
 
@@ -197,7 +196,6 @@ impl Error {
             Error::NoAckHere => "an escrow cannot acknowledge a transfer",
             Error::BadSettings => "no such escrow settings",
             Error::BadState => "no such state",
-            Error::TooManyEscrows => "too many escrows of this token for one account",
             Error::TooManyOffers => "too many offers for one token",
         }
     }
