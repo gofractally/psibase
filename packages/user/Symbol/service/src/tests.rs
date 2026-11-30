@@ -7,6 +7,10 @@
 use crate::events::{self, Event};
 use crate::Wrapper;
 use event_wire::Audience;
+
+/// What a service streams goes out as UI events. A block also holds the
+/// services' history events, which the node stores and streams to nobody.
+const STREAMED: u32 = event_wire::Kind::Ui as u32;
 use psibase::services::nft;
 use psibase::*;
 
@@ -25,11 +29,10 @@ fn a_new_symbol_is_public_and_its_nft_is_offered(chain: psibase::Chain) -> Resul
 
     let ours: Vec<(Audience, Event)> = emitted
         .iter()
-        .filter(|e| e.service == Wrapper::SERVICE)
+        .filter(|e| e.service == Wrapper::SERVICE && e.kind == STREAMED)
         .map(|e| {
             let (audience, body) = event_wire::unpack(&e.event).unwrap();
             let (_, event) = events::unpack_body(body).unwrap();
-            assert_eq!(e.kind, event.kind() as u32);
             (audience, event)
         })
         .collect();
@@ -46,7 +49,7 @@ fn a_new_symbol_is_public_and_its_nft_is_offered(chain: psibase::Chain) -> Resul
     // parties of the offer; nobody else.
     let theirs: Vec<(Audience, ::nft::events::Event)> = emitted
         .iter()
-        .filter(|e| e.service == nft::SERVICE)
+        .filter(|e| e.service == nft::SERVICE && e.kind == STREAMED)
         .map(|e| {
             let (audience, body) = event_wire::unpack(&e.event).unwrap();
             (audience, ::nft::events::unpack_body(body).unwrap().1)
@@ -121,7 +124,7 @@ fn a_symbol_goes_on_a_token_and_comes_off(chain: psibase::Chain) -> Result<(), p
     let ours: Vec<_> = chain
         .take_events()
         .into_iter()
-        .filter(|e| e.service == Wrapper::SERVICE)
+        .filter(|e| e.service == Wrapper::SERVICE && e.kind == STREAMED)
         .map(|e| {
             let (audience, body) = event_wire::unpack(&e.event).unwrap();
             (audience, events::unpack_body(body).unwrap().1)

@@ -269,16 +269,22 @@ impl Ledger for Chain {
         tag.max(1)
     }
     fn emit(&mut self, audience: Audience, event: Event) {
-        // Stored, so that history can be paged through later. This goes
-        // when the node's own history index is fed from the events it is
-        // given (gofractally/psibase#2311).
+        // Kept, so that history can be paged through later: a history
+        // event of this service, which the node's indexer thread stores
+        // and indexes beside the chain's thread (gofractally/psibase#2311).
+        // It is streamed to nobody; it is read through this service's
+        // queries.
         if event.kind() == Kind::History {
             crate::stored::record(&event);
         }
-        // Streamed to the connections that may read it.
+        // Streamed to the connections that may read it, as a UI event:
+        // the node keeps nothing of it. (A history event's data is its
+        // name and its packed arguments, which is what the index reads;
+        // this is the view's own compact form, so it must not go out as
+        // one.)
         let packed = events::pack(&audience, &event);
         unsafe {
-            psibase::native_raw::emitEvent(event.kind() as u32, packed.as_ptr(), packed.len() as u32)
+            psibase::native_raw::emitEvent(Kind::Ui as u32, packed.as_ptr(), packed.len() as u32)
         }
     }
 }

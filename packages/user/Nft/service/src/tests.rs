@@ -37,12 +37,14 @@ fn emitted(chain: &Chain) -> Vec<(Audience, Event)> {
     chain
         .take_events()
         .into_iter()
-        .filter(|e| e.service == Wrapper::SERVICE)
+        // What the service streams goes out as UI events. The block also
+        // holds its history events, which the node stores and streams to
+        // nobody.
+        .filter(|e| e.service == Wrapper::SERVICE && e.kind == event_wire::Kind::Ui as u32)
         .map(|e| {
             let (audience, body) = event_wire::unpack(&e.event).expect("a packed event");
             let (service, event) = events::unpack_body(body).expect("one of this service's events");
             assert_eq!(service, Wrapper::SERVICE.value);
-            assert_eq!(e.kind, event.kind() as u32);
             assert_eq!(audience, event.audience());
             (audience, event)
         })

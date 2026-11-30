@@ -106,9 +106,14 @@ pub fn unpack_body(body: &[u8]) -> Option<(Account, Event)> {
 /// Emits an event to its readers. Inside a transaction only.
 pub fn emit(event: &Event) {
     let packed = event_wire::pack(&event.audience(), event.index(), &event.data());
+    // Streamed as a UI event: the node keeps nothing of it. What is kept
+    // is the service's history event, which the node's indexer stores
+    // (gofractally/psibase#2311); a history event's data is its name and
+    // packed arguments, and this is the stream's own compact form, so it
+    // must not go out as one.
     #[cfg(target_family = "wasm")]
     unsafe {
-        psibase::native_raw::emitEvent(event.kind() as u32, packed.as_ptr(), packed.len() as u32)
+        psibase::native_raw::emitEvent(Kind::Ui as u32, packed.as_ptr(), packed.len() as u32)
     }
     #[cfg(not(target_family = "wasm"))]
     let _ = packed;
