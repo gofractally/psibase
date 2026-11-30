@@ -1,16 +1,53 @@
-import type { TokenInfo, Wallet } from "./schemas";
+import type { TokenInfo, TokenState, Wallet } from "./schemas";
 
 import { fromUnits } from "./decimal";
 
 export const tokenOf = (wallet: Wallet, tokenId: number) =>
     wallet.tokens.find((t) => t.id === tokenId);
 
-/** The user's balance of a token; `undefined` if they hold none. */
+/** The user's balance of a token; `undefined` if they have no record of it. */
 export const balanceOf = (wallet: Wallet, tokenId: number) =>
     wallet.balances.find((b) => b.tokenId === tokenId)?.amount;
 
-/** There are no symbols in this app: a token is known by its number. */
-export const tokenName = (tokenId: number) => `Token #${tokenId}`;
+/** What the user does with deposits of a token: asks, unless they said otherwise. */
+export const stateOf = (wallet: Wallet, tokenId: number): TokenState =>
+    wallet.balances.find((b) => b.tokenId === tokenId)?.state ?? "ask";
+
+// The symbols of the tokens this page has been told about. A token is
+// called by its symbol where it has one ("CFE") and by its number where
+// it has not ("Token #3"); a symbol is never all digits, so the two never
+// look alike. Every answer of the plugin that carries token details is
+// noted here, so that a token can be named from its number alone.
+const symbols = new Map<number, string>();
+
+export const noteTokens = (tokens: readonly TokenInfo[]) => {
+    for (const token of tokens) symbols.set(token.id, token.symbol);
+};
+
+/** Whether this page has been told about the token. */
+export const knowsToken = (tokenId: number) => symbols.has(tokenId);
+
+export const tokenName = (tokenId: number) => {
+    const symbol = symbols.get(tokenId);
+    return symbol ? symbol.toUpperCase() : `Token #${tokenId}`;
+};
+
+/** A token as a person may name it: its symbol, or its number ("3", "#3"). */
+export const TOKEN_NAME_PATTERN = /^(#?[1-9]\d{0,9}|[A-Za-z]{3,7})$/;
+
+const nonZero = (amount: string) => /[1-9]/.test(amount);
+
+/**
+ * The tokens shown as the user's: those they have some of, and those
+ * they chose to accept. A record that exists only because something
+ * waits, or only to refuse a token, is not one of the user's tokens.
+ */
+export const listedBalances = (wallet: Wallet) =>
+    wallet.balances.filter((b) => nonZero(b.amount) || b.state === "accept");
+
+/** The tokens the user has some of to send. */
+export const spendable = (wallet: Wallet) =>
+    wallet.balances.filter((b) => nonZero(b.amount));
 
 /** Zero, written as this token writes amounts. */
 export const zeroOf = (token: TokenInfo | undefined) =>

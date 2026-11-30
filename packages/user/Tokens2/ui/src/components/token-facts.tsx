@@ -19,22 +19,10 @@ const circulating = (token: TokenInfo) => {
 
 /** A token's rules, as sentences. */
 export const tokenRules = (token: TokenInfo): string[] => [
-    token.untransferable
-        ? "Only the issuer can send it; holders cannot pass it on."
-        : "Holders can send it to anyone.",
+    "Holders can send it to anyone.",
     token.unrecallable
         ? "The issuer can never take it back from holders."
         : "The issuer can take it back from holders.",
-    token.policy === ""
-        ? "No policy service is asked before its actions."
-        : `The service "${token.policy}" is asked before its actions${
-              token.policyOverrides
-                  ? ", and it can move balances: it may move, mint and destroy any holder's tokens"
-                  : ", and it cannot move balances"
-          }.`,
-    token.policyLocked
-        ? "The policy can never be changed."
-        : "The issuer can change the policy.",
 ];
 
 /** A token's public details: supply and rules. */

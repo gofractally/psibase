@@ -366,14 +366,14 @@ await step("5", `B makes a token and sends ${A} 25.5 of it with a memo`, b, asyn
         const id = mine.token.id;
         if (mine.ownershipPending) await window.call("tokens2", "issuer", "acceptOwnership", [id]);
         await window.call("tokens2", "issuer", "mint", [id, "1000", ""]);
-        await window.call("tokens2", "transfer", "send", [id, to, "25.5", "lunch"]);
+        await window.call("tokens2", "transfer", "send", [id, to, "25.5", "lunch", false]);
         return id;
     }, A);
     return `Token #${token}`;
 });
 
 await step("6", "A's home page is given the notice and the card says one transfer waits, without asking", a, async () => {
-    const title = `${B} sent you 25.5000 of token #${token}`;
+    const title = `${B} sent you 25.5000 Token #${token}`;
     await waitFeed(home, (t) => window.feeds.some((f) => f.notices.some((n) => n.title === t)), title);
     const { notice, feed } = await home.evaluate((t) => {
         const feed = window.feeds.find((f) => f.notices.some((n) => n.title === t));
@@ -386,14 +386,26 @@ await step("6", "A's home page is given the notice and the card says one transfe
     return `${JSON.stringify(notice)}; card: ${JSON.stringify(feed.apps[0].card)}`;
 });
 
-await step("7", "B takes it back: A is told, and the card no longer says anything waits", a, async () => {
-    await bob.evaluate(([id, to]) => window.call("tokens2", "transfer", "cancel", [id, to, "25.5", "oops"]), [token, A]);
-    const title = `${B} took back 25.5000 of token #${token}`;
-    await waitFeed(home, (t) => window.feeds.some((f) => f.notices.some((n) => n.title === t)), title);
-    const feed = await home.evaluate((t) => window.feeds.find((f) => f.notices.some((n) => n.title === t)), title);
-    check(!feed.apps[0].card.lines.some((l) => l.label === "Waiting for you"), JSON.stringify(feed.apps[0].card));
+await step("7", "B takes it back: A's card no longer says anything waits, and A is given no notice (the ledger records where it went, not who moved it)", a, async () => {
+    const from = await home.evaluate(() => window.feeds.length);
+    // Which transfer it is: the tag the wallet query gives it.
+    const tag = await bob.evaluate(async ([me, id]) => {
+        const answer = JSON.parse(
+            await window.call("tokens2", "authorized", "graphql", [
+                `{ wallet(user: "${me}") { escrows { tokenId trustee kind tag } } }`,
+            ]),
+        );
+        return answer.data.wallet.escrows.find((e) => e.tokenId === id && e.trustee === me && e.kind === 1)?.tag;
+    }, [B, token]);
+    check(/^[0-9a-f]{32}$/.test(tag ?? ""), `the waiting transfer's tag: ${tag}`);
+    await bob.evaluate(([id, to, tag]) => window.call("tokens2", "transfer", "cancel", [id, to, tag, "25.5"]), [token, A, tag]);
+    await waitFeed(home, (n) => window.feeds.length > n && !window.feeds.at(-1).apps[0].card.lines.some((l) => l.label === "Waiting for you"), from);
+    const feeds = await home.evaluate((n) => window.feeds.slice(n), from);
+    const feed = feeds.at(-1);
     check(feed.apps[0].state === "ready", `state ${feed.apps[0].state}`);
-    return JSON.stringify(feed.notices);
+    const told = feeds.flatMap((f) => f.notices);
+    check(told.length === 0, `A was told: ${JSON.stringify(told)}`);
+    return JSON.stringify(feed.apps[0].card);
 });
 
 await step("8", "an installed app that cannot be shown (the user has no token for it here) is failed, and tokens2 is not disturbed; remove takes it away", a, async () => {
