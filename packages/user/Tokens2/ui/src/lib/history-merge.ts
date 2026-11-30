@@ -29,21 +29,35 @@ export function mergeHead<T extends { cursor: string }>(
 }
 
 type ActivityState = {
-    balances: unknown;
+    balances: {
+        tokenId: number;
+        amount: string;
+        heldForMe: string;
+        heldForOthers: string;
+    }[];
     pending: unknown;
     heldForMe: unknown;
-    holding: unknown;
 };
 
 /**
  * Whether two wallets differ in anything history records: balances,
- * transfers waiting to be accepted, amounts held.
+ * transfers waiting to be accepted, amounts held. What the user chose to
+ * do with a token (accept, ask, refuse) is a setting, not history.
  */
 export function activityChanged(
     a: ActivityState,
     b: ActivityState,
 ): boolean {
-    const key = (w: typeof a) =>
-        JSON.stringify([w.balances, w.pending, w.heldForMe, w.holding]);
+    const key = (w: ActivityState) =>
+        JSON.stringify([
+            w.balances.map((x) => [
+                x.tokenId,
+                x.amount,
+                x.heldForMe,
+                x.heldForOthers,
+            ]),
+            w.pending,
+            w.heldForMe,
+        ]);
     return key(a) !== key(b);
 }

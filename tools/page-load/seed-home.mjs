@@ -80,9 +80,11 @@ try {
     push(tokens.map((t, i) => act(USER, "mint", { token_id: t.id, amount: units(t, i ? 400 : 1305), memo: "seed mint" })), true);
     // The counterparty takes the first token without accepting, is sent 100.5 of it and 100 of the other
     // (which waits for it), and sends 7.5 back, which waits for the account.
-    push([act(OTHER, "setAutoAcc", { token_id: tokens[0].id, enabled: true })], false);
-    push([act(USER, "credit", { token_id: tokens[0].id, debitor: OTHER, amount: String(1005000), memo: "funding" }), act(USER, "credit", { token_id: tokens[1].id, debitor: OTHER, amount: units(tokens[1], 100), memo: "waits for them" })], true);
-    push([act(OTHER, "credit", { token_id: tokens[0].id, debitor: USER, amount: String(75000), memo: "waiting for you" })], false);
+    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
+    const send = (from, to, t, amount, memo) => act(from, "transfer", { token_id: t.id, from: own(from), to: own(to), amount, memo, data: "", requireAck: false });
+    push([act(OTHER, "setState", { token_id: tokens[0].id, state: 1 })], false);
+    push([send(USER, OTHER, tokens[0], String(1005000), "funding"), send(USER, OTHER, tokens[1], units(tokens[1], 100), "waits for them")], true);
+    push([send(OTHER, USER, tokens[0], String(75000), "waiting for you")], false);
     const record = { target: target.origin, user: USER, keyFile: KEY_PEM, counterparty: OTHER, tokens, expected: { [`Token #${tokens[0].id}`]: "1,204.5000", [`Token #${tokens[1].id}`]: "300.00", "Waiting for you": "1" } };
     fs.writeFileSync(path.join(OUT, "seed.json"), JSON.stringify(record, null, 1));
     console.log(JSON.stringify(record));

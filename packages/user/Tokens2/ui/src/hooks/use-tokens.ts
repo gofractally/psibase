@@ -3,21 +3,64 @@ import { z } from "zod";
 
 import QueryKey from "@/lib/query-keys";
 import { zOwnedToken, zTokenInfo } from "@/lib/schemas";
+import { TOKEN_NAME_PATTERN, knowsToken, noteTokens } from "@/lib/wallet";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
+
+const fetchToken = async (tokenId: number) => {
+    const token =
+        zTokenInfo
+            .nullish()
+            .parse(await callPluginFunction(tokens2.queries.token, [tokenId])) ??
+        null;
+    if (token) noteTokens([token]);
+    return token;
+};
 
 /** A token's public details, for a token the wallet does not hold. */
 export const useToken = (tokenId: number | undefined, enabled = true) =>
     useQuery({
         queryKey: QueryKey.token(tokenId),
         enabled: enabled && tokenId !== undefined,
-        queryFn: async () =>
-            zTokenInfo
-                .nullish()
-                .parse(
-                    await callPluginFunction(tokens2.queries.token, [tokenId!]),
-                ) ?? null,
+        queryFn: () => fetchToken(tokenId!),
     });
+
+/**
+ * The token a person named, by its symbol ("cfe") or its number ("3",
+ * "#3"); `null` if there is none. Nothing is asked until the text has the
+ * form of one or the other.
+ */
+export const useFoundToken = (name: string) => {
+    const text = name.trim().toLowerCase();
+    return useQuery({
+        queryKey: QueryKey.tokenNamed(text),
+        enabled: TOKEN_NAME_PATTERN.test(text),
+        queryFn: async () => {
+            const token =
+                zTokenInfo
+                    .nullish()
+                    .parse(
+                        await callPluginFunction(tokens2.queries.findToken, [
+                            text,
+                        ]),
+                    ) ?? null;
+            if (token) noteTokens([token]);
+            return token;
+        },
+    });
+};
+
+/**
+ * Learns the symbols of tokens the wallet does not mention (a history
+ * entry of a token the user no longer holds), so that they are named as
+ * every other token is. A token that cannot be read keeps its number.
+ */
+export const nameTokens = async (tokenIds: readonly number[]) => {
+    const unknown = [...new Set(tokenIds)].filter((id) => !knowsToken(id));
+    await Promise.all(
+        unknown.map((id) => fetchToken(id).catch(() => undefined)),
+    );
+};
 
 /**
  * The tokens the signed-in user owns (may mint, recall, configure), and
@@ -26,10 +69,13 @@ export const useToken = (tokenId: number | undefined, enabled = true) =>
 export const useOwnedTokens = (user: string) =>
     useQuery({
         queryKey: QueryKey.ownedTokens(user),
-        queryFn: async () =>
-            z
+        queryFn: async () => {
+            const owned = z
                 .array(zOwnedToken)
                 .parse(
                     await callPluginFunction(tokens2.queries.ownedTokens, []),
-                ),
+                );
+            noteTokens(owned.map((o) => o.token));
+            return owned;
+        },
     });

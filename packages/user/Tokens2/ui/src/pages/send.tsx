@@ -4,10 +4,11 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { MemoField, memoTooLong } from "@/components/memo-field";
 import { TokenSelect } from "@/components/token-select";
 
+import { useFoundToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { formatAmount, isZero, normalizeAmount, toUnits } from "@/lib/decimal";
 import { parseRequest } from "@/lib/request-link";
-import { ACCOUNT_PATTERN, balanceOf, tokenName, tokenOf } from "@/lib/wallet";
+import { ACCOUNT_PATTERN, spendable, tokenName, tokenOf } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
@@ -22,6 +23,7 @@ import {
 } from "@shared/shadcn/ui/card";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
+import { Switch } from "@shared/shadcn/ui/switch";
 
 /** A token chosen with a button on another page of this app. */
 const tokenFromState = (state: unknown): number | undefined =>
@@ -43,17 +45,23 @@ export const Send = () => {
     const [request] = useState(() => parseRequest(searchParams));
     const fromLink = Object.keys(request).length > 0;
 
-    const [tokenId, setTokenId] = useState<number | undefined>(
+    // The tokens the user has some of: nothing else can be sent.
+    const mine = spendable(wallet);
+    const [chosen, setTokenId] = useState<number | undefined>(
         () =>
             request.token ??
             tokenFromState(location.state) ??
-            (wallet.balances.length === 1
-                ? wallet.balances[0].tokenId
+            (mine.length === 1 && !request.symbol
+                ? mine[0].tokenId
                 : undefined),
     );
+    // A link written by hand may name the token by its symbol.
+    const named = useFoundToken(request.symbol ?? "");
+    const tokenId = chosen ?? named.data?.id;
     const [to, setTo] = useState(request.to ?? "");
     const [amount, setAmount] = useState(request.amount ?? "");
     const [memo, setMemo] = useState(request.memo ?? "");
+    const [requireAck, setRequireAck] = useState(false);
 
     const send = usePluginFunctionMutation(tokens2.transfer.send, {
         toast: {
@@ -65,8 +73,7 @@ export const Send = () => {
         onSuccess: () => navigate("/"),
     });
 
-    const balance =
-        tokenId === undefined ? undefined : balanceOf(wallet, tokenId);
+    const balance = mine.find((b) => b.tokenId === tokenId)?.amount;
     const precision =
         tokenId === undefined ? undefined : tokenOf(wallet, tokenId)?.precision;
     const holds = balance !== undefined && precision !== undefined;
@@ -127,7 +134,7 @@ export const Send = () => {
                     </CardDescription>
                 </CardHeader>
                 <CardContent>
-                    {wallet.balances.length === 0 ? (
+                    {mine.length === 0 ? (
                         <p className="text-muted-foreground text-sm">
                             You have no tokens to send yet.
                         </p>
@@ -147,6 +154,7 @@ export const Send = () => {
                                     recipient,
                                     normalized,
                                     memo,
+                                    requireAck,
                                 ]);
                             }}
                         >
@@ -155,6 +163,7 @@ export const Send = () => {
                                 <TokenSelect
                                     id="send-token"
                                     wallet={wallet}
+                                    balances={mine}
                                     value={holds ? tokenId : undefined}
                                     onChange={setTokenId}
                                 />
@@ -224,6 +233,24 @@ export const Send = () => {
                                 value={memo}
                                 onChange={setMemo}
                             />
+                            <div className="flex items-start justify-between gap-4">
+                                <div className="space-y-1">
+                                    <Label htmlFor="send-require-ack">
+                                        Wait for them to accept it
+                                    </Label>
+                                    <p className="text-muted-foreground text-sm">
+                                        Even if they accept this token
+                                        automatically, this transfer waits
+                                        until they accept it. Until then you
+                                        can take it back.
+                                    </p>
+                                </div>
+                                <Switch
+                                    id="send-require-ack"
+                                    checked={requireAck}
+                                    onCheckedChange={setRequireAck}
+                                />
+                            </div>
                             <Button
                                 type="submit"
                                 className="w-full"

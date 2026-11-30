@@ -10,7 +10,7 @@ import { TokenIcon } from "@/components/token-icon";
 
 import { useWallet } from "@/hooks/use-wallet";
 import { formatAmount } from "@/lib/decimal";
-import { tokenName, tokenOf } from "@/lib/wallet";
+import { listedBalances, tokenName, tokenOf } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
 import { Button } from "@shared/shadcn/ui/button";
@@ -25,6 +25,7 @@ import {
 export const Balances = () => {
     const { user, wallet } = useWallet();
     const navigate = useNavigate();
+    const balances = listedBalances(wallet);
 
     return (
         <PageContainer className="space-y-6">
@@ -34,14 +35,14 @@ export const Balances = () => {
             <Card>
                 <CardHeader>
                     <CardTitle>Your tokens</CardTitle>
-                    {wallet.balances.length > 0 && (
+                    {balances.length > 0 && (
                         <CardDescription>
                             Choose a token to see its details.
                         </CardDescription>
                     )}
                 </CardHeader>
                 <CardContent>
-                    {wallet.balances.length === 0 ? (
+                    {balances.length === 0 ? (
                         <div className="py-8 text-center">
                             <p className="font-medium">
                                 You have no tokens yet
@@ -57,7 +58,7 @@ export const Balances = () => {
                         </div>
                     ) : (
                         <ul className="divide-y">
-                            {wallet.balances.map((b) => (
+                            {balances.map((b) => (
                                 <li
                                     key={b.tokenId}
                                     className="flex flex-wrap items-center gap-3 py-3"

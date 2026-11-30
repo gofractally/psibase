@@ -1,5 +1,7 @@
 // A payment request is a link to the payer's own wallet with the transfer
 // filled in: /send?to=<account>&token=<id>&amount=<decimal>&memo=<text>.
+// A link this app makes names the token by number, which never changes;
+// one written by hand may name it by symbol (token=cfe).
 // Nothing about it is on chain, and it is the only place this app puts
 // anything in an address.
 import { MAX_MEMO_BYTES, byteLength } from "./decimal";
@@ -7,12 +9,15 @@ import { MAX_MEMO_BYTES, byteLength } from "./decimal";
 export type PaymentRequest = {
     to?: string;
     token?: number;
+    /** The token by symbol, where the link gave no number. */
+    symbol?: string;
     amount?: string;
     memo?: string;
 };
 
 const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,17}$/;
 const DECIMAL = /^\d{1,20}(\.\d{1,18})?$/;
+const SYMBOL = /^[A-Za-z]{3,7}$/;
 
 export function buildRequestLink(origin: string, request: PaymentRequest) {
     const params = new URLSearchParams();
@@ -35,6 +40,8 @@ export function parseRequest(params: URLSearchParams): PaymentRequest {
     const token = params.get("token");
     if (token && /^[1-9]\d{0,9}$/.test(token) && Number(token) <= 0xffffffff) {
         request.token = Number(token);
+    } else if (token && SYMBOL.test(token)) {
+        request.symbol = token.toLowerCase();
     }
     const amount = params.get("amount");
     if (amount && DECIMAL.test(amount)) request.amount = amount;

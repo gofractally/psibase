@@ -432,7 +432,7 @@ await step("b2", `A creates a token, mints 1000 and sends ${B} 25.5 at the walle
 });
 
 await step("b3", "B's home page, WITHOUT a reload, shows Waiting for you on the card and the notice in Activity, which links into the wallet", b, async (page) => {
-    const title = `${A} sent you 25.5000 of token #${token}`;
+    const title = `${A} sent you 25.5000 Token #${token}`;
     const notice = notices(page).filter({ hasText: title });
     await notice.waitFor({ timeout: 60000 });
     await tokensCard(page).locator(".line", { hasText: "Waiting for you" }).waitFor({ timeout: T });

@@ -10,16 +10,22 @@ import { type ActivityPage, zActivityPage } from "@/lib/schemas";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
 
+import { nameTokens } from "./use-tokens";
+
 export const HISTORY_PAGE_SIZE = 25;
 
-const fetchPage = async (tokenId: number, after: string) =>
-    zActivityPage.parse(
+const fetchPage = async (tokenId: number, after: string) => {
+    const page = zActivityPage.parse(
         await callPluginFunction(tokens2.queries.history, [
             tokenId,
             HISTORY_PAGE_SIZE,
             after,
         ]),
     );
+    // An entry may be of a token the wallet no longer mentions.
+    await nameTokens(page.items.map((item) => item.tokenId));
+    return page;
+};
 
 /**
  * The user's history, newest first; `tokenId` 0 is every token.

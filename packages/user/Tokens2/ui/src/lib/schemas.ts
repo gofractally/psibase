@@ -4,14 +4,12 @@ import { z } from "zod";
 export const zTokenInfo = z.object({
     id: z.number().int(),
     precision: z.number().int(),
-    untransferable: z.boolean(),
+    /** The token's symbol ("cfe"); empty if it has none. */
+    symbol: z.string(),
     unrecallable: z.boolean(),
-    policyLocked: z.boolean(),
     issued: z.string(),
     burned: z.string(),
     maxIssued: z.string(),
-    policy: z.string(),
-    policyOverrides: z.boolean(),
     iconHash: z.string(),
 });
 
@@ -20,13 +18,34 @@ export const zOwnedToken = z.object({
     ownershipPending: z.boolean(),
 });
 
-const zBalance = z.object({ tokenId: z.number().int(), amount: z.string() });
+/**
+ * What the user does with deposits of a token to their balance: they wait
+ * to be accepted (ask, the default), they land (accept), or they fail
+ * (reject).
+ */
+export const zTokenState = z.enum(["ask", "accept", "reject"]);
 
+const zBalance = z.object({
+    tokenId: z.number().int(),
+    /** What the user can spend. */
+    amount: z.string(),
+    /** The total others hold that the user could withdraw. */
+    heldForMe: z.string(),
+    /** The total the user holds for others. */
+    heldForOthers: z.string(),
+    state: zTokenState,
+});
+
+/** A transfer that waits: `creditor` sent it, `debitor` has not accepted it. */
 const zPendingTransfer = z.object({
     tokenId: z.number().int(),
     creditor: z.string(),
     debitor: z.string(),
     amount: z.string(),
+    /** What the sender said it is for. */
+    memo: z.string(),
+    /** Which transfer this is. */
+    tag: z.string(),
 });
 
 /** Tokens `custodian` holds for `account`. */
@@ -35,6 +54,12 @@ const zHeld = z.object({
     account: z.string(),
     tokenId: z.number().int(),
     amount: z.string(),
+    /** The type of the escrow: 2 is fuel. */
+    kind: z.number().int(),
+    /** The account may take these back itself. */
+    withdrawable: z.boolean(),
+    /** They leave only all at once. */
+    wholeOnly: z.boolean(),
 });
 
 export const zWallet = z.object({
@@ -43,28 +68,10 @@ export const zWallet = z.object({
     sysToken: z.number().int(),
     tokens: zTokenInfo.array(),
     balances: zBalance.array(),
+    /** Transfers that wait, either way. */
     pending: zPendingTransfer.array(),
-    keepZero: z.boolean(),
-    tokenSettings: z
-        .object({
-            tokenId: z.number().int(),
-            autoAccept: z.boolean(),
-            keepZero: z.boolean(),
-        })
-        .array(),
-    /**
-     * The tokens whose terms the user has agreed to. A plugin's list of
-     * numbers arrives as a typed array, not an array: it is made one here.
-     */
-    agreed: z
-        .custom<ArrayLike<number>>(
-            (value) => Array.isArray(value) || value instanceof Uint32Array,
-        )
-        .transform((value) => Array.from(value)),
-    /** What others hold for the user. */
+    /** What others hold for the user, other than waiting transfers. */
     heldForMe: zHeld.array(),
-    /** What the user, as a custodian, holds for others. */
-    holding: zHeld.array(),
 });
 
 /** `state` is opaque: it goes back to the plugin as it came. */
@@ -80,6 +87,10 @@ export const zActivity = z.object({
     tokenId: z.number().int(),
     account: z.string(),
     counterparty: z.string(),
+    /** The trustee of the escrow, for held, released and moved. */
+    custodian: z.string(),
+    /** What it did to the user's own balance. */
+    effect: z.enum(["neither", "incoming", "outgoing"]),
     amount: z.string(),
     memo: z.string(),
     time: z.string(),
@@ -93,6 +104,8 @@ export const zActivityPage = z.object({
 export type TokenInfo = z.infer<typeof zTokenInfo>;
 export type OwnedToken = z.infer<typeof zOwnedToken>;
 export type Wallet = z.infer<typeof zWallet>;
+export type Balance = z.infer<typeof zBalance>;
+export type TokenState = z.infer<typeof zTokenState>;
 export type PendingTransfer = z.infer<typeof zPendingTransfer>;
 export type Held = z.infer<typeof zHeld>;
 export type Activity = z.infer<typeof zActivity>;

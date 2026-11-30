@@ -219,7 +219,7 @@ const step = async (id, label, p, fn) => {
             console.log(`     at ${p.page.url()}  (${file})`);
             const text = await p.page.locator("body").innerText().catch(() => "");
             console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 600));
-            for (const l of [...new Set(p.log)].slice(-8)) console.log("     " + l);
+            for (const l of [...new Set(p.log)].slice(-Number(process.env.LOG_LINES ?? 8))) console.log("     " + l);
         }
         return false;
     }
@@ -240,10 +240,10 @@ const toast = (page, text, timeout = T) =>
 /** A card of the page, by its title. */
 const card = (page, title) =>
     main(page).locator('[data-slot="card"]').filter({ has: page.locator('[data-slot="card-title"]', { hasText: title }) }).first();
-/** Chooses a token in one of the wallet's selects. */
-const chooseToken = async (page, trigger, tokenId) => {
+/** Chooses a token in one of the wallet's selects, by the name it has there. */
+const chooseToken = async (page, trigger, tokenId, name = `Token #${tokenId}`) => {
     await trigger.click();
-    await page.getByRole("option", { name: new RegExp(`Token #${tokenId}\\b`) }).click();
+    await page.getByRole("option", { name: new RegExp(`${name}\\b`) }).click();
 };
 /** How many times a page was loaded as a document (reloads included). */
 const countLoads = (p) => {
@@ -415,6 +415,14 @@ await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
 });
 if (results.some((r) => !r.ok)) {
     console.log("Nobody can go on without a wallet: stopping.");
+    // What the node was asked on the socket and what it answered.
+    for (const p of [a, b]) {
+        const sock = eventsSocket(p);
+        console.log(`     [${p.label}] socket: ${sock ? describeFrames(sock).slice(0, 900) : "none was opened"}`);
+        const answer = sock?.frames.find((f) => f.dir === "in" && Buffer.from(f.data)[0] === 3);
+        if (answer) console.log(`     [${p.label}] answer: ${Buffer.from(answer.data).subarray(19).toString("utf8").slice(0, 600)}`);
+        console.log(`     [${p.label}] relayed: ${JSON.stringify(p.relayed.slice(0, 6))}`);
+    }
     for (const l of [...new Set(problems)].slice(0, 20)) console.log("     " + l);
     await browser.close();
     process.exit(1);
@@ -569,6 +577,8 @@ await step("3b.1", "A sends 25.5 to B with a memo; A sees it under Awaiting acce
     await toast(page, "Sent");
     await card(page, "Awaiting acceptance").getByText("25.5000").waitFor({ timeout: T });
     await card(page, "Awaiting acceptance").getByText(`To ${B}`).waitFor({ timeout: T });
+    // What the sender said it is for is shown with it.
+    await card(page, "Awaiting acceptance").locator('[data-testid="pending-memo"]', { hasText: "lunch on friday" }).waitFor({ timeout: T });
     await see(page, "974.5000");
     return await snap(a, "balances-awaiting");
 });
@@ -577,6 +587,7 @@ await liveStep("3b.2", "B, with the wallet open and no reload, sees it under Wai
     const waiting = card(page, "Waiting for you");
     await waiting.getByText("25.5000").waitFor({ timeout: T });
     await waiting.getByText(`From ${A}`).waitFor({ timeout: T });
+    await waiting.locator('[data-testid="pending-memo"]', { hasText: "lunch on friday" }).waitFor({ timeout: T });
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     console.log(`     B's socket: ${describeFrames(eventsSocket(b)).slice(-300)}`);
     return await snap(b, "waiting-for-you");
@@ -595,69 +606,71 @@ await step("3d.1", "B's History shows what is waiting pinned above the list", b,
     return file;
 });
 
-/** The offer made right after a token is accepted for the first time. */
-const offer = (page) => page.locator("[data-sonner-toast]").filter({ hasText: `you have agreed to Token #${token}'s terms. Always accept it from now on?` }).first();
-await step("3b.3", "B accepts; B's balance shows 25.5000, no reload; B is offered to always accept this token", b, async (page) => {
-    // The first acceptance of a token is agreeing to its terms, and says so.
+// What the two hold of the first token, in its smallest unit, kept as
+// the steps go; and the same as the wallet writes it.
+const bal = { a: 10000000 - 255000, b: 0 };
+const amount = (units) => {
+    const text = String(units).padStart(5, "0");
+    return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
+};
+
+/**
+ * The question asked right after a token is accepted for the first time:
+ * in the page, where the transfer stood, and not in a corner of it.
+ */
+const offer = (page, id = token) => main(page).locator(`[data-testid="always-accept-offer"][data-token="${id}"]`);
+const cornerOffers = (page) => page.locator("[data-sonner-toast]").filter({ hasText: "Always accept" }).count();
+await step("3b.3", "B accepts; B's balance shows 25.5000, no reload; B is offered to always accept this token, or just this once", b, async (page) => {
+    // Accepting a token for the first time is agreeing to its terms, and says so.
     await card(page, "Waiting for you").getByText("accepting it is agreeing to its terms").waitFor({ timeout: T });
     await card(page, "Waiting for you").getByRole("button", { name: "Agree and accept", exact: true }).click();
     await toast(page, "Accepted");
-    await card(page, "Your tokens").getByText("25.5000").waitFor({ timeout: T });
+    bal.b += 255000;
+    await card(page, "Your tokens").getByText(amount(bal.b)).waitFor({ timeout: T });
     await gone(page, "Waiting for you");
-    await offer(page).waitFor({ timeout: T });
-    // The offer can be declined in plain words.
+    await offer(page).getByText(`Accepted. Always accept Token #${token} from now on?`).waitFor({ timeout: T });
+    // Both answers are there, in plain words.
+    await offer(page).getByRole("button", { name: `Always accept Token #${token}` }).waitFor({ timeout: T });
     await offer(page).getByRole("button", { name: "Just this once" }).waitFor({ timeout: T });
+    if (await cornerOffers(page)) throw new Error("the question is asked in a corner of the page");
     if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     return await snap(b, "balances-accepted");
 });
 
 await liveStep("3b.4", "A's Awaiting acceptance entry disappears on A's open page, no reload", a, async (page, { reloaded } = {}) => {
     await gone(page, "Awaiting acceptance");
-    await see(page, "974.5000");
+    await see(page, amount(bal.a));
     if (!reloaded && a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
     return await snap(a, "balances-after-accept");
 });
 
-let tookOffer = false;
-await step("3c.1", "there is no switch for all tokens; B turns on accepting THIS token automatically, and the token page's switch follows the event", b, async (page) => {
-    await nav(page, "Settings");
-    await see(page, "You accept no token automatically.");
-    if (await page.locator("#auto-accept").count()) throw new Error("Settings has a switch for accepting everything");
-    const switches = await main(page).getByRole("switch").count();
-    if (switches) throw new Error(`Settings shows ${switches} switch(es) before Advanced is opened`);
-    await nav(page, "Balances");
-    // From the offer made after accepting, while it is still shown;
-    // otherwise from the token's page.
-    const action = offer(page).getByRole("button", { name: `Always accept Token #${token}` });
-    tookOffer = await action.isVisible().catch(() => false);
-    if (tookOffer) {
-        await action.click();
-        await toast(page, `Token #${token} is accepted automatically from now on`);
-    }
+await step("3c.1", "B answers always accept, for THIS token; the token page's switch follows the event; there is no switch for all tokens", b, async (page) => {
+    await offer(page).getByRole("button", { name: `Always accept Token #${token}` }).click();
+    await toast(page, `Token #${token} is accepted automatically from now on`);
+    await offer(page).waitFor({ state: "detached", timeout: T });
     await card(page, "Your tokens").getByRole("link", { name: new RegExp(`Token #${token}\\b`) }).click();
     await see(page, "Accept this token automatically");
-    const sw = page.locator("#token-auto-accept");
-    await sw.waitFor({ timeout: T });
-    if (!tookOffer) {
-        if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("already on");
-        await sw.click();
-        await toast(page, "Saved");
-    }
     await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: T });
+    await page.locator('#token-reject[aria-checked="false"]').waitFor({ timeout: T });
     const file = await snap(b, "token-auto-accept");
     await nav(page, "Settings");
     await main(page).locator('[data-testid="automatic-tokens"]').getByRole("link", { name: `Token #${token}`, exact: true }).waitFor({ timeout: T });
+    if (await page.locator("#auto-accept").count()) throw new Error("Settings has a switch for accepting everything");
+    const switches = await main(page).getByRole("switch").count();
+    if (switches) throw new Error(`Settings shows ${switches} switch(es)`);
     await nav(page, "Balances");
     if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
-    return `${tookOffer ? "from the offer after accepting" : "from the token's page (the offer had gone)"}; ${file}`;
+    return file;
 });
 
 await step("3c.2a", "A sends 10 again", a, async () => {
     await send(a, B, "10", "second one");
-    await see(a.page, "964.5000");
+    bal.a -= 100000;
+    await see(a.page, amount(bal.a));
 });
 await liveStep("3c.2", "it lands directly in B's balance, live", b, async (page, { reloaded } = {}) => {
-    await card(page, "Your tokens").getByText("35.5000").waitFor({ timeout: T });
+    if (!reloaded) bal.b += 100000;
+    await card(page, "Your tokens").getByText(amount(bal.b)).waitFor({ timeout: T });
     if (await card(page, "Waiting for you").count()) throw new Error("it waited instead of arriving");
     if (await card(a.page, "Awaiting acceptance").count()) throw new Error("A shows it as awaiting acceptance");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
@@ -679,6 +692,8 @@ await step("3d.2", "B's History lists the transfers with their memos, newest fir
 if (HISTORY_N > 0) {
     await step("3d.3", `A makes ${HISTORY_N} more transfers to B`, a, async () => {
         for (let i = 1; i <= HISTORY_N; i++) await send(a, B, "0.01", `n${i}`);
+        bal.a -= HISTORY_N * 100;
+        bal.b += HISTORY_N * 100;
     });
     await liveStep("3d.4", "B's History, open all the while, has the newest of them without a reload", b, async (page, { reloaded } = {}) => {
         if (reloaded) await nav(page, "History");
@@ -710,25 +725,68 @@ if (HISTORY_N > 0) {
     });
 }
 
+// A sender may ask for an acknowledgement: then it waits even for an
+// account that accepts the token automatically.
+await step("3c.4a", "A sends 1 and asks B to accept it first", a, async (page) => {
+    await nav(page, "Send");
+    await see(page, "They may need to accept it");
+    if (!(await page.locator("#send-token").innerText()).includes(`Token #${token}`))
+        await chooseToken(page, page.locator("#send-token"), token);
+    await page.fill("#send-to", B);
+    await page.fill("#send-amount", "1");
+    await page.fill("#send-memo", "sign for this");
+    const sw = page.locator("#send-require-ack");
+    if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("waiting for acceptance is on before it was asked for");
+    await sw.click();
+    await snap(a, "send-require-ack");
+    await main(page).getByRole("button", { name: "Send", exact: true }).click();
+    await toast(page, "Sent");
+    bal.a -= 10000;
+    await card(page, "Awaiting acceptance").getByText(`To ${B}`).waitFor({ timeout: T });
+    await see(page, amount(bal.a));
+    a.loads = 0;
+});
+await nav(b.page, "Balances");
+await liveStep("3c.4", "it waits for B though B accepts this token automatically; accepting it is not agreeing again; B accepts", b, async (page, { reloaded } = {}) => {
+    const waiting = card(page, "Waiting for you");
+    await waiting.getByText("1.0000").waitFor({ timeout: T });
+    await waiting.locator('[data-testid="pending-memo"]', { hasText: "sign for this" }).waitFor({ timeout: T });
+    if (await waiting.getByText("agreeing to its terms").count()) throw new Error("B is asked to agree to a token B already accepts");
+    if (await waiting.getByRole("button", { name: "Agree and accept" }).count()) throw new Error("the button says Agree and accept");
+    if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    const file = await snap(b, "waits-for-ack");
+    await waiting.getByRole("button", { name: "Accept", exact: true }).click();
+    await toast(page, "Accepted");
+    bal.b += 10000;
+    await card(page, "Your tokens").getByText(amount(bal.b)).waitFor({ timeout: T });
+    await gone(page, "Waiting for you");
+    // Nothing is asked this time: there is nothing left to choose.
+    if ((await offer(page).count()) || (await cornerOffers(page))) throw new Error("B is asked to always accept a token B already always accepts");
+    return file;
+});
+
 // Accepting one token automatically says nothing about another.
 let other = 0;
-await step("3c.3a", "A creates and mints a second token and sends B 3 of it", a, async (page) => {
-    other = await createToken(page, "0", "1000");
-    await mint(page, other, "100");
+const sendOther = async (page, memo) => {
     await nav(page, "Send");
     await see(page, "They may need to accept it");
     await chooseToken(page, page.locator("#send-token"), other);
     await page.fill("#send-to", B);
     await page.fill("#send-amount", "3");
-    await page.fill("#send-memo", "another token");
+    await page.fill("#send-memo", memo);
     await main(page).getByRole("button", { name: "Send", exact: true }).click();
+};
+await step("3c.3a", "A creates and mints a second token and sends B 3 of it", a, async (page) => {
+    other = await createToken(page, "0", "1000");
+    await mint(page, other, "100");
+    await sendOther(page, "another token");
     await toast(page, "Sent");
     await card(page, "Awaiting acceptance").getByText(`To ${B}`).waitFor({ timeout: T });
     a.loads = 0;
     return `Token #${other}`;
 });
 await nav(b.page, "Balances");
-await liveStep("3c.3", "the transfer of the DIFFERENT token still waits for B, live; B's switch for it is off; B declines it", b, async (page, { reloaded } = {}) => {
+await liveStep("3c.3", "the transfer of the DIFFERENT token still waits for B, live; B refuses that token, which leaves what waits alone, and declines it", b, async (page, { reloaded } = {}) => {
     const waiting = card(page, "Waiting for you");
     await waiting.getByRole("link", { name: `Token #${other}`, exact: true }).waitFor({ timeout: T });
     await waiting.getByText(`From ${A}`).waitFor({ timeout: T });
@@ -738,10 +796,17 @@ await liveStep("3c.3", "the transfer of the DIFFERENT token still waits for B, l
     const file = await snap(b, "other-token-waits");
     await waiting.getByRole("link", { name: `Token #${other}`, exact: true }).click();
     await page.locator('#token-auto-accept[aria-checked="false"]').waitFor({ timeout: T });
-    // B has not agreed to this token's terms, so it cannot be turned on.
-    if (!(await page.locator("#token-auto-accept").isDisabled())) throw new Error("the switch can be turned on for a token B never accepted");
-    await see(page, `You have not accepted Token #${other} yet`);
+    await page.locator('#token-reject[aria-checked="false"]').waitFor({ timeout: T });
+    await page.locator("#token-reject").click();
+    await page.locator('#token-reject[aria-checked="true"]').waitFor({ timeout: T });
+    await see(page, `Nobody can send you Token #${other}.`);
+    await snap(b, "token-refused");
+    await nav(page, "Settings");
+    await main(page).locator('[data-testid="rejected-tokens"]').getByRole("link", { name: `Token #${other}`, exact: true }).waitFor({ timeout: T });
     await nav(page, "Balances");
+    // A token B refuses and has none of is not one of B's tokens.
+    if (await card(page, "Your tokens").getByRole("link", { name: new RegExp(`Token #${other}\\b`) }).count())
+        throw new Error("a token B refuses is listed among B's tokens");
     await card(page, "Waiting for you").getByRole("button", { name: "Decline" }).click();
     await toast(page, "Declined");
     await gone(page, "Waiting for you");
@@ -752,14 +817,16 @@ await liveStep("3c.3b", "what B declined is back in A's balance, live", a, async
     await gone(page, "Awaiting acceptance");
     if (!reloaded && a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
 });
-
-// What the two hold after the transfers so far, as the wallet writes it.
-const amount = (units) => {
-    const text = String(units).padStart(5, "0");
-    return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
-};
-const extra = HISTORY_N > 0 ? HISTORY_N * 100 : 0;
-const afterLink = { a: amount(9645000 - extra - 32500), b: amount(355000 + extra + 32500) };
+await step("3c.3c", "A cannot send B the token B refuses: it fails, and nothing waits", a, async (page) => {
+    await sendOther(page, "once more");
+    const failed = page.locator("[data-sonner-toast]").filter({ hasText: "Could not send" }).first();
+    await failed.waitFor({ timeout: T });
+    const said = (await failed.innerText()).replace(/\s+/g, " ");
+    await nav(page, "Balances");
+    await page.waitForTimeout(1500);
+    if (await card(page, "Awaiting acceptance").count()) throw new Error("it waits for B all the same");
+    return said;
+});
 
 let link = "";
 await step("3e.1", "B builds a request link on Receive", b, async (page) => {
@@ -787,14 +854,16 @@ await step("3e.2", "A opens the link, the Send form is filled in, and A sends it
         throw new Error("the form holds " + JSON.stringify(got));
     const file = await snap(a, "send-from-link");
     await send(a, B, "", "", { link: true });
-    await see(page, afterLink.a);
+    bal.a -= 32500;
+    await see(page, amount(bal.a));
     a.loads = 0;
     return file;
 });
 
 await nav(b.page, "Balances");
 await liveStep("3e.3", "what A paid from the link arrives in B's balance, live", b, async (page, { reloaded } = {}) => {
-    await card(page, "Your tokens").getByText(afterLink.b, { exact: true }).waitFor({ timeout: T });
+    if (!reloaded) bal.b += 32500;
+    await card(page, "Your tokens").getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
 });
 
@@ -811,64 +880,222 @@ await step("3f.1", "there is no Sub-accounts page: holding tokens for others is 
     if (await main(page).getByText("You hold for others").count()) throw new Error("You hold for others is shown with nothing held");
 });
 
-// A custodian is a service. Here it is an account nobody signs for,
-// which the command-line client acts as: it is sent tokens by A and sets
-// them aside as held for B.
+// An account's own balance, and what one account holds for another, as
+// the service's actions name them.
+const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
+const escrow = (trustee, beneficiary, kind) => ({ trustee, beneficiary, kind, tag: "" });
+const SAVINGS = 16;
+const LOCKED = 17;
+// An escrow's settings: the beneficiary may not withdraw, deposits land,
+// anyone may deposit, it may leave in part.
+const ONE_WAY = 1, AUTO_DEPOSIT = 2, THIRD_PARTY = 4, PARTIAL = 16;
+
+// A trustee is a service. Here it is an account nobody signs for, which
+// the command-line client acts as: it is sent tokens by A and holds some
+// of them for B, in one escrow B may take from and in one B may not.
 const custodian = `tkc${rand()}`;
-/** What A sent the custodian, in the token's smallest unit. */
-let deposited = 0;
 const cli = findCli();
+/** Pushes actions and gives what `service`'s `method` returned. */
+const pushed = (actions, service, method) => {
+    const trace = JSON.parse(cli.run(["push", "--trace", "json", "-"], JSON.stringify(actions)));
+    if (trace.error) throw new Error(trace.error);
+    let found;
+    const walk = (node) => {
+        if (Array.isArray(node)) return node.forEach(walk);
+        if (!node || typeof node !== "object") return;
+        const action = node.action;
+        if (action?.sender && action.service === service && action.method === method && node.retval !== undefined) found = node.retval;
+        Object.values(node).forEach(walk);
+    };
+    walk(trace);
+    return found;
+};
 if (!cli) {
-    console.log("SKIP 3f.2-3f.4 a custodian holds tokens for B: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
+    console.log("SKIP 3f.2-3f.6, 3s.1-3s.5 a custodian holds tokens for B, and a token with a symbol: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
 } else {
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
-    const before = {};
-    await step("3f.2", `a custodian, ${custodian}, is sent 7 by A`, a, async (page) => {
+    const move = (from, to, units, memo = "") =>
+        asCustodian("transfer", { token_id: token, from, to, amount: units, memo, data: "", requireAck: false });
+    await step("3f.2", `a custodian, ${custodian}, says it accepts the token and is sent 7 by A, which lands`, a, async (page) => {
         cli.run(["create", "-i", custodian]);
-        // A token cannot be taken automatically before its terms were
-        // agreed to: the service refuses the setting.
-        let refused = false;
-        try {
-            asCustodian("setAutoAcc", { token_id: token, enabled: true });
-        } catch {
-            refused = true;
-        }
-        if (!refused) throw new Error("the custodian turned on accepting a token it never accepted");
-        await nav(b.page, "Balances");
-        before.b = (await card(b.page, "Your tokens").locator(".tabular-nums").first().innerText()).trim();
+        asCustodian("setState", { token_id: token, state: 1 });
         await send(a, custodian, "7", "deposit");
-        deposited = 70000;
-        // The custodian accepts it: its own act, and its agreement.
-        asCustodian("debit", { token_id: token, creditor: A, amount: 70000, memo: "" });
+        bal.a -= 70000;
         await nav(page, "Balances");
-        return "setAutoAcc before accepting was refused; the custodian accepted the 7";
+        await see(page, amount(bal.a));
+        if (await card(page, "Awaiting acceptance").count()) throw new Error("it waits though the custodian accepts the token");
     });
-    await liveStep("3f.3", "the custodian holds 5 for B; Held for you appears on B's open page, with no button, and B's balance does not move", b, async (page, { reloaded } = {}) => {
-        if (!reloaded) asCustodian("hold", { token_id: token, account: B, amount: 50000 });
+    await nav(b.page, "Balances");
+    await liveStep("3f.3", "the custodian holds 5 for B; Held for you appears on B's open page with a Withdraw button, and B's balance does not move", b, async (page, { reloaded } = {}) => {
+        if (!reloaded) move(own(custodian), escrow(custodian, B, SAVINGS), 50000, "savings");
         const held = page.locator('[data-testid="held-for-you"]');
         await held.getByText("5.0000").waitFor({ timeout: T });
-        await held.getByText(`by ${custodian}`).waitFor({ timeout: T });
-        await held.getByText(`${custodian} holds these for you. To get them back, ask ${custodian}.`).waitFor({ timeout: T });
-        if (await held.getByRole("button").count()) throw new Error("there is a button in Held for you");
-        const now = (await card(page, "Your tokens").locator(".tabular-nums").first().innerText()).trim();
-        if (now !== before.b) throw new Error(`B's balance went from ${before.b} to ${now}`);
+        await held.getByText(`Held by ${custodian}`).waitFor({ timeout: T });
+        await held.getByRole("button", { name: "Withdraw" }).waitFor({ timeout: T });
+        await card(page, "Your tokens").getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         const file = await snap(b, "held-for-you");
         // The same on the token's page, and in History.
         await card(page, "Your tokens").getByRole("link", { name: new RegExp(`Token #${token}\\b`) }).click();
-        await page.locator('[data-testid="held-for-you"]').getByText(`by ${custodian}`).waitFor({ timeout: T });
+        await page.locator('[data-testid="held-for-you"]').getByText(`Held by ${custodian}`).waitFor({ timeout: T });
         await nav(page, "History");
         await card(page, "History").getByText(`${custodian} now holds 5.0000 for you`).waitFor({ timeout: T });
         await nav(page, "Balances");
         return file;
     });
-    await liveStep("3f.4", "the custodian releases it; Held for you goes from B's open page", b, async (page, { reloaded } = {}) => {
-        if (!reloaded) asCustodian("release", { token_id: token, account: B, amount: 50000 });
+    await step("3f.4", "B withdraws it: it is in B's balance, Held for you goes, and History says where it came from", b, async (page) => {
+        await page.locator('[data-testid="held-for-you"]').getByRole("button", { name: "Withdraw" }).click();
+        await toast(page, "It is in your balance");
+        bal.b += 50000;
+        await card(page, "Your tokens").getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
+        await page.locator('[data-testid="held-for-you"]').waitFor({ state: "detached", timeout: T });
+        if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        await nav(page, "History");
+        const entry = card(page, "History").locator("li", { hasText: `From what ${custodian} held for you` }).first();
+        await entry.waitFor({ timeout: T });
+        const text = (await entry.innerText()).replace(/\s+/g, " ");
+        if (!text.includes("+")) throw new Error("the withdrawal is not shown as coming in: " + text);
+        await nav(page, "Balances");
+        return text;
+    });
+    await liveStep("3f.5", "the custodian holds 2 more in an escrow B may not take from (as fuel is): it is shown with no button", b, async (page, { reloaded } = {}) => {
+        if (!reloaded) {
+            asCustodian("setOffer", { token_id: token, kind: LOCKED, settings: ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | PARTIAL });
+            move(own(custodian), escrow(custodian, B, LOCKED), 20000, "locked");
+        }
+        const held = page.locator('[data-testid="held-for-you"]');
+        await held.getByText("2.0000").waitFor({ timeout: T });
+        await held.getByText(`Held by ${custodian}. Only ${custodian} can move it.`).waitFor({ timeout: T });
+        if (await held.getByRole("button").count()) throw new Error("there is a button for what B may not take");
+        await card(page, "Your tokens").getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
+        if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        return await snap(b, "held-locked");
+    });
+    await liveStep("3f.6", "the custodian pays 1.5 of it out to B, in part, and takes the rest back: B's balance rises by 1.5 and Held for you goes", b, async (page, { reloaded } = {}) => {
+        if (!reloaded) {
+            move(escrow(custodian, B, LOCKED), own(B), 15000, "payout");
+            bal.b += 15000;
+            move(escrow(custodian, B, LOCKED), own(custodian), 5000);
+        }
+        await card(page, "Your tokens").getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
         await page.locator('[data-testid="held-for-you"]').waitFor({ state: "detached", timeout: T });
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         await nav(page, "History");
-        await card(page, "History").getByText(`${custodian} released 5.0000 it held for you`).waitFor({ timeout: T });
+        await card(page, "History").getByText(`${custodian} took back 0.5000 it held for you`).waitFor({ timeout: T });
         await nav(page, "Balances");
+    });
+
+    // A token with a symbol is called by it, everywhere, and a symbol is
+    // taken wherever a token's number is. The symbol service gives an
+    // issuer a symbol (what it otherwise sells), and the issuer puts it
+    // on a token it made.
+    const issuer = `tki${rand()}`;
+    const symbol = `q${rand()}`;
+    const NAME = symbol.toUpperCase();
+    let sym = 0;
+    await step("3s.1", `an issuer, ${issuer}, makes a token, puts the symbol ${symbol} on it and sends B 4.00`, b, async () => {
+        cli.run(["create", "-i", issuer]);
+        const as = (service, method, data) => ({ sender: issuer, service, method, data });
+        sym = pushed([as("tokens2", "create", { precision: 2, max_issued: 1000000 })], "tokens2", "create");
+        if (!sym) throw new Error("the new token's number was not returned");
+        const nft = pushed(
+            [
+                { sender: "symbol", service: "symbol", method: "admin_create", data: { symbol, recipient: issuer } },
+                as("symbol", "getSymbol", { symbol }),
+            ],
+            "symbol",
+            "getSymbol",
+        )?.ownerNft;
+        if (!nft) throw new Error("the symbol's NFT was not returned");
+        // The issuer accepts the symbol's NFT, then offers it to the
+        // symbol service, which holds it while the symbol is in use.
+        cli.push([
+            as("nft", "debit", { nftId: nft, memo: "" }),
+            as("nft", "credit", { nft_id: nft, debitor: "symbol", memo: "symbol for a token" }),
+            as("symbol", "assign", { token_id: sym, symbol }),
+        ]);
+        cli.push([
+            as("tokens2", "mint", { token_id: sym, amount: 50000, memo: "" }),
+            as("tokens2", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: 400, memo: "with a symbol", data: "", requireAck: false }),
+        ]);
+        return `Token #${sym} is ${NAME}`;
+    });
+    await nav(b.page, "Balances");
+    await liveStep("3s.2", "what waits for B is named by the symbol, not the number; B accepts and it is listed by its symbol", b, async (page, { reloaded } = {}) => {
+        const waiting = card(page, "Waiting for you");
+        await waiting.getByRole("link", { name: NAME, exact: true }).waitFor({ timeout: T });
+        await waiting.getByText("4.00").waitFor({ timeout: T });
+        if (await main(page).getByText(`Token #${sym}`).count()) throw new Error("the token is called by its number");
+        if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        const file = await snap(b, "symbol-waits");
+        await waiting.getByRole("button", { name: "Agree and accept", exact: true }).click();
+        await toast(page, "Accepted");
+        await card(page, "Your tokens").getByRole("link", { name: new RegExp(`\\b${NAME}\\b`) }).waitFor({ timeout: T });
+        // The question names it the same way; this time B says no, and
+        // the next transfer of it will wait again.
+        const asked = offer(page, sym);
+        await asked.getByText(`Accepted. Always accept ${NAME} from now on?`).waitFor({ timeout: T });
+        await asked.getByRole("button", { name: "Just this once" }).click();
+        await asked.waitFor({ state: "detached", timeout: T });
+        return file;
+    });
+    await step("3s.3", "the token's page, History and the Send form call it by its symbol", b, async (page) => {
+        await card(page, "Your tokens").getByRole("link", { name: new RegExp(`\\b${NAME}\\b`) }).click();
+        await main(page).locator('[data-slot="card-title"]', { hasText: NAME }).first().waitFor({ timeout: T });
+        const file = await snap(b, "symbol-token-page");
+        await nav(page, "History");
+        await card(page, "History").locator("li", { hasText: "with a symbol" }).first().getByText(NAME).waitFor({ timeout: T });
+        await nav(page, "Send");
+        await chooseToken(page, page.locator("#send-token"), sym, NAME);
+        if (!(await page.locator("#send-token").innerText()).includes(NAME)) throw new Error("the Send form does not name it by its symbol");
+        if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        return file;
+    });
+    await step("3s.4", "Receive takes a symbol where it takes a token's number, and says which token it found", a, async (page) => {
+        // A holds none of it and has never been told about it.
+        await nav(page, "Receive");
+        await see(page, "Request a payment");
+        const entry = main(page).getByLabel("Token symbol or number");
+        await entry.fill(symbol);
+        const found = main(page).locator('[data-testid="request-token-found"]');
+        await found.getByText(`${NAME}, token #${sym}`).waitFor({ timeout: T });
+        const byName = new URL(await page.locator("#request-link").inputValue()).searchParams.get("token");
+        if (byName !== String(sym)) throw new Error(`the link names the token ${byName}`);
+        const file = await snap(a, "receive-by-symbol");
+        // Its number, with or without the sign, finds the same token.
+        await entry.fill(`#${sym}`);
+        await found.getByText(`${NAME}, token #${sym}`).waitFor({ timeout: T });
+        await entry.fill("zzzzzzz");
+        await see(page, "There is no such token.");
+        await entry.fill("x1");
+        await see(page, "Enter a token's symbol or its number.");
+        if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
+        return file;
+    });
+    await step("3s.5", "an address with the symbol in it finds the token: /token/<symbol>, and a payment link written by hand", b, async (page) => {
+        await page.goto(`${APP}/token/${symbol}`);
+        await page.waitForURL(`${APP}/token/${sym}`, { timeout: 60000 });
+        await main(page).locator('[data-slot="card-title"]', { hasText: NAME }).first().waitFor({ timeout: T });
+        await page.goto(`${APP}/send?to=${issuer}&token=${NAME}&amount=1.5&memo=back`);
+        await see(page, "This is a payment request", 60000);
+        await page.waitForFunction((name) => document.querySelector("#send-token")?.textContent?.includes(name), NAME, { timeout: T });
+        const got = {
+            to: await page.locator("#send-to").inputValue(),
+            amount: await page.locator("#send-amount").inputValue(),
+        };
+        if (got.to !== issuer || got.amount !== "1.5") throw new Error("the form holds " + JSON.stringify(got));
+        const file = await snap(b, "send-by-symbol");
+        await main(page).getByRole("button", { name: "Send", exact: true }).click();
+        await toast(page, "Sent");
+        // The issuer has said nothing about its own token: it waits.
+        const waiting = card(page, "Awaiting acceptance");
+        await waiting.getByRole("link", { name: NAME, exact: true }).waitFor({ timeout: T });
+        await waiting.getByRole("button", { name: "Cancel" }).click();
+        await toast(page, "Cancelled");
+        await gone(page, "Awaiting acceptance");
+        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        b.loads = 0;
+        return file;
     });
 }
 
@@ -879,7 +1106,7 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     await page.waitForLoadState("networkidle");
     await page.waitForTimeout(1500);
     const text = await page.locator("body").innerText();
-    for (const secret of [B, A, "lunch on friday", "38."])
+    for (const secret of [B, A, "lunch on friday", amount(bal.b)])
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
     const w = await askService(`{ wallet(user: "${B}") { sysToken balances { tokenId amount } } }`);
@@ -910,7 +1137,8 @@ await step("3g.3", "after B signed out, B's page is sent no more events while A'
     const before = a.relayed.filter((r) => r.kind === "events" && r.bodies).length;
     // B accepts this token automatically, so this changes B's balance: an event of B's.
     await send(a, B, "1", "after sign-out");
-    await see(page, amount(9645000 - extra - 32500 - deposited - 10000));
+    bal.a -= 10000;
+    await see(page, amount(bal.a));
     if (a.loads) throw new Error(`A's page was loaded again ${a.loads} time(s)`);
     await b.page.waitForTimeout(3000);
     const got = a.relayed.filter((r) => r.kind === "events" && r.bodies).length - before;

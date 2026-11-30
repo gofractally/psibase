@@ -1,14 +1,15 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 
 import { AmountDialog } from "@/components/amount-dialog";
 import { TokenFacts } from "@/components/token-facts";
 import { TokenIcon } from "@/components/token-icon";
 
-import { useToken } from "@/hooks/use-tokens";
+import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { formatAmount, isZero } from "@/lib/decimal";
-import { balanceOf, tokenName, tokenOf, zeroOf } from "@/lib/wallet";
+import { heldLabel } from "@/components/held";
+import { balanceOf, stateOf, tokenName, tokenOf, zeroOf } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
@@ -30,7 +31,48 @@ const saving = {
     error: "Could not save",
 };
 
+const NoSuchToken = ({ failed }: { failed: boolean }) => (
+    <PageContainer className="max-w-xl">
+        <Card>
+            <CardHeader>
+                <CardTitle>
+                    {failed
+                        ? "This token could not be loaded"
+                        : "There is no such token"}
+                </CardTitle>
+            </CardHeader>
+            <CardContent>
+                <Button asChild variant="outline">
+                    <Link to="/">Back to your tokens</Link>
+                </Button>
+            </CardContent>
+        </Card>
+    </PageContainer>
+);
+
+/**
+ * /token/<number>, or /token/<symbol>, which goes on to the number: a
+ * token's number never changes, and its symbol can.
+ */
 export const TokenPage = () => {
+    const { id = "" } = useParams();
+    const bySymbol = /^[A-Za-z]{3,7}$/.test(id);
+    const found = useFoundToken(bySymbol ? id : "");
+    if (!bySymbol) return <TokenDetails />;
+    if (found.data) {
+        return <Navigate to={`/token/${found.data.id}`} replace />;
+    }
+    if (found.isPending) {
+        return (
+            <PageContainer className="max-w-xl">
+                <Skeleton className="h-64 w-full" />
+            </PageContainer>
+        );
+    }
+    return <NoSuchToken failed={found.isError} />;
+};
+
+const TokenDetails = () => {
     const { id } = useParams();
     const tokenId = id && /^[1-9]\d{0,9}$/.test(id) ? Number(id) : undefined;
     const { wallet } = useWallet();
@@ -43,8 +85,8 @@ export const TokenPage = () => {
     const lookup = useToken(tokenId, held === undefined);
     const token = held ?? lookup.data ?? undefined;
 
-    const setTokenAutoAccept = usePluginFunctionMutation(
-        tokens2.settings.setTokenAutoAccept,
+    const setTokenState = usePluginFunctionMutation(
+        tokens2.settings.setTokenState,
         { toast: saving },
     );
     const burn = usePluginFunctionMutation(tokens2.transfer.burn, {
@@ -57,24 +99,7 @@ export const TokenPage = () => {
     });
 
     if (tokenId === undefined || (!token && !lookup.isPending)) {
-        return (
-            <PageContainer className="max-w-xl">
-                <Card>
-                    <CardHeader>
-                        <CardTitle>
-                            {lookup.isError
-                                ? "This token could not be loaded"
-                                : "There is no such token"}
-                        </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        <Button asChild variant="outline">
-                            <Link to="/">Back to your tokens</Link>
-                        </Button>
-                    </CardContent>
-                </Card>
-            </PageContainer>
-        );
+        return <NoSuchToken failed={lookup.isError} />;
     }
     if (!token) {
         return (
@@ -87,14 +112,11 @@ export const TokenPage = () => {
     const balance = balanceOf(wallet, tokenId);
     const hasBalance = balance !== undefined && !isZero(balance);
     const heldForMe = wallet.heldForMe.filter((h) => h.tokenId === tokenId);
-    // Said for this token alone: there is no setting for all tokens.
-    const autoAccept =
-        wallet.tokenSettings.find((s) => s.tokenId === tokenId)?.autoAccept ??
-        false;
-    // Agreeing to the token's terms happens once, the first time it is
-    // accepted (or when the user made it). Accepting automatically is a
-    // separate choice, open only after that.
-    const agreed = wallet.agreed.includes(tokenId);
+    // What happens to this token when it is sent to the user: it waits to
+    // be accepted (the default), it lands, or it is refused. Said for
+    // this token alone: there is no setting for all tokens.
+    const state = stateOf(wallet, tokenId);
+    const name = tokenName(tokenId);
 
     return (
         <PageContainer className="max-w-xl space-y-6">
@@ -149,17 +171,16 @@ export const TokenPage = () => {
                     {heldForMe.length > 0 && (
                         <div data-testid="held-for-you">
                             <div className="text-muted-foreground text-sm">
-                                Held for you, on top of your balance. To get
-                                these back, ask whoever holds them.
+                                Held for you, on top of your balance.
                             </div>
                             <ul className="divide-y">
                                 {heldForMe.map((h) => (
                                     <li
-                                        key={h.custodian}
+                                        key={`${h.custodian}/${h.kind}`}
                                         className="flex justify-between gap-4 py-1.5 text-sm"
                                     >
                                         <span className="truncate">
-                                            by {h.custodian}
+                                            {heldLabel(h)}
                                         </span>
                                         <span className="tabular-nums">
                                             {formatAmount(h.amount)}
@@ -183,25 +204,47 @@ export const TokenPage = () => {
                                 Accept this token automatically
                             </Label>
                             <p className="text-muted-foreground text-sm">
-                                {!agreed
-                                    ? `You have not accepted ${tokenName(tokenId)} yet. The first time you accept it you agree to its terms; after that you can have it arrive automatically.`
-                                    : autoAccept
-                                      ? `What people send you of ${tokenName(tokenId)} goes straight into your balance.`
-                                      : `What people send you of ${tokenName(tokenId)} waits until you accept or decline it. You have agreed to its terms already: accepting a payment says nothing more about them.`}{" "}
-                                This is chosen for each token by itself.
+                                {state === "accept"
+                                    ? `What people send you of ${name} goes straight into your balance.`
+                                    : state === "reject"
+                                      ? `Nobody can send you ${name}.`
+                                      : `What people send you of ${name} waits until you accept or decline it.`}{" "}
+                                Accepting a token is agreeing to its terms, so
+                                this is chosen for each token by itself.
                             </p>
                         </div>
                         <Switch
                             id="token-auto-accept"
-                            checked={autoAccept}
-                            // Turning it on needs the agreement; turning
-                            // it off never does.
-                            disabled={
-                                (!agreed && !autoAccept) ||
-                                setTokenAutoAccept.isPending
-                            }
+                            checked={state === "accept"}
+                            disabled={setTokenState.isPending}
                             onCheckedChange={(on) =>
-                                setTokenAutoAccept.mutate([tokenId, on])
+                                setTokenState.mutate([
+                                    tokenId,
+                                    on ? "accept" : "ask",
+                                ])
+                            }
+                        />
+                    </div>
+                    <div className="flex items-start justify-between gap-4">
+                        <div className="space-y-1">
+                            <Label htmlFor="token-reject">
+                                Refuse this token
+                            </Label>
+                            <p className="text-muted-foreground text-sm">
+                                A transfer of {name} to you fails, so that it
+                                never waits for you either. What you hold of
+                                it, and what already waits, is not touched.
+                            </p>
+                        </div>
+                        <Switch
+                            id="token-reject"
+                            checked={state === "reject"}
+                            disabled={setTokenState.isPending}
+                            onCheckedChange={(on) =>
+                                setTokenState.mutate([
+                                    tokenId,
+                                    on ? "reject" : "ask",
+                                ])
                             }
                         />
                     </div>
