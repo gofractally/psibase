@@ -31,6 +31,17 @@ impl Writer {
         self
     }
     /// The caller has checked the length.
+    pub fn u128(&mut self, v: u128) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    /// Up to 65535 bytes, with their length before them.
+    pub fn bytes(&mut self, v: &[u8]) -> &mut Self {
+        debug_assert!(v.len() <= u16::MAX as usize);
+        self.u16(v.len() as u16);
+        self.0.extend_from_slice(v);
+        self
+    }
     pub fn str(&mut self, v: &str) -> &mut Self {
         debug_assert!(v.len() <= u8::MAX as usize);
         self.0.push(v.len() as u8);
@@ -72,6 +83,13 @@ impl<'a> Reader<'a> {
     }
     pub fn hash(&mut self) -> Option<Hash> {
         self.take(32)?.try_into().ok()
+    }
+    pub fn u128(&mut self) -> Option<u128> {
+        Some(u128::from_le_bytes(self.take(16)?.try_into().ok()?))
+    }
+    pub fn bytes(&mut self) -> Option<Vec<u8>> {
+        let n = self.u16()? as usize;
+        Some(self.take(n)?.to_vec())
     }
     pub fn str(&mut self) -> Option<String> {
         let n = self.u8()? as usize;

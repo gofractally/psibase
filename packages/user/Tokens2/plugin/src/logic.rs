@@ -7,9 +7,10 @@ use psibase::AccountNumber;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use tokens2_core::events::{self, Event, Source};
-use tokens2_core::view::{TokenInfo, View};
-use tokens2_core::{decimal, hook, token_flag, user_flag, Hash};
+use tokens2_core::events::{self, Event};
+use tokens2_core::ledger::{claimable, Addr};
+use tokens2_core::view::{Escrow, Holding, TokenInfo, View};
+use tokens2_core::{decimal, kind, setting, token_flag, Hash, State};
 
 /// The token service's account name, and its site.
 pub const SERVICE: &str = "tokens2";
@@ -134,13 +135,13 @@ pub fn temp_icon_path(hash: &Hash) -> String {
 // ---------------------------------------------------------------------
 // The text of the queries
 
-const TOKEN_FIELDS: &str = "id precision flags nft issued burned maxIssued policy hooks iconHash";
+const TOKEN_FIELDS: &str = "id precision flags nft issued burned maxIssued iconHash symbol";
 
 fn snapshot_fields() -> String {
     format!(
-        "sysToken userFlags tokens {{ {TOKEN_FIELDS} }} balances {{ tokenId amount }} \
-         pending {{ creditor debitor tokenId amount }} balFlags {{ tokenId flags }} \
-         agreed held {{ custodian account tokenId amount }}"
+        "sysToken tokens {{ {TOKEN_FIELDS} }} \
+         holdings {{ tokenId own heldForOthers heldForMe state }} \
+         escrows {{ tokenId trustee beneficiary kind tag amount settings memo data }}"
     )
 }
 
@@ -186,6 +187,34 @@ pub fn owned_tokens_query(user: &str) -> Result<String> {
     Ok(format!("query {{ ownedTokens(user: \"{user}\") {{ {TOKEN_FIELDS} ownershipPending }} }}"))
 }
 
+/// What a person typed to name a token: its number ("3", "#3"), or its
+/// symbol ("cfe"). A symbol is never all digits, so the two never clash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenName {
+    Number(u32),
+    Symbol(String),
+}
+
+pub fn token_name(text: &str) -> Result<TokenName> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return match digits.parse::<u32>() {
+            Ok(id) if id != 0 => Ok(TokenName::Number(id)),
+            _ => Err(ErrorType::TokenNotFound(0)),
+        };
+    }
+    let symbol = text.to_ascii_lowercase();
+    match account_value(&symbol) {
+        Ok(value) if value != 0 => Ok(TokenName::Symbol(symbol)),
+        _ => Err(ErrorType::InvalidAccount(text.to_string())),
+    }
+}
+
+pub fn token_by_symbol_query(symbol: &str) -> String {
+    format!("query {{ tokenBySymbol(symbol: \"{symbol}\") {{ {TOKEN_FIELDS} }} }}")
+}
+
 /// A page size as asked for: 0 is the usual page, and none is over 100.
 pub fn page_size(first: u32) -> u32 {
     match first {
@@ -211,8 +240,8 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
         args.push_str(&format!(", before: \"{after}\""));
     }
     Ok(format!(
-        "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} tokenId kind a b \
-         amount memo }} }} pageInfo {{ hasPreviousPage }} }} }}"
+        "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
+         tokenId kind a b c d fromKind toKind tag amount memo }} }} pageInfo {{ hasPreviousPage }} }} }}"
     ))
 }
 
@@ -230,17 +259,25 @@ struct Response<T> {
     errors: Option<Vec<GraphQlError>>,
 }
 
-/// The `data` of a GraphQL answer, or its first error.
 fn data<T: DeserializeOwned>(json: &str) -> Result<T> {
     let response: Response<T> = serde_json::from_str(json).map_err(query_error)?;
-    if let Some(error) = response.errors.and_then(|errors| errors.into_iter().next()) {
-        return Err(query_error(error.message));
+    if let Some(error) = response.errors.as_ref().and_then(|errors| errors.first()) {
+        return Err(query_error(&error.message));
     }
     response.data.ok_or_else(|| query_error("no data"))
 }
 
 fn raw_amount(digits: &str) -> Result<u64> {
     digits.parse().map_err(|_| query_error(format!("not an amount: {digits}")))
+}
+
+fn bytes_from_hex(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    bytes.chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
 }
 
 #[derive(Deserialize)]
@@ -253,9 +290,8 @@ pub struct TokenJson {
     issued: String,
     burned: String,
     max_issued: String,
-    policy: String,
-    hooks: u32,
     icon_hash: Option<String>,
+    symbol: String,
 }
 
 impl TokenJson {
@@ -273,9 +309,8 @@ impl TokenJson {
                 issued: raw_amount(&self.issued)?,
                 burned: raw_amount(&self.burned)?,
                 max_issued: raw_amount(&self.max_issued)?,
-                policy: account_value(&self.policy)?,
-                hooks: self.hooks,
                 icon,
+                symbol: self.symbol.clone(),
             },
         ))
     }
@@ -283,47 +318,35 @@ impl TokenJson {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AmountJson {
+struct HoldingJson {
     token_id: u32,
-    amount: String,
+    own: String,
+    held_for_others: String,
+    held_for_me: String,
+    state: u8,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PendingJson {
-    creditor: String,
-    debitor: String,
+struct EscrowJson {
     token_id: u32,
+    trustee: String,
+    beneficiary: String,
+    kind: u8,
+    tag: String,
     amount: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FlagsJson {
-    token_id: u32,
-    flags: u8,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HeldJson {
-    custodian: String,
-    account: String,
-    token_id: u32,
-    amount: String,
+    settings: u8,
+    memo: String,
+    data: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotJson {
     sys_token: u32,
-    user_flags: u8,
     tokens: Vec<TokenJson>,
-    balances: Vec<AmountJson>,
-    pending: Vec<PendingJson>,
-    bal_flags: Vec<FlagsJson>,
-    agreed: Vec<u32>,
-    held: Vec<HeldJson>,
+    holdings: Vec<HoldingJson>,
+    escrows: Vec<EscrowJson>,
 }
 
 #[derive(Deserialize)]
@@ -345,7 +368,6 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
         me,
         block,
         sys_token: snapshot.sys_token,
-        user_flags: snapshot.user_flags,
         watched: watch.iter().copied().filter(|id| *id != 0).collect(),
         ..View::default()
     };
@@ -353,22 +375,62 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
         let (id, info) = token.info()?;
         view.tokens.insert(id, info);
     }
-    for row in &snapshot.balances {
-        view.balances.insert(row.token_id, raw_amount(&row.amount)?);
+    for row in &snapshot.holdings {
+        view.holdings.insert(
+            row.token_id,
+            Holding {
+                own: raw_amount(&row.own)?,
+                held_for_others: raw_amount(&row.held_for_others)?,
+                held_for_me: raw_amount(&row.held_for_me)?,
+                state: State::from_u8(row.state).ok_or_else(|| query_error("bad state"))?,
+            },
+        );
     }
-    for row in &snapshot.pending {
-        let key = (account_value(&row.creditor)?, account_value(&row.debitor)?, row.token_id);
-        view.pending.insert(key, raw_amount(&row.amount)?);
-    }
-    for row in &snapshot.bal_flags {
-        view.bal_flags.insert(row.token_id, row.flags);
-    }
-    view.agreed = snapshot.agreed.iter().copied().collect();
-    for row in &snapshot.held {
-        let key = (account_value(&row.custodian)?, account_value(&row.account)?, row.token_id);
-        view.held.insert(key, raw_amount(&row.amount)?);
+    for row in &snapshot.escrows {
+        let addr = Addr {
+            trustee: account_value(&row.trustee)?,
+            beneficiary: account_value(&row.beneficiary)?,
+            kind: row.kind,
+            tag: tag_value(&row.tag).ok_or_else(|| query_error("bad tag"))?,
+        };
+        view.escrows.insert(
+            (row.token_id, addr),
+            Escrow {
+                amount: raw_amount(&row.amount)?,
+                settings: row.settings,
+                memo: row.memo.clone(),
+                data: bytes_from_hex(&row.data).ok_or_else(|| query_error("bad data"))?,
+            },
+        );
     }
     Ok(view)
+}
+
+/// A tag as text: empty for none, else 32 hex digits.
+pub fn tag_text(tag: u128) -> String {
+    if tag == 0 {
+        String::new()
+    } else {
+        format!("{tag:032x}")
+    }
+}
+
+pub fn tag_value(text: &str) -> Option<u128> {
+    if text.is_empty() {
+        return Some(0);
+    }
+    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u128::from_str_radix(text, 16).ok().filter(|tag| *tag != 0)
+}
+
+/// The tag of a waiting transfer, as a page hands it back.
+pub fn pending_tag(text: &str) -> Result<String> {
+    match tag_value(text) {
+        Some(tag) if tag != 0 => Ok(tag_text(tag)),
+        _ => Err(query_error("not a waiting transfer")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -376,7 +438,6 @@ struct TokenData {
     token: Option<TokenJson>,
 }
 
-/// The answer to `token_query`.
 pub fn token_from_json(json: &str) -> Result<Option<(u32, TokenInfo)>> {
     let data: TokenData = data(json)?;
     data.token.map(|token| token.info()).transpose()
@@ -384,8 +445,18 @@ pub fn token_from_json(json: &str) -> Result<Option<(u32, TokenInfo)>> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct TokenBySymbolData {
+    token_by_symbol: Option<TokenJson>,
+}
+
+pub fn token_by_symbol_from_json(json: &str) -> Result<Option<(u32, TokenInfo)>> {
+    let data: TokenBySymbolData = data(json)?;
+    data.token_by_symbol.map(|token| token.info()).transpose()
+}
+
+#[derive(Deserialize)]
 struct TokensData {
-    tokens: Option<Vec<Option<TokenJson>>>,
+    tokens: Vec<Option<TokenJson>>,
 }
 
 #[derive(Deserialize)]
@@ -402,15 +473,13 @@ struct OwnedData {
     owned_tokens: Vec<OwnedJson>,
 }
 
-/// A token of the issuer's page: one the user owns, or one whose
-/// ownership was sent to the user and waits to be accepted.
+/// A token on its owner's page.
 pub struct OwnedToken {
     pub id: u32,
     pub info: TokenInfo,
     pub ownership_pending: bool,
 }
 
-/// The answer to `owned_tokens_query`.
 pub fn owned_from_json(json: &str) -> Result<Vec<OwnedToken>> {
     let data: OwnedData = data(json)?;
     data.owned_tokens
@@ -422,11 +491,10 @@ pub fn owned_from_json(json: &str) -> Result<Vec<OwnedToken>> {
         .collect()
 }
 
-/// The answer to `tokens_query`: the tokens that exist.
+/// The tokens of the answer that exist, with their details.
 pub fn tokens_from_json(json: &str) -> Result<Vec<(u32, TokenInfo)>> {
     let data: TokensData = data(json)?;
-    let list = data.tokens.ok_or_else(|| query_error("no tokens"))?;
-    list.iter().flatten().map(|token| token.info()).collect()
+    data.tokens.iter().flatten().map(|token| token.info()).collect()
 }
 
 // ---------------------------------------------------------------------
@@ -452,7 +520,8 @@ pub fn block_events(view: &View, block: u32, bodies: &[Vec<u8>]) -> Option<Vec<E
 
 /// Applies one block's event bodies to the view. `false`: the view could
 /// not have been complete; start again. A block the view already covers
-/// changes nothing.
+/// changes nothing. The symbols of the tokens the view holds are kept:
+/// the ledger's events say nothing of them.
 pub fn apply_bodies(view: &mut View, block: u32, bodies: &[Vec<u8>]) -> bool {
     match block_events(view, block, bodies) {
         Some(events) => view.apply_block(block, &events),
@@ -479,24 +548,34 @@ pub struct Notice {
     pub link: String,
 }
 
-/// The decimal places of every token the view holds. A view forgets a
-/// token nothing of the user's mentions any more, so a notice about the
-/// event that ended the mention needs the places from before it.
-pub fn precisions(view: &View) -> BTreeMap<u32, u8> {
-    view.tokens.iter().map(|(id, info)| (*id, info.precision)).collect()
+/// How a token is called: its symbol if it has one, otherwise its number.
+pub fn token_label(id: u32, symbol: &str) -> String {
+    if symbol.is_empty() {
+        format!("Token #{id}")
+    } else {
+        symbol.to_ascii_uppercase()
+    }
+}
+
+/// The decimal places and the label of every token the view holds. A
+/// view forgets a token nothing of the user's mentions any more, so a
+/// notice about the event that ended the mention needs them from before.
+pub fn precisions(view: &View) -> BTreeMap<u32, (u8, String)> {
+    view.tokens
+        .iter()
+        .map(|(id, info)| (*id, (info.precision, token_label(*id, &info.symbol))))
+        .collect()
 }
 
 /// What to tell `me` about one block's events: only what somebody else
-/// did that concerns them. An event that echoes `me`'s own action (they
-/// sent, accepted, declined, took back; they, as a custodian, held or
-/// released) tells them nothing new and gives no notice. The events do
-/// not say who acted, so "own action" is decided by `me`'s part in the
-/// event. Amounts are written with the token's decimal places from
-/// `precisions`; a token not listed is written whole.
-pub fn notices(me: u64, precisions: &BTreeMap<u32, u8>, events: &[Event]) -> Vec<Notice> {
-    let amount = |token: u32, raw: u64| {
-        let places = precisions.get(&token).copied().unwrap_or(0);
-        format!("{} of token #{token}", decimal::format(raw, places))
+/// did that concerns them. An event that echoes what `me` did themselves
+/// tells them nothing new and gives no notice. The events do not say who
+/// acted, so that is decided by `me`'s part in the event: where it is
+/// certain somebody else acted, there is a notice.
+pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Event]) -> Vec<Notice> {
+    let amount = |token: u32, raw: u64| match precisions.get(&token) {
+        Some((places, label)) => format!("{} {label}", decimal::format(raw, *places)),
+        None => format!("{} of token #{token}", decimal::format(raw, 0)),
     };
     let notice = |title: String, memo: &str| Notice {
         title,
@@ -509,80 +588,55 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, u8>, events: &[Event]) -> Vec
     }
     for event in events {
         match event {
-            // Sent to me and waiting for me to accept.
-            Event::Credited { token, creditor, debitor, amount: raw, memo }
-                if *debitor == me && *creditor != me =>
-            {
-                let from = account_name(*creditor);
-                told.push(notice(format!("{from} sent you {}", amount(*token, *raw)), memo));
-            }
-            // Sent to me and already in my balance.
-            Event::Transferred { token, from, to, amount: raw, memo }
-                if *to == me && *from != me =>
-            {
-                let from = account_name(*from);
-                told.push(notice(format!("You received {} from {from}", amount(*token, *raw)), memo));
-            }
-            // What I sent: accepted, declined.
-            Event::Debited { token, creditor, debitor, amount: raw, memo }
-                if *creditor == me && *debitor != me =>
-            {
-                let by = account_name(*debitor);
-                told.push(notice(format!("{by} accepted {}", amount(*token, *raw)), memo));
-            }
-            Event::Rejected { token, creditor, debitor, amount: raw, memo }
-                if *creditor == me && *debitor != me =>
-            {
-                let by = account_name(*debitor);
-                told.push(notice(format!("{by} declined {}", amount(*token, *raw)), memo));
-            }
-            // What was sent to me and waiting: taken back by its sender.
-            Event::Uncredited { token, creditor, debitor, amount: raw, memo }
-                if *debitor == me && *creditor != me =>
-            {
-                let by = account_name(*creditor);
-                told.push(notice(format!("{by} took back {}", amount(*token, *raw)), memo));
-            }
-            // Recalled by the token's issuer: from my balance, from what
-            // I sent and was waiting, from what was waiting for me, or
-            // from what a custodian and I had between us.
-            Event::Recalled { token, from, source, amount: raw, memo } => {
+            Event::Transferred { token, from, to, amount: raw, memo, .. } => {
                 let what = amount(*token, *raw);
-                let title = match source {
-                    Source::Balance if *from == me => {
-                        format!("The issuer recalled {what} from you")
-                    }
-                    Source::Pending(debitor) if *from == me => {
-                        format!("The issuer recalled {what} that you sent to {}", account_name(*debitor))
-                    }
-                    Source::Pending(debitor) if *debitor == me => {
-                        format!("The issuer recalled {what} that {} sent you", account_name(*from))
-                    }
-                    Source::Held(account) if *account == me => {
-                        format!("The issuer recalled {what} that {} held for you", account_name(*from))
-                    }
-                    Source::Held(account) if *from == me => {
-                        format!("The issuer recalled {what} that you held for {}", account_name(*account))
-                    }
-                    _ => continue,
+                // Sent to me, and waiting for me to accept.
+                if to.is_pending() && to.beneficiary == me && to.trustee != me {
+                    let by = account_name(to.trustee);
+                    told.push(notice(format!("{by} sent you {what}"), memo));
+                }
+                // Sent to me, and in my balance. (What I move there
+                // myself comes from an address I am a party of.)
+                else if to.is_own() && to.trustee == me && from.trustee != me && from.beneficiary != me {
+                    let by = account_name(from.trustee);
+                    told.push(notice(format!("You received {what} from {by}"), memo));
+                }
+                // What I sent and was waiting: accepted by its receiver.
+                else if from.is_pending() && from.trustee == me && to.is_own() && to.trustee == from.beneficiary {
+                    let by = account_name(from.beneficiary);
+                    told.push(notice(format!("{by} accepted {what}"), ""));
+                }
+                // What was waiting for me went back to its sender. (If
+                // I sent it back, I know; the event does not say who did.)
+                // Not told: it would be told to the one who did it too.
+                //
+                // A custodian put something into, or took something out
+                // of, what it holds for me.
+                else if !to.is_own() && !to.is_pending() && to.beneficiary == me && to.trustee != me
+                    && from.trustee != me && from.beneficiary != me
+                {
+                    let by = account_name(to.trustee);
+                    told.push(notice(format!("{by} now holds {what} more for you"), memo));
+                } else if !from.is_own() && !from.is_pending() && from.beneficiary == me && from.trustee != me
+                    && !(to.is_own() && to.trustee == me)
+                {
+                    let by = account_name(from.trustee);
+                    told.push(notice(format!("{by} took {what} from what it held for you"), memo));
+                }
+            }
+            // Recalled by the token's issuer from somewhere I am part of.
+            Event::Recalled { token, from, amount: raw, memo } => {
+                let what = amount(*token, *raw);
+                let title = if from.is_own() && from.trustee == me {
+                    format!("The issuer recalled {what} from you")
+                } else if !from.is_own() && from.beneficiary == me {
+                    format!("The issuer recalled {what} that {} held for you", account_name(from.trustee))
+                } else if !from.is_own() && from.trustee == me {
+                    format!("The issuer recalled {what} that you held for {}", account_name(from.beneficiary))
+                } else {
+                    continue;
                 };
                 told.push(notice(title, memo));
-            }
-            // A custodian and my tokens.
-            Event::Held { token, custodian, account, amount: raw }
-                if *account == me && *custodian != me =>
-            {
-                let by = account_name(*custodian);
-                told.push(notice(format!("{by} now holds {} for you", amount(*token, *raw)), ""));
-            }
-            Event::Released { token, custodian, account, amount: raw }
-                if *account == me && *custodian != me =>
-            {
-                let by = account_name(*custodian);
-                told.push(notice(
-                    format!("{by} released {} it held for you", amount(*token, *raw)),
-                    "",
-                ));
             }
             _ => {}
         }
@@ -622,16 +676,23 @@ pub fn grouped(amount: &str) -> String {
 /// and how many transfers wait for the user to accept.
 pub fn card(view: &View) -> Card {
     let mut lines: Vec<(String, String)> = view
-        .balances
+        .holdings
         .iter()
-        .filter(|(_, raw)| **raw != 0)
+        .filter(|(_, h)| h.own != 0)
         .take(CARD_BALANCES)
-        .map(|(token, raw)| {
-            let places = view.tokens.get(token).map_or(0, |info| info.precision);
-            (format!("Token #{token}"), grouped(&decimal::format(*raw, places)))
+        .map(|(token, h)| {
+            let (places, label) = match view.tokens.get(token) {
+                Some(info) => (info.precision, token_label(*token, &info.symbol)),
+                None => (0, token_label(*token, "")),
+            };
+            (label, grouped(&decimal::format(h.own, places)))
         })
         .collect();
-    let waiting = view.pending.keys().filter(|(_, debitor, _)| *debitor == view.me).count();
+    let waiting = view
+        .escrows
+        .keys()
+        .filter(|(_, addr)| addr.is_pending() && addr.beneficiary == view.me)
+        .count();
     if waiting != 0 {
         lines.push(("Waiting for you".to_string(), waiting.to_string()));
     }
@@ -646,14 +707,11 @@ pub fn card(view: &View) -> Card {
 pub struct TokenDetails {
     pub id: u32,
     pub precision: u8,
-    pub untransferable: bool,
+    pub symbol: String,
     pub unrecallable: bool,
-    pub policy_locked: bool,
     pub issued: String,
     pub burned: String,
     pub max_issued: String,
-    pub policy: String,
-    pub policy_overrides: bool,
     pub icon_hash: String,
 }
 
@@ -661,6 +719,9 @@ pub struct TokenDetails {
 pub struct BalanceLine {
     pub token_id: u32,
     pub amount: String,
+    pub held_for_me: String,
+    pub held_for_others: String,
+    pub state: State,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -669,6 +730,8 @@ pub struct PendingLine {
     pub creditor: String,
     pub debitor: String,
     pub amount: String,
+    pub memo: String,
+    pub tag: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -677,13 +740,9 @@ pub struct HeldLine {
     pub account: String,
     pub token_id: u32,
     pub amount: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TokenSettingLine {
-    pub token_id: u32,
-    pub auto_accept: bool,
-    pub keep_zero: bool,
+    pub kind: u8,
+    pub withdrawable: bool,
+    pub whole_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -693,15 +752,10 @@ pub struct WalletData {
     pub sys_token: u32,
     pub tokens: Vec<TokenDetails>,
     pub balances: Vec<BalanceLine>,
+    /// Transfers that wait, either way.
     pub pending: Vec<PendingLine>,
-    pub keep_zero: bool,
-    pub token_settings: Vec<TokenSettingLine>,
-    /// The tokens whose terms the user has agreed to.
-    pub agreed: Vec<u32>,
-    /// What others hold for the user.
+    /// What others hold for the user, other than waiting transfers.
     pub held_for_me: Vec<HeldLine>,
-    /// What the user, as a custodian, holds for others.
-    pub holding: Vec<HeldLine>,
 }
 
 pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
@@ -709,14 +763,11 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
     TokenDetails {
         id,
         precision: info.precision,
-        untransferable: info.flags & token_flag::UNTRANSFERABLE != 0,
+        symbol: info.symbol.clone(),
         unrecallable: info.flags & token_flag::UNRECALLABLE != 0,
-        policy_locked: info.flags & token_flag::POLICY_LOCKED != 0,
         issued: amount(info.issued),
         burned: amount(info.burned),
         max_issued: amount(info.max_issued),
-        policy: account_name(info.policy),
-        policy_overrides: info.hooks & hook::OVERRIDE != 0,
         icon_hash: info.icon.as_ref().map(|hash| to_hex(hash)).unwrap_or_default(),
     }
 }
@@ -728,72 +779,91 @@ pub fn wallet(view: &View) -> WalletData {
     let amount = |token: u32, raw: u64| {
         decimal::format(raw, view.tokens.get(&token).map_or(0, |info| info.precision))
     };
-    let held = |mine: bool| -> Vec<HeldLine> {
-        view.held
-            .iter()
-            .filter(|((custodian, _, _), _)| (*custodian == view.me) == mine)
-            .map(|((custodian, account, token), raw)| HeldLine {
-                custodian: account_name(*custodian),
-                account: account_name(*account),
-                token_id: *token,
-                amount: amount(*token, *raw),
-            })
-            .collect()
-    };
     WalletData {
         user: account_name(view.me),
         block: view.block,
         sys_token: view.sys_token,
         tokens: view.tokens.iter().map(|(id, info)| token_details(*id, info)).collect(),
         balances: view
-            .balances
+            .holdings
             .iter()
-            .map(|(token, raw)| BalanceLine { token_id: *token, amount: amount(*token, *raw) })
+            .map(|(token, h)| BalanceLine {
+                token_id: *token,
+                amount: amount(*token, h.own),
+                held_for_me: amount(*token, h.held_for_me),
+                held_for_others: amount(*token, h.held_for_others),
+                state: h.state,
+            })
             .collect(),
         pending: view
-            .pending
+            .escrows
             .iter()
-            .map(|((creditor, debitor, token), raw)| PendingLine {
+            .filter(|((_, addr), _)| addr.is_pending())
+            .map(|((token, addr), e)| PendingLine {
                 token_id: *token,
-                creditor: account_name(*creditor),
-                debitor: account_name(*debitor),
-                amount: amount(*token, *raw),
+                creditor: account_name(addr.trustee),
+                debitor: account_name(addr.beneficiary),
+                amount: amount(*token, e.amount),
+                memo: e.memo.clone(),
+                tag: tag_text(addr.tag),
             })
             .collect(),
-        // Accepting automatically is said token by token: there is no
-        // general setting to show.
-        keep_zero: view.user_flags & user_flag::KEEP_ZERO != 0,
-        token_settings: view
-            .bal_flags
+        held_for_me: view
+            .escrows
             .iter()
-            .map(|(token, flags)| TokenSettingLine {
+            .filter(|((_, addr), _)| !addr.is_pending() && addr.beneficiary == view.me)
+            .map(|((token, addr), e)| HeldLine {
+                custodian: account_name(addr.trustee),
+                account: account_name(addr.beneficiary),
                 token_id: *token,
-                auto_accept: flags & user_flag::AUTO_DEBIT != 0,
-                keep_zero: flags & user_flag::KEEP_ZERO != 0,
+                amount: amount(*token, e.amount),
+                kind: addr.kind,
+                withdrawable: claimable(e.settings),
+                whole_only: e.settings & setting::PARTIAL == 0,
             })
             .collect(),
-        agreed: view.agreed.iter().copied().collect(),
-        held_for_me: held(false),
-        holding: held(true),
     }
 }
 
 // ---------------------------------------------------------------------
 // History
 
-/// The name of a stored event, by `tokens2_core::events::Event::index`.
-pub fn kind_name(kind: u8) -> Option<&'static str> {
+/// What a stored movement was, from the two addresses it moved between.
+/// `kind` is `tokens2_core::events::Event::index`. Gives the name, and
+/// the two accounts a page shows with it.
+pub fn describe(
+    kind: u8,
+    from: (&str, &str, u8),
+    to: (&str, &str, u8),
+) -> Option<(&'static str, String, String)> {
+    let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
+    let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
+    let s = |text: &str| text.to_string();
     Some(match kind {
-        3 => "minted",
-        4 => "burned",
-        5 => "recalled",
-        6 => "transferred",
-        7 => "credited",
-        8 => "debited",
-        9 => "uncredited",
-        10 => "rejected",
-        11 => "held",
-        12 => "released",
+        2 => ("minted", s(to.0), String::new()),
+        3 => ("burned", s(from.0), String::new()),
+        4 => {
+            let other = if from.0 == from.1 { String::new() } else { s(from.1) };
+            ("recalled", s(from.0), other)
+        }
+        5 => {
+            if pending(to) {
+                // Sent, and it waits: the sender holds it for the receiver.
+                ("credited", s(to.0), s(to.1))
+            } else if pending(from) && own(to) && to.0 == from.1 {
+                ("debited", s(from.0), s(from.1))
+            } else if pending(from) && own(to) && to.0 == from.0 {
+                ("returned", s(from.0), s(from.1))
+            } else if own(from) && own(to) {
+                ("transferred", s(from.0), s(to.0))
+            } else if own(from) {
+                ("held", s(to.0), s(to.1))
+            } else if own(to) {
+                ("released", s(from.0), s(from.1))
+            } else {
+                ("moved", s(from.0), s(to.1))
+            }
+        }
         _ => return None,
     })
 }
@@ -812,6 +882,10 @@ struct ActivityJson {
     kind: u8,
     a: String,
     b: String,
+    c: String,
+    d: String,
+    from_kind: u8,
+    to_kind: u8,
     amount: String,
     memo: String,
 }
@@ -887,12 +961,18 @@ impl RawHistory {
                 serde_json::Value::String(text) => text,
                 other => other.to_string(),
             };
+            let (kind, account, counterparty) = describe(
+                node.kind,
+                (&node.a, &node.b, node.from_kind),
+                (&node.c, &node.d, node.to_kind),
+            )
+            .unwrap_or(("unknown", node.a.clone(), node.c.clone()));
             items.push(ActivityLine {
                 cursor,
-                kind: kind_name(node.kind).unwrap_or("unknown").to_string(),
+                kind: kind.to_string(),
                 token_id: node.token_id,
-                account: node.a,
-                counterparty: node.b,
+                account,
+                counterparty,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
                 time: node.block.and_then(|block| block.block_time).unwrap_or_default(),

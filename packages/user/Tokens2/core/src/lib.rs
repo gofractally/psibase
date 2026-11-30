@@ -2,6 +2,10 @@
 //! keeps of one account, written against a storage trait so that the same
 //! code runs on chain, in the plugin and in native tests.
 //!
+//! The design is gofractally/psibase#2325: one concept, the escrow (an
+//! amount of one token held by one account for another), and one action
+//! that moves funds between two addresses.
+//!
 //! - [`ledger`]: what the rules need from storage and from other services.
 //! - [`actions`]: every state change, as `execute(ledger, sender, action)`.
 //! - [`events`]: the events, who may read each, and their bytes.
@@ -31,61 +35,90 @@ pub type Nid = u32;
 /// The sha-256 of a stored file.
 pub type Hash = [u8; 32];
 
-/// The longest memo, in bytes.
+/// The longest memo, in bytes of UTF-8 (which may be fewer characters).
 pub const MAX_MEMO: usize = 80;
+/// The most `data` a transfer may carry, in bytes.
+pub const MAX_DATA: usize = 256;
 /// The most decimal places a token may have. An amount is a u64, which
 /// holds a little over 19 digits.
 pub const MAX_PRECISION: u8 = 18;
 /// The largest icon, in bytes.
 pub const MAX_ICON_SIZE: u32 = 32 * 1024;
+/// The most escrows that live in one balance record (claimable, untagged:
+/// one per trustee and type), and the most offers one account makes for
+/// one token. A record is rewritten whole, so both stay short.
+pub const MAX_INLINE: usize = 16;
 
-/// What an account may set about itself, for all tokens or for one.
-pub mod user_flag {
-    /// A credit of this token to this account goes straight into its
-    /// balance instead of waiting to be accepted. For one token only,
-    /// never for all, and only for a token whose terms the account has
-    /// agreed to (`Ledger::agreed`): an account that accepted everything
-    /// could be bound to any token's terms by whoever chose to send it
-    /// some. Agreeing and accepting automatically are two things: an
-    /// account agrees once, and after that either accepts each transfer
-    /// itself, which says nothing more about the terms, or turns this on.
-    pub const AUTO_DEBIT: u8 = 1 << 0;
-    /// An emptied balance keeps its row. Storage only: no query or event
-    /// shows whether a row exists.
-    pub const KEEP_ZERO: u8 = 1 << 1;
-    pub const ALL: u8 = AUTO_DEBIT | KEEP_ZERO;
+/// The type of an escrow: one byte of its address.
+pub mod kind {
+    /// No type: `trustee.beneficiary`. With trustee and beneficiary the
+    /// same account and no tag, this is that account's own balance.
+    pub const NONE: u8 = 0;
+    /// A transfer that waits to be accepted. Reserved: made only by a
+    /// transfer that waits, never named as a destination. Its settings are
+    /// implied (the default ones) and it always has a tag.
+    pub const PENDING: u8 = 1;
+    /// Fuel held by the resource service.
+    pub const FUEL: u8 = 2;
+    /// From here up a trustee gives the types its own meaning.
+    pub const FIRST_FREE: u8 = 16;
+}
+
+/// The settings of an escrow, set when it is opened. Zero is the default,
+/// which is what a waiting transfer has: the beneficiary may withdraw,
+/// nothing arrives unasked, the escrow goes when it is empty, and funds
+/// leave only in full. An escrow with the default settings stores none.
+pub mod setting {
+    /// The beneficiary may NOT move funds out: only the trustee may.
+    pub const ONE_WAY: u8 = 1 << 0;
+    /// Deposits land without the trustee approving each.
+    pub const AUTO_DEPOSIT: u8 = 1 << 1;
+    /// Someone other than the beneficiary may deposit. Only with
+    /// `AUTO_DEPOSIT`.
+    pub const THIRD_PARTY: u8 = 1 << 2;
+    /// The escrow and its settings survive an empty balance.
+    pub const KEEP_ZERO: u8 = 1 << 3;
+    /// Funds may leave in part. Without it, only in full.
+    pub const PARTIAL: u8 = 1 << 4;
+    pub const ALL: u8 = ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | KEEP_ZERO | PARTIAL;
+    /// What the resource service offers for fuel.
+    pub const FUEL: u8 = ALL;
+    /// What an exchange offers for deposits.
+    pub const EXCHANGE: u8 = AUTO_DEPOSIT | KEEP_ZERO | PARTIAL;
+}
+
+/// What an account does with deposits of one token to its own balance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum State {
+    /// They wait until the account accepts them. The default, and what a
+    /// token the account has never seen gets.
+    #[default]
+    Ask = 0,
+    /// They land, unless the sender asked for acknowledgement. Accepting
+    /// a token is agreeing to its terms.
+    Accept = 1,
+    /// They fail, including one that would only have waited.
+    Reject = 2,
+}
+
+impl State {
+    pub fn from_u8(v: u8) -> Option<State> {
+        match v {
+            0 => Some(State::Ask),
+            1 => Some(State::Accept),
+            2 => Some(State::Reject),
+            _ => None,
+        }
+    }
 }
 
 /// What a token's owner may set about the token.
 pub mod token_flag {
-    /// Only the owner may credit this token to anyone.
-    pub const UNTRANSFERABLE: u8 = 1 << 0;
     /// The owner can no longer recall. Cannot be cleared.
-    pub const UNRECALLABLE: u8 = 1 << 1;
-    /// The owner can no longer change the policy. Cannot be cleared.
-    pub const POLICY_LOCKED: u8 = 1 << 2;
-    pub const ALL: u8 = UNTRANSFERABLE | UNRECALLABLE | POLICY_LOCKED;
-    pub const ONE_WAY: u8 = UNRECALLABLE | POLICY_LOCKED;
-}
-
-/// Which actions on a token call its policy first. One bit per action;
-/// the top bit is a capability rather than an action.
-pub mod hook {
-    pub const MINT: u32 = 1 << 0;
-    pub const BURN: u32 = 1 << 1;
-    pub const RECALL: u32 = 1 << 2;
-    pub const CREDIT: u32 = 1 << 3;
-    pub const DEBIT: u32 = 1 << 4;
-    pub const UNCREDIT: u32 = 1 << 5;
-    pub const REJECT: u32 = 1 << 6;
-    pub const HOLD: u32 = 1 << 7;
-    pub const RELEASE: u32 = 1 << 8;
-    pub const ACTIONS: u32 = (1 << 9) - 1;
-    /// The policy may answer "skip" and may use the policy-only actions
-    /// that move, mint and burn balances of its token. A policy with this
-    /// bit is trusted with every balance of the token.
-    pub const OVERRIDE: u32 = 1 << 31;
-    pub const ALL: u32 = ACTIONS | OVERRIDE;
+    pub const UNRECALLABLE: u8 = 1 << 0;
+    pub const ALL: u8 = UNRECALLABLE;
+    /// Settings that cannot be turned off again.
+    pub const ONE_WAY: u8 = UNRECALLABLE;
 }
 
 /// Why an action was refused. The chain aborts the transaction with the
@@ -98,29 +131,34 @@ pub enum Error {
     Insufficient,
     SupplyExceeded,
     Overflow,
-    SelfTransfer,
+    SameAddress,
     NoSuchAccount,
-    Untransferable,
     Unrecallable,
-    NothingPending,
     BadPrecision,
     BadFlag,
     OneWayFlag,
     MemoTooLong,
-    NoBalConf,
-    NotAgreed,
+    BadMemo,
+    DataTooLong,
+    BadData,
     IconMissing,
     IconTooLarge,
     NoIcon,
     SysTokenSet,
     Unauthorized,
-    PolicyLocked,
-    NotPolicy,
-    PolicyRefused,
-    PolicyMayNotSkip,
-    OverrideNeedsRecallable,
-    BadHooks,
     TooManyTokens,
+    BadAddress,
+    ReservedType,
+    MayNotWithdraw,
+    WholeOnly,
+    Rejected,
+    NotOpen,
+    NoDeposits,
+    NoAckHere,
+    BadSettings,
+    BadState,
+    TooManyEscrows,
+    TooManyOffers,
 }
 
 impl Error {
@@ -133,29 +171,34 @@ impl Error {
             Error::Insufficient => "insufficient balance",
             Error::SupplyExceeded => "max issued supply exceeded",
             Error::Overflow => "amount too large",
-            Error::SelfTransfer => "sender and receiver are the same",
+            Error::SameAddress => "from and to are the same",
             Error::NoSuchAccount => "account does not exist",
-            Error::Untransferable => "token is untransferable",
             Error::Unrecallable => "token is unrecallable",
-            Error::NothingPending => "nothing pending",
             Error::BadPrecision => "precision too large",
             Error::BadFlag => "no such setting",
             Error::OneWayFlag => "this setting cannot be turned off",
-            Error::MemoTooLong => "memo too long",
-            Error::NoBalConf => "no setting for this token",
-            Error::NotAgreed => "accept this token once before accepting it automatically",
+            Error::MemoTooLong => "memo longer than 80 bytes",
+            Error::BadMemo => "memo is not text",
+            Error::DataTooLong => "data longer than 256 bytes",
+            Error::BadData => "data is not valid pjson",
             Error::IconMissing => "icon file not found",
             Error::IconTooLarge => "icon too large",
             Error::NoIcon => "token has no icon",
             Error::SysTokenSet => "system token already set",
             Error::Unauthorized => "not authorized",
-            Error::PolicyLocked => "the token's policy is locked",
-            Error::NotPolicy => "only the token's policy may do this",
-            Error::PolicyRefused => "refused by the token's policy",
-            Error::PolicyMayNotSkip => "policy answered skip without the override capability",
-            Error::OverrideNeedsRecallable => "an unrecallable token cannot have an overriding policy",
-            Error::BadHooks => "policy asked for hooks that do not exist",
             Error::TooManyTokens => "no token numbers left",
+            Error::BadAddress => "not an address",
+            Error::ReservedType => "a waiting transfer cannot be named as a destination",
+            Error::MayNotWithdraw => "only the trustee may move these funds",
+            Error::WholeOnly => "these funds leave only in full",
+            Error::Rejected => "the receiver rejects this token",
+            Error::NotOpen => "no such escrow, and the trustee does not offer one",
+            Error::NoDeposits => "the trustee has not opened this escrow to deposits",
+            Error::NoAckHere => "an escrow cannot acknowledge a transfer",
+            Error::BadSettings => "no such escrow settings",
+            Error::BadState => "no such state",
+            Error::TooManyEscrows => "too many escrows of this token for one account",
+            Error::TooManyOffers => "too many offers for one token",
         }
     }
 }

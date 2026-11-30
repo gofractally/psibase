@@ -13,10 +13,10 @@
 // the transfer itself costs.
 //
 // A third kind is the same transfer in the tokens2 service (packages/user/
-// Tokens2), which emits its events through the node's event stream
-// (gofractally/psibase#2311): once to a receiver who accepts the token
-// automatically (a direct transfer, like the Tokens case here) and once to a
-// receiver who does not (the transfer waits). To see what its events cost,
+// Tokens2, gofractally/psibase#2325), which emits its events through the
+// node's event stream (#2311): once to a receiver who accepts the token (it
+// lands, like the Tokens case here) and once to a receiver who is asked (it
+// waits, in an escrow of its own named from the transaction's id). To see what its events cost,
 // build the package with `Chain::emit` in Tokens2/service/src/chain.rs cut
 // short (no `emitEvent`, or neither that nor the stored record) and run the
 // same cases; nothing in the service selects that at run time.
@@ -46,23 +46,40 @@ using namespace psibase;
 namespace
 {
    // The actions of tokens2 that are used here. It is a Rust service with no
-   // C++ header; this is only their shape.
+   // C++ header; this is only their shape (gofractally/psibase#2325).
+   struct Tokens2Address
+   {
+      psibase::AccountNumber trustee;
+      psibase::AccountNumber beneficiary;
+      std::uint8_t           kind = 0;
+      // Empty, or the 32 hex digits of a tag
+      std::string tag;
+
+      // An account's own balance
+      static Tokens2Address own(psibase::AccountNumber account) { return {account, account, 0, {}}; }
+   };
+   PSIO_REFLECT(Tokens2Address, trustee, beneficiary, kind, tag)
+
    struct Tokens2
    {
       static constexpr auto service = psibase::AccountNumber{"tokens2"};
       std::uint32_t create(std::uint8_t precision, std::uint64_t max_issued);
       void          mint(std::uint32_t token_id, std::uint64_t amount, std::string memo);
-      void          credit(std::uint32_t          token_id,
-                           psibase::AccountNumber debitor,
-                           std::uint64_t          amount,
-                           std::string            memo);
-      void          setAutoAcc(std::uint32_t token_id, bool enabled);
+      void          transfer(std::uint32_t     token_id,
+                             Tokens2Address    from,
+                             Tokens2Address    to,
+                             std::uint64_t     amount,
+                             std::string       memo,
+                             std::vector<char> data,
+                             bool              requireAck);
+      // 0 ask, 1 accept, 2 reject
+      void setState(std::uint32_t token_id, std::uint8_t state);
    };
    PSIO_REFLECT(Tokens2,
                 method(create, precision, max_issued),
                 method(mint, token_id, amount, memo),
-                method(credit, token_id, debitor, amount, memo),
-                method(setAutoAcc, token_id, enabled))
+                method(transfer, token_id, from, to, amount, memo, data, requireAck),
+                method(setState, token_id, state))
 
    KeyPair senderKeys()
    {
@@ -154,11 +171,13 @@ namespace
       if (tok2)
       {
          auto a2 = alice.to<Tokens2>();
-         token2  = a2.create(4, 10'000'000'000'000u).returnVal();
-         REQUIRE(a2.mint(token2, 1'000'000'000'000u, "supply").succeeded());
+         token2  = a2.create(std::uint8_t{4}, std::uint64_t{10'000'000'000'000u}).returnVal();
+         REQUIRE(a2.mint(token2, std::uint64_t{1'000'000'000'000u}, std::string{"supply"}).succeeded());
          if (kind == Kind::tokens2_direct)
-            REQUIRE(bob.to<Tokens2>().setAutoAcc(token2, true).succeeded());
-         REQUIRE(a2.credit(token2, bob, 10'000u, "warm").succeeded());
+            REQUIRE(bob.to<Tokens2>().setState(token2, std::uint8_t{1}).succeeded());
+         REQUIRE(a2.transfer(token2, Tokens2Address::own(alice.id), Tokens2Address::own(bob.id),
+                             std::uint64_t{10'000}, std::string{"warm"}, std::vector<char>{}, false)
+                     .succeeded());
       }
 
       KeyList signers;
@@ -185,9 +204,10 @@ namespace
          if (tok2)
             action = Action{.sender  = alice.id,
                             .service = Tokens2::service,
-                            .method  = "credit"_m,
-                            .rawData = psio::to_pssz(std::tuple(token2, bob.id, std::uint64_t{1},
-                                                                std::to_string(i)))};
+                            .method  = "transfer"_m,
+                            .rawData = psio::to_pssz(std::tuple(
+                                token2, Tokens2Address::own(alice.id), Tokens2Address::own(bob.id),
+                                std::uint64_t{1}, std::to_string(i), std::vector<char>{}, false))};
          if (kind == Kind::null_action)
             // The id only makes each transaction distinct; the service ignores it.
             action = Action{.sender  = alice.id,

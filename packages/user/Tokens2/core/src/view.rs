@@ -1,24 +1,25 @@
 //! One reader's picture of the ledger.
 //!
 //! A view is started by a query ([`snapshot`]) and kept current by
-//! applying the events the reader is sent ([`View::apply`]). It holds the
-//! same rows the service's tables hold, restricted to what this reader
-//! may see: its own balances, pending amounts, amounts held and settings,
-//! and the public details of every token those mention.
+//! applying the events the reader is sent ([`View::apply`]). It holds what
+//! this reader may see: for each token it has anything in, what it can
+//! spend, the totals it holds for others and that are held for it, and its
+//! state for the token; every escrow it is the beneficiary of; the
+//! transfers it sent that still wait; and the public details of every
+//! token those mention.
+//!
+//! Escrows the reader is only the trustee of (an exchange's customers) are
+//! not listed: they are the reader's "held for others" total. The
+//! exception is a waiting transfer the reader sent, which it can take back.
 //!
 //! Applying an event only adds, subtracts, replaces and removes. It never
-//! decides anything the service decided: whether a credit arrived
-//! directly is told by which event was emitted.
-//!
-//! The view holds a token's details only while something of the reader's
-//! mentions the token. When an event mentions one the view does not hold,
-//! `apply` says so ([`View::missing_tokens`]); the caller reads that
-//! token as of the same block and hands it to [`View::supply_token`].
+//! decides anything the service decided: where a transfer came to rest is
+//! told by the event.
 
-use crate::events::{Event, Source};
-use crate::ledger::LedgerRead;
+use crate::events::Event;
+use crate::ledger::{claimable, Addr, LedgerRead};
 use crate::wire::{Reader, Writer};
-use crate::{Account, Amount, Hash, Nid, Tid};
+use crate::{setting, Account, Amount, Hash, Nid, State, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The public details of a token.
@@ -30,9 +31,35 @@ pub struct TokenInfo {
     pub issued: Amount,
     pub burned: Amount,
     pub max_issued: Amount,
-    pub policy: Account,
-    pub hooks: u32,
     pub icon: Option<Hash>,
+    /// The symbol on the token, as whoever supplied these details read
+    /// it from the `symbol` service; empty for none. The ledger knows
+    /// tokens by number only, and its events do not keep this current.
+    pub symbol: String,
+}
+
+/// The reader's own figures for one token.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Holding {
+    pub own: Amount,
+    pub held_for_others: Amount,
+    pub held_for_me: Amount,
+    pub state: State,
+}
+
+impl Holding {
+    fn is_empty(&self) -> bool {
+        *self == Holding::default()
+    }
+}
+
+/// An escrow as the reader sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Escrow {
+    pub amount: Amount,
+    pub settings: u8,
+    pub memo: String,
+    pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -49,19 +76,12 @@ pub struct View {
     /// Tokens kept in `tokens` whether or not anything mentions them: a
     /// page showing a token's details watches it.
     pub watched: BTreeSet<Tid>,
-    /// Non-zero balances.
-    pub balances: BTreeMap<Tid, Amount>,
-    /// Non-zero pending amounts, by (creditor, debitor, token). The
-    /// reader is one of the two.
-    pub pending: BTreeMap<(Account, Account, Tid), Amount>,
-    /// The reader's settings for all tokens, and for single tokens.
-    pub user_flags: u8,
-    pub bal_flags: BTreeMap<Tid, u8>,
-    /// The tokens whose terms the reader has agreed to.
-    pub agreed: BTreeSet<Tid>,
-    /// Non-zero amounts held, by (custodian, account, token): what
-    /// others hold for the reader, and what the reader holds for others.
-    pub held: BTreeMap<(Account, Account, Tid), Amount>,
+    /// The reader's figures for each token it has anything in or has
+    /// said something about.
+    pub holdings: BTreeMap<Tid, Holding>,
+    /// The escrows the reader is the beneficiary of, and the waiting
+    /// transfers it sent.
+    pub escrows: BTreeMap<(Tid, Addr), Escrow>,
 }
 
 fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
@@ -73,9 +93,8 @@ fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
         issued: t.issued,
         burned: t.burned,
         max_issued: t.max_issued,
-        policy: t.policy,
-        hooks: t.hooks,
         icon: l.icon(id),
+        symbol: String::new(),
     })
 }
 
@@ -85,22 +104,29 @@ pub fn snapshot<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSe
     let mut view = View { me, block, watched: watched.clone(), ..View::default() };
     view.sys_token = l.config().sys_token;
     if me != 0 {
-        view.user_flags = l.user_flags(me);
-        view.balances = l.balances_of(me).into_iter().filter(|(_, amount)| *amount != 0).collect();
-        view.pending = l
-            .pending_of(me)
-            .into_iter()
-            .filter(|row| row.3 != 0)
-            .map(|(creditor, debitor, token, amount)| ((creditor, debitor, token), amount))
-            .collect();
-        view.bal_flags = l.bal_flags_of(me).into_iter().collect();
-        view.agreed = l.agreed_of(me).into_iter().collect();
-        view.held = l
-            .held_of(me)
-            .into_iter()
-            .filter(|row| row.3 != 0)
-            .map(|(custodian, account, token, amount)| ((custodian, account, token), amount))
-            .collect();
+        for (token, record) in l.records_of(me) {
+            let holding = Holding {
+                own: record.own,
+                held_for_others: record.held_for_others,
+                held_for_me: record.held_for_me,
+                state: record.state,
+            };
+            if !holding.is_empty() {
+                view.holdings.insert(token, holding);
+            }
+            for e in &record.claimable {
+                view.escrows.insert(
+                    (token, Addr::escrow(e.trustee, me, e.kind)),
+                    Escrow { amount: e.amount, settings: e.settings, ..Escrow::default() },
+                );
+            }
+        }
+        for (token, addr, row) in l.rows_for(me).into_iter().chain(l.pending_from(me)) {
+            view.escrows.insert(
+                (token, addr),
+                Escrow { amount: row.amount, settings: row.settings, memo: row.memo, data: row.data },
+            );
+        }
     }
     for id in view.mentioned() {
         if let Some(info) = token_info(l, id) {
@@ -115,30 +141,6 @@ pub fn read_token<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
     token_info(l, id)
 }
 
-fn add<K: Ord>(map: &mut BTreeMap<K, Amount>, key: K, amount: Amount) {
-    *map.entry(key).or_insert(0) += amount;
-}
-
-/// Takes `amount` off an entry, removing it at zero. An entry that is
-/// missing or too small means the view missed something; it is left at
-/// zero and reported, so the caller can start the view again.
-fn sub<K: Ord>(map: &mut BTreeMap<K, Amount>, key: K, amount: Amount) -> bool {
-    match map.get_mut(&key) {
-        Some(have) if *have > amount => {
-            *have -= amount;
-            true
-        }
-        Some(have) if *have == amount => {
-            map.remove(&key);
-            true
-        }
-        _ => {
-            map.remove(&key);
-            false
-        }
-    }
-}
-
 impl View {
     /// The tokens the view must hold details of.
     pub fn mentioned(&self) -> BTreeSet<Tid> {
@@ -146,10 +148,8 @@ impl View {
         if self.sys_token != 0 {
             ids.insert(self.sys_token);
         }
-        ids.extend(self.balances.keys());
-        ids.extend(self.pending.keys().map(|key| key.2));
-        ids.extend(self.bal_flags.keys());
-        ids.extend(self.held.keys().map(|key| key.2));
+        ids.extend(self.holdings.keys());
+        ids.extend(self.escrows.keys().map(|key| key.0));
         ids
     }
 
@@ -177,6 +177,88 @@ impl View {
         self.tokens.retain(|id, _| keep.contains(id));
     }
 
+    /// Whether the view lists the escrow at `addr`: the reader is its
+    /// beneficiary, or it is a waiting transfer the reader sent.
+    fn lists(&self, addr: &Addr) -> bool {
+        !addr.is_own()
+            && (addr.beneficiary == self.me || (addr.is_pending() && addr.trustee == self.me))
+    }
+
+    fn holding(&mut self, token: Tid) -> &mut Holding {
+        self.holdings.entry(token).or_default()
+    }
+
+    /// `amount` left `addr`. `false`: the view did not have that much
+    /// there, so it missed something.
+    fn leave(&mut self, token: Tid, addr: &Addr, amount: Amount) -> bool {
+        let me = self.me;
+        let mut ok = true;
+        let mut sub = |have: &mut Amount| match have.checked_sub(amount) {
+            Some(left) => *have = left,
+            None => {
+                *have = 0;
+                ok = false;
+            }
+        };
+        if addr.is_own() {
+            if addr.trustee == me {
+                sub(&mut self.holding(token).own);
+            }
+            return ok;
+        }
+        if addr.trustee == me {
+            sub(&mut self.holding(token).held_for_others);
+        }
+        if self.lists(addr) {
+            let settings = match self.escrows.get_mut(&(token, *addr)) {
+                Some(e) => {
+                    sub(&mut e.amount);
+                    let settings = e.settings;
+                    if e.amount == 0 && settings & setting::KEEP_ZERO == 0 {
+                        self.escrows.remove(&(token, *addr));
+                    }
+                    Some(settings)
+                }
+                None => None,
+            };
+            match settings {
+                Some(settings) => {
+                    if addr.beneficiary == me && claimable(settings) {
+                        sub(&mut self.holding(token).held_for_me);
+                    }
+                }
+                None => ok = false,
+            }
+        }
+        ok
+    }
+
+    /// `amount` arrived at `addr`, an escrow with `settings` if it is one.
+    fn arrive(&mut self, token: Tid, addr: &Addr, settings: u8, amount: Amount, memo: &str, data: &[u8]) {
+        let me = self.me;
+        if addr.is_own() {
+            if addr.trustee == me {
+                self.holding(token).own += amount;
+            }
+            return;
+        }
+        if addr.trustee == me {
+            self.holding(token).held_for_others += amount;
+        }
+        if addr.beneficiary == me && claimable(settings) {
+            self.holding(token).held_for_me += amount;
+        }
+        if self.lists(addr) {
+            let e = self.escrows.entry((token, *addr)).or_insert_with(|| Escrow {
+                amount: 0,
+                settings,
+                memo: if addr.tag != 0 || !claimable(settings) { memo.into() } else { String::new() },
+                data: if addr.tag != 0 || !claimable(settings) { data.into() } else { Vec::new() },
+            });
+            e.amount += amount;
+        }
+    }
+
     /// Applies the events of one block, in the order they were emitted.
     /// `false` means the view could not have been complete (an event
     /// took more than the view held): start it again from a query.
@@ -186,6 +268,7 @@ impl View {
             consistent &= self.apply(event);
         }
         self.block = block;
+        self.holdings.retain(|_, h| !h.is_empty());
         self.forget_unmentioned();
         consistent
     }
@@ -197,16 +280,10 @@ impl View {
         let me = self.me;
         let mut ok = true;
         match event {
-            Event::TokenCreated { .. } => {}
+            Event::TokenCreated { .. } | Event::OfferSet { .. } => {}
             Event::TokenFlagsSet { token, flags } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.flags = *flags;
-                }
-            }
-            Event::TokenPolicySet { token, policy, hooks } => {
-                if let Some(t) = self.tokens.get_mut(token) {
-                    t.policy = *policy;
-                    t.hooks = *hooks;
                 }
             }
             Event::Supply { token, issued, burned } => {
@@ -229,98 +306,24 @@ impl View {
 
             Event::Minted { token, to, amount, .. } => {
                 if *to == me {
-                    add(&mut self.balances, *token, *amount);
+                    self.holding(*token).own += *amount;
                 }
             }
             Event::Burned { token, account, amount, .. } => {
                 if *account == me {
-                    ok &= sub(&mut self.balances, *token, *amount);
+                    ok &= self.leave(*token, &Addr::own(me), *amount);
                 }
             }
-            Event::Recalled { token, from, source, amount, .. } => match source {
-                Source::Balance => {
-                    if *from == me {
-                        ok &= sub(&mut self.balances, *token, *amount);
-                    }
-                }
-                Source::Held(account) => {
-                    if *from == me || *account == me {
-                        ok &= sub(&mut self.held, (*from, *account, *token), *amount);
-                    }
-                }
-                Source::Pending(debitor) => {
-                    if *from == me || *debitor == me {
-                        ok &= sub(&mut self.pending, (*from, *debitor, *token), *amount);
-                    }
-                }
-            },
-            Event::Transferred { token, from, to, amount, .. } => {
-                if *from == me {
-                    ok &= sub(&mut self.balances, *token, *amount);
-                }
-                if *to == me {
-                    add(&mut self.balances, *token, *amount);
-                }
+            Event::Recalled { token, from, amount, .. } => {
+                ok &= self.leave(*token, from, *amount);
             }
-            Event::Credited { token, creditor, debitor, amount, .. } => {
-                if *creditor == me {
-                    ok &= sub(&mut self.balances, *token, *amount);
-                }
-                if *creditor == me || *debitor == me {
-                    add(&mut self.pending, (*creditor, *debitor, *token), *amount);
-                }
+            Event::Transferred { token, from, to, amount, to_settings, memo, data } => {
+                ok &= self.leave(*token, from, *amount);
+                self.arrive(*token, to, *to_settings, *amount, memo, data);
             }
-            Event::Debited { token, creditor, debitor, amount, .. } => {
-                if *creditor == me || *debitor == me {
-                    ok &= sub(&mut self.pending, (*creditor, *debitor, *token), *amount);
-                }
-                if *debitor == me {
-                    add(&mut self.balances, *token, *amount);
-                }
-            }
-            Event::Uncredited { token, creditor, debitor, amount, .. }
-            | Event::Rejected { token, creditor, debitor, amount, .. } => {
-                if *creditor == me || *debitor == me {
-                    ok &= sub(&mut self.pending, (*creditor, *debitor, *token), *amount);
-                }
-                if *creditor == me {
-                    add(&mut self.balances, *token, *amount);
-                }
-            }
-            Event::Held { token, custodian, account, amount } => {
-                if *custodian == me {
-                    ok &= sub(&mut self.balances, *token, *amount);
-                }
-                if *custodian == me || *account == me {
-                    add(&mut self.held, (*custodian, *account, *token), *amount);
-                }
-            }
-            Event::Released { token, custodian, account, amount } => {
-                if *custodian == me || *account == me {
-                    ok &= sub(&mut self.held, (*custodian, *account, *token), *amount);
-                }
-                if *custodian == me {
-                    add(&mut self.balances, *token, *amount);
-                }
-            }
-            Event::UserConfSet { account, flags } => {
+            Event::StateSet { account, token, state } => {
                 if *account == me {
-                    self.user_flags = *flags;
-                }
-            }
-            Event::BalConfSet { account, token, flags } => {
-                if *account == me {
-                    self.bal_flags.insert(*token, *flags);
-                }
-            }
-            Event::BalConfDeleted { account, token } => {
-                if *account == me {
-                    self.bal_flags.remove(token);
-                }
-            }
-            Event::Agreed { account, token } => {
-                if *account == me {
-                    self.agreed.insert(*token);
+                    self.holding(*token).state = *state;
                 }
             }
         }
@@ -333,55 +336,39 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(3).u64(self.me).u32(self.block).u32(self.sys_token).u8(self.user_flags);
+        w.u8(4).u64(self.me).u32(self.block).u32(self.sys_token);
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
             w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.burned);
-            w.u64(t.max_issued).u64(t.policy).u32(t.hooks);
+            w.u64(t.max_issued);
             match &t.icon {
                 Some(hash) => w.u8(1).hash(hash),
                 None => w.u8(0),
             };
+            w.str(&t.symbol);
         }
         w.u32(self.watched.len() as u32);
         for id in &self.watched {
             w.u32(*id);
         }
-        w.u32(self.balances.len() as u32);
-        for (token, amount) in &self.balances {
-            w.u32(*token).u64(*amount);
+        w.u32(self.holdings.len() as u32);
+        for (token, h) in &self.holdings {
+            w.u32(*token).u64(h.own).u64(h.held_for_others).u64(h.held_for_me).u8(h.state as u8);
         }
-        w.u32(self.pending.len() as u32);
-        for ((creditor, debitor, token), amount) in &self.pending {
-            w.u64(*creditor).u64(*debitor).u32(*token).u64(*amount);
-        }
-        w.u32(self.bal_flags.len() as u32);
-        for (token, flags) in &self.bal_flags {
-            w.u32(*token).u8(*flags);
-        }
-        w.u32(self.held.len() as u32);
-        for ((custodian, account, token), amount) in &self.held {
-            w.u64(*custodian).u64(*account).u32(*token).u64(*amount);
-        }
-        w.u32(self.agreed.len() as u32);
-        for token in &self.agreed {
-            w.u32(*token);
+        w.u32(self.escrows.len() as u32);
+        for ((token, a), e) in &self.escrows {
+            w.u32(*token).u64(a.trustee).u64(a.beneficiary).u8(a.kind).u128(a.tag);
+            w.u64(e.amount).u8(e.settings).str(&e.memo).bytes(&e.data);
         }
         w.0
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 3 {
+        if r.u8()? != 4 {
             return None;
         }
-        let mut v = View {
-            me: r.u64()?,
-            block: r.u32()?,
-            sys_token: r.u32()?,
-            user_flags: r.u8()?,
-            ..View::default()
-        };
+        let mut v = View { me: r.u64()?, block: r.u32()?, sys_token: r.u32()?, ..View::default() };
         for _ in 0..r.u32()? {
             let id = r.u32()?;
             let info = TokenInfo {
@@ -391,13 +378,12 @@ impl View {
                 issued: r.u64()?,
                 burned: r.u64()?,
                 max_issued: r.u64()?,
-                policy: r.u64()?,
-                hooks: r.u32()?,
                 icon: match r.u8()? {
                     0 => None,
                     1 => Some(r.hash()?),
                     _ => return None,
                 },
+                symbol: r.str()?,
             };
             v.tokens.insert(id, info);
         }
@@ -405,19 +391,20 @@ impl View {
             v.watched.insert(r.u32()?);
         }
         for _ in 0..r.u32()? {
-            v.balances.insert(r.u32()?, r.u64()?);
+            let token = r.u32()?;
+            let holding = Holding {
+                own: r.u64()?,
+                held_for_others: r.u64()?,
+                held_for_me: r.u64()?,
+                state: State::from_u8(r.u8()?)?,
+            };
+            v.holdings.insert(token, holding);
         }
         for _ in 0..r.u32()? {
-            v.pending.insert((r.u64()?, r.u64()?, r.u32()?), r.u64()?);
-        }
-        for _ in 0..r.u32()? {
-            v.bal_flags.insert(r.u32()?, r.u8()?);
-        }
-        for _ in 0..r.u32()? {
-            v.held.insert((r.u64()?, r.u64()?, r.u32()?), r.u64()?);
-        }
-        for _ in 0..r.u32()? {
-            v.agreed.insert(r.u32()?);
+            let token = r.u32()?;
+            let addr = Addr { trustee: r.u64()?, beneficiary: r.u64()?, kind: r.u8()?, tag: r.u128()? };
+            let escrow = Escrow { amount: r.u64()?, settings: r.u8()?, memo: r.str()?, data: r.bytes()? };
+            v.escrows.insert((token, addr), escrow);
         }
         r.end()?;
         Some(v)
