@@ -11,7 +11,7 @@ use psibase::services::nft;
 use psibase::*;
 use std::collections::BTreeSet;
 use tokens2_core::actions::Action;
-use tokens2_core::events::{self, Audience, Event};
+use tokens2_core::events::{self, Audience, Event, Kind};
 use tokens2_core::ledger::{Addr, Ledger};
 use tokens2_core::model::fuzz::{likely_action, random_action, Cast, Rng, TRADING};
 use tokens2_core::model::MemLedger;
@@ -81,19 +81,20 @@ fn without_nft(event: Event) -> Event {
     }
 }
 
-/// The events the chain emitted since the last call are the model's: the
-/// same events, in the same order, to the same readers, of the same kind.
+/// The events the chain streamed since the last call are the model's: the
+/// same events, in the same order, to the same readers. (The block also
+/// holds the service's history events, which the node stores and streams
+/// to nobody: those are read back through the query, not here.)
 fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) {
     chain.finish_block();
     let emitted: Vec<(Audience, Event)> = chain
         .take_events()
         .into_iter()
-        .filter(|e| e.service == Wrapper::SERVICE)
+        .filter(|e| e.service == Wrapper::SERVICE && e.kind == Kind::Ui as u32)
         .map(|e| {
             let (audience, body) = events::unpack(&e.event).expect("a packed event");
             let (service, event) = events::unpack_body(body).expect("one of this service's events");
             assert_eq!(service, Wrapper::SERVICE.value);
-            assert_eq!(e.kind, event.kind() as u32, "{event:?}");
             (audience, without_nft(event))
         })
         .collect();

@@ -161,7 +161,7 @@ Thirteen, numbered as below. The first six are also stored as history; the rest 
 | 11 | An account's state for a token set | That account |
 | 12 | A token's symbol set or taken off | Everybody |
 
-Every movement of funds is one `Transferred`, whatever it was: a payment, a transfer that waits, its acceptance, a deposit, a withdrawal, a fill. The ledger records where funds went, not who moved them. History is stored through the `events` service for now (`activity`, `tokenLog`); it moves to the node's own index when that lands.
+Every movement of funds is one `Transferred`, whatever it was: a payment, a transfer that waits, its acceptance, a deposit, a withdrawal, a fill. The ledger records where funds went, not who moved them. History is kept by the node: `activity` and `tokenLog` are this service's history events, which the node's indexer thread stores and indexes beside the chain's thread, as part of the block (gofractally/psibase#2311), and the wallet pages through them with the query service. For now a movement goes out twice, once as that history event (kept, streamed to nobody) and once in the compact form the live view applies (a UI event, kept nowhere). Next: the movement declared once, as a history event whose first argument is its audience, kept and streamed by the one call.
 
 ## The live view
 
@@ -239,7 +239,7 @@ The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2
 ## Not built yet
 
 - **Policies** (section 11 of the design): a token naming a service that extends or overrides the token service's actions for that token, the mask, re-entry, and `policyEvent`. The earlier hook mechanism and its example (`TokFee`) were removed with the old design. Until this is built there are no untransferable tokens: the design makes them a policy. When it is built, `setSymbol` joins the actions a policy cannot touch: a token's name is not the token's to forge.
-- History through the node's own index, and the standard emitter with the audience as its first argument.
+- The movement as one history event with its audience as its first argument, in place of a kept copy and a streamed copy.
 - The dependents of `tokens` ported (the resource service, credentials, invites, the boot recipe), and the rename to `tokens`.
 - The plugin's `helpers` for other apps (balances, the system token), and a page for another app's payment request.
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.
