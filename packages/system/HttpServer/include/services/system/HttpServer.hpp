@@ -33,6 +33,17 @@ namespace SystemService
    using RedirectTable = psibase::Table<RedirectRow, &RedirectRow::account>;
    PSIO_REFLECT_TYPENAME(RedirectTable)
 
+   /// The host at which the home page is served besides the root host: the
+   /// subdomain of the network's name. Set by the service that names the
+   /// network (`branding`), absent until it does.
+   struct HomepageHostRow
+   {
+      psibase::AccountNumber host;
+      PSIO_REFLECT(HomepageHostRow, host)
+   };
+   using HomepageHostTable = psibase::Table<HomepageHostRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(HomepageHostTable)
+
    /// The `http-server` service routes HTTP requests to the appropriate service
    ///
    /// See [C++ Web Services](../development/services/cpp-service/reference/web-services.md) or
@@ -55,7 +66,7 @@ namespace SystemService
       static constexpr auto commonApiService = psibase::AccountNumber("common-api");
       static constexpr auto commonApiPrefix  = "/common/";
       static constexpr auto homepageService  = psibase::AccountNumber("homepage");
-      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable>;
+      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, HomepageHostTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable>;
 
@@ -126,9 +137,10 @@ namespace SystemService
       /// The service a host is the host OF: who a request to it is made
       /// to, which is what a login token names (a token is for one app).
       /// The subdomain's account, with one exception: the home page. It is
-      /// reached at the root host and at the host its own subdomain is
-      /// redirected to (the network's name, and after a rename the newest
-      /// name), and there it is still the home page's service: which host
+      /// reached at the root host and at the subdomain of the network's
+      /// name (`setHomepageHost`; until that is set, where its own
+      /// subdomain is redirected), and there it is still the home page's
+      /// service: which host
       /// a service is reached at is routing, not who it is. The empty
       /// account for a host that is not of this network.
       psibase::AccountNumber serviceOfHost(std::string host);
@@ -155,6 +167,12 @@ namespace SystemService
 
       /// Removes the redirect set with `setRedirect` for the sender's subdomain. No-op if none is set.
       void clearRedirect();
+
+      /// Says at which subdomain the home page is served: the network's
+      /// name. Only the service that names the network (`branding`) may.
+      /// A login token for the home page is good at that host (see
+      /// `serviceOfHost`).
+      void setHomepageHost(psibase::AccountNumber host);
    };
    PSIO_REFLECT(HttpServer,
                 method(sendProds, action),
@@ -172,7 +190,8 @@ namespace SystemService
                 method(serviceOfHost, attr(host, utf8)),
                 method(getSiblingUrl, req, socket, destination, keepTarget),
                 method(setRedirect, destination),
-                method(clearRedirect))
+                method(clearRedirect),
+                method(setHomepageHost, host))
 
    PSIBASE_REFLECT_TABLES(HttpServer, HttpServer::Tables, HttpServer::Session)
 }  // namespace SystemService
