@@ -13,15 +13,12 @@ type Decimal = string;
 export type TokenInfo = {
     id: TID;
     precision: number;
-    untransferable: boolean;
+    /** The token's symbol ("cfe"); empty if it has none. */
+    symbol: string;
     unrecallable: boolean;
-    policyLocked: boolean;
     issued: Decimal;
     burned: Decimal;
     maxIssued: Decimal;
-    /** The service asked before this token's actions; empty for none. */
-    policy: string;
-    policyOverrides: boolean;
     /** Hex sha-256 of the icon; empty for none. */
     iconHash: string;
 };
@@ -33,34 +30,50 @@ export type OwnedToken = {
     ownershipPending: boolean;
 };
 
+/**
+ * What the user does with deposits of a token to their balance: they wait
+ * to be accepted (the default), they land, or they fail.
+ */
+export type TokenState = "ask" | "accept" | "reject";
+
 export type Balance = {
     tokenId: TID;
+    /** What the user can spend. */
     amount: Decimal;
+    /** The total others hold that the user could withdraw. */
+    heldForMe: Decimal;
+    /** The total the user holds for others. */
+    heldForOthers: Decimal;
+    state: TokenState;
 };
 
+/** A transfer that waits: `creditor` sent it, `debitor` has not accepted it. */
 export type PendingTransfer = {
     tokenId: TID;
     creditor: string;
     debitor: string;
     amount: Decimal;
+    /** What the sender said it is for. */
+    memo: string;
+    /** Which transfer this is, for `accept`, `decline` and `cancel`. */
+    tag: string;
 };
 
 /**
- * Tokens `custodian` (normally a service, such as an exchange) holds for
- * `account`. The custodian controls them; the account can see them.
+ * Tokens `custodian` (normally a service, such as an exchange or the
+ * resource service) holds for `account`.
  */
 export type Held = {
     custodian: string;
     account: string;
     tokenId: TID;
     amount: Decimal;
-};
-
-export type TokenSetting = {
-    tokenId: TID;
-    /** Credits of this token arrive directly. There is no general one. */
-    autoAccept: boolean;
-    keepZero: boolean;
+    /** The type of the escrow: 2 is fuel. */
+    kind: number;
+    /** The account may take these back itself (`withdraw`). */
+    withdrawable: boolean;
+    /** They leave only all at once. */
+    wholeOnly: boolean;
 };
 
 export type Wallet = {
@@ -70,13 +83,10 @@ export type Wallet = {
     sysToken: TID;
     tokens: TokenInfo[];
     balances: Balance[];
+    /** Transfers that wait, either way. */
     pending: PendingTransfer[];
-    keepZero: boolean;
-    tokenSettings: TokenSetting[];
-    /** What others hold for the user. */
+    /** What others hold for the user, other than waiting transfers. */
     heldForMe: Held[];
-    /** What the user, as a custodian, holds for others. */
-    holding: Held[];
 };
 
 export type LiveView = {
@@ -93,19 +103,26 @@ export type ActivityKind =
     | "transferred"
     | "credited"
     | "debited"
-    | "uncredited"
-    | "rejected"
+    | "returned"
     | "held"
-    | "released";
+    | "released"
+    | "moved";
 
 export type Activity = {
     cursor: string;
     kind: string;
     tokenId: TID;
-    /** For held and released: the custodian. */
+    /**
+     * The sender; for held, who paid; for released, who received; for
+     * moved, whom it was held for before.
+     */
     account: string;
-    /** For held and released: the account the tokens are held for. */
+    /** The receiver; for held, released and moved, whom it is held for. */
     counterparty: string;
+    /** The trustee of the escrow, for held, released and moved. */
+    custodian: string;
+    /** What it did to the user's own balance. */
+    effect: "neither" | "incoming" | "outgoing";
     amount: Decimal;
     memo: string;
     /** ISO-8601; empty if not known. */
@@ -118,7 +135,7 @@ export type ActivityPage = {
     next: string;
 };
 
-export type TokenFlag = "untransferable" | "unrecallable" | "policy-locked";
+export type TokenFlag = "unrecallable";
 
 class Live extends PluginInterface {
     protected override readonly _intf = "live" as const;
@@ -147,28 +164,46 @@ class Live extends PluginInterface {
 class Transfer extends PluginInterface {
     protected override readonly _intf = "transfer" as const;
 
+    /**
+     * With `requireAck` the transfer waits to be accepted even by a
+     * receiver who accepts the token.
+     */
     get send() {
         return this._call<
-            [tokenId: TID, to: Account, amount: Decimal, memo: string]
+            [
+                tokenId: TID,
+                to: Account,
+                amount: Decimal,
+                memo: string,
+                requireAck: boolean,
+            ]
         >("send");
     }
 
+    /** Accepts the waiting transfer `tag`: all of it, which is `amount`. */
     get accept() {
         return this._call<
-            [tokenId: TID, creditor: Account, amount: Decimal, memo: string]
+            [tokenId: TID, creditor: Account, tag: string, amount: Decimal]
         >("accept");
     }
 
     get decline() {
-        return this._call<[tokenId: TID, creditor: Account, memo: string]>(
-            "decline",
-        );
+        return this._call<
+            [tokenId: TID, creditor: Account, tag: string, amount: Decimal]
+        >("decline");
     }
 
     get cancel() {
         return this._call<
-            [tokenId: TID, debitor: Account, amount: Decimal, memo: string]
+            [tokenId: TID, debitor: Account, tag: string, amount: Decimal]
         >("cancel");
+    }
+
+    /** Takes what `custodian` holds for the user into the user's balance. */
+    get withdraw() {
+        return this._call<
+            [tokenId: TID, custodian: Account, kind: number, amount: Decimal]
+        >("withdraw");
     }
 
     get burn() {
@@ -181,18 +216,8 @@ class Transfer extends PluginInterface {
 class Settings extends PluginInterface {
     protected override readonly _intf = "settings" as const;
 
-    get setKeepZero() {
-        return this._call<[enabled: boolean]>("setKeepZero");
-    }
-
-    get setTokenAutoAccept() {
-        return this._call<[tokenId: TID, enabled: boolean]>(
-            "setTokenAutoAccept",
-        );
-    }
-
-    get clearTokenSettings() {
-        return this._call<[tokenId: TID]>("clearTokenSettings");
+    get setTokenState() {
+        return this._call<[tokenId: TID, state: TokenState]>("setTokenState");
     }
 }
 
@@ -236,9 +261,6 @@ class Issuer extends PluginInterface {
         return this._call<[tokenId: TID]>("removeIcon");
     }
 
-    get setPolicy() {
-        return this._call<[tokenId: TID, policy: string]>("setPolicy");
-    }
 }
 
 class Queries extends PluginInterface {
@@ -247,6 +269,13 @@ class Queries extends PluginInterface {
     get token() {
         return this._call<[tokenId: TID], TokenInfo | undefined | null>(
             "token",
+        );
+    }
+
+    /** A token by what a person typed: "3", "#3" or its symbol. */
+    get findToken() {
+        return this._call<[name: string], TokenInfo | undefined | null>(
+            "findToken",
         );
     }
 

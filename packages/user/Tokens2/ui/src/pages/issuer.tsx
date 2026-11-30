@@ -1,5 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -23,7 +22,7 @@ import {
 } from "@/lib/decimal";
 import QueryKey from "@/lib/query-keys";
 import { type TokenInfo } from "@/lib/schemas";
-import { ACCOUNT_PATTERN, tokenName } from "@/lib/wallet";
+import { tokenName } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
@@ -45,15 +44,9 @@ import {
     CardHeader,
     CardTitle,
 } from "@shared/shadcn/ui/card";
-import {
-    Collapsible,
-    CollapsibleContent,
-    CollapsibleTrigger,
-} from "@shared/shadcn/ui/collapsible";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
-import { Switch } from "@shared/shadcn/ui/switch";
 
 const ICON_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
@@ -246,7 +239,7 @@ const PendingToken = ({ token, user }: { token: TokenInfo; user: string }) => {
 };
 
 /** Something an owner can do once and never undo. */
-type Permanent = "unrecallable" | "policy-locked";
+type Permanent = "unrecallable";
 
 const PERMANENT: Record<
     Permanent,
@@ -256,11 +249,6 @@ const PERMANENT: Record<
         title: "Give up taking this token back?",
         body: "After this you can never recall this token from anyone who holds it, whatever happens. This cannot be undone, by you or by anyone else.",
         confirm: "Give it up for good",
-    },
-    "policy-locked": {
-        title: "Lock this token's policy?",
-        body: "After this the policy service that is asked before this token's actions can never be changed or removed, and none can be added if there is none. This cannot be undone, by you or by anyone else.",
-        confirm: "Lock it for good",
     },
 };
 
@@ -361,7 +349,6 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     const refresh = () => refreshOwned(token.id);
     const [dialog, setDialog] = useState<"mint" | "recall" | null>(null);
     const [confirming, setConfirming] = useState<Permanent | null>(null);
-    const [policy, setPolicy] = useState(token.policy);
 
     const mint = usePluginFunctionMutation(tokens2.issuer.mint, {
         toast: {
@@ -396,14 +383,6 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             refresh();
         },
     });
-    const setPolicyCall = usePluginFunctionMutation(tokens2.issuer.setPolicy, {
-        toast: {
-            loading: "Setting the policy",
-            success: "Policy set",
-            error: "Could not set the policy",
-        },
-        onSuccess: refresh,
-    });
 
     const issued = toUnits(token.issued, token.precision);
     const most = toUnits(token.maxIssued, token.precision);
@@ -411,8 +390,6 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
         issued !== null && most !== null && most >= issued
             ? fromUnits(most - issued, token.precision)
             : undefined;
-    const policyName = policy.trim();
-    const policyOk = policyName === "" || ACCOUNT_PATTERN.test(policyName);
 
     return (
         <Card data-testid="owned-token" data-token={token.id}>
@@ -445,108 +422,20 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             <CardContent className="space-y-6">
                 <TokenFacts token={token} />
 
-                <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-4">
-                        <div className="space-y-1">
-                            <Label htmlFor={`untransferable-${token.id}`}>
-                                Only I can send it
-                            </Label>
-                            <p className="text-muted-foreground text-sm">
-                                Holders cannot pass it on. You can turn this off
-                                again.
-                            </p>
-                        </div>
-                        <Switch
-                            id={`untransferable-${token.id}`}
-                            checked={token.untransferable}
-                            disabled={setFlag.isPending}
-                            onCheckedChange={(on) =>
-                                setFlag.mutate([token.id, "untransferable", on])
-                            }
-                        />
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                        <Button
-                            variant="destructive"
-                            size="sm"
-                            disabled={token.unrecallable}
-                            onClick={() => setConfirming("unrecallable")}
-                        >
-                            {token.unrecallable
-                                ? "Can never be recalled"
-                                : "Give up recalling, for good"}
-                        </Button>
-                        <Button
-                            variant="destructive"
-                            size="sm"
-                            disabled={token.policyLocked}
-                            onClick={() => setConfirming("policy-locked")}
-                        >
-                            {token.policyLocked
-                                ? "Policy locked for good"
-                                : "Lock the policy, for good"}
-                        </Button>
-                    </div>
+                <div className="flex flex-wrap gap-2">
+                    <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={token.unrecallable}
+                        onClick={() => setConfirming("unrecallable")}
+                    >
+                        {token.unrecallable
+                            ? "Can never be recalled"
+                            : "Give up recalling, for good"}
+                    </Button>
                 </div>
 
                 <IconUpload token={token} onDone={refresh} />
-
-                <Collapsible>
-                    <CollapsibleTrigger className="text-muted-foreground flex items-center gap-1 text-sm">
-                        Advanced: policy
-                        <ChevronDown className="size-4" />
-                    </CollapsibleTrigger>
-                    <CollapsibleContent className="space-y-2 pt-3">
-                        <p className="text-muted-foreground text-sm">
-                            A policy is a service that is asked before this
-                            token's actions and can refuse them. The policy
-                            itself says which actions it is asked about, and
-                            whether it may move holders' balances. Name one only
-                            if you know what it does.
-                        </p>
-                        {token.policyLocked ? (
-                            <p className="text-sm">
-                                The policy is locked and cannot be changed.
-                            </p>
-                        ) : (
-                            <form
-                                className="flex gap-2"
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    if (!policyOk || setPolicyCall.isPending)
-                                        return;
-                                    setPolicyCall.mutate([
-                                        token.id,
-                                        policyName,
-                                    ]);
-                                }}
-                            >
-                                <Input
-                                    aria-label="Policy service"
-                                    value={policy}
-                                    onChange={(e) => setPolicy(e.target.value)}
-                                    placeholder="Service account (empty for none)"
-                                    autoComplete="off"
-                                    autoCapitalize="none"
-                                    spellCheck={false}
-                                />
-                                <Button
-                                    type="submit"
-                                    variant="outline"
-                                    disabled={
-                                        !policyOk ||
-                                        policyName === token.policy ||
-                                        setPolicyCall.isPending
-                                    }
-                                >
-                                    {policyName === ""
-                                        ? "Remove policy"
-                                        : "Set policy"}
-                                </Button>
-                            </form>
-                        )}
-                    </CollapsibleContent>
-                </Collapsible>
             </CardContent>
 
             <AmountDialog

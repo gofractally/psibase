@@ -1,58 +1,73 @@
 # How tokens2 differs from tokens
 
-Every difference between the `tokens2` service and the `tokens` service it is meant to replace, found by going through the old service's actions, queries, plugin and callers one by one. Each is marked:
+Every difference between the `tokens2` service and the `tokens` service it replaces, found by going through the old service's actions, queries, plugin and callers one by one. Each is marked:
 
-- **Approved**: the owner asked for it or agreed to it.
-- **Unapproved**: it was changed or left out without being asked for. These need a decision: restore, or approve.
-- **Addition**: something tokens2 has that tokens does not.
+- **Design**: it is what gofractally/psibase#2325 specifies.
+- **Approved**: the owner asked for it or agreed to it apart from that design.
+- **Open**: it was changed or left out without being asked for, or the design left it open and a default was taken. These need a decision: restore, or approve.
+- **Not built**: the design has it and the code does not yet.
 
-Nothing in the tree calls `tokens2`. Every other service still uses `tokens`.
+Nothing in the tree calls `tokens2` but `symbol`. Every other service still uses `tokens`.
 
-## Left out or changed without approval
+## What the design replaces
 
-| # | What tokens has | What tokens2 does | Effect |
+| What tokens has | What tokens2 does | Status |
+|---|---|---|
+| `credit`, `debit`, `uncredit`, `reject`: a shared pending balance per (creditor, debitor, token) | One `transfer` between addresses. A transfer that waits is an escrow the sender holds for the receiver, one per transfer, with its memo | Design |
+| A pending balance can be accepted or taken back in part | A waiting transfer moves only whole | Design (its open question 4, taken as proposed) |
+| Named sub-accounts: an account's own pockets, each a free-text key up to 80 bytes; `createSub`, `deleteSub`, `toSub`, `fromSub` | Escrows: `trustee.beneficiary.type.tag`, with a one-byte type and a 16-byte tag in place of the text, and settings that say who may deposit and withdraw. The resource market's per-credential balances are tagged fuel escrows. An escrow that should outlive an empty balance is set to keep at zero | Design |
+| `getSubBal` answers the sender's own sub-accounts only | `getEscrow` answers the escrow's trustee, its beneficiary and the token's owner | Design left it open (question 3); **Open**: the two parties and the owner was the default taken |
+| One auto-debit setting for every token, and one per token; both public | Per token only: ask (the default), accept, or reject. Private to the account | Design. That it is private is **Open**: a sender cannot be told beforehand that the receiver must accept |
+| No way to refuse a token | Reject: a transfer to the account's balance fails | Design |
+| The untransferable flag | No flag. A token that cannot be passed on is a policy | Design; the policy mechanism is **Not built**, so today every token is transferable |
+| A setting to keep an emptied balance's row | None for balances: a record with nothing in it is not stored | **Open** (storage cost only) |
+| Three stored events told apart by an `action` string | One event per kind of change; every movement of funds is one `Transferred` naming the two addresses | Design |
+
+## Left out or changed, apart from the design
+
+| # | What tokens has | What tokens2 does | Status |
 |---|---|---|---|
-| 1 | **Symbols.** A token query returns the token's symbol; a token can be named by its symbol wherever its number is accepted (`token("btc")`, plugin functions); `symbol.mapSymbol` attaches a symbol to a token by reading `tokens.getToken(id).nft_id`. | No symbol anywhere. The wallet shows "Token #3". The symbol service reads `tokens`, so a symbol cannot be mapped to a tokens2 token. | People cannot tell tokens apart. |
-| 2 | **Precision at most 8.** | At most 18. | A tokens2 token can have a precision other code assumes is impossible. |
-| 3 | **`Quantity`, `Precision`, `Memo` types** in action arguments, with their schema bounds and JSON forms. | Plain `u64`, `u8`, `String`; the memo's length is checked by the rules. | The published interface differs for every action; tools that build actions from the schema see different types. |
-| 4 | **Read actions for other services:** `getBalConf`, `getUserConf`, `getTokenConf`; `getSysToken` returns the token record or nothing; `getToken` aborts on a token that does not exist; `getBalance` aborts on a token that does not exist. | `getBalConf`, `getUserConf`, `getTokenConf` do not exist. `getSysToken` returns a number (0 for none). `getToken` returns nothing for a missing token, with different field names (`nft`, `issued`, `burned`, `max_issued`). `getBalance` returns 0 for a missing token. | Callers written for `tokens` do not compile or behave differently. |
-| 5 | **Mirrors for other code:** a C++ header (`services/user/Tokens.hpp`) and a Rust mirror in `rust/psibase`, each with a schema test. | None. | C++ services and system code cannot call tokens2. |
-| 6 | **Public history of a token:** anyone can list a token's mints, burns and recalls with who did them (`supplyChanges`), and its settings changes (`configurations`). | Mint, burn and recall are told to the account concerned only; everybody is told the new totals. Settings changes are stored (`tokenLog`) but no query returns them. | A token's public record is gone. |
-| 7 | **History filters:** by counterparty (include or exclude lists), by kind of change, by amount range, by memo text. | By token only. | The wallet cannot search history. |
-| 8 | **Queries:** `config`, `userSettings` (public), `userBalance(user, token)`, `userTokensWithActivity`, `userPending` as a paged list, sub-account lists. | One `wallet(user)` answer with everything, not paged; `token`, `tokens`, `ownedTokens`, `history`. No public `userSettings`. | Other UIs written against the old queries do not work; a wallet with very many rows is returned whole. |
-| 9 | **An account's auto-debit setting is public** (anyone can ask whether a transfer to X will arrive directly). | Private to the account. | A sender cannot be told beforehand that the receiver must accept. |
-| 10 | **Plugin for other apps:** `helpers` (`get-user-balances`, `get-system-token`, `fetch-network-token`, decimal conversion), `admin.set-sys-token`. | Not present. | Apps that read balances or the system token through the tokens plugin (Homepage, Config, Fractals, Guilds, TokenSwap and others) have nothing to call. |
-| 11 | **Transfer confirmation:** another app's request to move the user's tokens opens Tokens' own page showing who asks, how much and why, with "approve" and "always approve for this app" and a way to revoke (`transfer`, `transfer-admin`, `transfer_policy.rs`, the prompt page); a check before the transaction is published (`hook-pre-publish`). | Another app's call to `transfer.send` gets the general permission prompt only. | Weaker protection where it matters most; the owner asked for exactly this flow for payment requests. |
-| 12 | **Named sub-accounts:** an account can have many sub-accounts, each a free-text key up to 80 bytes; the resource market uses keys of the form `account` and `account.tag` (one per credential). `createSub` / `deleteSub` keep an empty one alive. | One custody balance per (custodian, account, token), keyed by account number. No tag, so a custodian cannot hold two separate amounts for the same account. No create or delete. | The resource market's per-credential balances cannot be expressed. See [Custody](#custody-the-approved-part). |
-| 13 | **`getSubBal`** answers only for the sender's own sub-accounts. | `getHeld` answers for any custodian and account, to any caller. | A service can read what any custodian holds for anyone. |
-| 14 | **A new token's ownership NFT is offered** (`nft.credit`) and the creator accepts it. | Sent with `nft.transfer`, so a creator who accepts NFTs automatically owns the token at once. | Simpler for people; a service that creates a token still has to accept. |
-| 15 | **The stored history record** is one of three event tables (`configured`, `supplyChanged`, `balChanged`) with decimal-string amounts, which `r-events` SQL and other tools already read. | Two tables (`activity`, `tokenLog`) with integer amounts and a numeric kind. | Anything that reads the old event tables does not see tokens2. |
+| 1 | **Symbols.** A token query returns the symbol; a token can be named by its symbol wherever its number is accepted; `symbol.mapSymbol` attaches one | A symbol is put on a tokens2 token with `symbol.assign` or `symbol.newToken`; `symbol` tells tokens2 (`setSymbol`), which keeps it with the token and reports it to everybody. The query service returns each token's symbol and finds a token by it; the plugin and the wallet show it and take it wherever a person names a token. The service's other actions take numbers only | Restored, except: the wallet has no screen to put a symbol on a token, and `symbol` still bills in the old `tokens`. **Not built** |
+| 2 | **Precision at most 8** | At most 18 | **Open** |
+| 3 | **`Quantity`, `Precision`, `Memo` types** in action arguments, with their schema bounds and JSON forms | Plain `u64`, `u8`, `String`; the memo's length is checked by the rules | **Open** |
+| 4 | **Read actions for other services:** `getBalConf`, `getUserConf`, `getTokenConf`; `getSysToken` returns the token record or nothing; `getToken` and `getBalance` abort on a token that does not exist | `getToken` returns nothing for a missing token, with different field names; `getBalance` returns 0; `getSysToken` returns a number (0 for none); `getEscrow`, `getOffer`. No settings reads | **Open** |
+| 5 | **Mirrors for other code:** a C++ header and a Rust mirror in `rust/psibase`, each with a schema test | None (the benchmark has its own) | **Not built**: needed before any dependent is ported |
+| 6 | **Public history of a token:** anyone can list a token's mints, burns and recalls with who did them, and its settings changes | Mint, burn and recall are told to the accounts concerned only; everybody is told the new totals. Settings changes are stored (`tokenLog`) but no query returns them | **Open** |
+| 7 | **History filters:** by counterparty, by kind of change, by amount range, by memo text | By token only | **Open** |
+| 8 | **Queries:** `config`, `userSettings`, `userBalance(user, token)`, `userTokensWithActivity`, `userPending` as a paged list, sub-account lists | One `wallet(user)` answer with everything, not paged; `token`, `tokenBySymbol`, `tokens`, `ownedTokens`, `history` | **Open** |
+| 9 | **Plugin for other apps:** `helpers` (`get-user-balances`, `get-system-token`, `fetch-network-token`, decimal conversion), `admin.set-sys-token` | Not present | **Not built** |
+| 10 | **Transfer confirmation:** another app's request to move the user's tokens opens Tokens' own page showing who asks, how much and why, with "approve" and "always approve for this app" and a way to revoke | Another app's call to `transfer.send` gets the general permission prompt only | **Not built** |
+| 11 | **A new token's ownership NFT is offered** (`nft.credit`) and the creator accepts it | Sent with `nft.transfer`, so a creator who accepts NFTs automatically owns the token at once | **Open** |
+| 12 | **The stored history record** is one of three event tables with decimal-string amounts, which `r-events` SQL and other tools already read | Two tables (`activity`, `tokenLog`) with integer amounts and a numeric kind; these move to the node's own index | **Open** until that lands |
 
 ## Approved changes
 
 | What | Decided |
 |---|---|
-| Icons: the service is given the hash of a file in `sites` (checked with the new `sites.getSize`), not the image | Yes |
+| Icons: the service is given the hash of a file in `sites` (checked with `sites.getSize`), not the image | Yes |
 | No migration of existing data | Yes |
-| Events: typed, integer amounts, one per kind of change, each with its readers; UI events never stored | Yes |
+| Events: typed, integer amounts, each with its readers; UI events never stored | Yes |
 | Transfers wait to be accepted unless the receiver chose otherwise | Yes (same as tokens) |
 | Payment requests are not on chain | Yes |
-| Deployed as `tokens2` beside `tokens` | Yes |
-| Policies: continue, abort, skip; policy-only move, mint and burn | Yes |
+| Deployed as `tokens2` beside `tokens` until its dependents are ported, then renamed | Yes |
+| No setting that accepts every token at once | Yes |
 
-### Custody (the approved part)
+## What an earlier tokens2 had that this one does not
 
-Sub-accounts became custody balances keyed by account number, with no free-text names, and the account tokens are held for can see them. That was asked for. The loss of the tag (row 12 above) was not discussed.
+The first tokens2 was built before the design above. These went with it:
+
+- **Policy hooks** (a token naming a service asked before its actions, with continue, abort and skip; policy-only move, mint and burn; the `policy_locked` flag) and the example policy `TokFee`. The design's policies (its section 11: a mask of skip, extend or override for each action, re-entry, `policyEvent`) replace them and are **not built**.
+- **A record that an account agreed to a token's terms** (`AgreedTable`, the `Agreed` event), kept apart from accepting it automatically. The design has no such record: an account's state is ask, accept or reject. The wallet still says that accepting a token one holds none of is agreeing to its terms, and still asks separately whether to accept it automatically from then on, but nothing on chain says the account agreed. **Open**: the owner asked for the two to be separate things.
+- `hold` and `release` by account number, `recallHeld`, `recallPend`: now `transfer` and `recall` with an address.
 
 ## Additions
 
-- A token's policy and the policy-only actions; the `policy_locked` flag; the service may be entered again while running, which policies need.
-- `recallPend` (as `recallShared`) and `recallHeld` name where a recall takes from; the recall event says so.
-- The depositor is told when a custodian holds or releases tokens for them.
+- Escrow settings and a trustee's offers; reject; `requireAck`; `data` on a transfer.
+- A recall names the address it takes from, and the event says so.
+- Both parties of an escrow are told of every movement in or out of it.
 - The live view: one query, then events.
 - `sites.getSize`.
-- Agreeing to a token's terms is recorded per account and token (`AgreedTable`, event `Agreed`), apart from accepting it automatically, which is possible only after agreeing. In `tokens` the two are one setting, and it can be turned on for every token at once.
 
 ## Internal differences with no effect on callers
 
-Keys of the pending table (natural key instead of a counter), no separate per-party index table, no counters on the transfer path, a direct transfer writes two balances, the rules live in a crate with no dependency on the chain.
+An escrow its beneficiary may withdraw from, with no tag, lives in the beneficiary's balance record instead of a row of its own; a direct transfer writes two records; no counters on the transfer path; the rules live in a crate with no dependency on the chain.

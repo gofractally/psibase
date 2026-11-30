@@ -1,6 +1,6 @@
 # The services that work with tokens
 
-A review of `nft` and `symbol`, and of what else works with `tokens`, made before changing any of them. It establishes what each does today, so that moving them to the event model (events with readers that keep a query current; see the README) changes how they report, not what they do. Nothing here has been changed.
+A review of `nft` and `symbol`, and of what else works with `tokens`, made before changing any of them. It establishes what each did then, so that moving them to the event model (events with readers that keep a query current; see the README) changes how they report, not what they do. Since it was written, `nft` and `symbol` emit events with readers, and `symbol` puts a symbol on a `tokens2` token (`assign`, `unassign`, `newToken`, below); the rest stands as written.
 
 - [nft](#nft)
 - [symbol](#symbol)
@@ -44,7 +44,11 @@ A symbol is a short lowercase name (stored as an account-shaped number) that can
 |---|---|---|
 | Buy a symbol | `create(symbol)` | Lowercase letters only. The length must be for sale. The price is taken in the system token from what the buyer has credited to `symbol`, and the rest is sent back. The buyer is offered an NFT that carries ownership of the symbol. |
 | Create one without paying | `admin_create(symbol, recipient)` | The symbol service itself only. |
-| Attach to a token | `mapSymbol(token_id, symbol)` | The sender must own both the token's NFT and the symbol's NFT. The symbol's NFT is burned: the mapping is permanent, one symbol per token, one token per symbol. |
+| Attach to a token of the old `tokens` service | `mapSymbol(token_id, symbol)` | The sender must own both the token's NFT and the symbol's NFT. The symbol's NFT is burned: the mapping is permanent, one symbol per token, one token per symbol. |
+| Put on a `tokens2` token | `assign(token_id, symbol)` | The sender owns the token and has offered the symbol's NFT to `symbol` (`nft.credit`) in the same transaction. `symbol` holds the NFT while the symbol is in use. One symbol per token, one token per symbol. |
+| Take off a `tokens2` token | `unassign(token_id)` | The token's owner. The symbol's NFT is offered back. |
+| Create a `tokens2` token with a symbol | `newToken(symbol, precision, max_issued)` | One action, through `transact.runAs` with `tokens2.create`, `nft.debit` and `nft.credit` allowed. |
+| Reads for `tokens2` | `getAssigned(token_id)`, `getTokenOf(symbol)` | The token service's query service reads the table itself. |
 | Put a length up for sale | `sellLength(length, initial_price, target, floor_price)` | The symbol service only. Each length has its own price, which rises with demand and falls without it (see diff-adjust), and its own NFT whose owner controls that pricing. |
 | Withdraw a length | `delLength(length)` | The symbol service only. |
 | Reads for services | `getPrice`, `getSymbolType`, `getSymbol`, `getTokenSym`, `getByToken`, `getMapBySym`, `exists` | |
@@ -80,7 +84,7 @@ Counted by files that call the service or import its plugin.
 | BtcBridge, EthBridge, Exchange | tokens | Deposits and withdrawals |
 | Homepage, Config, Host, Explorer | tokens (plugin or queries) | Showing balances and the system token; settings |
 
-`tokens2` is used by none of them (see DEVIATIONS.md).
+`tokens2` is used by `symbol` only (see DEVIATIONS.md). The rest are ported before `tokens2` takes the name `tokens`.
 
 ## What the event model asks of each
 
