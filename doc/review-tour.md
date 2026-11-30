@@ -92,7 +92,7 @@ Visible in traces but not consensus: action trace time, the transaction limit an
 
 **Where to look.** `libraries/psibase/native/src/psitriStorage.cpp` and `usePsitri.cpp`; commits 3f192a3d6, f73c16e37, 30fbd2477, 638bcf495, cf82d3cdf, d15c31811, e28f472b2, 9a532ff91, 58354e982, 63bd6c49e. Validation records are under `doc/storage/`.
 
-**Where the engine is.** [gofractally/psitri](https://github.com/gofractally/psitri) (public, `main`). The head still fetches it with an SSH URL, so configuring needs a GitHub SSH key until that is changed to HTTPS like the other dependencies.
+**Where the engine is.** [gofractally/psitri](https://github.com/gofractally/psitri) (public, `main`). The build fetches it over HTTPS at a pinned commit, like the other dependencies (`cmake/PsibaseDependencies.cmake`).
 
 **Questions for the reviewer.** Crash and unclean-shutdown recovery; the reader/writer model; what "fold once per block" means for a transaction that is interrupted.
 

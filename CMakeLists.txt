@@ -60,6 +60,26 @@ option(BUILD_DEBUG_WASM "Build debug wasms" OFF)
 include(GNUInstallDirs)
 
 if(DEFINED WASI_SDK_PREFIX)
+    # Services are compiled with -mwide-arithmetic. A given SDK whose clang
+    # does not know the option would otherwise fail much later, inside the
+    # build of a dependency, so check it now. An SDK that the build downloads
+    # itself (below) is a known version and is not checked.
+    file(WRITE "${CMAKE_BINARY_DIR}/wasi-sdk-check/check.c" "int psibase_wasi_sdk_check;\n")
+    execute_process(
+        COMMAND "${WASI_SDK_PREFIX}/bin/clang" --target=wasm32-wasip1 -mwide-arithmetic
+            -c "${CMAKE_BINARY_DIR}/wasi-sdk-check/check.c"
+            -o "${CMAKE_BINARY_DIR}/wasi-sdk-check/check.o"
+        RESULT_VARIABLE wasi_sdk_check_result
+        OUTPUT_VARIABLE wasi_sdk_check_output
+        ERROR_VARIABLE wasi_sdk_check_output)
+    if(NOT wasi_sdk_check_result EQUAL 0)
+        message(FATAL_ERROR
+            "WASI_SDK_PREFIX=${WASI_SDK_PREFIX} cannot build psibase services: "
+            "${WASI_SDK_PREFIX}/bin/clang did not compile a wasm32-wasip1 file with -mwide-arithmetic.\n"
+            "${wasi_sdk_check_output}\n"
+            "Use wasi-sdk 29 or newer. On Linux, leaving WASI_SDK_PREFIX unset "
+            "(in the environment as well as on the command line) makes the build download it.")
+    endif()
     install(DIRECTORY ${WASI_SDK_PREFIX}/ USE_SOURCE_PERMISSIONS DESTINATION . COMPONENT WASI EXCLUDE_FROM_ALL)
 elseif(${CMAKE_HOST_SYSTEM_NAME} STREQUAL "Linux")
     if (${CMAKE_HOST_SYSTEM_PROCESSOR} STREQUAL "x86_64")

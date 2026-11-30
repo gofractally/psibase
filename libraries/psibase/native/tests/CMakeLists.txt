@@ -105,20 +105,25 @@ add_test(NAME PsizamAltTimeout
         "$<TARGET_FILE:PsizamTests>")
 set_tests_properties(PsizamAltTimeout PROPERTIES TIMEOUT 90 PROCESSORS 2)
 
-set(vm_consensus_wasms)
-set(vm_consensus_definitions)
-foreach(fixture values traps atomics private-atomics relaxed relaxed-math tail dynamic-table secondary-table reentry)
-    set(output "${CMAKE_CURRENT_BINARY_DIR}/vm-consensus-${fixture}.wasm")
-    add_custom_command(OUTPUT "${output}"
-        COMMAND "${PSIZAM_WAT2WASM}" --enable-threads --enable-relaxed-simd --enable-tail-call
-            "${CMAKE_CURRENT_SOURCE_DIR}/vm-consensus-${fixture}.wat" -o "${output}"
-        DEPENDS "vm-consensus-${fixture}.wat" VERBATIM)
-    list(APPEND vm_consensus_wasms "${output}")
-    string(REPLACE "-" "_" upper_fixture "${fixture}")
-    string(TOUPPER "${upper_fixture}" upper_fixture)
-    list(APPEND vm_consensus_definitions "PSIBASE_VM_CONSENSUS_${upper_fixture}_WASM=\"${output}\"")
-endforeach()
+# The VmConsensusTests modules are assembled from their .wat sources, so this
+# backend needs wabt; the default backend does not.
 if(PSIBASE_VM_BACKEND STREQUAL "LLVM_AOT")
+    if(NOT PSIZAM_WAT2WASM)
+        message(FATAL_ERROR "PSIBASE_VM_BACKEND=LLVM_AOT builds VmConsensusTests, which needs wat2wasm (wabt) on PATH")
+    endif()
+    set(vm_consensus_wasms)
+    set(vm_consensus_definitions)
+    foreach(fixture values traps atomics private-atomics relaxed relaxed-math tail dynamic-table secondary-table reentry)
+        set(output "${CMAKE_CURRENT_BINARY_DIR}/vm-consensus-${fixture}.wasm")
+        add_custom_command(OUTPUT "${output}"
+            COMMAND "${PSIZAM_WAT2WASM}" --enable-threads --enable-relaxed-simd --enable-tail-call
+                "${CMAKE_CURRENT_SOURCE_DIR}/vm-consensus-${fixture}.wat" -o "${output}"
+            DEPENDS "vm-consensus-${fixture}.wat" VERBATIM)
+        list(APPEND vm_consensus_wasms "${output}")
+        string(REPLACE "-" "_" upper_fixture "${fixture}")
+        string(TOUPPER "${upper_fixture}" upper_fixture)
+        list(APPEND vm_consensus_definitions "PSIBASE_VM_CONSENSUS_${upper_fixture}_WASM=\"${output}\"")
+    endforeach()
     add_executable(VmConsensusTests VmConsensusTests.cpp ${vm_consensus_wasms})
     target_compile_definitions(VmConsensusTests PRIVATE ${vm_consensus_definitions})
     target_link_directories(VmConsensusTests PRIVATE ${ICU_LIBRARY_DIR})
