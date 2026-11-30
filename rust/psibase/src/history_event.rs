@@ -47,6 +47,25 @@ impl Audience {
     }
 }
 
+/// What every argument of an event of a service with GraphQL queries has
+/// to be: a GraphQL output type, because the event is returned by the
+/// service's event queries as an object with one field per argument. A
+/// record of your own used as an argument derives
+/// `async_graphql::SimpleObject` (or implements `OutputType` some other
+/// way); the built-in types already do.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is an argument of an event, and an event's arguments are fields of a GraphQL object",
+    label = "this argument type is not a GraphQL output type",
+    note = "derive `async_graphql::SimpleObject` on `{Self}` (with `#[graphql(complex)]` or a scalar if it is not a plain record), or declare the service with `gql = false` if its events are not queried through GraphQL"
+)]
+pub trait EventArgument {}
+impl<T: async_graphql::OutputType> EventArgument for T {}
+
+/// Compiles only if `T` can be an argument of an event (see
+/// [`EventArgument`]). Called by what the service macro generates, so that
+/// the error names the argument and says what to do.
+pub const fn assert_event_argument<T: EventArgument>() {}
+
 /// The history kind (psibase/UiEvent.hpp: EventKind::history)
 const KIND_HISTORY: u32 = 1;
 /// The most data an event carries (psibase/UiEvent.hpp: maxUiEventData)

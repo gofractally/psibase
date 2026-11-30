@@ -72,6 +72,57 @@ impl RawEventOptions {
     }
 }
 
+/// The argument record of an event: what `#[psio::interface]` declares for
+/// a method's argument list (the derives, the schema name
+/// `<service>.<kind>.<event>`, named arguments), without the tie to the
+/// tuple of the parameter types, which limits a method to 12 parameters.
+/// PSIO annotations written on the event are the record's.
+pub fn event_record(
+    f: &mut ItemFn,
+    psio_mod: &proc_macro2::TokenStream,
+    psio_crate: &impl quote::ToTokens,
+    interface_name: &str,
+    gql_derive: &proc_macro2::TokenStream,
+    gql: bool,
+    psibase_mod: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let is_psio = |attr: &Attribute| {
+        attr.meta.path().is_ident("pssz") || attr.meta.path().is_ident("psio")
+    };
+    let annotations: Vec<_> = f.attrs.iter().filter(|a| is_psio(a)).cloned().collect();
+    f.attrs.retain(|a| !is_psio(a));
+    let name = &f.sig.ident;
+    let schema_name = format!("{}.{}", interface_name, name.to_string().trim_start_matches("r#"));
+    let doc = format!("The arguments of the event `{}`.", name);
+    let mut fields = Vec::new();
+    let mut checks = Vec::new();
+    for input in &f.sig.inputs {
+        if let syn::FnArg::Typed(typed) = input {
+            if let syn::Pat::Ident(ident) = &*typed.pat {
+                let ident = &ident.ident;
+                let ty = &typed.ty;
+                fields.push(quote! { pub #ident: #ty });
+                if gql {
+                    // Said here, by name, and not by the derive below
+                    checks.push(quote! { #psibase_mod::assert_event_argument::<#ty>(); });
+                }
+            } else {
+                emit_error!(typed.pat, "expected identifier");
+            }
+        }
+    }
+    quote! {
+        #[doc = #doc]
+        #[allow(non_camel_case_types)]
+        #[derive(#psio_mod::PsszPack, #psio_mod::PsszUnpack, #psio_mod::ToPsszSchema, #psio_mod::JsonText, Debug, Clone, #psio_mod::Serde #gql_derive)]
+        #[psio(crate = #psio_crate, name = #schema_name, arguments = "named")]
+        #(#annotations)*
+        pub struct #name { #(#fields),* }
+
+        const _: fn() = || { #(#checks)* };
+    }
+}
+
 pub fn process_event_callers(
     psibase_mod: &proc_macro2::TokenStream,
     psio_mod: &proc_macro2::TokenStream,
@@ -102,6 +153,8 @@ pub fn process_event_callers(
 
     // An event whose first argument is an `Audience` says who it is
     // streamed to.
+    // Named so that no argument of an event can be mistaken for it (an
+    // event may well have an argument called `audience` or `args`).
     let audience = match inputs.first() {
         Some(syn::FnArg::Typed(first)) => {
             let is_audience = match &*first.ty {
@@ -115,12 +168,12 @@ pub fn process_event_callers(
             match (&*first.pat, is_audience) {
                 (syn::Pat::Ident(name), true) => {
                     let name = &name.ident;
-                    quote! { let audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::Some(::core::clone::Clone::clone(&#name)); }
+                    quote! { let __psibase_event_audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::Some(::core::clone::Clone::clone(&#name)); }
                 }
-                _ => quote! { let audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; },
+                _ => quote! { let __psibase_event_audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; },
             }
         }
-        _ => quote! { let audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; },
+        _ => quote! { let __psibase_event_audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; },
     };
 
     // The data of an event is the PSSZ of its argument record.
@@ -136,11 +189,11 @@ pub fn process_event_callers(
             // argument, if it has one. A merkle event is consensus and goes
             // to the events service.
             #audience
-            let args = #psio_mod::to_pssz(&#args_mod::#name { #invoke_args });
+            let __psibase_event_args = #psio_mod::to_pssz(&#args_mod::#name { #invoke_args });
             if self.event_log.is_history() {
-                #psibase_mod::emit_history_event(#index, #method_number, audience.as_ref(), &args);
+                #psibase_mod::emit_history_event(#index, #method_number, __psibase_event_audience.as_ref(), &__psibase_event_args);
             } else {
-                <#psibase_mod::services::events::Wrapper as #psibase_mod::ServiceWrapper>::call().event(self.event_log, #method_number, args.into());
+                <#psibase_mod::services::events::Wrapper as #psibase_mod::ServiceWrapper>::call().event(self.event_log, #method_number, __psibase_event_args.into());
             }
         }
     };

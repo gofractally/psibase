@@ -337,7 +337,7 @@ where
 /// The node of an event's argument list.
 pub fn event_type<M>(builder: &mut SchemaBuilder, access: &str) -> EventType
 where
-    M: psio::interface::Method + psio::pssz::schema_ir::ToPsszSchema,
+    M: psio::pssz::schema_ir::ToPsszSchema,
 {
     EventType {
         r#type: builder
