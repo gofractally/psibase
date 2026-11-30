@@ -741,6 +741,9 @@ pub struct HeldLine {
     pub token_id: u32,
     pub amount: String,
     pub kind: u8,
+    /// Which of several escrows between the same two accounts; empty for
+    /// the one without a tag.
+    pub tag: String,
     pub withdrawable: bool,
     pub whole_only: bool,
 }
@@ -818,6 +821,7 @@ pub fn wallet(view: &View) -> WalletData {
                 token_id: *token,
                 amount: amount(*token, e.amount),
                 kind: addr.kind,
+                tag: tag_text(addr.tag),
                 withdrawable: claimable(e.settings),
                 whole_only: e.settings & setting::PARTIAL == 0,
             })
@@ -828,60 +832,41 @@ pub fn wallet(view: &View) -> WalletData {
 // ---------------------------------------------------------------------
 // History
 
-/// What a stored movement was, in the accounts a page shows with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Described {
-    pub kind: &'static str,
-    pub account: String,
-    pub counterparty: String,
-    /// The trustee of the escrow involved, for held, released and moved.
-    pub custodian: String,
-}
-
 /// What a stored movement was, from the two addresses it moved between.
 /// `kind` is `tokens2_core::events::Event::index`.
 ///
 /// The ledger records where funds went, not who moved them, and the
-/// names follow that:
-/// - `transferred`: balance to balance; `account` paid `counterparty`.
-/// - `credited`, `debited`, `returned`: a transfer that waits was made,
-///   accepted, or went back; `account` is its sender and `counterparty`
-///   its receiver.
-/// - `held`: a balance to an escrow; `account` paid, `custodian` holds
-///   it for `counterparty`.
-/// - `released`: an escrow to a balance; `account` received what
-///   `custodian` held for `counterparty`.
-/// - `moved`: escrow to escrow; what `custodian` held for `account` is
-///   now held for `counterparty`.
-pub fn describe(kind: u8, from: (&str, &str, u8), to: (&str, &str, u8)) -> Option<Described> {
+/// names say no more than that:
+/// - `transferred`: balance to balance.
+/// - `credited`: into a transfer that waits (its sender holds it for its
+///   receiver); `debited`: out of one, to its receiver; `returned`: out
+///   of one, back to its sender.
+/// - `held`: a balance to an escrow. `released`: an escrow to a balance
+///   (a waiting transfer passed on to a third account is one of these).
+/// - `moved`: escrow to escrow.
+/// A page words an entry from this and the two addresses.
+pub fn describe(kind: u8, from: (&str, &str, u8), to: (&str, &str, u8)) -> Option<&'static str> {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
     let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
-    let line = |kind: &'static str, account: &str, counterparty: &str, custodian: &str| Described {
-        kind,
-        account: account.to_string(),
-        counterparty: counterparty.to_string(),
-        custodian: custodian.to_string(),
-    };
     Some(match kind {
-        2 => line("minted", to.0, "", ""),
-        3 => line("burned", from.0, "", ""),
-        4 => line("recalled", from.0, if from.0 == from.1 { "" } else { from.1 }, ""),
+        2 => "minted",
+        3 => "burned",
+        4 => "recalled",
         5 => {
             if pending(to) {
-                // Sent, and it waits: the sender holds it for the receiver.
-                line("credited", to.0, to.1, "")
+                "credited"
             } else if pending(from) && own(to) && to.0 == from.1 {
-                line("debited", from.0, from.1, "")
+                "debited"
             } else if pending(from) && own(to) && to.0 == from.0 {
-                line("returned", from.0, from.1, "")
+                "returned"
             } else if own(from) && own(to) {
-                line("transferred", from.0, to.0, "")
+                "transferred"
             } else if own(from) {
-                line("held", from.0, to.1, to.0)
+                "held"
             } else if own(to) {
-                line("released", to.0, from.1, from.0)
+                "released"
             } else {
-                line("moved", from.1, to.1, from.0)
+                "moved"
             }
         }
         _ => return None,
@@ -958,9 +943,13 @@ pub struct ActivityLine {
     pub cursor: String,
     pub kind: String,
     pub token_id: u32,
-    pub account: String,
-    pub counterparty: String,
-    pub custodian: String,
+    /// Where the funds were: `from_holder` held them for `from_owner`
+    /// (the same account twice: its own balance). Empty for minted.
+    pub from_holder: String,
+    pub from_owner: String,
+    /// Where they went, likewise. Empty for burned and recalled.
+    pub to_holder: String,
+    pub to_owner: String,
     /// "incoming", "outgoing" or "neither": see `effect_on`.
     pub effect: &'static str,
     pub amount: String,
@@ -1003,20 +992,16 @@ impl RawHistory {
             };
             let from = (node.a.as_str(), node.b.as_str(), node.from_kind);
             let to = (node.c.as_str(), node.d.as_str(), node.to_kind);
-            let line = describe(node.kind, from, to).unwrap_or(Described {
-                kind: "unknown",
-                account: node.a.clone(),
-                counterparty: node.c.clone(),
-                custodian: String::new(),
-            });
+            let kind = describe(node.kind, from, to).unwrap_or("unknown");
             let effect = effect_on(me, from, to);
             items.push(ActivityLine {
                 cursor,
-                kind: line.kind.to_string(),
+                kind: kind.to_string(),
                 token_id: node.token_id,
-                account: line.account,
-                counterparty: line.counterparty,
-                custodian: line.custodian,
+                from_holder: node.a.clone(),
+                from_owner: node.b.clone(),
+                to_holder: node.c.clone(),
+                to_owner: node.d.clone(),
                 effect,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
