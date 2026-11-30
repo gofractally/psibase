@@ -12,12 +12,24 @@
 // authentication, billing, bookkeeping. The difference between the two is what
 // the transfer itself costs.
 //
+// A third kind is the same transfer in the tokens2 service (packages/user/
+// Tokens2), which emits its events through the node's event stream
+// (gofractally/psibase#2311): once to a receiver who accepts the token
+// automatically (a direct transfer, like the Tokens case here) and once to a
+// receiver who does not (the transfer waits). To see what its events cost,
+// build the package with `Chain::emit` in Tokens2/service/src/chain.rs cut
+// short (no `emitEvent`, or neither that nor the stored record) and run the
+// same cases; nothing in the service selects that at run time.
+//
 // The heavy cases are hidden so the normal test run only does a quick pass:
 //   psitest TransferBench-test.wasm "[bench]"
 // Each line of output beginning with BENCH is one result.
 
 #include <catch2/catch_all.hpp>
 #include <chrono>
+#include <memory>
+#include <string>
+#include <vector>
 #include <string_view>
 #include <psibase/DefaultTestChain.hpp>
 #include <services/system/AuthSig.hpp>
@@ -33,6 +45,25 @@ using namespace psibase;
 
 namespace
 {
+   // The actions of tokens2 that are used here. It is a Rust service with no
+   // C++ header; this is only their shape.
+   struct Tokens2
+   {
+      static constexpr auto service = psibase::AccountNumber{"tokens2"};
+      std::uint32_t create(std::uint8_t precision, std::uint64_t max_issued);
+      void          mint(std::uint32_t token_id, std::uint64_t amount, std::string memo);
+      void          credit(std::uint32_t          token_id,
+                           psibase::AccountNumber debitor,
+                           std::uint64_t          amount,
+                           std::string            memo);
+      void          setAutoAcc(std::uint32_t token_id, bool enabled);
+   };
+   PSIO_REFLECT(Tokens2,
+                method(create, precision, max_issued),
+                method(mint, token_id, amount, memo),
+                method(credit, token_id, debitor, amount, memo),
+                method(setAutoAcc, token_id, enabled))
+
    KeyPair senderKeys()
    {
       return KeyPair{
@@ -59,13 +90,48 @@ namespace
    enum class Kind
    {
       transfer,
-      null_action
+      null_action,
+      // tokens2, to a receiver who accepts the token automatically
+      tokens2_direct,
+      // tokens2, to a receiver who does not: the transfer waits
+      tokens2_waiting
    };
 
-   void run(std::size_t count, std::string_view curve, Kind kind = Kind::transfer)
+   const char* name(Kind kind)
    {
-      const bool       sign = !curve.empty();
-      DefaultTestChain t;
+      switch (kind)
+      {
+         case Kind::null_action:
+            return "null";
+         case Kind::tokens2_direct:
+            return "tokens2-direct";
+         case Kind::tokens2_waiting:
+            return "tokens2-waiting";
+         default:
+            return "transfer";
+      }
+   }
+
+   // Every case can run on a chain that also has tokens2, so that the
+   // services are compared on one chain.
+   std::vector<std::string> packagesWithTokens2()
+   {
+      auto names = DefaultTestChain::defaultPackages();
+      names.push_back("Tokens2");
+      return names;
+   }
+
+   void run(std::size_t      count,
+            std::string_view curve,
+            Kind             kind        = Kind::transfer,
+            bool             withTokens2 = false)
+   {
+      const bool sign  = !curve.empty();
+      const bool tok2  = kind == Kind::tokens2_direct || kind == Kind::tokens2_waiting;
+      withTokens2      = withTokens2 || tok2;
+      auto       owned = withTokens2 ? std::make_unique<DefaultTestChain>(packagesWithTokens2())
+                                     : std::make_unique<DefaultTestChain>();
+      DefaultTestChain& t = *owned;
       KeyPair          keys = senderKeys();
       if (curve == "secp256k1")
       {
@@ -82,6 +148,18 @@ namespace
       REQUIRE(a.mint(token, 100'000'000e4, "supply").succeeded());
       // The first use of a service pays for loading it; keep that out of the timing.
       REQUIRE(a.credit(token, bob, 1e4, "warm").succeeded());
+
+      // The same set-up in tokens2: the same precision, supply and warm-up.
+      uint32_t token2 = 0;
+      if (tok2)
+      {
+         auto a2 = alice.to<Tokens2>();
+         token2  = a2.create(4, 10'000'000'000'000u).returnVal();
+         REQUIRE(a2.mint(token2, 1'000'000'000'000u, "supply").succeeded());
+         if (kind == Kind::tokens2_direct)
+            REQUIRE(bob.to<Tokens2>().setAutoAcc(token2, true).succeeded());
+         REQUIRE(a2.credit(token2, bob, 10'000u, "warm").succeeded());
+      }
 
       KeyList signers;
       if (sign)
@@ -104,6 +182,12 @@ namespace
                        .method  = "credit"_m,
                        .rawData = psio::to_pssz(std::tuple(token, bob.id, Quantity{std::uint64_t{1}},
                                                            psibase::Memo{std::to_string(i)}))};
+         if (tok2)
+            action = Action{.sender  = alice.id,
+                            .service = Tokens2::service,
+                            .method  = "credit"_m,
+                            .rawData = psio::to_pssz(std::tuple(token2, bob.id, std::uint64_t{1},
+                                                                std::to_string(i)))};
          if (kind == Kind::null_action)
             // The id only makes each transaction distinct; the service ignores it.
             action = Action{.sender  = alice.id,
@@ -133,7 +217,7 @@ namespace
       std::printf(
           "BENCH scenario=block action=%s signatures=%d curve=%s transfers=%zu failed=%zu bytes_each=%zu "
           "execute_ms=%.2f finish_block_ms=%.2f total_ms=%.2f per_second=%.0f ms_each=%.4f\n",
-          kind == Kind::null_action ? "null" : "transfer", sign ? 1 : 0,
+          name(kind), sign ? 1 : 0,
           sign ? std::string(curve).c_str() : "none", count, failed,
           count ? bytes / count : 0, milliseconds(pushed - start),
           milliseconds(finished - pushed), total, count * 1000.0 / total, total / count);
@@ -186,3 +270,14 @@ TEST_CASE("Unsigned null actions, 1000", "[.][bench-n1]") { run(1000, "", Kind::
 TEST_CASE("Unsigned null actions, 5000", "[.][bench-n5]") { run(5000, "", Kind::null_action); }
 TEST_CASE("secp256k1 null actions, 1000", "[.][bench-m1]") { run(1000, "secp256k1", Kind::null_action); }
 TEST_CASE("secp256k1 null actions, 5000", "[.][bench-m5]") { run(5000, "secp256k1", Kind::null_action); }
+
+// tokens2 beside Tokens, each on a chain that has both.
+TEST_CASE("tokens2: transfers fill a block, direct and waiting")
+{
+   run(20, "", Kind::tokens2_direct);
+   run(20, "", Kind::tokens2_waiting);
+}
+TEST_CASE("Unsigned tokens2 direct transfers, 1000", "[.][bench-t2d]") { run(1000, "", Kind::tokens2_direct); }
+TEST_CASE("Unsigned tokens2 waiting transfers, 1000", "[.][bench-t2w]") { run(1000, "", Kind::tokens2_waiting); }
+TEST_CASE("Unsigned transfers, 1000, on the chain with tokens2", "[.][bench-u1x]") { run(1000, "", Kind::transfer, true); }
+TEST_CASE("Unsigned null actions, 1000, on the chain with tokens2", "[.][bench-n1x]") { run(1000, "", Kind::null_action, true); }
