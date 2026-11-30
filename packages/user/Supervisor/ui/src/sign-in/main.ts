@@ -1062,6 +1062,15 @@ const pageContext = (session: GuestSession): PageContext => ({
                 kept.wipe();
             }
         }
+        // A new account's keys come from the passkey that was made for it.
+        // If this browser no longer knows which that is, any passkey the
+        // visitor picked would do, and the account would be some other
+        // account's passkey's: it starts again instead.
+        if (creating && !loadRememberedCredential()) {
+            throw new Error(
+                "This sign-up was interrupted. Start again from the first screen: pick the name, and its passkey is made there.",
+            );
+        }
         working(why, detail);
         // The account's own passkey where this browser knows it; otherwise
         // the one last signed in with, which is the new account's when one
@@ -1211,7 +1220,27 @@ const start = async () => {
         else if (ACCOUNT_NAME.test(served)) destination.app = served;
     }
 
-    const session = loadGuestSession();
+    let session = loadGuestSession();
+    // A session with no account behind it is a sign-up in progress, or it
+    // is left over: a sign-up that was abandoned, a passkey that turned out
+    // not to be the account's, an earlier version of this page. Only the
+    // first goes on, and it is known by having both the name that was
+    // picked and the passkey that was made for it (or by being an account
+    // that is being recovered or brought in with its key). Anything else
+    // starts on the first screen, like a stranger: a name, then a passkey
+    // made for that name. Without this the visitor was asked to show they
+    // are a person before saying who, and then for "a passkey", of which
+    // the device offered every one it had.
+    if (session) {
+        const device = loadDevice();
+        const making = !!device.pendingName && !!loadRememberedCredential();
+        const intent = query.get("intent");
+        const takingOver = step === "account" && (intent === "recover" || intent === "import");
+        if (!device.accounts.length && !making && !takingOver) {
+            clearGuestSession();
+            session = undefined;
+        }
+    }
     const forget = $("btn-forget");
     forget.addEventListener("click", async () => {
         working("Signing out");
