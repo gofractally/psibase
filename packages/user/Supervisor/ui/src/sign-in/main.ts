@@ -17,7 +17,14 @@ import {
 import { looksLikeWif, wifDecode } from "@psibase/common-lib";
 
 import { signText } from "./account-keys";
-import { ANY_NAME_RULE, NAME_RULE, type PageContext, type View } from "./context";
+import {
+    ANY_NAME_RULE,
+    NAME_RULE,
+    type PageContext,
+    STARTED_OVER_KEY,
+    type StartedOver,
+    type View,
+} from "./context";
 import { dropHeld, holdRoot, sweepHeld, takeHeldRoot } from "./held-root";
 import {
     NETWORK_KEY,
@@ -1374,25 +1381,30 @@ const start = async () => {
 
     await verifyRemembered();
     renderWelcome();
-    const taken = query.get("taken");
-    if (taken && ANY_NAME_RULE.test(taken)) {
-        // Sent back from the account step: the name picked here was taken
-        // before its account could be created. Said once; a reload does
-        // not repeat it.
-        const kept = new URLSearchParams(window.location.search);
-        const passkey = kept.get("passkey");
-        kept.delete("taken");
-        kept.delete("passkey");
-        window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
-        setNotice(
-            `${taken} was taken before your account could be created. Each account has a passkey of its own, so choose another name and a passkey is made for it.` +
-                (passkey === "removed"
-                    ? ` Your password manager was told to remove the passkey made for ${taken}.`
-                    : passkey === "left"
-                      ? ` The passkey made for ${taken} opens nothing; you can delete it from your password manager.`
-                      : ""),
-        );
-        return;
+    // Sent back from the account step: the name picked here could not be
+    // had after all (somebody took it while its owner was being verified).
+    // Said once; a reload does not repeat it.
+    const startedOver = window.sessionStorage.getItem(STARTED_OVER_KEY);
+    if (startedOver) {
+        window.sessionStorage.removeItem(STARTED_OVER_KEY);
+        let said: StartedOver | undefined;
+        try {
+            said = JSON.parse(startedOver) as StartedOver;
+        } catch {
+            said = undefined;
+        }
+        if (said && typeof said.name === "string" && ANY_NAME_RULE.test(said.name)) {
+            const { name, problem, passkey } = said;
+            setNotice(
+                `${name} can't be used any more${typeof problem === "string" && problem ? `: ${problem}` : "."} Each account has a passkey of its own, so choose another name and a passkey is made for it.` +
+                    (passkey === "removed"
+                        ? ` Your password manager was told to remove the passkey made for ${name}.`
+                        : passkey === "left"
+                          ? ` The passkey made for ${name} opens nothing; you can delete it from your password manager.`
+                          : ""),
+            );
+            return;
+        }
     }
     if (networkChanged) {
         setNotice(
