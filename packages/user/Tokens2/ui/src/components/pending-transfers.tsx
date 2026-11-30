@@ -3,64 +3,59 @@ import type { PendingTransfer, Wallet } from "@/lib/schemas";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { formatAmount } from "@/lib/decimal";
-import { isZero } from "@/lib/decimal";
-import { balanceOf, stateOf, tokenName, tokenOf } from "@/lib/wallet";
+import { formatAmount, isZero } from "@/lib/decimal";
+import { balanceOf, stateOf, tokenName } from "@/lib/wallet";
 
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
-} from "@shared/shadcn/ui/card";
 
-import { TokenIcon } from "./token-icon";
-
-const Row = ({
-    wallet,
+/** One transfer that waits, with what can be done about it. */
+const Waiting = ({
     transfer,
-    text,
-    wrap = false,
+    showToken,
     children,
+    note,
+    line,
 }: {
-    wallet: Wallet;
     transfer: PendingTransfer;
-    text: string;
-    /** The text is a sentence to be read whole, not a line to cut short. */
-    wrap?: boolean;
+    /** Name the token: off on a token's own screen. */
+    showToken: boolean;
+    /** The sentence: who sent whom how much. */
+    line: React.ReactNode;
+    /** Said under the memo, where there is more to say. */
+    note?: string;
     children: React.ReactNode;
 }) => (
-    <li className="flex flex-wrap items-center gap-3 py-3">
-        <TokenIcon
-            tokenId={transfer.tokenId}
-            iconHash={tokenOf(wallet, transfer.tokenId)?.iconHash}
-        />
-        <div className="min-w-0 flex-1">
-            <div className="font-medium tabular-nums">
-                {formatAmount(transfer.amount)}{" "}
-                <Link
-                    to={`/token/${transfer.tokenId}`}
-                    className="text-muted-foreground font-normal hover:underline"
-                >
-                    {tokenName(transfer.tokenId)}
-                </Link>
-            </div>
-            <div
-                className={`text-muted-foreground text-sm ${wrap ? "" : "truncate"}`}
-            >
-                {text}
-            </div>
-            {transfer.memo && (
-                <div className="text-sm" data-testid="pending-memo">
-                    “{transfer.memo}”
-                </div>
+    <div
+        className="bg-muted rounded-2xl px-3.5 py-3"
+        data-testid="waiting"
+        data-token={transfer.tokenId}
+    >
+        <div className="text-sm">
+            {line}
+            {showToken && (
+                <>
+                    {" "}
+                    <Link
+                        to={`/token/${transfer.tokenId}`}
+                        className="font-semibold hover:underline"
+                    >
+                        {tokenName(transfer.tokenId)}
+                    </Link>
+                </>
             )}
         </div>
-        <div className="flex gap-2">{children}</div>
-    </li>
+        {transfer.memo && (
+            <div
+                className="text-muted-foreground mt-0.5 text-xs"
+                data-testid="pending-memo"
+            >
+                “{transfer.memo}”
+            </div>
+        )}
+        {note && <div className="mt-1 text-xs">{note}</div>}
+        <div className="mt-2.5 flex flex-wrap gap-2">{children}</div>
+    </div>
 );
 
 /**
@@ -69,7 +64,7 @@ const Row = ({
  * from now on. It stands where the transfer stood, in the page and not in
  * a corner of it. The transfer is already accepted: this only asks about
  * the future, with a plain way to say no. The same choice is on the
- * token's page.
+ * token's screen, under its details.
  */
 const AlwaysAcceptOffer = ({
     tokenId,
@@ -88,23 +83,24 @@ const AlwaysAcceptOffer = ({
         onSuccess: onDone,
     });
     return (
-        <Card
-            className="border-primary/40"
+        <div
+            className="border-primary/40 rounded-2xl border px-3.5 py-3"
             data-testid="always-accept-offer"
             data-token={tokenId}
         >
-            <CardHeader>
-                <CardTitle>Accepted. Always accept {name} from now on?</CardTitle>
-                <CardDescription>
-                    That transfer is in your balance either way. With always
-                    accept, what you are sent of {name} later goes straight
-                    in, without asking. You can change this on the token's
-                    page.
-                </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-wrap gap-2">
+            <div className="text-sm font-semibold">
+                Accepted. Always accept {name} from now on?
+            </div>
+            <div className="text-muted-foreground mt-0.5 text-xs">
+                That transfer is in your balance either way. With always
+                accept, what you are sent of {name} later goes straight in,
+                without asking. You can change this under the token's
+                details.
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-2">
                 <Button
                     size="sm"
+                    className="rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
                     disabled={always.isPending}
                     onClick={() => always.mutate([tokenId, "accept"])}
                 >
@@ -112,24 +108,30 @@ const AlwaysAcceptOffer = ({
                 </Button>
                 <Button
                     size="sm"
-                    variant="outline"
+                    variant="secondary"
+                    className="rounded-xl"
                     disabled={always.isPending}
                     onClick={onDone}
                 >
                     Just this once
                 </Button>
-            </CardContent>
-        </Card>
+            </div>
+        </div>
     );
 };
 
-/** Transfers others sent that wait for the user: accept or decline. */
+/**
+ * Transfers others sent that wait for the user: accept or decline. Of one
+ * token, on that token's screen; of every token, on Activity.
+ */
 export const WaitingForYou = ({
     wallet,
     user,
+    tokenId,
 }: {
     wallet: Wallet;
     user: string;
+    tokenId?: number;
 }) => {
     // Accepting a token for the first time is agreeing to its terms. The
     // ledger keeps no record of a first time, so the wallet says so for a
@@ -138,10 +140,10 @@ export const WaitingForYou = ({
     // The tokens just accepted for the first time, about which the user
     // is asked whether to accept them from now on.
     const [asked, setAsked] = useState<number[]>([]);
-    const isFirst = (tokenId: number) => {
-        const have = balanceOf(wallet, tokenId);
+    const isFirst = (id: number) => {
+        const have = balanceOf(wallet, id);
         return (
-            stateOf(wallet, tokenId) === "ask" &&
+            stateOf(wallet, id) === "ask" &&
             (have === undefined || isZero(have))
         );
     };
@@ -152,11 +154,9 @@ export const WaitingForYou = ({
             success: "Accepted",
             error: "Could not accept",
         },
-        onSuccess: (_, [tokenId]) => {
-            if (firstOf.current.delete(tokenId)) {
-                setAsked((old) =>
-                    old.includes(tokenId) ? old : [...old, tokenId],
-                );
+        onSuccess: (_, [id]) => {
+            if (firstOf.current.delete(id)) {
+                setAsked((old) => (old.includes(id) ? old : [...old, id]));
             }
         },
     });
@@ -168,84 +168,90 @@ export const WaitingForYou = ({
         },
     });
     const busy = accept.isPending || decline.isPending;
-    const incoming = wallet.pending.filter((p) => p.debitor === user);
+    const mine = (id: number) => tokenId === undefined || id === tokenId;
+    const incoming = wallet.pending.filter(
+        (p) => p.debitor === user && mine(p.tokenId),
+    );
     // Asked only while it is still a question: not once the user accepts
     // or refuses the token some other way.
-    const offers = asked
-        .filter((tokenId) => stateOf(wallet, tokenId) === "ask")
-        .map((tokenId) => (
-            <AlwaysAcceptOffer
-                key={tokenId}
-                tokenId={tokenId}
-                onDone={() =>
-                    setAsked((old) => old.filter((id) => id !== tokenId))
-                }
-            />
-        ));
-    if (incoming.length === 0) return offers.length ? <>{offers}</> : null;
+    const offers = asked.filter(
+        (id) => mine(id) && stateOf(wallet, id) === "ask",
+    );
+    if (incoming.length === 0 && offers.length === 0) return null;
 
     return (
-        <>
-        {offers}
-        <Card className="border-primary/40">
-            <CardHeader>
-                <CardTitle>Waiting for you</CardTitle>
-                <CardDescription>
-                    These were sent to you. Each is yours once you accept it,
-                    whole; declining sends it back.
-                </CardDescription>
-            </CardHeader>
-            <CardContent>
-                <ul className="divide-y">
-                    {incoming.map((p) => (
-                        <Row
-                            key={p.tag}
-                            wallet={wallet}
-                            transfer={p}
-                            text={
-                                isFirst(p.tokenId)
-                                    ? `From ${p.creditor}. You hold none of this token: accepting it is agreeing to its terms.`
-                                    : `From ${p.creditor}`
-                            }
-                            wrap={isFirst(p.tokenId)}
-                        >
-                            <Button
-                                size="sm"
-                                disabled={busy}
-                                onClick={() => {
-                                    if (isFirst(p.tokenId))
-                                        firstOf.current.add(p.tokenId);
-                                    accept.mutate([
-                                        p.tokenId,
-                                        p.creditor,
-                                        p.tag,
-                                        p.amount,
-                                    ]);
-                                }}
-                            >
-                                {isFirst(p.tokenId) ? "Agree and accept" : "Accept"}
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={busy}
-                                onClick={() =>
-                                    decline.mutate([
-                                        p.tokenId,
-                                        p.creditor,
-                                        p.tag,
-                                        p.amount,
-                                    ])
+        <section className="space-y-2.5 px-3.5 pb-3">
+            {offers.map((id) => (
+                <AlwaysAcceptOffer
+                    key={id}
+                    tokenId={id}
+                    onDone={() =>
+                        setAsked((old) => old.filter((t) => t !== id))
+                    }
+                />
+            ))}
+            {incoming.length > 0 && (
+                <div className="space-y-2.5" data-testid="waiting-for-you">
+                    {incoming.map((p) => {
+                        const first = isFirst(p.tokenId);
+                        return (
+                            <Waiting
+                                key={p.tag}
+                                transfer={p}
+                                showToken={tokenId === undefined}
+                                line={
+                                    <>
+                                        <b>{p.creditor}</b> sent you{" "}
+                                        <b className="tabular-nums">
+                                            {formatAmount(p.amount)}
+                                        </b>
+                                    </>
+                                }
+                                note={
+                                    first
+                                        ? "You hold none of this token: accepting it is agreeing to its terms."
+                                        : undefined
                                 }
                             >
-                                Decline
-                            </Button>
-                        </Row>
-                    ))}
-                </ul>
-            </CardContent>
-        </Card>
-        </>
+                                <Button
+                                    size="sm"
+                                    className="rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
+                                    disabled={busy}
+                                    onClick={() => {
+                                        if (first)
+                                            firstOf.current.add(p.tokenId);
+                                        accept.mutate([
+                                            p.tokenId,
+                                            p.creditor,
+                                            p.tag,
+                                            p.amount,
+                                        ]);
+                                    }}
+                                >
+                                    {first ? "Agree and accept" : "Accept"}
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="rounded-xl"
+                                    disabled={busy}
+                                    onClick={() =>
+                                        decline.mutate([
+                                            p.tokenId,
+                                            p.creditor,
+                                            p.tag,
+                                            p.amount,
+                                        ])
+                                    }
+                                >
+                                    Decline
+                                </Button>
+                            </Waiting>
+                        );
+                    })}
+                </div>
+            )}
+        </section>
     );
 };
 
@@ -253,9 +259,11 @@ export const WaitingForYou = ({
 export const AwaitingAcceptance = ({
     wallet,
     user,
+    tokenId,
 }: {
     wallet: Wallet;
     user: string;
+    tokenId?: number;
 }) => {
     const cancel = usePluginFunctionMutation(tokens2.transfer.cancel, {
         toast: {
@@ -264,46 +272,51 @@ export const AwaitingAcceptance = ({
             error: "Could not cancel",
         },
     });
-    const outgoing = wallet.pending.filter((p) => p.creditor === user);
+    const outgoing = wallet.pending.filter(
+        (p) =>
+            p.creditor === user &&
+            (tokenId === undefined || p.tokenId === tokenId),
+    );
     if (outgoing.length === 0) return null;
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle>Awaiting acceptance</CardTitle>
-                <CardDescription>
-                    You sent these and the receiver has not accepted them yet.
-                    You can take them back until they do.
-                </CardDescription>
-            </CardHeader>
-            <CardContent>
-                <ul className="divide-y">
-                    {outgoing.map((p) => (
-                        <Row
-                            key={p.tag}
-                            wallet={wallet}
-                            transfer={p}
-                            text={`To ${p.debitor}`}
-                        >
-                            <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={cancel.isPending}
-                                onClick={() =>
-                                    cancel.mutate([
-                                        p.tokenId,
-                                        p.debitor,
-                                        p.tag,
-                                        p.amount,
-                                    ])
-                                }
-                            >
-                                Cancel
-                            </Button>
-                        </Row>
-                    ))}
-                </ul>
-            </CardContent>
-        </Card>
+        <section
+            className="space-y-2.5 px-3.5 pb-3"
+            data-testid="awaiting-acceptance"
+        >
+            {outgoing.map((p) => (
+                <Waiting
+                    key={p.tag}
+                    transfer={p}
+                    showToken={tokenId === undefined}
+                    line={
+                        <>
+                            You sent <b>{p.debitor}</b>{" "}
+                            <b className="tabular-nums">
+                                {formatAmount(p.amount)}
+                            </b>
+                        </>
+                    }
+                    note={`Waiting for ${p.debitor} to accept. Until they do, you can take it back.`}
+                >
+                    <Button
+                        size="sm"
+                        variant="secondary"
+                        className="rounded-xl"
+                        disabled={cancel.isPending}
+                        onClick={() =>
+                            cancel.mutate([
+                                p.tokenId,
+                                p.debitor,
+                                p.tag,
+                                p.amount,
+                            ])
+                        }
+                    >
+                        Cancel
+                    </Button>
+                </Waiting>
+            ))}
+        </section>
     );
 };
