@@ -88,7 +88,7 @@ namespace psibase
       /// Which records are history events, in order: what a consumer that
       /// indexes history reads, without looking at the others. Written by
       /// the chain thread as it appends.
-      const std::vector<std::uint16_t>& history() const { return history_; }
+      const std::vector<std::uint32_t>& history() const { return history_; }
       /// The packed UiEvent as the service wrote it (see UiEventDispatcher
       /// for what has been checked and changed by the time a connection
       /// sees a block).
@@ -127,14 +127,19 @@ namespace psibase
       std::uint32_t maxEvents_  = 0;
       std::uint32_t count_      = 0;
       std::uint32_t end_        = 0;
-      std::vector<std::uint16_t> history_;
+      std::vector<std::uint32_t> history_;
    };
 
    /// Which events of a block one connection is sent. Two forms, chosen by
-   /// how many there are: a list of 16-bit indexes in ascending order, or,
-   /// once the list would be as large, one bit per event of the block.
-   /// Either way it is at most (events in the block) / 8 bytes, in the
-   /// block's `selections`.
+   /// how many there are: a list of indexes in ascending order, or, once
+   /// the list would be as large, one bit per event of the block. Either
+   /// way it is at most (events in the block) / 8 bytes, in the block's
+   /// `selections`.
+   ///
+   /// An index is 16 bits wide while that reaches every event of the block
+   /// (up to 65536 of them) and 32 bits wide in a larger block: the width
+   /// is a property of the block, so every selection of it is read the
+   /// same way. This is the node's own bookkeeping; nothing of it is sent.
    struct UiSelection
    {
       const std::uint64_t* data        = nullptr;
@@ -146,12 +151,22 @@ namespace psibase
       {
          return (blockEvents + 63) / 64;
       }
-      static std::uint32_t listWords(std::uint32_t count) { return (count + 3) / 4; }
-      /// The crossover: a list of 16-bit indexes until it would take as
-      /// much room as the bitmap (count >= events / 16).
+      /// Bytes of one index in a list
+      static std::uint32_t indexBytes(std::uint32_t blockEvents)
+      {
+         return blockEvents <= 65536 ? 2 : 4;
+      }
+      static std::uint32_t listWords(std::uint32_t count, std::uint32_t blockEvents)
+      {
+         return static_cast<std::uint32_t>(
+             (std::uint64_t{count} * indexBytes(blockEvents) + 7) / 8);
+      }
+      /// The crossover: a list of indexes until it would take as much room
+      /// as the bitmap (count >= events / 16 with 16-bit indexes, events /
+      /// 32 with 32-bit ones).
       static bool useBitmap(std::uint32_t count, std::uint32_t blockEvents)
       {
-         return listWords(count) >= bitmapWords(blockEvents);
+         return listWords(count, blockEvents) >= bitmapWords(blockEvents);
       }
 
       /// f(index) for each selected event, in the order they were emitted
@@ -166,12 +181,14 @@ namespace psibase
          }
          else
          {
-            auto p = reinterpret_cast<const char*>(data);
+            auto       p     = reinterpret_cast<const char*>(data);
+            const auto width = indexBytes(blockEvents);
             for (std::uint32_t i = 0; i < count; ++i)
             {
-               std::uint16_t index;
-               std::memcpy(&index, p + std::size_t{i} * 2, 2);
-               f(std::uint32_t{index});
+               // Little-endian, like everything the node keeps in memory
+               std::uint32_t index = 0;
+               std::memcpy(&index, p + std::size_t{i} * width, width);
+               f(index);
             }
          }
       }
@@ -286,7 +303,7 @@ namespace psibase
       struct Match
       {
          std::uint32_t subscriber = 0;
-         std::uint16_t event      = 0;
+         std::uint32_t event      = 0;
       };
       void link(std::uint32_t index, bool add);
       void remove(std::uint32_t index);

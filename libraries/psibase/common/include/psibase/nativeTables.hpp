@@ -69,8 +69,14 @@ namespace psibase
       // that all agree on which transactions a block may hold. There is no
       // limit in bytes to set: one event is at most maxUiEventSize
       // (UiEvent.hpp), so a block's events are at most that times these.
+      //
+      // Every movement a service records is a history event, several to a
+      // transaction (its own, the resource service's, the notice that it
+      // was applied), so the history limit is what bounds how many
+      // transactions a block holds: it is the larger by far. UI events only
+      // keep open pages current.
       uint32_t maxUiEvents      = 8192;
-      uint32_t maxHistoryEvents = 8192;
+      uint32_t maxHistoryEvents = 57344;
 
       static constexpr auto db = psibase::DbId::native;
 
