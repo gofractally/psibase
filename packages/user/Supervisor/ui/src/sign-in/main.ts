@@ -22,6 +22,7 @@ import { dropHeld, holdRoot, sweepHeld, takeHeldRoot } from "./held-root";
 import {
     NETWORK_KEY,
     type Network,
+    accountFor,
     carryPasskey,
     choiceFor,
     claimByName,
@@ -486,7 +487,7 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     // chosen for this app is asked, so an app never learns of an account
     // the visitor uses elsewhere; one with no account yet goes on to make
     // one.
-    const account = choiceFor(destination.app) || undefined;
+    const account = accountFor(destination.app) || undefined;
     if (!account) {
         go("account");
         return;
