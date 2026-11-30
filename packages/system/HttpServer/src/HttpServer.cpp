@@ -335,19 +335,22 @@ namespace SystemService
          return false;
       }
 
-      // Whether this node serves `app`'s pages to someone who is not signed
-      // in to an account. The one place that decides it.
-      //
-      // The rule (gofractally/psibase#2285): this is each node operator's
-      // decision, not chain state. An operator may list apps it serves to
-      // signed-out visitors, whose requests are then charged to the app;
-      // for every other app the visitor is told to sign in and pays for
-      // their own use. The operator's list does not exist yet, so today no
-      // app is served signed out.
-      bool servedSignedOut(AccountNumber /*app*/)
+      // Whether `app` serves someone who is not signed in to an account:
+      // the app says so itself (setPublic), because the app is who such a
+      // request is charged to (gofractally/psibase#2329, #2328). The one
+      // place that decides it.
+      bool servedSignedOut(AccountNumber app)
       {
-         return false;
+         return HttpServer::Tables(HttpServer::service, KvMode::read)
+             .open<PublicTable>()
+             .get(app)
+             .has_value();
       }
+
+      // GET /common/session: who this host's session is for. A page cannot
+      // read its own session cookie, and a public app's page has to know
+      // whether to greet a visitor or an account.
+      constexpr std::string_view sessionPath = "/common/session";
 
       // True for a top-level page load, where a redirect is the right answer.
       bool isNavigation(const HttpRequest& req)
@@ -477,12 +480,15 @@ namespace SystemService
       // the next step is to make or choose an account. Of a guest's other
       // requests only those that signing up needs are answered
       // (guestMayRequest).
+      //
+      // An app that made itself public is the exception: it answers whoever
+      // comes, and what they ask for is the app's own to pay for.
       bool navigation = isNavigation(req);
       bool guestOnly  = !session.user && !session.guest.empty();
-      if (requireIdentity && !gateExempt(service, req) &&
-          (!session.billable() ||
-           (navigation && !session.user && !servedSignedOut(*service_opt)) ||
-           (!navigation && guestOnly && !guestMayRequest(*service_opt, req))))
+      if (requireIdentity && !session.user && !gateExempt(service, req) &&
+          (!session.billable() || navigation ||
+           (guestOnly && !guestMayRequest(*service_opt, req))) &&
+          !servedSignedOut(*service_opt))
       {
          if (navigation)
          {
@@ -509,6 +515,19 @@ namespace SystemService
                            .body        = std::vector(msg.begin(), msg.end()),
                            .headers     = std::move(hdrs)});
          }
+         return;
+      }
+
+      if (req.method == "GET" && req.path() == sessionPath)
+      {
+         // `user` is already nobody for a page of another app.
+         std::string body = user ? "{\"account\":\"" + user->str() + "\"}" : "{\"account\":null}";
+         auto        hdrs = allowCors();
+         hdrs.push_back({"Cache-Control", "no-store"});
+         sendReplyImpl(HttpServer::service, sock,
+                       {.contentType = "application/json",
+                        .body        = std::vector(body.begin(), body.end()),
+                        .headers     = std::move(hdrs)});
          return;
       }
 
@@ -584,8 +603,9 @@ namespace SystemService
           (req.target.starts_with(HttpServer::commonApiPrefix) ? HttpServer::commonApiService
                                                                : service_opt.value());
       bool guestOnly = !session.user && !session.guest.empty();
-      if (requireIdentity && !gateExempt(service, req) &&
-          (!session.billable() || (guestOnly && !guestMayRequest(*service_opt, req))))
+      if (requireIdentity && !session.user && !gateExempt(service, req) &&
+          (!session.billable() || (guestOnly && !guestMayRequest(*service_opt, req))) &&
+          !servedSignedOut(*service_opt))
       {
          std::string_view msg = R"({"error":"sign-in required"})";
          return HttpReply{.status      = HttpStatus::unauthorized,
@@ -648,6 +668,22 @@ namespace SystemService
           .account     = sender,
           .destination = destination,
       });
+   }
+
+   void HttpServer::setPublic(bool isPublic)
+   {
+      auto sender = getSender();
+      check(!sender.subaccount(), "Subaccounts do not have domain names");
+      auto table = Tables{getReceiver()}.open<PublicTable>();
+      if (isPublic)
+         table.put(PublicRow{.account = sender});
+      else
+         table.erase(sender);
+   }
+
+   bool HttpServer::isPublic(AccountNumber app)
+   {
+      return servedSignedOut(app);
    }
 
    void HttpServer::clearRedirect()

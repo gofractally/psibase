@@ -109,6 +109,19 @@ const sessionSub = async (host) => {
     if (!c || !c.value) return undefined;
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
+/**
+ * Waits until `host` has a session. A public app (the front page) shows a
+ * visitor its landing page first and is entered a moment later, once it
+ * has heard that this browser is signed in.
+ */
+const entered = async (host, what) => {
+    const end = Date.now() + T;
+    while (!(await sessionSub(host))) {
+        if (Date.now() > end) throw new Error(`${what}: ${host} was never entered`);
+        await page.waitForTimeout(200);
+    }
+    await lands(host, what);
+};
 const hasSession = () => page.evaluate(() => !!localStorage.getItem("psibase.guest-session.v1"));
 
 /** Waits until the browser rests on a page of `host` that is not the sign-in page. */
@@ -188,7 +201,7 @@ await step("the network link (the root host) opens the home page: no passkey, no
     );
     const at = new URL(page.url()).host.split(".")[0];
     if (at !== "supervisor") home = at;
-    await lands(home, "opening the network's home page");
+    await entered(home, "opening the network's home page");
     check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
     check(!visited.some((u) => u.includes("step=account")), "the visitor was asked which account to use");
     check((await sessionSub(home)) === A, `the home page's session is ${await sessionSub(home)}`);
@@ -204,7 +217,7 @@ await step("the same again, now that the home page has a session: straight in", 
 
 await step("the `www` home page opens the same way", async () => {
     await page.goto(`${S}://www.${root}/`);
-    await lands("www", "opening www");
+    await entered("www", "opening www");
     check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
     check(!visited.some((u) => u.includes("step=account")), "the visitor was asked which account to use");
     check((await sessionSub("www")) === A, `www's session is ${await sessionSub("www")}`);

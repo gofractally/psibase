@@ -33,6 +33,15 @@ namespace SystemService
    using RedirectTable = psibase::Table<RedirectRow, &RedirectRow::account>;
    PSIO_REFLECT_TYPENAME(RedirectTable)
 
+   // An app that serves visitors who are not signed in (see `setPublic`).
+   struct PublicRow
+   {
+      psibase::AccountNumber account;
+   };
+   PSIO_REFLECT(PublicRow, account)
+   using PublicTable = psibase::Table<PublicRow, &PublicRow::account>;
+   PSIO_REFLECT_TYPENAME(PublicTable)
+
    /// The `http-server` service routes HTTP requests to the appropriate service
    ///
    /// See [C++ Web Services](../development/services/cpp-service/reference/web-services.md) or
@@ -55,7 +64,7 @@ namespace SystemService
       static constexpr auto commonApiService = psibase::AccountNumber("common-api");
       static constexpr auto commonApiPrefix  = "/common/";
       static constexpr auto homepageService  = psibase::AccountNumber("homepage");
-      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable>;
+      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable>;
 
@@ -145,6 +154,20 @@ namespace SystemService
 
       /// Removes the redirect set with `setRedirect` for the sender's subdomain. No-op if none is set.
       void clearRedirect();
+
+      /// Says whether the sender's subdomain serves visitors who are not
+      /// signed in (gofractally/psibase#2329).
+      ///
+      /// By default it does not: on a node that requires an identity, a
+      /// page load with no account session is sent to the sign-in page, and
+      /// the visitor pays for their own use once signed in. A public app
+      /// answers such requests itself and they are the app's own: its
+      /// account is who they are charged to. The service that answers is
+      /// told nobody is asking (no user).
+      void setPublic(bool isPublic);
+
+      /// Whether `app` serves visitors who are not signed in.
+      bool isPublic(psibase::AccountNumber app);
    };
    PSIO_REFLECT(HttpServer,
                 method(sendProds, action),
@@ -161,7 +184,9 @@ namespace SystemService
                 method(rootHost, attr(host, utf8)),
                 method(getSiblingUrl, req, socket, destination, keepTarget),
                 method(setRedirect, destination),
-                method(clearRedirect))
+                method(clearRedirect),
+                method(setPublic, isPublic),
+                method(isPublic, app))
 
    PSIBASE_REFLECT_TABLES(HttpServer, HttpServer::Tables, HttpServer::Session)
 }  // namespace SystemService

@@ -28,6 +28,11 @@ cd "$BUILD"
 P() { ./rust/release/psibase "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
 P install --package-source share/psibase/packages --local -y XIndex XEvents 2>&1 | tail -1
 P install --package-source share/psibase/packages -y Tokens2 Www 2>&1 | tail -1
+# The network's bare name arrives at the landing page: it is sent to
+# `homepage`, which is pointed at `www` here (gofractally/psibase#2329).
+# The older home app stays where it was, at the host named after the network.
+echo '[{"sender":"homepage","service":"http","method":"setRedirect","data":{"destination":"www"}}]' | P push - > /dev/null \
+    || echo "the network's bare name could not be pointed at www" >&2
 
 # Sign-up: through the local stand-in for GitHub (demo/local-node/oauth-stub.py,
 # which checks nothing but gives each login one account) if it is listening,
@@ -75,5 +80,5 @@ P push - > /dev/null <<JSON || { echo "the symbol could not be put on the token"
 JSON
 echo "$TOKEN" > "$CHAIN/psi-token"
 echo "token #$TOKEN is PSI; psibank holds 1,000,000.00"
-echo "open:  https://www.psibase.localhost:$PORT"
+echo "open:  https://psibase.localhost:$PORT"
 echo "then:  $HERE/give.sh <your account>     (sends it 100.00 PSI)"

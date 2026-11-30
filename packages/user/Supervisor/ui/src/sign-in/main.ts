@@ -465,6 +465,35 @@ const sessionAccepted = async (session: GuestSession): Promise<boolean> => {
     }
 };
 
+/**
+ * The name the supervisor's plugins know the destination by. For them the
+ * app served at the host named after the network is `homepage` (supervisor.ts
+ * setParentOrigination), so an account is signed in to it under that name.
+ * The network's name is asked of the node, as the supervisor asks it, which
+ * needs a session; where the bare name redirects says nothing about it (the
+ * front page may be another app, such as `www`). Until it is known the
+ * destination stands as the host that serves it.
+ */
+const nameForPlugins = async (session: GuestSession) => {
+    if (!destination.explicit) return;
+    try {
+        const res = await fetch(`${siblingOrigin("branding")}/graphql`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/graphql",
+                Authorization: `Bearer ${session.token}`,
+            },
+            body: "{ networkName }",
+        });
+        if (!res.ok) return;
+        const network = ((await res.json()) as { data?: { networkName?: string } }).data
+            ?.networkName;
+        if (network) destination.app = servedAt === network ? "homepage" : servedAt;
+    } catch {
+        // Not known; the destination stays as it is.
+    }
+};
+
 // ------------------------------------------------------------ return leg
 
 // If an app sends the visitor straight back here after we returned them, the
@@ -915,6 +944,7 @@ const signIn = async () => {
         const putBack = () => (before ? saveGuestSession(before) : clearGuestSession());
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
+        await nameForPlugins(session);
         // Which passkey this browser last used is noted only once it has
         // opened an account or is about to make one: a passkey that turns
         // out not to be the account's leaves nothing behind.
@@ -1130,6 +1160,7 @@ const takeOverWith = async (name: string, intent: "recover" | "import") => {
         unlocked = await unlockWith(prf);
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
+        await nameForPlugins(session);
         window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
         unlocked.wipe();
         go("account", { intent, account: name });
@@ -1308,22 +1339,21 @@ const start = async () => {
     });
 
     // Find where the app is served today before doing anything for it. A
-    // name can redirect: the home page is served from the network name's
-    // host (which the supervisor's plugins know as "homepage"), and a
-    // renamed network or a moved app leaves its old name redirecting to the
-    // new one. Signing an account in to a name that only redirects fails,
-    // because a browser does not follow a redirect on a cross-origin
-    // preflight.
+    // name can redirect: a renamed network or a moved app leaves its old
+    // name redirecting to the new one, and the network's bare name is sent
+    // on to its front page. Signing an account in to a name that only
+    // redirects fails, because a browser does not follow a redirect on a
+    // cross-origin preflight.
     if (destination.explicit) {
-        const label = (origin: string) => new URL(origin).host.split(".")[0];
-        const home = label(await resolveAppOrigin("homepage"));
-        const served = label(await resolveAppOrigin(destination.app));
-        if (ACCOUNT_NAME.test(served)) servedAt = served;
-        if (served === home) destination.app = "homepage";
-        else if (ACCOUNT_NAME.test(served)) destination.app = served;
+        const served = new URL(await resolveAppOrigin(destination.app)).host.split(".")[0];
+        if (ACCOUNT_NAME.test(served)) {
+            servedAt = served;
+            destination.app = served;
+        }
     }
 
     let session = loadGuestSession();
+    if (session) await nameForPlugins(session);
     // A session with no account behind it is a sign-up in progress, or it
     // is left over: a sign-up that was abandoned, a passkey that turned out
     // not to be the account's, an earlier version of this page. Only the
