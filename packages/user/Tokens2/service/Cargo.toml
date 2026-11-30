@@ -17,8 +17,7 @@ postinstall = [
 
 [dependencies]
 tokens2-core = { path = "../core", version = "0.29.0" }
-tok-policy = { path = "../policy", version = "0.29.0" }
-psio.workspace = true
+psio = { workspace = true, features = ["pjson"] }
 psibase.workspace = true
 psibase_service.workspace = true
 psibase_macros.workspace = true

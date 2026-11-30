@@ -1,6 +1,6 @@
-//! The service's rows. Absent means zero: a balance, a pending amount or
-//! an amount held that is not stored is 0. Index numbers and key
-//! orders are final.
+//! The service's rows (gofractally/psibase#2325, section 10). Absent means
+//! empty: a record or an escrow that is not stored holds nothing and has
+//! the default settings. Index numbers and key orders are final.
 
 #[psibase::service_tables]
 pub mod tables {
@@ -32,8 +32,6 @@ pub mod tables {
         pub issued: u64,
         pub burned: u64,
         pub max_issued: u64,
-        pub policy: AccountNumber,
-        pub hooks: u32,
     }
     impl TokenRow {
         /// From the NFT that carries ownership to the token, so that the
@@ -53,103 +51,103 @@ pub mod tables {
         pub hash: Checksum256,
     }
 
-    /// What an account holds of a token. Read by the account only.
-    #[table(name = "BalanceTable", index = 3)]
+    /// An escrow kept in its beneficiary's record: the beneficiary may
+    /// withdraw from it and it has no tag.
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct InlineEscrow {
+        pub trustee: AccountNumber,
+        pub kind: u8,
+        pub amount: u64,
+        pub settings: u8,
+    }
+
+    /// "Anyone may open an escrow of this type, in this token, for any
+    /// beneficiary, with these settings."
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct OfferRow {
+        pub kind: u8,
+        pub settings: u8,
+    }
+
+    /// One account's record for one token. Read by the account; its
+    /// offers are public.
+    #[table(name = "RecordTable", index = 3)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct BalanceRow {
+    pub struct RecordRow {
         pub account: AccountNumber,
         pub token: u32,
-        pub amount: u64,
+        /// What the account can spend itself.
+        pub own: u64,
+        /// The total of every escrow it is the trustee of.
+        pub held_for_others: u64,
+        /// The total of the escrows it is the beneficiary of and may
+        /// withdraw from.
+        pub held_for_me: u64,
+        /// 0 ask, 1 accept, 2 reject.
+        pub state: u8,
+        pub claimable: Vec<InlineEscrow>,
+        pub offers: Vec<OfferRow>,
     }
-    impl BalanceRow {
+    impl RecordRow {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u32) {
             (self.account, self.token)
         }
     }
 
-    /// What `creditor` has sent `debitor` and `debitor` has not yet
-    /// accepted. Read by those two only.
-    #[table(name = "PendingTable", index = 4)]
+    /// An escrow with a row of its own that is not a waiting transfer:
+    /// one its beneficiary may not withdraw from (fuel), or one with a tag
+    /// (a credential's, an invite's). Read by its two accounts and the
+    /// token's owner. Beneficiary first, so "what is held for me" is a
+    /// range read with no second index.
+    #[table(name = "EscrowTable", index = 4)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct EscrowRow {
+        pub beneficiary: AccountNumber,
+        pub trustee: AccountNumber,
+        pub kind: u8,
+        pub token: u32,
+        /// The 16 bytes of the tag as two numbers; both 0 for none.
+        pub tag_hi: u64,
+        pub tag_lo: u64,
+        pub amount: u64,
+        pub settings: u8,
+        pub memo: String,
+        pub data: Vec<u8>,
+    }
+    impl EscrowRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber, u8, u32, u64, u64) {
+            (self.beneficiary, self.trustee, self.kind, self.token, self.tag_hi, self.tag_lo)
+        }
+    }
+
+    /// A transfer that waits to be accepted: the sender (trustee) holds
+    /// it for the receiver (beneficiary). Its settings are the default
+    /// ones and are not stored. It has a table of its own so that the
+    /// transfers an account SENT can be listed too, which nothing else a
+    /// trustee holds needs.
+    #[table(name = "PendingTable", index = 5)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct PendingRow {
-        pub creditor: AccountNumber,
-        pub debitor: AccountNumber,
+        pub beneficiary: AccountNumber,
+        pub trustee: AccountNumber,
         pub token: u32,
+        pub tag_hi: u64,
+        pub tag_lo: u64,
         pub amount: u64,
+        /// The memo and data of the transfer: what it is for.
+        pub memo: String,
+        pub data: Vec<u8>,
     }
     impl PendingRow {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, AccountNumber, u32) {
-            (self.creditor, self.debitor, self.token)
+        fn pk(&self) -> (AccountNumber, AccountNumber, u32, u64, u64) {
+            (self.beneficiary, self.trustee, self.token, self.tag_hi, self.tag_lo)
         }
         #[secondary_key(1)]
-        fn by_debitor(&self) -> (AccountNumber, AccountNumber, u32) {
-            (self.debitor, self.creditor, self.token)
-        }
-    }
-
-    /// An account's settings for every token. Read by the account only.
-    #[table(name = "UserConfTable", index = 5)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct UserConfRow {
-        #[primary_key]
-        pub account: AccountNumber,
-        pub flags: u8,
-    }
-
-    /// An account's settings for one token, replacing its general ones.
-    #[table(name = "BalConfTable", index = 6)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct BalConfRow {
-        pub account: AccountNumber,
-        pub token: u32,
-        pub flags: u8,
-    }
-    impl BalConfRow {
-        #[primary_key]
-        fn pk(&self) -> (AccountNumber, u32) {
-            (self.account, self.token)
-        }
-    }
-
-    /// The tokens whose terms an account has agreed to: by accepting the
-    /// token for the first time, or by making it. A fact, not a setting:
-    /// a row is never changed or removed. Accepting a token automatically
-    /// (a `BalConfRow` flag) is possible only where there is a row here.
-    /// When a token's terms are a stored file, the version agreed to
-    /// belongs in this row.
-    #[table(name = "AgreedTable", index = 8)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct AgreedRow {
-        pub account: AccountNumber,
-        pub token: u32,
-    }
-    impl AgreedRow {
-        #[primary_key]
-        fn pk(&self) -> (AccountNumber, u32) {
-            (self.account, self.token)
-        }
-    }
-
-    /// What `custodian` holds for `account`: tokens the custodian controls
-    /// and has set aside as owed to that account. Read by those two only.
-    #[table(name = "HeldTable", index = 7)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct HeldRow {
-        pub custodian: AccountNumber,
-        pub account: AccountNumber,
-        pub token: u32,
-        pub amount: u64,
-    }
-    impl HeldRow {
-        #[primary_key]
-        fn pk(&self) -> (AccountNumber, AccountNumber, u32) {
-            (self.custodian, self.account, self.token)
-        }
-        #[secondary_key(1)]
-        fn by_account(&self) -> (AccountNumber, AccountNumber, u32) {
-            (self.account, self.custodian, self.token)
+        fn by_trustee(&self) -> (AccountNumber, AccountNumber, u32, u64, u64) {
+            (self.trustee, self.beneficiary, self.token, self.tag_hi, self.tag_lo)
         }
     }
 }

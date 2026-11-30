@@ -6,20 +6,15 @@ interface types {
     record token-info {
         id: u32,
         precision: u8,
-        /// Only the owner may send it.
-        untransferable: bool,
+        /// The symbol the `symbol` service has on the token ("cfe");
+        /// empty for none, in which case it is known by its number.
+        symbol: string,
         /// The owner can no longer take it back from holders.
         unrecallable: bool,
-        /// The owner can no longer change the policy.
-        policy-locked: bool,
         /// Ever minted, ever destroyed, and the most that may be minted.
         issued: string,
         burned: string,
         max-issued: string,
-        /// The service asked before this token's actions; empty for none.
-        policy: string,
-        /// Whether that policy may move any balance of the token.
-        policy-overrides: bool,
         /// Hex sha-256 of the icon, served at /icon/<id> on the tokens2
         /// site; empty for none.
         icon-hash: string,
@@ -35,36 +30,58 @@ interface types {
         ownership-pending: bool,
     }
 
-    record balance {
-        token-id: u32,
-        amount: string,
+    /// What the user does with deposits of a token to their balance.
+    enum token-state {
+        /// They wait until the user accepts each. The default.
+        ask,
+        /// They land at once. Accepting a token is agreeing to its terms.
+        accept,
+        /// They fail: nobody can send the user this token.
+        reject,
     }
 
-    /// Sent by `creditor` to `debitor` and not yet accepted.
+    /// The user's figures for one token.
+    record balance {
+        token-id: u32,
+        /// What the user can spend.
+        amount: string,
+        /// The total of what others hold that the user could withdraw:
+        /// transfers waiting to be accepted, deposits at an exchange.
+        held-for-me: string,
+        /// The total of what the user holds for others: transfers they
+        /// sent that still wait, and anything else they are trustee of.
+        held-for-others: string,
+        state: token-state,
+    }
+
+    /// A transfer that waits: `creditor` sent it to `debitor`, who has
+    /// not accepted it. It is accepted, cancelled or sent back whole.
     record pending-transfer {
         token-id: u32,
         creditor: string,
         debitor: string,
         amount: string,
+        /// What the sender said it is for.
+        memo: string,
+        /// Which transfer this is, for `accept`, `decline` and `cancel`.
+        tag: string,
     }
 
-    /// Tokens that `custodian` (normally a service, such as an exchange)
-    /// holds for `account`. The custodian controls them; `account` can
-    /// see them and gets them back by asking the custodian.
+    /// Tokens that `custodian` (normally a service, such as an exchange
+    /// or the resource service) holds for `account`.
     record held {
         custodian: string,
         account: string,
         token-id: u32,
         amount: string,
-    }
-
-    /// The user's settings for one token. `auto-accept`: credits of this
-    /// token arrive directly; there is no such setting for all tokens.
-    /// `keep-zero` replaces the general one.
-    record token-setting {
-        token-id: u32,
-        auto-accept: bool,
-        keep-zero: bool,
+        /// The type of the escrow: 0 none, 2 fuel; from 16 up, whatever
+        /// the custodian means by it.
+        kind: u8,
+        /// The account may take these back itself (`withdraw`). Where it
+        /// may not (fuel), only the custodian moves them.
+        withdrawable: bool,
+        /// They leave only all at once.
+        whole-only: bool,
     }
 
     /// Everything the signed-in user may see, as of the end of `block`.
@@ -76,20 +93,12 @@ interface types {
         /// The details of every token the lists below mention.
         tokens: list<token-info>,
         balances: list<balance>,
+        /// Transfers that wait, either way: the user is the creditor or
+        /// the debitor of each.
         pending: list<pending-transfer>,
-        /// Emptied balances keep their rows, for every token that has no
-        /// setting of its own.
-        keep-zero: bool,
-        token-settings: list<token-setting>,
-        /// The tokens whose terms the user has agreed to: by accepting
-        /// the token for the first time, or by making it. Accepting a
-        /// token automatically can be turned on only for one of these.
-        agreed: list<u32>,
-        /// What others hold for the user: `account` is the user.
+        /// What others hold for the user, other than waiting transfers:
+        /// `account` is the user.
         held-for-me: list<held>,
-        /// What the user, as a custodian, holds for others: `custodian`
-        /// is the user.
-        holding: list<held>,
     }
 
     /// A live view: `state` is opaque and is handed back to `apply`
@@ -106,13 +115,18 @@ interface types {
     record activity {
         /// Where this entry is, for `page`'s `after`.
         cursor: string,
-        /// minted, burned, recalled, transferred, credited, debited,
-        /// uncredited, rejected, held, released
+        /// minted, burned, recalled; transferred (it landed); credited
+        /// (sent, and it waits); debited (a waiting transfer was
+        /// accepted); returned (a waiting transfer went back to its
+        /// sender); held (put into an escrow); released (taken out of
+        /// one); moved (between two escrows).
         kind: string,
         token-id: u32,
-        /// The accounts involved; `counterparty` may be empty. For held
-        /// and released, `account` is the custodian and `counterparty`
-        /// the account the tokens are held for.
+        /// The accounts involved; `counterparty` may be empty. For
+        /// transferred, credited, debited and returned, `account` is the
+        /// sender and `counterparty` the receiver. For held, released and
+        /// moved, `account` is the custodian and `counterparty` the
+        /// account the tokens are held for.
         account: string,
         counterparty: string,
         amount: string,
@@ -128,9 +142,7 @@ interface types {
     }
 
     enum token-flag {
-        untransferable,
         unrecallable,
-        policy-locked,
     }
 }
 
@@ -167,31 +179,31 @@ interface live {
 interface transfer {
     use host:types/types.{error};
 
-    /// Sends `amount` of a token to `to`. It waits for `to` to accept
-    /// unless they have chosen to receive directly.
-    send: func(token-id: u32, to: string, amount: string, memo: string) -> result<_, error>;
-    /// Accepts `amount` of what `from` sent and is waiting.
-    accept: func(token-id: u32, creditor: string, amount: string, memo: string) -> result<_, error>;
-    /// Sends back everything `from` sent and is waiting.
-    decline: func(token-id: u32, creditor: string, memo: string) -> result<_, error>;
-    /// Takes back up to `amount` of what was sent to `to` and is waiting.
-    cancel: func(token-id: u32, debitor: string, amount: string, memo: string) -> result<_, error>;
+    /// Sends `amount` of a token to `to`. It lands at once if `to`
+    /// accepts the token and `require-ack` is false; it fails if `to`
+    /// rejects the token; otherwise it waits for `to` to accept it.
+    send: func(token-id: u32, to: string, amount: string, memo: string, require-ack: bool) -> result<_, error>;
+    /// Accepts the transfer `tag` that `creditor` sent: all of it, which
+    /// is `amount`.
+    accept: func(token-id: u32, creditor: string, tag: string, amount: string) -> result<_, error>;
+    /// Sends the transfer `tag` back to `creditor`.
+    decline: func(token-id: u32, creditor: string, tag: string, amount: string) -> result<_, error>;
+    /// Takes back the transfer `tag` that the user sent to `debitor`.
+    cancel: func(token-id: u32, debitor: string, tag: string, amount: string) -> result<_, error>;
+    /// Takes `amount` of what `custodian` holds for the user, in an
+    /// escrow of type `kind`, into the user's balance.
+    withdraw: func(token-id: u32, custodian: string, kind: u8, amount: string) -> result<_, error>;
     burn: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
 }
 
 /// The user's own settings.
 interface settings {
     use host:types/types.{error};
+    use types.{token-state};
 
-    /// Emptied balances keep their rows: for every token.
-    set-keep-zero: func(enabled: bool) -> result<_, error>;
-    /// Credits of this token arrive directly from now on, or wait to be
-    /// accepted again. Said token by token: accepting a token is agreeing
-    /// to its terms, so there is no setting for all tokens.
-    set-token-auto-accept: func(token-id: u32, enabled: bool) -> result<_, error>;
-    /// Removes the user's settings for this token: its credits wait to be
-    /// accepted again, and its emptied balance goes by `set-keep-zero`.
-    clear-token-settings: func(token-id: u32) -> result<_, error>;
+    /// What happens to deposits of this token to the user's balance from
+    /// now on. What the user holds and what already waits are untouched.
+    set-token-state: func(token-id: u32, state: token-state) -> result<_, error>;
 }
 
 /// For a token's owner.
@@ -212,8 +224,6 @@ interface issuer {
     /// image/png, image/jpeg or image/webp; at most 32 KiB.
     set-icon: func(token-id: u32, image: list<u8>, mime: string) -> result<_, error>;
     remove-icon: func(token-id: u32) -> result<_, error>;
-    /// Names the service asked before this token's actions; empty for none.
-    set-policy: func(token-id: u32, policy: string) -> result<_, error>;
 }
 
 /// Reads that are not part of the live view.
@@ -223,6 +233,9 @@ interface queries {
 
     /// A token's public details.
     token: func(token-id: u32) -> result<option<token-info>, error>;
+    /// The token a person named: by its number ("3", "#3") or by its
+    /// symbol ("cfe"). Nothing if there is no such token.
+    find-token: func(name: string) -> result<option<token-info>, error>;
     /// The tokens the signed-in user owns, and those whose ownership
     /// waits for the user to accept it, by number.
     owned-tokens: func() -> result<list<owned-token>, error>;
