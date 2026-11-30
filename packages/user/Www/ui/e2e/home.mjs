@@ -283,13 +283,15 @@ if (
         await enter(page, `${WALLET}/`, A);
         await see(page, "Your tokens", 60000);
     })) ||
-    !(await step("0b", `B, not signed in, visits ${HOME}/ and is sent to the standard sign-in by the node; signs up as ${B} and lands on the home page`, b, async (page) => {
+    !(await step("0b", `B, not signed in, visits ${HOME}/ and is served the landing page (www is public, gofractally/psibase#2329); signs up as ${B} from it and lands on the home page`, b, async (page) => {
         const first = await api.get(`${HOME}/`, { maxRedirects: 0, headers: { Accept: "text/html" } });
-        const to = first.headers()["location"] ?? "";
-        check(first.status() >= 300 && first.status() < 400 && to.includes(`${SUPERVISOR_HOST}/sign-in.html`), `a signed-out GET answered ${first.status()} ${to}`);
-        await enter(page, `${HOME}/`, B);
+        check(first.status() === 200 && (await first.text()).includes('id="landing"'), `a signed-out GET answered ${first.status()} ${first.headers()["location"] ?? ""}`);
+        await page.goto(`${HOME}/`);
+        const signIn = await page.locator("#landing .lp-hero [data-sign-in]").first().getAttribute("href");
+        check(signIn?.includes(`${SUPERVISOR_HOST}/sign-in.html`), `the landing page's call to action goes to ${signIn}`);
+        await enter(page, signIn, B, new URL(HOME).host);
         await page.locator("#h-apps").waitFor({ timeout: T });
-        return `the node answered ${first.status()} to ${new URL(to).pathname}?${new URL(to).searchParams}`;
+        return `the node answered ${first.status()} with the landing page`;
     }))
 ) {
     console.log("Nobody can go on: stopping.");
@@ -508,7 +510,7 @@ await step("b1", "Tokens is installed by default: its card goes through a loadin
     const block = await page.locator("#status-block").innerText();
     check((await page.locator("#status-conn").innerText()) === "Live", "the strip does not say Live");
     check((await tokensCard(page).locator("h3").innerText()) === "Tokens", "the card's title is not the plugin's");
-    check((await page.locator("#account .who").innerText()) === B, `the account area says "${await page.locator("#account").innerText()}", not ${B}`);
+    check((await page.locator("#account-button").getAttribute("data-user")) === B, `the account menu is for "${await page.locator("#account-button").getAttribute("data-user")}", not ${B}`);
     check((await page.locator("#network").innerText()) === "Home", "the header does not say Home");
     return `card states: ${states.map(String).join(" -> ")}; the strip said ${[...new Set(doing)].map((d) => `"${d}"`).join(", ")}, then "Live … ${block}"; ${await shot(page, "02-live-tokens-card")}`;
 });
