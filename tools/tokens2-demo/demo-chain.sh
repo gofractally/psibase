@@ -4,11 +4,10 @@
 #   demo-chain.sh [port] [chain-dir]        (default 8593, /tmp/tokens2-chain-d)
 #
 # Boots a development chain (tools/page-load/boot-chain.sh), installs the
-# event socket, the wallet and the home page, gives it the sign-up provider
-# of the chain named by PROVIDER_FROM (a port; default 8573) if one is
-# running, and makes one token with a symbol, PSI, held by the account
-# `psibank`, which the command line acts as. `give.sh <account>` sends an
-# account some of it.
+# event socket, the wallet and the home page, points sign-up at the local
+# stand-in for GitHub if it is running, and makes one token with a symbol,
+# PSI, held by the account `psibank`, which the command line acts as.
+# `give.sh <account>` sends an account some of it.
 #
 # It wipes <chain-dir> and whatever listens on <port>, and nothing else.
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
@@ -17,8 +16,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 PORT=${1:-8593}
 CHAIN=${2:-/tmp/tokens2-chain-d}
-PROVIDER_FROM=${PROVIDER_FROM:-8573}
-[ "$PORT" = "$PROVIDER_FROM" ] && { echo "$PORT is the chain the provider is copied from" >&2; exit 1; }
 export PATH=$BUILD:$BUILD/rust/release:$PATH
 
 [ -f "$CHAIN/psinode.pid" ] && kill "$(cat "$CHAIN/psinode.pid")" 2>/dev/null
@@ -31,16 +28,21 @@ P() { ./rust/release/psibase "$@" -a http://psibase.localhost/ --proxy "unix:$CH
 P install --package-source share/psibase/packages --local -y XEvents 2>&1 | tail -1
 P install --package-source share/psibase/packages -y Tokens2 Www 2>&1 | tail -1
 
-# The sign-up provider of the other chain (a stand-in for GitHub, or the
-# real one), so that signing up here is what it is there.
-CA=$HOME/.psibase-dev-ca/ca.pem
-other="https://x-signup.psibase.localhost:$PROVIDER_FROM"
-if curl -sS -m 5 --cacert "$CA" --resolve "x-signup.psibase.localhost:$PROVIDER_FROM:127.0.0.1" "$other/config" -o "$CHAIN/signup-config.json" 2>/dev/null; then
-    curl -sS --cacert "$CA" --resolve "x-signup.psibase.localhost:$PORT:127.0.0.1" -X PUT "https://x-signup.psibase.localhost:$PORT/config" \
-        -H "Content-Type: application/json" --data-binary "@$CHAIN/signup-config.json" -o /dev/null -w "sign-up provider copied from $PROVIDER_FROM: %{http_code}\n"
-    rm -f "$CHAIN/signup-config.json"
+# Sign-up: through the local stand-in for GitHub (demo/local-node/oauth-stub.py,
+# which checks nothing but gives each login one account) if it is listening,
+# as on the other local chains; otherwise the development provider stays.
+STUB=${STUB:-http://127.0.0.1:9911}
+if curl -s -m 2 -o /dev/null "$STUB/authorize"; then
+    curl -sS --cacert "$HOME/.psibase-dev-ca/ca.pem" --resolve "x-signup.psibase.localhost:$PORT:127.0.0.1" \
+        -X PUT "https://x-signup.psibase.localhost:$PORT/config" -H "Content-Type: application/json" -o /dev/null \
+        -w "sign-up through the stand-in at $STUB: %{http_code}\n" -d @- <<JSON
+{"open":true,"sponsor":"signupsvc","dev_provider":false,"providers":[{"name":"github","label":"GitHub (local stand-in)",
+ "client_id":"local-stub","client_secret":"local-stub-secret",
+ "authorize_url":"$STUB/authorize","token_url":"$STUB/token","user_url":"$STUB/user",
+ "scope":"read:user","id_field":"id","handle_field":"login","token_auth":"post"}]}
+JSON
 else
-    echo "no chain on $PROVIDER_FROM: the development provider (no identity check) stays"
+    echo "no stand-in at $STUB: the development provider (no identity check) stays"
 fi
 
 # What an action returned, from a pushed transaction's trace.
