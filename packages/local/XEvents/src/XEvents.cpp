@@ -55,14 +55,27 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
    if (request.getHeader("origin") && allowCorsSubdomains(request).empty())
       return text(HttpStatus::badRequest, "Cross-origin request refused");
 
-   // The socket reads as nobody until it sends a token, whatever session
-   // came with the connection: a token is for one app (it is good at that
-   // app's host only), and a socket serves many.
+   // Who is asking is decided here and nowhere else.
+   AccountNumber user;
+   bool          guest = false;
+   if (chainIsBooted())
+   {
+      auto session = to<RTransact>().getSession(request);
+      if (session.user)
+         user = *session.user;
+      else
+         guest = !session.guest.empty();
+   }
+
    to<XHttp>().accept(*socket, *reply);
    auto table = open<EventSocketTable>();
    PSIBASE_SUBJECTIVE_TX
    {
-      table.put({.socket = *socket, .host = request.host, .filters = {}});
+      table.put({.socket  = *socket,
+                 .user    = user,
+                 .host    = request.host,
+                 .filters = {},
+                 .guest   = guest});
       to<XHttp>().setCallback(*socket, MethodNumber{"recv"}, MethodNumber{"close"});
    }
    return {};
@@ -101,50 +114,50 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    // To tell whether this message changed what the socket receives
    const auto before = psio::to_pssz(row->filters);
 
-   // The token is kept and checked where it is used: it is for one app,
-   // so whether it is any good depends on the service asked of.
-   if (request.token)
-      row->token = *request.token;
-   // Who `service` is read as, and whether the socket may read it at all
-   // (false: it is closed).
-   //
-   // Without a token: nobody. With an account's token: that account, if
-   // the token was issued for `service` (it is checked as on a request to
-   // that service's host). With a guest's token: nobody. Any other token is
-   // refused, not read as nobody: the client believes it is reading as an
-   // account, and would wait for events that never come.
-   //
-   // On a node that answers only whom it can bill (the identity gate,
-   // gofractally/psibase#2285) the socket is held to what a request would
-   // be: nobody without a token is refused, so "public" means public to
-   // those the node serves, as it does for a query. A guest, who is on the
-   // way to an account and nowhere else, is told of blocks and nothing
-   // more (`mask` is narrowed to that).
-   const bool gated  = to<XHttp>().identityRequired();
-   auto       readAs = [&](AccountNumber service, AccountNumber& user, std::uint64_t& mask) -> bool
+   if (request.token && request.token->empty())
    {
-      user = {};
-      if (row->token.empty())
-         return !gated;
+      // Signed out: what follows is read as nobody
+      row->user  = {};
+      row->guest = false;
+      row->token.clear();
+   }
+   else if (request.token)
+   {
+      // Checked as the same token on a request to this host would be
       auto session = to<RTransact>().getSession(HttpRequest{
-          .host    = service.str() + "." + to<XHttp>().rootHost(row->host),
+          .host    = row->host,
           .method  = "GET",
           .target  = "/",
-          .headers = {{"authorization", "Bearer " + row->token}},
+          .headers = {{"authorization", "Bearer " + *request.token}},
       });
-      if (session.user)
+      if (!session.user && session.guest.empty())
       {
-         user = *session.user;
+         // Not "nobody instead": the client believes it is reading as an
+         // account, and would wait for events that never come.
+         to<XHttp>().asyncClose(socket);
+         return;
+      }
+      // What follows is read as this account (a guest's token: as nobody,
+      // by somebody the node knows). What is already subscribed to keeps
+      // the account it was made under.
+      row->user  = session.user.value_or(AccountNumber{});
+      row->guest = !session.user;
+      row->token = *request.token;
+   }
+   // On a node that answers only whom it can bill (the identity gate,
+   // gofractally/psibase#2285) the socket is held to what a request would
+   // be: nobody without a token is refused (false: the socket is closed),
+   // so "public" means public to those the node serves, as it does for a
+   // query. A guest, who is on the way to an account and nowhere else, is
+   // told of blocks and nothing more (`mask` is narrowed to that).
+   const bool gated   = to<XHttp>().identityRequired();
+   auto       mayRead = [&](AccountNumber service, std::uint64_t& mask) -> bool
+   {
+      if (!gated || row->user != AccountNumber{})
          return true;
-      }
-      if (session.guest.empty())
+      if (!row->guest || service != blockEventService)
          return false;
-      if (gated)
-      {
-         if (service != blockEventService)
-            return false;
-         mask &= eventKindBit(EventKind::ui) | blockEventBit;
-      }
+      mask &= eventKindBit(EventKind::ui) | blockEventBit;
       return true;
    };
    if (request.unsubscribe)
@@ -156,25 +169,23 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    {
       for (const auto& filter : *request.subscribe)
       {
-         AccountNumber user;
          std::uint64_t mask = (std::uint64_t{filter.kinds.value_or(0xff)} << eventKindShift) |
                               (filter.mask.value_or(eventTypeBits) & eventTypeBits);
-         if (!readAs(filter.service, user, mask))
+         if (!mayRead(filter.service, mask))
          {
             to<XHttp>().asyncClose(socket);
             return;
          }
          std::erase_if(row->filters, [&](const auto& f) { return f.service == filter.service; });
-         row->filters.push_back({filter.service, mask, user, 0, 0});
+         row->filters.push_back({filter.service, mask, row->user, 0, 0});
       }
    }
    if (request.query)
    {
-      const auto&   q = *request.query;
-      AccountNumber user;
+      const auto&   q    = *request.query;
       std::uint64_t mask = (std::uint64_t{q.kinds.value_or(0xff)} << eventKindShift) |
                            (q.mask.value_or(eventTypeBits) & eventTypeBits);
-      if (!readAs(q.service, user, mask))
+      if (!mayRead(q.service, mask))
       {
          to<XHttp>().asyncClose(socket);
          return;
@@ -215,7 +226,7 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
                        WebSocketFlags::binary);
 
       std::erase_if(row->filters, [&](const auto& f) { return f.service == q.service; });
-      row->filters.push_back({q.service, mask, user, q.sub, block + 1});
+      row->filters.push_back({q.service, mask, row->user, q.sub, block + 1});
    }
    check(row->filters.size() <= maxUiEventFilters, "Too many subscriptions");
    PSIBASE_SUBJECTIVE_TX

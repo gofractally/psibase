@@ -51,15 +51,20 @@ namespace LocalService
    // read as (the empty account: nobody) and what it has asked for so far.
    struct EventSocket
    {
-      std::int32_t socket;
-      // The token last sent: what is asked next is read as the account it
-      // was issued to, and a query is made with it. Empty: nobody.
+      std::int32_t           socket;
+      psibase::AccountNumber user;
+      // The token `user` came from: a query is made with it
       std::string token;
-      // The host the connection was made to, for the network's root
+      // The host the connection was made to: a token is checked as a
+      // request to this host would be.
       std::string host;
       // One entry per service
       std::vector<psibase::UiEventFilter> filters;
-      PSIO_REFLECT(EventSocket, socket, token, host, filters)
+      // Signed in with a passkey and no account (a guest): reads as nobody,
+      // but is somebody the node knows, which matters on a node that
+      // answers only whom it can bill.
+      bool guest = false;
+      PSIO_REFLECT(EventSocket, socket, user, token, host, filters, guest)
    };
    using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
    PSIO_REFLECT_TYPENAME(EventSocketTable)
@@ -76,12 +81,8 @@ namespace LocalService
       /// the socket already subscribed to keeps the account it was made
       /// under: being signed in is per app, and one socket serves every
       /// app, so the token is sent again whenever the next app's user is a
-      /// different one. An empty token: nobody (signed out).
-      ///
-      /// A token is for one app: it is good for a subscription to, or a
-      /// query of, the service it was issued for and no other. One that is
-      /// used for anything else, or is no good at all, closes the socket
-      /// when it is used.
+      /// different one. An empty token: nobody (signed out). A token that
+      /// does not check out closes the socket.
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;

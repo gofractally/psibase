@@ -61,9 +61,6 @@ mod service {
             HttpServer::call_as(account).clearRedirect();
         }
         Sites::call_as(account).setProxy(account!("homepage"));
-        // The node is told which host is the home page's now: a login
-        // token for the home page is good there (HttpServer::serviceOfHost).
-        HttpServer::call().setHomepageHost(account);
 
         let table = NetworkNameTable::new();
         if let Some(prev) = table.get_index_pk().get(&()) {

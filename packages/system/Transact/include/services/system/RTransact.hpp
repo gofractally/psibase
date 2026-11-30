@@ -277,17 +277,10 @@ namespace SystemService
       std::string                           guest;
       std::string                           visitor;
       bool                                  bearer = false;
-      /// The account a token names when the token was issued for another
-      /// app than the one asked. A token is good for one app, so this
-      /// account is NOT signed in here: nothing is read as it. It is who
-      /// pays for the request, which then gets what anybody would (the
-      /// supervisor fetches the plugin files of many services with the
-      /// one token it has). Absent when `user` is set.
-      std::optional<psibase::AccountNumber> payer;
       bool identified() const { return user.has_value() || !guest.empty(); }
-      bool billable() const { return identified() || !visitor.empty() || payer.has_value(); }
+      bool billable() const { return identified() || !visitor.empty(); }
    };
-   PSIO_REFLECT(SessionInfo, user, attr(guest, utf8), attr(visitor, utf8), bearer, payer)
+   PSIO_REFLECT(SessionInfo, user, attr(guest, utf8), attr(visitor, utf8), bearer)
 
    // Transactions enter this service through the push_transaction endpoint
    // or over p2p (recv). Speculative execution and signature verification

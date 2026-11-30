@@ -11,8 +11,6 @@
 import testutil
 import unittest
 import json
-import requests
-import urllib.parse
 import os
 import time
 from predicates import *
@@ -91,17 +89,6 @@ def unique_package_source(directory, name, wasm_path):
         json.dump([entry], f)
     return source
 
-class AppTokens(requests.auth.AuthBase):
-    '''Sends each service the token held for it, by the request's host'''
-    def __init__(self, tokens):
-        self.tokens = tokens
-    def __call__(self, r):
-        host = r.headers.get('Host') or urllib.parse.urlparse(r.url).hostname or ''
-        token = self.tokens.get(host.split('.')[0])
-        if token:
-            r.headers['Authorization'] = 'Bearer ' + token
-        return r
-
 def forwarded_api(node, address=CLIENT):
     api = node.new_api()
     api.session.headers['X-Forwarded-For'] = address
@@ -122,12 +109,9 @@ class TestUsage(unittest.TestCase):
         Transact(anon).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"anon"})
 
         # A logged-in client: charged to the account, wherever it comes from
-        # A token is for one app: it is good at that app's host only. This
-        # client sends each service the token it has for it.
         token = Transact(a).login('alice')
-        tokens = {'transact': token, 'x-usage': Transact(a).login('alice', app='x-usage')}
         user = forwarded_api(a, '203.0.113.50')
-        user.session.auth = AppTokens(tokens)
+        user.session.headers['Authorization'] = 'Bearer ' + token
         self.assertEqual(me(user)['identity'], 'account:alice')
         Transact(user).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"user"})
         Transact(user).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"user2"})
@@ -189,10 +173,6 @@ class TestUsage(unittest.TestCase):
         # Nobody selects another identity through /me
         with anon.get('/me', service='x-usage', params={'id': 'account:alice'}) as reply:
             self.assertEqual(reply.json()['identity'], 'ip:' + CLIENT)
-        # A token for another app signs nobody in, but says who pays
-        elsewhere = forwarded_api(a, '203.0.113.52')
-        elsewhere.session.headers['Authorization'] = 'Bearer ' + token
-        self.assertEqual(me(elsewhere)['identity'], 'account:alice')
         # An expired or invalid token is an anonymous client
         bad = forwarded_api(a, '203.0.113.51')
         bad.session.headers['Authorization'] = 'Bearer ' + token[:-4] + 'AAAA'
@@ -402,7 +382,7 @@ class TestUsage(unittest.TestCase):
         # p2p over local sockets uses the hostname psibase.localhost, and so
         # must the token (see test_connect.py)
         a.url = "http://psibase.localhost/"
-        token = Transact(a).login('a', app='x-peers')
+        token = Transact(a).login('a')
         with b.post('/authorization', service='x-peers', json={"url": a.socketpath, "token": token}) as reply:
             reply.raise_for_status()
         b.connect(a)
