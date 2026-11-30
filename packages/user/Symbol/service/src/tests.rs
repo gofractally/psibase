@@ -202,3 +202,84 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
     Ok(())
 }
 
+#[psibase::test_case(packages("Symbol"))]
+fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use ::tokens2::Address;
+    let alice = account!("alice");
+    let bob = account!("bob");
+    chain.new_account(alice)?;
+    chain.new_account(bob)?;
+    let cfe = account!("cfe");
+
+    // The network's token: alice makes one and the token service names it.
+    let tokens = ::tokens2::Wrapper::push_from(&chain, alice);
+    let net = tokens.create(2, 1_000_000_000).get()?;
+    tokens.mint(net, 100_000, "".into()).get()?;
+    let read_tokens = ::tokens2::Wrapper::push(&chain);
+    // Before it is named, nothing can be bought this way.
+    let mine = tokens.create(4, 1_000_000).get()?;
+    let a = Wrapper::push_from(&chain, alice);
+    ::tokens2::Wrapper::push_from(&chain, ::tokens2::Wrapper::SERVICE).setSysToken(net).get()?;
+    // Three letters go on sale at 50.00, which also opens the service to
+    // payments in that token.
+    assert!(refusal(a.buyFor(mine, cfe, 5000)).contains("not for sale"));
+    Wrapper::push_from(&chain, Wrapper::SERVICE).sellLength(3, 5000.into(), 24, 5000.into()).get()?;
+    let paid_in = Address { trustee: Wrapper::SERVICE, beneficiary: alice, kind: crate::PAYMENT, tag: String::new() };
+    assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(2 | 16));
+
+    // Not without paying in: nothing is pulled from a balance.
+    assert!(refusal(a.buyFor(mine, cfe, 5000)).contains("insufficient"));
+    // Alice pays in 60.00, a transfer of her own, and offers at most 49.99.
+    tokens.transfer(net, Address::own(alice), paid_in.clone(), 6000, "".into(), vec![], false).get()?;
+    assert!(refusal(a.buyFor(mine, cfe, 4999)).contains("more than the 4999 offered"));
+    // Not for a token somebody else owns, and bob has paid nothing in.
+    assert!(refusal(Wrapper::push_from(&chain, bob).buyFor(mine, cfe, 5000)).contains("only the token's owner"));
+
+    chain.finish_block();
+    chain.take_events();
+    a.buyFor(mine, cfe, 5000).get()?;
+    // The symbol is on the token, and the token service has it.
+    let read = Wrapper::push(&chain);
+    assert_eq!(read.getAssigned(mine).get()?, Some(cfe));
+    assert_eq!(read.getTokenOf(cfe).get()?, Some(mine));
+    assert_eq!(read_tokens.getToken(mine).get()?.unwrap().symbol, cfe);
+    // Everybody is told of the new symbol and of where it is.
+    chain.finish_block();
+    let ours: Vec<_> = chain
+        .take_events()
+        .into_iter()
+        .filter(|e| e.service == Wrapper::SERVICE && e.kind == STREAMED)
+        .map(|e| events::unpack_body(event_wire::unpack(&e.event).unwrap().1).unwrap().1)
+        .collect();
+    let nft = read.getSymbol(cfe).get()?.ownerNft;
+    assert_eq!(
+        ours,
+        vec![
+            Event::Created { symbol: cfe.value, nft, recipient: Wrapper::SERVICE.value },
+            Event::Assigned { symbol: cfe.value, token: mine },
+        ]
+    );
+    // The symbol service holds the NFT, as for every symbol on a token.
+    assert_eq!(owner_of(&chain, nft), Wrapper::SERVICE);
+    // The price went to the symbol service; the rest is still alice's.
+    assert_eq!(read_tokens.getBalance(net, Wrapper::SERVICE).get()?, 5000);
+    assert_eq!(read_tokens.getBalance(net, alice).get()?, 94_000);
+    tokens.transfer(net, paid_in, Address::own(alice), 1000, "".into(), vec![], false).get()?;
+    assert_eq!(read_tokens.getBalance(net, alice).get()?, 95_000);
+
+    // It is taken: not bought again, for this token or another.
+    let second = tokens.create(0, 10).get()?;
+    assert!(refusal(a.buyFor(second, cfe, 5000)).contains("Symbol already exists"));
+    assert!(refusal(a.buyFor(mine, account!("tea"), 9000)).contains("token already has a symbol"));
+
+    // Taken off, it is offered to alice like any other, and can go on
+    // another token of hers.
+    a.unassign(mine).get()?;
+    assert_eq!(read_tokens.getToken(mine).get()?.unwrap().symbol.value, 0);
+    nft::Wrapper::push_from(&chain, alice).debit(nft, "".into()).get()?;
+    assert_eq!(owner_of(&chain, nft), alice);
+    nft::Wrapper::push_from(&chain, alice).credit(nft, Wrapper::SERVICE, "".into()).get()?;
+    a.assign(second, cfe).get()?;
+    assert_eq!(read.getTokenOf(cfe).get()?, Some(second));
+    Ok(())
+}

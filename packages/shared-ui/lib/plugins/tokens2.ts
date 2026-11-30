@@ -202,6 +202,22 @@ class Transfer extends PluginInterface {
     }
 
     /** Takes what `custodian` holds for the user into the user's balance. */
+    /**
+     * Puts some of the user's balance into what `custodian` holds for
+     * them, in its holding of type `kind`.
+     */
+    get deposit() {
+        return this._call<
+            [
+                tokenId: TID,
+                custodian: Account,
+                kind: number,
+                amount: Decimal,
+                memo: string,
+            ]
+        >("deposit");
+    }
+
     get withdraw() {
         return this._call<
             [

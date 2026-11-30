@@ -978,7 +978,7 @@ const pushed = (actions, service, method) => {
     return found;
 };
 if (!cli) {
-    console.log("SKIP 3f.2-3f.6, 3s.1-3s.7 a custodian holds tokens for B, and tokens with symbols: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
+    console.log("SKIP 3f.2-3f.6, 3s.1-3s.9 a custodian holds tokens for B, and tokens with symbols: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
 } else {
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
     const move = (from, to, units, memo = "") =>
@@ -1206,7 +1206,7 @@ if (!cli) {
         for (let round = 0; round < 5; round++) {
             await nav(page, "Wallet");
             await nav(page, "Issue");
-            await symbolRow(page).getByRole("button", { name: button }).click();
+            await symbolRow(page).getByRole("button", { name: button, exact: true }).click();
             const shown = page.locator("[data-sonner-toast]").filter({ hasText: done }).first();
             // Whichever happens: the toast, or the page leaving to ask. A
             // wait that fails says nothing (the toast's does when the
@@ -1239,12 +1239,94 @@ if (!cli) {
     });
     await step("3s.7", "A takes the symbol off: for B the token is called by its number again, live, and A holds the symbol to put on another", a, async (page) => {
         const asked = await press(a, "Take it off", "The symbol is off the token");
-        await symbolRow(page).getByRole("button", { name: "Put on this token" }).waitFor({ timeout: T });
+        await symbolRow(page).getByRole("button", { name: "Put on this token", exact: true }).waitFor({ timeout: T });
         await tokenRow(b.page, token).locator('[data-testid="token-name"]', { hasText: `Token #${token}` }).waitFor({ timeout: T });
         if (b.loads) throw new Error(`B's page was loaded again ${b.loads} time(s)`);
         a.loads = 0;
         return asked.length ? "A was asked: " + asked.join(", ") : "A was not asked for permission";
     });
+
+    // Buying a symbol where the token is. A symbol is paid for in the
+    // network's token. A chain has one, named once by the token service;
+    // on a chain that has none yet this run names A's first token, and
+    // puts seven-letter symbols on sale at 2.5000 of it, which also opens
+    // the symbol service to payment.
+    let net = pushed([{ sender: custodian, service: "tokens2", method: "getSysToken", data: {} }], "tokens2", "getSysToken");
+    if (!net) {
+        cli.push([{ sender: "tokens2", service: "tokens2", method: "setSysToken", data: { token_id: token } }]);
+        net = token;
+    }
+    if (net !== token) {
+        console.log(`SKIP 3s.8-3s.9 buying a symbol: this chain's network token is #${net}, another run's, which A has none of`);
+    } else {
+        const PRICE = 25000;
+        try {
+            cli.push([{ sender: "symbol", service: "symbol", method: "sellLength", data: { length: 7, initial_price: { value: PRICE }, target: 24, floor_price: { value: PRICE } } }]);
+        } catch {
+            // On sale already, from a run before the network token was named.
+            cli.push([{ sender: custodian, service: "symbol", method: "openSales", data: {} }]);
+        }
+        const bought = `s${rand()}`;
+        const BOUGHT = bought.toUpperCase();
+        const buyRow = (page) => main(page).locator(`[data-testid="owned-token"][data-token="${other}"] [data-testid="buy-symbol"]`);
+        const says = (page) => buyRow(page).locator('[data-testid="symbol-quote"]');
+        await step("3s.8", "on Issue, A types a name for A's second token: the wallet says whether it is free and what it costs, in the network's token, and what cannot be bought", a, async (page) => {
+            await nav(page, "Wallet");
+            await nav(page, "Issue");
+            const entry = buyRow(page).getByLabel("A new symbol");
+            const button = buyRow(page).getByRole("button", { name: "Buy and put on this token" });
+            await entry.fill("ab");
+            await says(page).getByText("A symbol is 3 to 7 letters.").waitFor({ timeout: T });
+            if (!(await button.isDisabled())) throw new Error("two letters can be bought");
+            // Three letters are not on sale on this chain.
+            await entry.fill("abc");
+            await says(page).getByText("Symbols of 3 letters are not sold.").waitFor({ timeout: T });
+            // One that exists (the issuer's, from above).
+            await entry.fill(symbol);
+            await says(page).getByText(`${NAME} is taken.`).waitFor({ timeout: T });
+            if (!(await button.isDisabled())) throw new Error("a symbol that is taken can be bought");
+            await entry.fill(bought);
+            await says(page).getByText(`${BOUGHT} is free. It costs ${amount(PRICE)} Token #${token}.`).waitFor({ timeout: T });
+            if (await button.isDisabled()) throw new Error("a free symbol A can pay for cannot be bought");
+            if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
+            return await snap(a, "symbol-quote");
+        });
+        await step("3s.9", `A buys it: the price leaves A's balance of the network's token, and the token is called ${BOUGHT} at once, on Issue and on A's list`, a, async (page) => {
+            const asked = [];
+            for (let round = 0; ; round++) {
+                if (round === 4) throw new Error("still being asked after four rounds: " + asked.join(", "));
+                await nav(page, "Wallet");
+                await nav(page, "Issue");
+                await buyRow(page).getByLabel("A new symbol").fill(bought);
+                await says(page).getByText(`${BOUGHT} is free.`).waitFor({ timeout: T });
+                await buyRow(page).getByRole("button", { name: "Buy and put on this token" }).click();
+                const shown = page.locator("[data-sonner-toast]").filter({ hasText: `${BOUGHT} is on the token` }).first();
+                const never = new Promise(() => {});
+                const outcome = await Promise.race([
+                    shown.waitFor({ timeout: 45000 }).then(() => "done", () => never),
+                    page.waitForURL((u) => u.host !== `tokens2.${root}`, { timeout: 45000 }).then(() => "asked", () => never),
+                    new Promise((resolve) => setTimeout(() => resolve("nothing"), 46000)),
+                ]);
+                if (outcome === "done") break;
+                if (outcome === "nothing") throw new Error("buying neither finished nor asked for permission");
+                asked.push(...(await throughPrompts(a)));
+                await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: 60000 });
+            }
+            bal.a -= PRICE;
+            const owned = main(page).locator(`[data-testid="owned-token"][data-token="${other}"]`);
+            await owned.locator('[data-testid="token-symbol"]').getByText(BOUGHT, { exact: true }).waitFor({ timeout: T });
+            await owned.locator('[data-testid="token-symbol"]').getByRole("button", { name: "Take it off" }).waitFor({ timeout: T });
+            const file = await snap(a, "symbol-bought");
+            await nav(page, "Wallet");
+            await tokenRow(page, other).locator('[data-testid="token-name"]', { hasText: BOUGHT }).waitFor({ timeout: T });
+            // Paid in full: the price is gone from the balance and nothing
+            // is left held at the symbol service.
+            await tokenRow(page, token).getByText(amount(bal.a), { exact: true }).waitFor({ timeout: T });
+            if (await tokenRow(page, token).getByText("held", { exact: false }).count()) throw new Error("something of A's is still held by the symbol service");
+            a.loads = 0;
+            return `${asked.length ? "A was asked: " + asked.join(", ") : "A was not asked for permission"}; ${file}`;
+        });
+    }
 }
 
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {

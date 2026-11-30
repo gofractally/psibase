@@ -84,6 +84,11 @@ pub mod service {
         }
     }
 
+    /// This service's tables, to read: for the actions that only answer.
+    fn reading() -> Chain {
+        Chain::reader(get_service())
+    }
+
     fn addr(address: &Address) -> Addr {
         match address.addr() {
             Some(addr) => addr,
@@ -237,7 +242,9 @@ pub mod service {
         run(Action::SetSymbol { token: token_id, symbol: symbol.map_or(0, |s| s.value) });
     }
 
-    // What other services read.
+    // What other services read. These open the tables for reading only:
+    // they are also called from queries, where nothing may be opened for
+    // writing.
 
     #[action]
     fn getToken(token_id: u32) -> Option<TokenRow> {
@@ -247,14 +254,14 @@ pub mod service {
     /// What `account` can spend itself.
     #[action]
     fn getBalance(token_id: u32, account: AccountNumber) -> u64 {
-        Chain::own().record(account.value, token_id).map_or(0, |r| r.own)
+        reading().record(account.value, token_id).map_or(0, |r| r.own)
     }
 
     /// What is in an escrow. For its trustee, its beneficiary and the
     /// token's owner; nobody else is told.
     #[action]
     fn getEscrow(token_id: u32, address: Address) -> u64 {
-        let chain = Chain::own();
+        let chain = reading();
         let a = addr(&address);
         let sender = get_sender().value;
         let owner = chain.token(token_id).and_then(|t| chain.nft_owner(t.nft));
@@ -279,13 +286,13 @@ pub mod service {
     /// token: its settings, or nothing. Public.
     #[action]
     fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
-        Chain::own().record(account.value, token_id).and_then(|r| r.offer(kind))
+        reading().record(account.value, token_id).and_then(|r| r.offer(kind))
     }
 
     /// The token the network charges in, or 0.
     #[action]
     fn getSysToken() -> u32 {
-        Chain::own().config().sys_token
+        reading().config().sys_token
     }
 
     // The stored history, until the node's own history index is fed from

@@ -104,3 +104,31 @@ pub fn fetch_assigned(token_id: u32) -> Result<Option<HeldSymbol>, Error> {
         answer(&format!(r#"query {{ assigned(tokenId: {token_id}) {{ symbol nft offered }} }}"#))?;
     Ok(data.assigned)
 }
+
+/// What it takes to buy a symbol now, as the query service gives it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Quote {
+    pub taken: bool,
+    pub on_sale: bool,
+    pub price: String,
+    pub token: u32,
+    pub open: bool,
+}
+
+#[derive(Deserialize)]
+struct QuoteData {
+    quote: Quote,
+}
+
+/// The price of `symbol` now, and whether it can be bought. `symbol` is
+/// sent as it is: anything that is not a symbol is simply not for sale.
+pub fn fetch_quote(symbol: &str) -> Result<Quote, Error> {
+    // Only letters reach the query: nothing in the text can end it.
+    let safe: String = symbol.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+    let safe = if safe.len() == symbol.len() { safe } else { String::new() };
+    let data: QuoteData = answer(&format!(
+        r#"query {{ quote(symbol: "{safe}") {{ taken onSale price token open }} }}"#
+    ))?;
+    Ok(data.quote)
+}
