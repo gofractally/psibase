@@ -39,7 +39,7 @@ import {
     setCurrent,
     loadDevice,
     loginFor,
-    notePasskey,
+    notePending,
 } from "./device";
 import {
     Cancelled,
@@ -858,6 +858,11 @@ const signIn = async () => {
               : await obtainPasskey("create");
         working("Signing you in", "Deriving your keys on this device.");
         unlocked = await unlockWith(prf);
+        // A sign-in that opens nothing leaves this browser as it was: with
+        // the session it had, if it had one, and never with a session for
+        // a passkey that proved nothing.
+        const before = loadGuestSession();
+        const putBack = () => (before ? saveGuestSession(before) : clearGuestSession());
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
         // Which passkey this browser last used is noted only once it has
@@ -877,9 +882,17 @@ const signIn = async () => {
                 opened = result === "held";
             } catch (e) {
                 console.warn("Could not check the account against the chain", e);
-                // Not checked. An account this browser already holds the
-                // signing key of is still signed in to.
-                opened = heldAccounts().includes(name);
+                // Not checked, so nobody is entered. That this browser
+                // lists the account says nothing about the passkey that
+                // was just presented: the test is whether it derives the
+                // account's key on the chain, and it could not be made.
+                unlocked.wipe();
+                putBack();
+                renderWelcome();
+                setNotice(
+                    `Could not check ${name} with the network, so nobody was signed in. Try again.`,
+                );
+                return;
             }
         }
         const held = heldAccounts();
@@ -919,7 +932,7 @@ const signIn = async () => {
         }
         if (start.exists) {
             // An account, but not one these keys open.
-            clearGuestSession();
+            putBack();
             renderWelcome();
             if (passwordWasUsed) {
                 // The password is half of the keys: a wrong one derives
@@ -945,7 +958,10 @@ const signIn = async () => {
         // A free name: the next step makes the account. With none yet it is
         // the free account, verified with a provider; with one already, one
         // of their accounts creates it.
-        notePasskey({ pendingName: name });
+        // Which passkey was made for it is noted too: if the sign-up is
+        // given up, or the name is taken meanwhile, that passkey and no
+        // other is the one to throw away.
+        notePending(name, reuse ? undefined : session.credentialId);
         // What the passkey unlocked is kept for that step (held-root.ts),
         // so the visitor is not asked for it again a page later.
         await holdRoot(unlocked);
@@ -1358,6 +1374,26 @@ const start = async () => {
 
     await verifyRemembered();
     renderWelcome();
+    const taken = query.get("taken");
+    if (taken && ANY_NAME_RULE.test(taken)) {
+        // Sent back from the account step: the name picked here was taken
+        // before its account could be created. Said once; a reload does
+        // not repeat it.
+        const kept = new URLSearchParams(window.location.search);
+        const passkey = kept.get("passkey");
+        kept.delete("taken");
+        kept.delete("passkey");
+        window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
+        setNotice(
+            `${taken} was taken before your account could be created. Each account has a passkey of its own, so choose another name and a passkey is made for it.` +
+                (passkey === "removed"
+                    ? ` Your password manager was told to remove the passkey made for ${taken}.`
+                    : passkey === "left"
+                      ? ` The passkey made for ${taken} opens nothing; you can delete it from your password manager.`
+                      : ""),
+        );
+        return;
+    }
     if (networkChanged) {
         setNotice(
             "This network was started afresh since you were last here. Your passkey still works; sign up again to create your account on it.",

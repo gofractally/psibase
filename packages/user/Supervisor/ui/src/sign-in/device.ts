@@ -61,6 +61,14 @@ export interface DeviceAccounts {
     displayName?: string;
     /** The account name chosen when the passkey was made, not yet created. */
     pendingName?: string;
+    /**
+     * Base64url credential id of the passkey that was made for
+     * `pendingName` in the sign-up now in progress. Such a passkey opens
+     * nothing yet, so it is the only kind that may be thrown away if the
+     * sign-up is abandoned: one that was reused (carried over from before
+     * a chain was started again), or that is an account's, never is.
+     */
+    pendingMade?: string;
     /** Base64url user id of the passkey, for telling the password manager. */
     userId?: string;
     /**
@@ -125,8 +133,10 @@ export const rememberOnDevice = (
             ...(source ? { source } : {}),
         } as DeviceEntry),
         current: makeCurrent ? entry.name : (device.current ?? entry.name),
-        // The name chosen with the passkey is spoken for once it is an account.
+        // The name chosen with the passkey is spoken for once it is an
+        // account, and the passkey made for it is then that account's.
         pendingName: device.pendingName === entry.name ? undefined : device.pendingName,
+        pendingMade: device.pendingName === entry.name ? undefined : device.pendingMade,
     });
 };
 
@@ -173,9 +183,16 @@ export const carryPasskey = (name?: string) =>
     saveDevice({ accounts: [], carriedPasskey: true, ...(name ? { pendingName: name } : {}) });
 
 export const dropPendingName = () => {
-    const { pendingName: _dropped, ...rest } = loadDevice();
+    const { pendingName: _dropped, pendingMade: _made, ...rest } = loadDevice();
     saveDevice(rest);
 };
+
+/**
+ * Notes the name a sign-up is for and, if a passkey was made for it just
+ * now, which one (see `pendingMade`).
+ */
+export const notePending = (name: string, madeCredentialId?: string) =>
+    saveDevice({ ...loadDevice(), pendingName: name, pendingMade: madeCredentialId });
 
 /**
  * The choice made for `app`: an account this browser can sign in as, "" for
