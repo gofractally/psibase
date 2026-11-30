@@ -141,6 +141,12 @@ impl Ledger for Chain {
             None => table.erase(&(acct(account), token)),
         }
     }
+    fn agreed(&self, account: Account, token: Tid) -> bool {
+        table!(self, AgreedTable).get_index_pk().get(&(acct(account), token)).is_some()
+    }
+    fn set_agreed(&mut self, account: Account, token: Tid) {
+        table!(self, AgreedTable).put(&AgreedRow { account: acct(account), token }).unwrap();
+    }
     fn held(&self, custodian: Account, account: Account, token: Tid) -> Amount {
         table!(self, HeldTable)
             .get_index_pk()
@@ -240,6 +246,10 @@ impl LedgerRead for Chain {
             .range((a, 0)..=(a, u32::MAX))
             .map(|r| (r.token, r.flags))
             .collect()
+    }
+    fn agreed_of(&self, account: Account) -> Vec<Tid> {
+        let a = acct(account);
+        table!(self, AgreedTable).get_index_pk().range((a, 0)..=(a, u32::MAX)).map(|r| r.token).collect()
     }
     fn held_of(&self, account: Account) -> Vec<(Account, Account, Tid, Amount)> {
         let a = acct(account);
