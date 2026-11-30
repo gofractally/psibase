@@ -86,23 +86,38 @@ function IouPoolForm({
     onPosted: () => void;
 }) {
     const setRelay = useSetRelay();
-    const { data: forwardOffers } = useForwardOffers();
+    const { data: user, isPending: userPending } = useCurrentUser();
+    const {
+        data: forwardOffers,
+        isLoading: forwardsLoading,
+        isError: forwardsError,
+        refetch: refetchForwards,
+    } = useForwardOffers();
     const setForward = useSetGlobalForwardOffer({ quiet: true });
     // A swap through this pool draws on you in the currency it pays out, which
     // needs a live global forward, and the pool pays out either currency.
     // useAppForm keeps the first onSubmit, so it reads these through a ref.
+    // `undefined` means the list has not loaded: that is not "already on".
     const latest = useRef({ forwardOffers, setForward, symbolOf });
     latest.current = { forwardOffers, setForward, symbolOf };
-    const withoutForwarding = (ids: number[]) => {
+    const forwardsKnown = forwardOffers !== undefined;
+    const withoutForwarding = (ids: number[]): number[] | null => {
         const offers = latest.current.forwardOffers;
-        if (!offers) return [];
+        if (!offers) return null;
         const nowSec = Math.floor(Date.now() / 1000);
         return ids.filter((id) => !liveGlobalForward(offers, id, nowSec));
     };
     const turnOnForwarding = async (ids: number[]) => {
+        const missing = withoutForwarding(ids);
+        if (!missing) {
+            toast.error(
+                "Pool posted, but forwarding could not be checked. Swaps through your pool fail until you turn it on.",
+            );
+            return;
+        }
         const { setForward, symbolOf } = latest.current;
         const turnedOn: string[] = [];
-        for (const id of withoutForwarding(ids)) {
+        for (const id of missing) {
             const symbol = symbolOf(id).toUpperCase();
             try {
                 await setForward.mutateAsync({
@@ -141,6 +156,12 @@ function IouPoolForm({
                 !value.reserveA.trim() ||
                 !value.reserveB.trim()
             ) {
+                return;
+            }
+            if (!latest.current.forwardOffers) {
+                toast.error(
+                    "Could not check whether forwarding is on. Try again once it has loaded.",
+                );
                 return;
             }
             await new Promise<void>((resolve, reject) => {
@@ -207,6 +228,10 @@ function IouPoolForm({
                             (id): id is number => id !== undefined,
                         ),
                     );
+                    const assetsDiffer =
+                        values.assetA !== undefined &&
+                        values.assetB !== undefined &&
+                        values.assetA !== values.assetB;
                     return (
                         <>
                             <div className="grid gap-4 sm:grid-cols-2">
@@ -322,8 +347,31 @@ function IouPoolForm({
                                     )}
                                 />
                             </div>
-                            {forwardingOff.length > 0 &&
-                            values.assetA !== values.assetB ? (
+                            {userPending || forwardsLoading ? (
+                                <p className="text-muted-foreground text-sm">
+                                    Checking whether forwarding is on…
+                                </p>
+                            ) : null}
+                            {!user && !userPending ? (
+                                <p className="text-muted-foreground text-sm">
+                                    Sign in to post a pool.
+                                </p>
+                            ) : null}
+                            {forwardsError && !forwardsKnown ? (
+                                <p className="text-destructive text-sm">
+                                    Could not check forwarding.{" "}
+                                    <button
+                                        type="button"
+                                        className="underline"
+                                        onClick={() => void refetchForwards()}
+                                    >
+                                        Retry
+                                    </button>
+                                </p>
+                            ) : null}
+                            {forwardingOff &&
+                            forwardingOff.length > 0 &&
+                            assetsDiffer ? (
                                 <p className="text-muted-foreground text-sm">
                                     Swaps pass through you, so forwarding has to
                                     be on in both currencies. It is off for{" "}
@@ -340,8 +388,12 @@ function IouPoolForm({
                                             ? ["Save", "Saving…"]
                                             : ["Post pool", "Posting…"]
                                     }
-                                    loading={setRelay.isPending}
+                                    loading={
+                                        setRelay.isPending ||
+                                        setForward.isPending
+                                    }
                                     disabled={
+                                        !forwardsKnown ||
                                         values.assetA === undefined ||
                                         values.assetB === undefined ||
                                         values.assetA === values.assetB ||
