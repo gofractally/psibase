@@ -6,6 +6,8 @@
 #include <psibase/PKCS11Prover.hpp>
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/RunQueue.hpp>
+#include <psibase/UiEvent.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/Secrets.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UsageMeter.hpp>
@@ -1436,6 +1438,73 @@ struct ShutdownTimer
    std::jthread                                         worker;
 };
 
+// Runs a node-local event consumer: calls its `onEvents` once for each
+// block that became the head, each change of head and each gap, in order.
+// One call at a time, on this thread only. A call that fails is logged and
+// the next is made: the consumer is told the next block, and what it does
+// about the one it failed on is its own business.
+void runEventConsumer(psibase::EventConsumerQueue& queue,
+                      psibase::SharedState&        sharedState,
+                      AccountNumber                consumer)
+{
+   using namespace psibase;
+   auto systemContext = sharedState.getSystemContext();
+   auto writer        = systemContext->sharedDatabase.createWriter();
+   // The kinds this consumer is given: history
+   const std::uint32_t kinds = std::uint32_t{1} << static_cast<unsigned>(EventKind::history);
+   while (auto item = queue.pop())
+   {
+      EventConsumerMessage message;
+      switch (item->kind)
+      {
+         case EventConsumerQueue::Item::block:
+         {
+            ConsumerBlock block{.blockNum = item->events->blockNum,
+                                .blockId  = item->events->blockId,
+                                .previous = item->events->previous};
+            const auto&   events = *item->events;
+            for (std::uint32_t i = 0, n = events.count(); i < n; ++i)
+            {
+               // Events that were not well formed have no body
+               if (events.bodies[i].size == 0 ||
+                   !(kinds & (std::uint32_t{1} << static_cast<unsigned>(events.kind(i)))))
+                  continue;
+               auto bytes = events.event(i);
+               block.events.emplace_back(bytes.begin(), bytes.end());
+            }
+            message = std::move(block);
+            break;
+         }
+         case EventConsumerQueue::Item::head:
+            message = ConsumerHead{item->blockNum, item->blockId};
+            break;
+         case EventConsumerQueue::Item::missed:
+            PSIBASE_LOG(loggers::generic::get(), warning)
+                << consumer.str() << " fell behind: history events after block " << item->blockNum
+                << " were not given to it";
+            message = ConsumerMissed{item->blockNum};
+            break;
+      }
+      // The buffer goes back to the node before the consumer runs
+      item->events.reset();
+      try
+      {
+         Action act{.service = consumer,
+                    .method  = MethodNumber{"onEvents"},
+                    .rawData = psio::to_pssz(std::tuple(std::move(message)))};
+         BlockContext bc{*systemContext, systemContext->sharedDatabase.getHead(), writer, true};
+         bc.start();
+         bc.execAsyncAction(std::move(act));
+      }
+      catch (std::exception& e)
+      {
+         PSIBASE_LOG(loggers::generic::get(), warning)
+             << consumer.str() << " failed on events of block " << item->blockNum << ": "
+             << e.what();
+      }
+   }
+}
+
 void run(const std::string&              db_path,
          const std::string&              db_template,
          const DbConfig&                 db_conf,
@@ -1455,6 +1524,7 @@ void run(const std::string&              db_path,
          const psibase::UsageSettings&   usage_settings,
          bool                            ui_events,
          bool                            transaction_traces,
+         const std::string&              event_consumer,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
@@ -1724,6 +1794,19 @@ void run(const std::string&              db_path,
    auto http_config = std::make_shared<http::http_config>();
 
    RunQueue                runQueue{sharedState, std::chrono::milliseconds(proof_timeout_ms)};
+   // Stopped and joined when run() returns, before what it uses is gone
+   struct EventConsumerThread
+   {
+      std::shared_ptr<psibase::EventConsumerQueue> queue;
+      std::thread                                  thread;
+      ~EventConsumerThread()
+      {
+         if (queue)
+            queue->stop();
+         if (thread.joinable())
+            thread.join();
+      }
+   } eventConsumer;
    boost::asio::io_context chainContext;
 
    // A write the store has no room for (gofractally/psibase#2322). The write
@@ -2216,6 +2299,23 @@ void run(const std::string&              db_path,
       // This starts threads that can run wasm, so it isn't safe to run
       // until after all the node.chain().onXXX callbacks are set up.
       service.start();
+
+      // The history index (gofractally/psibase#2311, section 4): a
+      // node-local service that is given each block's history events on a
+      // thread of its own, off the chain's.
+      if (!event_consumer.empty())
+      {
+         auto hub = sharedState->uiEvents();
+         if (!ui_events || !hub)
+            throw std::runtime_error("--event-consumer needs --ui-events on");
+         eventConsumer.queue = std::make_shared<psibase::EventConsumerQueue>();
+         hub->addConsumer(eventConsumer.queue);
+         eventConsumer.thread = std::thread(
+             [queue = eventConsumer.queue, sharedState, consumer = AccountNumber{event_consumer}]
+             { runEventConsumer(*queue, *sharedState, consumer); });
+         PSIBASE_LOG(loggers::generic::get(), info)
+             << "History events are given to " << event_consumer;
+      }
    }
    else
    {
@@ -2269,6 +2369,7 @@ int main(int argc, char* argv[])
    std::size_t              service_threads;
    psibase::UsageSettings   usage_settings;
    bool                     ui_events          = true;
+   std::string              event_consumer;
    bool                     transaction_traces = true;
    std::vector<std::string> usage_trusted_proxies;
    std::uint64_t            proof_timeout_ms;
@@ -2374,6 +2475,10 @@ int main(int argc, char* argv[])
    opt("ui-events", po::value(&ui_events)->default_value(true, "on"),
        "Keep the UI events that services emit and deliver them to the WebSockets that subscribe. "
        "Off, a node keeps none and nobody can subscribe");
+   opt("event-consumer", po::value(&event_consumer)->default_value("", "")->value_name("service"),
+       "A node-local service that is given the history events of every block, on a thread of its "
+       "own, to keep an index of them (x-history). It sees every such event with who may read "
+       "it. Needs --ui-events on and a listener. None by default");
    // Traces (gofractally/psibase#2311). Read when the node starts.
    opt("transaction-traces", po::value(&transaction_traces)->default_value(true, "on"),
        "Keep a trace of every transaction: each action and nested call with its arguments, what "
@@ -2571,7 +2676,7 @@ int main(int argc, char* argv[])
          run(db_path, db_template, dbConfig, AccountNumber{producer}, keys,
              passphrase, pkcs11_modules, listen, mountpoints, http_timeout, service_threads,
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
-             ui_events, transaction_traces, restart);
+             ui_events, transaction_traces, event_consumer, restart);
          if (!restart.args || !restart.args->restart)
          {
             PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Shutdown";
