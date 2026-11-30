@@ -169,6 +169,7 @@ fn wallet(view: &View) -> types::Wallet {
                 keep_zero: line.keep_zero,
             })
             .collect(),
+        agreed: data.agreed,
         held_for_me: data.held_for_me.into_iter().map(held).collect(),
         holding: data.holding.into_iter().map(held).collect(),
     }

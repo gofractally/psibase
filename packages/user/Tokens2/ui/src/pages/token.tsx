@@ -91,6 +91,10 @@ export const TokenPage = () => {
     const autoAccept =
         wallet.tokenSettings.find((s) => s.tokenId === tokenId)?.autoAccept ??
         false;
+    // Agreeing to the token's terms happens once, the first time it is
+    // accepted (or when the user made it). Accepting automatically is a
+    // separate choice, open only after that.
+    const agreed = wallet.agreed.includes(tokenId);
 
     return (
         <PageContainer className="max-w-xl space-y-6">
@@ -179,17 +183,23 @@ export const TokenPage = () => {
                                 Accept this token automatically
                             </Label>
                             <p className="text-muted-foreground text-sm">
-                                {autoAccept
-                                    ? `What people send you of ${tokenName(tokenId)} goes straight into your balance.`
-                                    : `What people send you of ${tokenName(tokenId)} waits until you accept or decline it.`}{" "}
-                                Accepting a token is agreeing to its terms, so
-                                this is chosen for each token by itself.
+                                {!agreed
+                                    ? `You have not accepted ${tokenName(tokenId)} yet. The first time you accept it you agree to its terms; after that you can have it arrive automatically.`
+                                    : autoAccept
+                                      ? `What people send you of ${tokenName(tokenId)} goes straight into your balance.`
+                                      : `What people send you of ${tokenName(tokenId)} waits until you accept or decline it. You have agreed to its terms already: accepting a payment says nothing more about them.`}{" "}
+                                This is chosen for each token by itself.
                             </p>
                         </div>
                         <Switch
                             id="token-auto-accept"
                             checked={autoAccept}
-                            disabled={setTokenAutoAccept.isPending}
+                            // Turning it on needs the agreement; turning
+                            // it off never does.
+                            disabled={
+                                (!agreed && !autoAccept) ||
+                                setTokenAutoAccept.isPending
+                            }
                             onCheckedChange={(on) =>
                                 setTokenAutoAccept.mutate([tokenId, on])
                             }

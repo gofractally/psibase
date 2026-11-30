@@ -52,6 +52,15 @@ export const zWallet = z.object({
             keepZero: z.boolean(),
         })
         .array(),
+    /**
+     * The tokens whose terms the user has agreed to. A plugin's list of
+     * numbers arrives as a typed array, not an array: it is made one here.
+     */
+    agreed: z
+        .custom<ArrayLike<number>>(
+            (value) => Array.isArray(value) || value instanceof Uint32Array,
+        )
+        .transform((value) => Array.from(value)),
     /** What others hold for the user. */
     heldForMe: zHeld.array(),
     /** What the user, as a custodian, holds for others. */

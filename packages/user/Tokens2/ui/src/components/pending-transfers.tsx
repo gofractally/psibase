@@ -4,7 +4,7 @@ import { useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { formatAmount } from "@/lib/decimal";
-import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
+import { tokenName, tokenOf } from "@/lib/wallet";
 
 import {
     callPluginFunction,
@@ -27,11 +27,14 @@ const Row = ({
     wallet,
     transfer,
     text,
+    wrap = false,
     children,
 }: {
     wallet: Wallet;
     transfer: PendingTransfer;
     text: string;
+    /** The text is a sentence to be read whole, not a line to cut short. */
+    wrap?: boolean;
     children: React.ReactNode;
 }) => (
     <li className="flex flex-wrap items-center gap-3 py-3">
@@ -49,7 +52,11 @@ const Row = ({
                     {tokenName(transfer.tokenId)}
                 </Link>
             </div>
-            <div className="text-muted-foreground truncate text-sm">{text}</div>
+            <div
+                className={`text-muted-foreground text-sm ${wrap ? "" : "truncate"}`}
+            >
+                {text}
+            </div>
         </div>
         <div className="flex gap-2">{children}</div>
     </li>
@@ -64,9 +71,9 @@ const offerAlways = (tokenId: number) => {
     const name = tokenName(tokenId);
     // The transfer is already accepted: this only asks about the future,
     // and says so, with a plain way to say no.
-    toast(`Accepted. Always accept ${name} from now on?`, {
+    toast(`Accepted, and you have agreed to ${name}'s terms. Always accept it from now on?`, {
         description:
-            "This transfer is in your balance either way. With always accept, what you are sent of it later goes straight in. You can change this on the token's page.",
+            "This transfer is in your balance either way. Without always accept, you accept each later payment yourself, which says nothing more about the terms. You can change this on the token's page.",
         duration: 30000,
         cancel: { label: "Just this once", onClick: () => undefined },
         action: {
@@ -95,15 +102,11 @@ export const WaitingForYou = ({
     wallet: Wallet;
     user: string;
 }) => {
-    // The tokens being accepted that the user holds none of and does not
-    // accept automatically: as far as the wallet shows, accepted for the
-    // first time.
+    // The tokens being accepted whose terms the user has not agreed to:
+    // accepting one of these for the first time is the agreement. Every
+    // later acceptance only accepts that payment.
     const firstOf = useRef(new Set<number>());
-    const isFirst = (tokenId: number) =>
-        balanceOf(wallet, tokenId) === undefined &&
-        !wallet.tokenSettings.some(
-            (s) => s.tokenId === tokenId && s.autoAccept,
-        );
+    const isFirst = (tokenId: number) => !wallet.agreed.includes(tokenId);
     // The wallet is not refetched after these: the events update it.
     const accept = usePluginFunctionMutation(tokens2.transfer.accept, {
         toast: {
@@ -142,7 +145,12 @@ export const WaitingForYou = ({
                             key={`${p.creditor}/${p.tokenId}`}
                             wallet={wallet}
                             transfer={p}
-                            text={`From ${p.creditor}`}
+                            text={
+                                isFirst(p.tokenId)
+                                    ? `From ${p.creditor}. You have not accepted this token before: accepting it is agreeing to its terms.`
+                                    : `From ${p.creditor}`
+                            }
+                            wrap={isFirst(p.tokenId)}
                         >
                             <Button
                                 size="sm"
@@ -158,7 +166,7 @@ export const WaitingForYou = ({
                                     ]);
                                 }}
                             >
-                                Accept
+                                {isFirst(p.tokenId) ? "Agree and accept" : "Accept"}
                             </Button>
                             <Button
                                 size="sm"

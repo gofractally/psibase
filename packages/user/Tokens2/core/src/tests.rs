@@ -86,12 +86,81 @@ fn credit_waits_unless_the_receiver_asked_otherwise() {
     let other = token(&mut l, ALICE, 100);
     credit(&mut l, ALICE, BOB, other, 5).unwrap();
     assert_eq!((bal(&l, BOB, other), l.pending(ALICE, BOB, other)), (0, 5));
+    // Nor can it be said for a token the account has not agreed to: it
+    // has to accept that token once first.
+    assert_eq!(
+        l.push(BOB, &Action::SetAutoAccept { token: other, enabled: true }),
+        Err(Error::NotAgreed)
+    );
 
     l.push(BOB, &Action::SetAutoAccept { token: t, enabled: false }).unwrap();
     credit(&mut l, ALICE, BOB, t, 5).unwrap();
     assert_eq!(l.pending(ALICE, BOB, t), 5);
     l.push(BOB, &Action::Reject { token: t, from: ALICE, memo: memo() }).unwrap();
     assert_eq!((bal(&l, ALICE, t), l.pending(ALICE, BOB, t)), (85, 0));
+}
+
+/// Agreeing to a token's terms and accepting it automatically are two
+/// things. An account agrees once, by its own act; after that it accepts
+/// each transfer itself, or says it accepts them all.
+#[test]
+fn agreeing_is_once_and_is_not_accepting_automatically() {
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 100);
+    let agreed_events = |l: &MemLedger, who: Account| {
+        l.events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::Agreed { account, token } if *account == who && *token == t))
+            .count()
+    };
+    // Whoever makes the supply is bound by the terms.
+    assert!(l.agreed(ALICE, t));
+    assert_eq!(agreed_events(&l, ALICE), 1);
+
+    // Being sent a token is not agreeing to it, and nobody can agree for
+    // somebody else.
+    credit(&mut l, ALICE, BOB, t, 30).unwrap();
+    assert!(!l.agreed(BOB, t));
+    assert_eq!(l.push(BOB, &Action::SetAutoAccept { token: t, enabled: true }), Err(Error::NotAgreed));
+    // Turning it off needs no agreement.
+    l.push(BOB, &Action::SetAutoAccept { token: t, enabled: false }).unwrap();
+    // An acceptance that fails agrees to nothing.
+    assert_eq!(
+        l.push(BOB, &Action::Debit { token: t, from: ALICE, amount: 31, memo: memo() }),
+        Err(Error::Insufficient)
+    );
+    assert!(!l.agreed(BOB, t));
+
+    // The first acceptance is the agreement, told to the account alone.
+    l.push(BOB, &Action::Debit { token: t, from: ALICE, amount: 10, memo: memo() }).unwrap();
+    assert!(l.agreed(BOB, t));
+    assert_eq!(agreed_events(&l, BOB), 1);
+    let (audience, _) = l.events.iter().find(|(_, e)| matches!(e, Event::Agreed { account, .. } if *account == BOB)).unwrap();
+    assert_eq!(*audience, Audience::of(&[BOB]));
+    // Later acceptances accept a payment and say nothing more.
+    l.push(BOB, &Action::Debit { token: t, from: ALICE, amount: 10, memo: memo() }).unwrap();
+    assert_eq!(agreed_events(&l, BOB), 1);
+    // Having agreed does not make anything arrive by itself.
+    credit(&mut l, ALICE, BOB, t, 5).unwrap();
+    assert_eq!(l.pending(ALICE, BOB, t), 15);
+
+    // Now the account may say it accepts this token automatically, and
+    // may take that back; neither touches the agreement, and nor does
+    // removing its settings for the token.
+    l.push(BOB, &Action::SetAutoAccept { token: t, enabled: true }).unwrap();
+    credit(&mut l, ALICE, BOB, t, 5).unwrap();
+    assert_eq!((bal(&l, BOB, t), l.pending(ALICE, BOB, t)), (25, 15));
+    l.push(BOB, &Action::DelBalConf { token: t }).unwrap();
+    assert!(l.agreed(BOB, t));
+    credit(&mut l, ALICE, BOB, t, 5).unwrap();
+    assert_eq!(l.pending(ALICE, BOB, t), 20);
+    l.push(BOB, &Action::SetAutoAccept { token: t, enabled: true }).unwrap();
+    assert_eq!(agreed_events(&l, BOB), 1);
+
+    // A view started before any of it and one started now agree.
+    let fresh = snapshot(&l, BOB, 1, &BTreeSet::new());
+    assert!(fresh.agreed.contains(&t));
+    assert_eq!(View::from_bytes(&fresh.to_bytes()), Some(fresh));
 }
 
 #[test]
@@ -170,8 +239,8 @@ fn burn_and_recall_reduce_supply() {
 fn untransferable_lets_only_the_owner_credit() {
     let mut l = ledger();
     let t = token(&mut l, ALICE, 100);
-    l.push(BOB, &Action::SetAutoAccept { token: t, enabled: true }).unwrap();
     credit(&mut l, ALICE, BOB, t, 10).unwrap();
+    l.push(BOB, &Action::Debit { token: t, from: ALICE, amount: 10, memo: memo() }).unwrap();
     l.push(ALICE, &Action::SetTokenConf { token: t, index: 0, enabled: true }).unwrap();
     assert_eq!(credit(&mut l, BOB, CAROL, t, 1), Err(Error::Untransferable));
     credit(&mut l, ALICE, CAROL, t, 1).unwrap();
@@ -468,6 +537,19 @@ fn run(seed: u64, blocks: u32, accepted_by_kind: &mut std::collections::BTreeMap
         for flags in l.state.user_flags.values().chain(l.state.bal_flags.values()) {
             assert_eq!(flags & !user_flag::ALL, 0);
         }
+        // Nothing is accepted automatically that was not agreed to.
+        for ((account, token), flags) in &l.state.bal_flags {
+            assert!(
+                flags & user_flag::AUTO_DEBIT == 0 || l.agreed(*account, *token),
+                "seed {seed} block {block}: {account} accepts {token} automatically without having agreed"
+            );
+        }
+        for (_, event) in &emitted {
+            if matches!(event, Event::Transferred { .. } | Event::Agreed { .. }) {
+                let name = format!("event:{event:?}");
+                *accepted_by_kind.entry(name.split([' ', '{']).next().unwrap().to_string()).or_default() += 1;
+            }
+        }
     }
     accepted
 }
@@ -491,5 +573,11 @@ fn query_plus_events_is_the_next_query() {
     for kind in kinds {
         let n = by_kind.get(kind).copied().unwrap_or(0);
         assert!(n >= 30, "{kind} succeeded only {n} times: {by_kind:?}");
+    }
+    // Transfers must still arrive directly often (a receiver has to have
+    // agreed and then said so), and agreements have to have been made.
+    for event in ["event:Transferred", "event:Agreed"] {
+        let n = by_kind.get(event).copied().unwrap_or(0);
+        assert!(n >= 300, "{event} happened only {n} times: {by_kind:?}");
     }
 }

@@ -113,6 +113,25 @@ pub mod tables {
         }
     }
 
+    /// The tokens whose terms an account has agreed to: by accepting the
+    /// token for the first time, or by making it. A fact, not a setting:
+    /// a row is never changed or removed. Accepting a token automatically
+    /// (a `BalConfRow` flag) is possible only where there is a row here.
+    /// When a token's terms are a stored file, the version agreed to
+    /// belongs in this row.
+    #[table(name = "AgreedTable", index = 8)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct AgreedRow {
+        pub account: AccountNumber,
+        pub token: u32,
+    }
+    impl AgreedRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.token)
+        }
+    }
+
     /// What `custodian` holds for `account`: tokens the custodian controls
     /// and has set aside as owed to that account. Read by those two only.
     #[table(name = "HeldTable", index = 7)]
