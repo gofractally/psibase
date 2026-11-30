@@ -24,6 +24,9 @@
 //   - a passkey is thrown away only when the chain says it opens nothing: a
 //     name that is "taken" may be the visitor's own account, made from a
 //     page that was cut off, and then the passkey signs them in to it;
+//   - a passkey that was made for a name and does not open the account of
+//     that name is said to be that, and removed, so that two passkeys with
+//     one label can be told apart;
 //   - after signing out the browser knows nothing of who was here.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
@@ -609,6 +612,73 @@ await step(g, `${G} is created on the chain but the page is cut off before it fi
     const made = prompts(g);
     check(made.create === 0 && made.get === 1 && made.narrowed === 1, `prompts: ${JSON.stringify(made)}`);
     return `signed in as ${G}; its passkey is still on the device; prompts: ${JSON.stringify(made)}`;
+});
+
+// ====================== a passkey that does not open the account it was made for
+
+const h = await person("H", true);
+const H = `fi${rand()}1`;
+h.handle = `person-${rand()}`;
+
+await step(h, `a passkey made for ${H}, which went to somebody else: a browser that cannot remove it is told to delete it; picked for ${H} later, it is said to be what it is and removed`, async (page) => {
+    // First on a browser that has no way to tell a password manager to
+    // drop a passkey (an older one), while the mark below is set.
+    await h.context.addInitScript(() => {
+        try {
+            if (window.PublicKeyCredential && window.localStorage.getItem("test.no-signal")) {
+                Object.defineProperty(window.PublicKeyCredential, "signalUnknownCredential", { value: undefined, configurable: true });
+            }
+        } catch {
+            // A frame with no storage of its own.
+        }
+    });
+    await page.goto(`${S}://supervisor.${root}/common/chainid`);
+    await page.evaluate(() => localStorage.setItem("test.no-signal", "1"));
+    await toFirstScreen(page);
+    await page.fill("#start-name", H);
+    await buttonSays(page, "Sign up");
+    await page.click("#btn-create");
+    await page.waitForSelector("#acct-providers button", { timeout: T });
+    // Somebody else takes the name meanwhile.
+    await d.page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
+    await welcome(d.page);
+    await d.page.fill("#start-name", H);
+    await buttonSays(d.page, "Sign up");
+    await d.page.click("#btn-create");
+    await carryOn(d, H, { creator: D2 });
+    check((await record(d, H))?.partner === D2, `${H} was not created by ${D2}`);
+    await page.click("#acct-providers button >> nth=0");
+    for (const end = Date.now() + T, done = { approved: false }; !(await visible(page, "#view-welcome:not([hidden])")); ) {
+        if (Date.now() > end) throw new Error("did not come back to the first screen");
+        if (!done.approved && (await visible(page, "#login"))) {
+            done.approved = true;
+            await page.fill("#login", h.handle);
+            await page.click("#approve");
+        }
+        await page.waitForTimeout(300);
+    }
+    await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
+    const first = await notice(page);
+    check(first.includes(`${H} can't be used any more`) && first.includes("you can delete it from your password manager"), `the page said: "${first}"`);
+    check((await passkeys(h)).some((k) => k.says === says(H)), "the passkey is gone from a device that was never told to drop it");
+    // Later, on a browser that can, the same person tries the name again.
+    // The device offers what it has: that passkey.
+    await page.evaluate(() => localStorage.removeItem("test.no-signal"));
+    await toFirstScreen(page);
+    await page.fill("#start-name", H);
+    await buttonSays(page, "Log in");
+    h.log.length = 0;
+    await page.click("#btn-create");
+    await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
+    const said = await notice(page);
+    check(said.includes(`That passkey was made for ${H}`) && said.includes("does not open") && said.includes("told to remove it"), `the page said: "${said}"`);
+    check(!(await passkeys(h)).some((k) => k.says === says(H)), "the passkey is still on the device");
+    check((await sessionSub(h)) === undefined, `somebody was signed in: ${await sessionSub(h)}`);
+    const left = await remembered(h);
+    check(!left.session && !left.passkey, `left behind: ${JSON.stringify(left)}`);
+    check(prompts(h).create === 0 && prompts(h).get === 1, `prompts: ${JSON.stringify(prompts(h))}`);
+    check((await record(d, H))?.partner === D2, `${H} changed hands`);
+    return `first: "${first}"; then: "${said}"`;
 });
 
 // =================================== a passkey that gives no secret (no PRF)
