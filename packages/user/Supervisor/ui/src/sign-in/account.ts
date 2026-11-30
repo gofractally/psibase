@@ -19,12 +19,15 @@ import {
     ANY_NAME_RULE,
     NAME_RULE,
     type PageContext,
+    STARTED_OVER_KEY,
+    type StartedOver,
     pushPrepared,
     setLinks,
 } from "./context";
 import {
     type ChainRecord,
     adoptFor,
+    claimByName,
     fetchRecord,
     keysFor,
     callPlugin,
@@ -299,14 +302,31 @@ export const runAccountStep = async (ctx: PageContext) => {
     };
 
     // Leaves the sign-up that is in progress and goes back to the first
-    // screen; `taken` is the name, when that is why. A passkey that was
-    // made for the name in this sign-up is of no use to anybody: the
-    // password manager is told so where the browser can. Any other passkey
-    // (one reused after the chain was started again, or an account's) is
-    // the visitor's own and is left alone.
-    const startOver = async (taken?: string) => {
-        const made = loadDevice().pendingMade;
-        const orphan = made && made === ctx.session.credentialId ? made : undefined;
+    // screen. `why` is said there, when leaving was not the visitor's
+    // choice.
+    //
+    // A passkey is thrown away (the password manager is told to, where the
+    // browser can) only when it is certain that it opens nothing:
+    //   - it was made for the pending name in this sign-up (`pendingMade`),
+    //     so it is not one carried over from before the chain was started
+    //     again, nor an account's; and
+    //   - no account has that name, or the passkey itself was asked and
+    //     the account of that name is not its (`notTheirs`).
+    // An account of that name may be the visitor's own, created from a
+    // page that did not finish; then this passkey is the only way in to
+    // it. If the chain cannot be asked, nothing is thrown away.
+    const startOver = async (why?: { name: string; problem?: string }, notTheirs = false) => {
+        const device = loadDevice();
+        const made = device.pendingMade;
+        let orphan = made && made === ctx.session.credentialId ? made : undefined;
+        if (orphan && !notTheirs) {
+            const record = device.pendingName
+                ? await fetchRecord(net.siblingOrigin("auth-sig"), device.pendingName, net.token).catch(
+                      () => "unknown" as const,
+                  )
+                : ("unknown" as const);
+            if (record !== undefined) orphan = undefined;
+        }
         const removed =
             !!orphan &&
             canDiscardPasskey() &&
@@ -320,37 +340,96 @@ export const runAccountStep = async (ctx: PageContext) => {
         dropPendingName();
         await dropHeld();
         clearGuestSession();
-        const back = new URLSearchParams({ app: ctx.app, path: ctx.path });
-        if (taken) {
-            back.set("taken", taken);
-            back.set("passkey", removed ? "removed" : orphan ? "left" : "kept");
+        if (why) {
+            const said: StartedOver = {
+                ...why,
+                passkey: removed ? "removed" : orphan ? "left" : "kept",
+            };
+            window.sessionStorage.setItem(STARTED_OVER_KEY, JSON.stringify(said));
         }
-        window.location.replace(`${window.location.pathname}?${back}`);
+        window.location.replace(
+            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path })}`,
+        );
+    };
+
+    // One button for the name picked on the first screen, and the way back
+    // to that screen. Never a form for another name here: this session's
+    // passkey was made for this one.
+    const showPicked = (title: string, lede: string, button: string, run: () => void) => {
+        frame(title, lede, 3);
+        const list = $("acct-list");
+        list.textContent = "";
+        const go = document.createElement("button");
+        go.type = "button";
+        go.className = "si-btn si-primary";
+        go.textContent = button;
+        go.addEventListener("click", run);
+        list.append(go);
+        list.hidden = false;
+        links(guestLink, { label: "Use a different name", run: () => void startOver() });
     };
 
     // Creating the account that was named on the first screen failed, or
-    // the network could not be asked about the name: the same name again,
-    // or the first screen. Never another name here: this session's passkey
-    // was made for this one.
-    const showCreatePicked = (picked: string) => {
-        frame(
+    // the network could not be asked about the name: the same name again.
+    // (Reached only with a provider sign-in behind it.)
+    const showCreatePicked = (picked: string) =>
+        showPicked(
             `Create ${picked}`,
             `Your passkey for ${picked} is made and you are verified. ${picked} has not been created yet.`,
-            3,
+            `Create ${picked}`,
+            () => {
+                creator = undefined;
+                void create(picked);
+            },
         );
-        const list = $("acct-list");
-        list.textContent = "";
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "si-btn si-primary";
-        button.textContent = `Create ${picked}`;
-        button.addEventListener("click", () => {
-            creator = undefined;
-            void create(picked);
-        });
-        list.append(button);
-        list.hidden = false;
-        links(guestLink, { label: "Use a different name", run: () => void startOver() });
+
+    // The name picked on the first screen cannot be had: an account has it
+    // now, or the network no longer allows it. An account of that name may
+    // be the visitor's own, created from this page a moment ago without
+    // the page getting to the end (a slow block and a reload, a closed
+    // tab). Only the passkey can say, so it is asked before anything is
+    // thrown away: if it derives the account's key the account is theirs
+    // and they are signed in to it. Only when the chain says it is not
+    // theirs is the passkey of no use, and they start again.
+    const mineOrTaken = async (picked: string, problem?: string) => {
+        notice();
+        let unlocked: Unlocked | undefined;
+        try {
+            unlocked = await ctx.unlock(
+                "Checking " + picked,
+                `Confirm with the passkey you made for ${picked}.`,
+                picked,
+                true,
+            );
+            const found = await keysFor(net, unlocked, picked);
+            if (!found) return await startOver({ name: picked, problem }, true);
+            found.keys.ownerSecret.fill(0);
+            if (found.record.state !== "normal") {
+                // Theirs, but paused or frozen: the manage step says what
+                // can be done.
+                await claimByName(net, unlocked, picked);
+                ctx.go("manage", { account: picked });
+                return;
+            }
+            await settle(unlocked, picked, found.keys);
+        } catch (e) {
+            // Not checked (the chain, or the passkey): nothing is thrown
+            // away, and the same question can be asked again.
+            showPicked(
+                `${picked} is an account now`,
+                `If you created ${picked} a moment ago, confirm with the passkey you made for it and you'll be signed in. If somebody else has it, you'll be asked for another name.`,
+                "Check with my passkey",
+                () => void mineOrTaken(picked, problem),
+            );
+            notice(
+                ctx.isCancelled(e)
+                    ? undefined
+                    : `Could not check whether ${picked} is yours. ` +
+                          (e instanceof Error ? e.message : "Try again."),
+            );
+        } finally {
+            unlocked?.wipe();
+        }
     };
 
     const showProviders = (status: Status) => {
@@ -1026,9 +1105,12 @@ export const runAccountStep = async (ctx: PageContext) => {
             // another account with a passkey of its own: back to the first
             // screen, which says why.
             const picked = loadDevice().pendingName;
-            if (!picked || !NAME_RULE.test(picked) || picked.endsWith("-")) return startOver();
+            if (!picked) return startOver();
+            if (!NAME_RULE.test(picked) || picked.endsWith("-")) {
+                return mineOrTaken(picked, "It is not a name a new account can have.");
+            }
             const reply = await availability(picked).catch(() => undefined);
-            if (reply && !reply.ok) return startOver(picked);
+            if (reply && !reply.ok) return mineOrTaken(picked, reply.problem);
             if (reply && !triedPicked) {
                 triedPicked = true;
                 creator = undefined;
