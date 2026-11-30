@@ -8,7 +8,7 @@ import {
     retryDelayMs,
 } from "@/lib/live-socket";
 import { type Wallet, zLiveView } from "@/lib/schemas";
-import { noteTokens } from "@/lib/wallet";
+import { noteWalletTokens } from "@/lib/wallet";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
 import SharedQueryKey from "@shared/lib/query-keys";
@@ -99,7 +99,7 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
             }
             // Before anything is drawn from it: tokens are named by the
             // symbols these details carry.
-            noteTokens(view.wallet.tokens);
+            noteWalletTokens(view.wallet.tokens);
             return view;
         };
 
