@@ -6,7 +6,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <psio/pssz.hpp>
 
+#include <chrono>
+#include <cstdio>
 #include <map>
+#include <memory>
 #include <random>
 
 using namespace psibase;
@@ -1161,7 +1164,222 @@ TEST_CASE("the indexer reads a block's history events in place, one transaction 
       CHECK(reader->restarts.load() > 0);
    }
 
+   // One transaction that emits more than the whole region holds: none of
+   // it is the block's until it succeeds, and then all of it is, in order.
+   // Before it, one that does the same and fails.
+   {
+      std::lock_guard l{reader->mutex};
+      reader->seen.clear();
+   }
+   block = indexer.begin(12, nullptr);
+   indexer.write(block, AccountNumber{"alice"}, text("first"));
+   indexer.publish(block);
+   mark = indexer.position(block);
+   for (int i = 0; i < 30; ++i)
+      indexer.write(block, AccountNumber{"alice"}, text("fails" + big));
+   indexer.rollback(block, mark);
+   expected = {"first"};
+   for (int i = 0; i < 30; ++i)
+   {
+      auto body = "w" + std::to_string(i) + big;
+      indexer.write(block, AccountNumber{"alice"}, text(body));
+      expected.push_back(body);
+   }
+   {
+      // Not the block's yet: the indexer has been given none of it
+      std::lock_guard l{reader->mutex};
+      CHECK(reader->seen.size() == 1);
+   }
+   indexer.publish(block);
+   indexer.write(block, AccountNumber{"alice"}, text("last"));
+   expected.push_back("last");
+   indexer.finish(block);
+   {
+      std::lock_guard l{reader->mutex};
+      std::vector<std::string> got;
+      for (auto& [service, body] : reader->seen)
+         got.push_back(body);
+      CHECK(got == expected);
+   }
+
    // A destroyed chain with a block open does not hang
    block = indexer.begin(11, nullptr);
    indexer.write(block, AccountNumber{"alice"}, text("open"));
+}
+
+// Sizing benchmark for delivering a block's events to sockets
+// (gofractally/psibase#2311). Not a test of the node: a model of the socket
+// thread's work per block, to see how many connections fit a time budget.
+//
+//   UiEventsTests "[stream-bench]"
+//
+// Two ways of handing a socket its events are timed:
+//   shared: the events published since the last wake are copied ONCE into
+//           stream memory; each socket is given one entry (pointer, size,
+//           expiration) per contiguous run of records that are all its own.
+//   copied: each socket is given its own copy of the bytes of its events.
+// Two mixes of who gets what:
+//   broadcast: every connection subscribes to one service's public events,
+//           which alternate with another service's that nobody subscribes
+//           to (so a socket's events are never adjacent: one entry each).
+//   adjacent: the same, but all of the subscribed service's events of a
+//           wake are next to each other (one entry per socket per wake).
+//   private: each event is for one connection.
+namespace
+{
+   struct StreamEntry
+   {
+      const char*   data;
+      std::uint32_t size;
+      std::uint32_t expires;
+   };
+
+   struct BenchSocket
+   {
+      static constexpr std::uint32_t capacity = 256;  // entries (the bench wraps)
+      std::unique_ptr<StreamEntry[]> entries{new StreamEntry[capacity]};
+      std::uint32_t                  head = 0;
+      std::uint64_t                  pushed = 0;
+      static constexpr std::uint32_t copyBytes = 4096;  // the copied design's buffer (wraps)
+      std::unique_ptr<char[]>        copy;
+      std::uint32_t                  copied = 0;
+   };
+
+   struct BenchResult
+   {
+      double        ms      = 0;
+      std::uint64_t entries = 0;
+   };
+
+   enum class Mix
+   {
+      broadcast,
+      adjacent,
+      priv
+   };
+
+   BenchResult streamBench(std::uint32_t connections,
+                           std::uint32_t events,
+                           std::uint32_t size,
+                           std::uint32_t wakes,
+                           Mix           mix,
+                           bool          shared)
+   {
+      std::vector<BenchSocket> sockets(connections);
+      if (!shared)
+         for (auto& s : sockets)
+            s.copy.reset(new char[BenchSocket::copyBytes]);
+      // The chain's region: `events` records of `size` bytes, alternating
+      // between the subscribed service and another unless adjacent
+      const std::uint32_t record = 12 + size;
+      std::vector<char>   region(std::size_t{events} * 2 * record, 'e');
+      // Stream memory: what is copied out of the region each wake
+      std::vector<char> stream(region.size());
+      const auto        start = std::chrono::steady_clock::now();
+      std::uint32_t     at    = 0;  // records of the region published so far
+      const auto        total = events * 2;
+      std::uint32_t     next  = 0;  // private mix: whose turn
+      for (std::uint32_t w = 0; w < wakes; ++w)
+      {
+         const auto upTo = static_cast<std::uint32_t>(std::uint64_t{total} * (w + 1) / wakes);
+         if (shared)
+            // one copy of what was published
+            std::memcpy(stream.data() + std::size_t{at} * record,
+                        region.data() + std::size_t{at} * record,
+                        std::size_t{upTo - at} * record);
+         const char* base = shared ? stream.data() : region.data();
+         auto        give = [&](BenchSocket& s, const char* p, std::uint32_t n)
+         {
+            if (shared)
+            {
+               auto& last = s.entries[(s.head + BenchSocket::capacity - 1) % BenchSocket::capacity];
+               if (s.pushed && last.data + last.size == p && last.expires == w)
+                  last.size += n;  // a run: adjacent records merge
+               else
+               {
+                  s.entries[s.head] = {p, n, w};
+                  s.head            = (s.head + 1) % BenchSocket::capacity;
+                  ++s.pushed;
+               }
+            }
+            else
+            {
+               if (s.copied + n > BenchSocket::copyBytes)
+                  s.copied = 0;
+               std::memcpy(s.copy.get() + s.copied, p, std::min(n, BenchSocket::copyBytes));
+               s.copied += std::min(n, BenchSocket::copyBytes);
+               ++s.pushed;
+            }
+         };
+         const auto half = at + (upTo - at) / 2;
+         for (auto i = at; i < upTo; ++i)
+         {
+            // Which records are the subscribed service's
+            const bool mine = mix == Mix::adjacent ? i < half : (i % 2 == 0);
+            if (!mine)
+               continue;
+            const char* p = base + std::size_t{i} * record;
+            if (mix == Mix::priv)
+               give(sockets[next++ % connections], p, record);
+            else
+               for (auto& s : sockets)
+                  give(s, p, record);
+         }
+         at = upTo;
+      }
+      BenchResult result;
+      result.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                      .count();
+      for (auto& s : sockets)
+         result.entries += s.pushed;
+      return result;
+   }
+}  // namespace
+
+TEST_CASE("how many connections fit a block's budget", "[.][stream-bench]")
+{
+   const double budget = 50;  // ms a block
+   std::printf("%-9s %7s %6s %5s %5s | %10s %12s | %10s | %s\n", "mix", "conns", "events", "size",
+               "wakes", "shared ms", "entries", "copied ms", "conns within 50 ms (shared / copied)");
+   for (auto mix : {Mix::broadcast, Mix::adjacent, Mix::priv})
+      for (std::uint32_t events : {10u, 100u, 1000u, 10000u})
+         for (std::uint32_t size : {64u, 256u, 2048u})
+            for (std::uint32_t wakes : {1u, 10u, 100u})
+            {
+               if (wakes > events)
+                  continue;
+               double perConn[2]   = {0, 0};
+               bool   measured     = false;
+               for (std::uint32_t conns : {1000u, 10000u, 100000u})
+               {
+                  const auto deliveries =
+                      mix == Mix::priv ? std::uint64_t{events} : std::uint64_t{events} * conns;
+                  if (deliveries > 200'000'000)
+                     continue;
+                  // Best of three
+                  BenchResult best[2];
+                  for (int design = 0; design < 2; ++design)
+                  {
+                     best[design].ms = 1e18;
+                     for (int run = 0; run < 3; ++run)
+                     {
+                        auto r = streamBench(conns, events, size, wakes, mix, design == 0);
+                        if (r.ms < best[design].ms)
+                           best[design] = r;
+                     }
+                     perConn[design] = best[design].ms / conns;
+                  }
+                  measured = true;
+                  std::printf("%-9s %7u %6u %5u %5u | %10.3f %12llu | %10.3f |", mix == Mix::broadcast
+                                                                                     ? "broadcast"
+                                                                                     : mix == Mix::adjacent ? "adjacent" : "private",
+                              conns, events, size, wakes, best[0].ms,
+                              static_cast<unsigned long long>(best[0].entries), best[1].ms);
+                  if (mix == Mix::priv)
+                     std::printf(" any (work does not grow with connections)\n");
+                  else
+                     std::printf(" %.0f / %.0f\n", budget / perConn[0], budget / perConn[1]);
+               }
+               (void)measured;
+            }
 }

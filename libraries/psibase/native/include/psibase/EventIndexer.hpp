@@ -12,6 +12,7 @@
 #include <mutex>
 #include <span>
 #include <thread>
+#include <vector>
 
 namespace psibase
 {
@@ -48,9 +49,10 @@ namespace psibase
    ///
    /// When the region is full the chain thread waits until the indexer
    /// has read what is the block's, moves what is not yet the block's to
-   /// the front, and goes on: back-pressure inside a block. Events of one
-   /// transaction that do not fit in the whole region are not indexed
-   /// (said in the log).
+   /// the front, and goes on: back-pressure inside a block. A transaction
+   /// that emits more than the whole region holds keeps the rest on the
+   /// node's side until it succeeds; then they go through the region a
+   /// part at a time. Nothing is dropped.
    ///
    /// The index is in the block's own history database (`DbId::writeOnly`)
    /// and is part of the block's revision: it forks, is saved and is read
@@ -90,7 +92,9 @@ namespace psibase
       /// Where the block's writing stands, for a transaction to return to
       std::uint64_t position(std::uint64_t block) const
       {
-         return block == current ? shifted + written : 0;
+         if (block != current)
+            return 0;
+         return spill.empty() ? shifted + written : spillBase + spill.size();
       }
       /// A transaction failed: what was written since `position` is not
       /// the block's.
@@ -182,7 +186,14 @@ namespace psibase
       std::uint32_t written      = 0;
       std::uint64_t shifted      = 0;  // bytes that left the front of the region
       std::uint32_t committedOwn = 0;
-      bool          warnedLost   = false;
+      // Events of a transaction that has emitted more than the whole
+      // region holds, as records, until the transaction succeeds
+      std::vector<char> spill;
+      std::uint64_t     spillBase = 0;  // the position its first byte stands for
+      // Waits for the indexer to have read what is the block's and moves
+      // the rest to the front. False: the block is no longer indexed.
+      bool makeRoom(std::unique_lock<std::mutex>& l);
+      void drainSpill(std::unique_lock<std::mutex>& l);
 
       std::thread thread;
    };
