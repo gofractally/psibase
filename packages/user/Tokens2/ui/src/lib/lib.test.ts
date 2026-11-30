@@ -16,8 +16,10 @@ import { buildRequestLink, parseRequest } from "./request-link";
 import { type Wallet, zWallet } from "./schemas";
 import {
     TOKEN_NAME_PATTERN,
+    followsToken,
     listedBalances,
     noteTokens,
+    noteWalletTokens,
     spendable,
     stateOf,
     tokenName,
@@ -462,6 +464,23 @@ describe("the wallet a plugin answers with", () => {
         expect(tokenName(2)).toBe("Token #2");
         // Never told about it.
         expect(tokenName(77)).toBe("Token #77");
+    });
+
+    it("follows the symbols of the wallet's own tokens, and of no others", () => {
+        noteWalletTokens(parse([]).tokens);
+        expect([followsToken(1), followsToken(2), followsToken(9)]).toEqual([
+            true,
+            true,
+            false,
+        ]);
+        // A token read on its own is named, and has to be read again to
+        // know that it is still called that.
+        noteTokens([{ ...parse([]).tokens[0], id: 9, symbol: "tea" }]);
+        expect(tokenName(9)).toBe("TEA");
+        expect(followsToken(9)).toBe(false);
+        // The next wallet no longer mentions token 2.
+        noteWalletTokens([parse([]).tokens[0]]);
+        expect(followsToken(2)).toBe(false);
     });
 
     it("knows what a person may type for a token", () => {
