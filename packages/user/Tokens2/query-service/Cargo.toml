@@ -16,5 +16,6 @@ serde-aux.workspace = true
 tokens2 = { path = "../service", version = "0.29.0" }
 tokens2-core = { path = "../core", version = "0.29.0" }
 nft = { path = "../../Nft/service", version = "0.29.0" }
+symbol = { path = "../../Symbol/service", version = "0.29.0" }
 async-graphql.workspace = true
 psibase-user-workspace-hack.workspace = true
