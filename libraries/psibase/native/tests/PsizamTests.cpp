@@ -1390,7 +1390,8 @@ TEST_CASE("The host functions of node-local services are not part of the chain's
    std::string names;
    for (const auto& function : psibase::localHostFunctions())
       names += std::string(function.name) + " ";
-   CHECK(names == "fileAppend fileCommit fileRemove fileSize fileRead socketSubscribe ");
+   CHECK(names == "fileAppend fileCommit fileRemove fileSize fileRead socketSubscribe eventsRegion "
+                  "eventsWait ");
 
    for (const auto& function : psibase::localHostFunctions())
    {

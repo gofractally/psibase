@@ -125,9 +125,6 @@ namespace psibase
          if (keepUiEvents && systemContext.uiEvents)
             // And one more, the node's own (addBlockEvent)
             uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1] + 1);
-         // A node that delivers no UI events still indexes history
-         if (keepUiEvents && !uiEvents && systemContext.eventIndexer)
-            uiEvents = std::make_unique<UiEventBlock>(maxEvents[0] + maxEvents[1] + 1);
          if (keepUiEvents)
             beginIndexing();
       }
@@ -870,8 +867,7 @@ namespace psibase
       // thread wrote to that database itself goes on top of it.
       if (indexing)
       {
-         auto index = systemContext.eventIndexer->finish(
-             std::exchange(indexing, 0), uiEvents ? uiEvents->count() : 0);
+         auto index = systemContext.eventIndexer->finish(std::exchange(indexing, 0));
          if (index)
             db.adoptRoot(DbId::writeOnly, index);
       }
@@ -1088,7 +1084,8 @@ namespace psibase
 
    void BlockContext::beginIndexing()
    {
-      if (indexing || !uiEvents || !systemContext.eventIndexer || isReadOnly)
+      // (A tester gives the block its buffer itself and calls this then.)
+      if (indexing || (!keepUiEvents && !uiEvents) || !systemContext.eventIndexer || isReadOnly)
          return;
       // This thread's own changes to the history database stay aside until
       // the indexer's tree is there to put them on. (Not possible once
@@ -1101,23 +1098,36 @@ namespace psibase
       {
          return;
       }
-      indexing = systemContext.eventIndexer->begin(current.header.blockNum, db.getBaseRevision(),
-                                                   uiEvents.get());
+      indexing = systemContext.eventIndexer->begin(current.header.blockNum, db.getBaseRevision());
    }
 
    void BlockContext::publishEvents()
    {
-      if (indexing && uiEvents)
-         systemContext.eventIndexer->publish(indexing, uiEvents->count());
+      if (indexing)
+         systemContext.eventIndexer->publish(indexing);
    }
 
-   void BlockContext::execIndexerAction(Action&& action)
+   bool BlockContext::execIndexerAction(Action&& action)
    {
       SignedTransaction  trx;
       TransactionTrace   trace;
       auto&              atrace = trace.actionTraces.emplace_back();
       TransactionContext tc{*this, trx, trace, DbMode::callback()};
+      // Destroyed before `tc`, and so before the instance whose memory the
+      // chain thread writes into: however the call ends, nothing is
+      // written there afterwards.
+      struct Release
+      {
+         EventIndexer* indexer;
+         ~Release()
+         {
+            if (indexer)
+               indexer->releaseRegion();
+         }
+      } release{systemContext.indexerPort};
+      indexerFinished = false;
       tc.execNonTrxAction(0, action, atrace);
+      return indexerFinished;
    }
 
    void BlockContext::emitEvent(AccountNumber         service,
@@ -1142,11 +1152,20 @@ namespace psibase
          throw std::runtime_error("transaction exceeds the events a block may emit");
       }
       ++eventCount[k];
+      // A history event goes straight into the indexer's memory: one copy.
+      // A node that serves sockets keeps it for them as well.
+      if (indexing && kind == EventKind::history)
+         systemContext.eventIndexer->write(indexing, service, event);
       if (uiEvents)
          uiEvents->append(service, kind, event);
    }
 
-   void BlockContext::rollbackEvents(const EventMark& mark)
+   std::uint64_t BlockContext::indexedEvents() const
+   {
+      return indexing ? systemContext.eventIndexer->position(indexing) : 0;
+   }
+
+   void BlockContext::rollbackEvents(const EventMark& mark, std::uint64_t indexed)
    {
       // What the buffer holds is the events counted, of every kind
       std::uint32_t kept = 0;
@@ -1154,6 +1173,8 @@ namespace psibase
          kept += n;
       if (uiEvents && uiEvents->count() > kept)
          uiEvents->rollbackTo(kept);
+      if (indexing)
+         systemContext.eventIndexer->rollback(indexing, indexed);
       eventCount = mark;
    }
 

@@ -177,6 +177,16 @@ std::int32_t psibase::raw::socketSubscribe(std::int32_t  fd,
    psibase::abortMessage("Tester does not support socketSubscribe");
 }
 
+std::uint32_t psibase::raw::eventsRegion(char* region, std::uint32_t size)
+{
+   psibase::abortMessage("Tester does not support eventsRegion");
+}
+
+std::uint32_t psibase::raw::eventsWait(char* region, std::uint32_t size, std::uint32_t consumed)
+{
+   psibase::abortMessage("Tester does not support eventsWait");
+}
+
 // PSIBASE_NATIVE(setMaxCpuTime) void setMaxCpuTime(uint64_t ns);
 
 void psibase::raw::checkoutSubjective()

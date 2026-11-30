@@ -379,6 +379,20 @@ namespace psibase
       PSIBASE_NATIVE(socketSubscribe)
       std::int32_t socketSubscribe(std::int32_t fd, const char* subscription, std::uint32_t size);
 
+      /// For the node-local history indexer: registers the region of this
+      /// service's memory that the node writes a block's history events
+      /// into, as records `[u32 size][u64 service][packed UiEvent]`. The
+      /// region must not move until the call that registered it returns.
+      PSIBASE_NATIVE(eventsRegion)
+      std::uint32_t eventsRegion(char* region, std::uint32_t size);
+      /// Waits for more of them. `consumed`: how far the caller has read.
+      /// Returns how far the region is the block's now, or 0xffffffff (the
+      /// block is over and everything was read), 0xfffffffe (the block was
+      /// dropped), 0xfffffffd (what was unread moved to the front: read
+      /// from 0 again).
+      PSIBASE_NATIVE(eventsWait)
+      std::uint32_t eventsWait(char* region, std::uint32_t size, std::uint32_t consumed);
+
       /// Plain files of the calling node-local service
       /// (gofractally/psibase#2312). A name is 1 to 128 characters of a-z
       /// and 0-9. A file is written front to back under one name and then

@@ -66,7 +66,9 @@
    X(fileRemove)                        \
    X(fileSize)                          \
    X(fileRead)                          \
-   X(socketSubscribe)
+   X(socketSubscribe)                   \
+   X(eventsRegion)                      \
+   X(eventsWait)
 
 // Everything an engine registers
 #define PSIBASE_ALL_HOST_FUNCTIONS(X) \

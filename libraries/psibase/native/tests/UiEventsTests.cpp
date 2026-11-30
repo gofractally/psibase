@@ -1,6 +1,7 @@
 #include <psibase/UiEvents.hpp>
 
 #include <psibase/BlockContext.hpp>
+#include <psibase/EventIndexer.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <psio/pssz.hpp>
@@ -1020,4 +1021,147 @@ TEST_CASE("the block event is the last message of its block on a socket", "[uiev
    CHECK(last.events[0].type == (blockEventBit | eventKindBit(EventKind::ui)));
    auto event = psio::from_pssz<BlockEvent>(last.events[0].data);
    CHECK(event.blockNum == 3);
+}
+
+// The indexer's region (gofractally/psibase#2311): the chain thread writes
+// a block's history events straight into memory the indexer registered,
+// and the indexer reads them in place, never past what a transaction that
+// succeeded made the block's.
+namespace
+{
+   // What the indexer's side read, as (service, bytes) in order
+   struct RegionReader
+   {
+      std::mutex                                                mutex;
+      std::vector<std::pair<std::uint64_t, std::string>>        seen;
+      std::vector<std::string>                                  ends;  // per block
+      std::uint32_t                                             regionSize = 4096;
+      std::atomic<int>                                          restarts{0};
+
+      void operator()(psibase::EventIndexer& indexer, psibase::BlockNum, psibase::ConstRevisionPtr)
+      {
+         std::vector<char> region(regionSize);
+         indexer.registerRegion(region.data(), regionSize);
+         std::uint32_t consumed = 0;
+         for (;;)
+         {
+            auto upTo = indexer.waitEvents(region.data(), consumed);
+            if (upTo == psibase::EventIndexer::finished || upTo == psibase::EventIndexer::abandoned)
+            {
+               std::lock_guard l{mutex};
+               ends.push_back(upTo == psibase::EventIndexer::finished ? "finished" : "abandoned");
+               indexer.releaseRegion();
+               return;
+            }
+            if (upTo == psibase::EventIndexer::restart)
+            {
+               ++restarts;
+               consumed = 0;
+               continue;
+            }
+            std::lock_guard l{mutex};
+            while (consumed < upTo)
+            {
+               std::uint32_t size;
+               std::uint64_t service;
+               std::memcpy(&size, region.data() + consumed, 4);
+               std::memcpy(&service, region.data() + consumed + 4, 8);
+               seen.push_back({service, std::string(region.data() + consumed + 12, size)});
+               consumed += 12 + size;
+            }
+         }
+      }
+   };
+}  // namespace
+
+TEST_CASE("the indexer reads a block's history events in place, one transaction behind",
+          "[indexer]")
+{
+   auto reader = std::make_shared<RegionReader>();
+   psibase::EventIndexer indexer{
+       psibase::EventIndexer::Runner{[reader](auto& i, auto n, auto r) { (*reader)(i, n, r); }}};
+   indexer.waitLimit = std::chrono::seconds{20};
+   using psibase::AccountNumber;
+   auto text = [](std::string_view s) { return std::span<const char>{s.data(), s.size()}; };
+
+   auto block = indexer.begin(7, nullptr);
+   // A transaction that succeeds
+   auto start = indexer.position(block);
+   indexer.write(block, AccountNumber{"alice"}, text("one"));
+   indexer.write(block, AccountNumber{"bob"}, text("two"));
+   indexer.publish(block);
+   // One that fails: what it wrote is not the block's and is written over
+   start = indexer.position(block);
+   indexer.write(block, AccountNumber{"carol"}, text("never"));
+   indexer.rollback(block, start);
+   indexer.publish(block);
+   // One that emits nothing wakes nobody, and one more that succeeds
+   indexer.publish(block);
+   indexer.write(block, AccountNumber{"dave"}, text("three"));
+   indexer.publish(block);
+   // What a transaction left unpublished at the end of the block is the block's
+   indexer.write(block, AccountNumber{"erin"}, text("four"));
+   indexer.finish(block);
+
+   {
+      std::lock_guard l{reader->mutex};
+      REQUIRE(reader->seen.size() == 4);
+      CHECK(reader->seen[0] ==
+            std::pair{AccountNumber{"alice"}.value, std::string{"one"}});
+      CHECK(reader->seen[1].second == "two");
+      CHECK(reader->seen[2] == std::pair{AccountNumber{"dave"}.value, std::string{"three"}});
+      CHECK(reader->seen[3].second == "four");
+      CHECK(reader->ends == std::vector<std::string>{"finished"});
+      reader->seen.clear();
+   }
+
+   // A block that is dropped: the indexer is told, and the next block
+   // starts clean
+   block = indexer.begin(8, nullptr);
+   indexer.write(block, AccountNumber{"alice"}, text("dropped"));
+   indexer.publish(block);
+   indexer.abandon(block);
+   block = indexer.begin(9, nullptr);
+   indexer.write(block, AccountNumber{"alice"}, text("kept"));
+   indexer.finish(block);
+   {
+      std::lock_guard l{reader->mutex};
+      CHECK(reader->ends ==
+            std::vector<std::string>{"finished", "abandoned", "finished"});
+      REQUIRE(!reader->seen.empty());
+      CHECK(reader->seen.back().second == "kept");
+      reader->seen.clear();
+   }
+
+   // More than the region holds: the chain thread waits for the indexer
+   // to catch up and the region is used again, with nothing lost and
+   // nothing out of order. A transaction is open across the wrap.
+   block = indexer.begin(10, nullptr);
+   const std::string big(900, 'x');
+   std::vector<std::string> expected;
+   for (int i = 0; i < 40; ++i)
+   {
+      auto body = std::to_string(i) + big;
+      indexer.write(block, AccountNumber{"alice"}, text(body));
+      expected.push_back(body);
+      if (i % 3 == 2)
+         indexer.publish(block);
+   }
+   // And a failed transaction after the region has wrapped
+   auto mark = indexer.position(block);
+   indexer.write(block, AccountNumber{"alice"}, text("gone" + big));
+   indexer.rollback(block, mark);
+   indexer.finish(block);
+   {
+      std::lock_guard l{reader->mutex};
+      std::vector<std::string> got;
+      for (auto& [service, body] : reader->seen)
+         got.push_back(body);
+      CHECK(got == expected);
+      CHECK(reader->restarts.load() > 0);
+   }
+
+   // A destroyed chain with a block open does not hang
+   block = indexer.begin(11, nullptr);
+   indexer.write(block, AccountNumber{"alice"}, text("open"));
 }

@@ -46,6 +46,7 @@ namespace psibase
       // when this context began. If the context ends by an exception, what
       // it emitted is forgotten, like its writes.
       BlockContext::EventMark eventStart      = {};
+      std::uint64_t           indexStart      = 0;
       int                       uncaughtAtStart = 0;
 
       // Whether this context keeps a trace (SystemContext::trace)
