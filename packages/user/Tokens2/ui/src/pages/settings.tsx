@@ -34,7 +34,8 @@ export const SettingsPage = () => {
     );
 
     return (
-        <PageContainer className="max-w-xl space-y-6">
+        <PageContainer className="space-y-4 px-5 pt-1.5">
+            <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
             <Card>
                 <CardHeader>
                     <CardTitle>Receiving</CardTitle>

@@ -1,9 +1,10 @@
 import { createBrowserRouter } from "react-router-dom";
 
-import { Balances } from "@/pages/balances";
 import { History } from "@/pages/history";
+import { Home } from "@/pages/home";
 import { Issuer } from "@/pages/issuer";
 import { Receive } from "@/pages/receive";
+import { Request } from "@/pages/request";
 import { Send } from "@/pages/send";
 import { SettingsPage } from "@/pages/settings";
 import { TokenPage } from "@/pages/token";
@@ -17,14 +18,15 @@ export const router = createBrowserRouter([
         path: "/",
         element: <Layout />,
         children: [
-            { path: "", element: <Balances /> },
+            { path: "", element: <Home /> },
             { path: "send", element: <Send /> },
             { path: "receive", element: <Receive /> },
+            { path: "request", element: <Request /> },
             { path: "history", element: <History /> },
             { path: "token/:id", element: <TokenPage /> },
             { path: "settings", element: <SettingsPage /> },
             { path: "issuer", element: <Issuer /> },
-            { path: "*", element: <Balances /> },
+            { path: "*", element: <Home /> },
         ],
     },
 ]);

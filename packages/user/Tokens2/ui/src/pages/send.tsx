@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { MemoField, memoTooLong } from "@/components/memo-field";
+import { FormScreen } from "@/components/screen";
 import { TokenSelect } from "@/components/token-select";
 
 import { useFoundToken } from "@/hooks/use-tokens";
@@ -10,17 +11,9 @@ import { formatAmount, isZero, normalizeAmount, toUnits } from "@/lib/decimal";
 import { parseRequest } from "@/lib/request-link";
 import { ACCOUNT_PATTERN, spendable, tokenName, tokenOf } from "@/lib/wallet";
 
-import { PageContainer } from "@shared/components/page-container";
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Alert, AlertDescription, AlertTitle } from "@shared/shadcn/ui/alert";
 import { Button } from "@shared/shadcn/ui/button";
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
-} from "@shared/shadcn/ui/card";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { Switch } from "@shared/shadcn/ui/switch";
@@ -70,7 +63,9 @@ export const Send = () => {
             error: "Could not send",
         },
         // The wallet is not refetched: the transfer's events update it.
-        onSuccess: () => navigate("/"),
+        // To the token's own screen, where what was sent shows: landed,
+        // in its history, or waiting, where it can be taken back.
+        onSuccess: (_, [sent]) => navigate(`/token/${sent}`),
     });
 
     const balance = mine.find((b) => b.tokenId === tokenId)?.amount;
@@ -115,7 +110,10 @@ export const Send = () => {
         !memoTooLong(memo);
 
     return (
-        <PageContainer className="max-w-xl space-y-4">
+        <FormScreen
+            title="Send"
+            lede="They may need to accept it. Until they do, you can take it back."
+        >
             {fromLink && (
                 <Alert>
                     <AlertTitle>This is a payment request</AlertTitle>
@@ -125,20 +123,11 @@ export const Send = () => {
                     </AlertDescription>
                 </Alert>
             )}
-            <Card>
-                <CardHeader>
-                    <CardTitle>Send</CardTitle>
-                    <CardDescription>
-                        They may need to accept it. Until they do, you can take
-                        it back.
-                    </CardDescription>
-                </CardHeader>
-                <CardContent>
-                    {mine.length === 0 ? (
-                        <p className="text-muted-foreground text-sm">
-                            You have no tokens to send yet.
-                        </p>
-                    ) : (
+            {mine.length === 0 ? (
+                <p className="text-muted-foreground text-sm">
+                    You have no tokens to send yet.
+                </p>
+            ) : (
                         <form
                             className="space-y-4"
                             onSubmit={(e) => {
@@ -253,15 +242,13 @@ export const Send = () => {
                             </div>
                             <Button
                                 type="submit"
-                                className="w-full"
+                                className="w-full rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
                                 disabled={!ready || send.isPending}
                             >
                                 Send
                             </Button>
                         </form>
-                    )}
-                </CardContent>
-            </Card>
-        </PageContainer>
+            )}
+        </FormScreen>
     );
 };

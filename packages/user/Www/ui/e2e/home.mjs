@@ -213,12 +213,18 @@ const enter = async (page, url, name, host = new URL(url).host) => {
 const T = 30000;
 const main = (page) => page.locator("main");
 const see = (page, text, timeout = T) => main(page).getByText(text, { exact: false }).first().waitFor({ timeout });
-const nav = (page, label) => page.locator('[data-sidebar="sidebar"]').getByRole("link", { name: label, exact: true }).click();
+// One of the wallet's four places along the bottom, or one of the three
+// actions of its home screen.
+const TABS = ["Wallet", "Activity", "Issue", "Settings"];
+const nav = async (page, label) => {
+    const bar = page.locator('[data-testid="tabbar"]');
+    if (TABS.includes(label)) return bar.getByRole("link", { name: label, exact: true }).click();
+    await bar.getByRole("link", { name: "Wallet", exact: true }).click();
+    await main(page).locator('[data-testid="actions"]').getByRole("link", { name: label, exact: true }).click();
+};
 const toast = (page, text, timeout = T) => page.locator("[data-sonner-toast]").filter({ hasText: text }).first().waitFor({ timeout });
-const walletCard = (page, title) =>
-    main(page).locator('[data-slot="card"]').filter({ has: page.locator('[data-slot="card-title"]', { hasText: title }) }).first();
 const createToken = async (page, precision, max) => {
-    await nav(page, "Create & manage");
+    await nav(page, "Issue");
     await see(page, "Create a token");
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
     await page.fill("#create-precision", precision);
@@ -448,8 +454,11 @@ await step("b3", "B's home page, WITHOUT a reload, shows Waiting for you on the 
 });
 
 await step("b4", "B accepts it in the wallet tab: the home page's card shows the balance 25.5000, live", b, async (page) => {
-    await nav(bWallet, "Balances");
-    await walletCard(bWallet, "Waiting for you").getByRole("button", { name: "Accept" }).click();
+    // The wallet's home screen has the banner; it opens the token, where
+    // the transfer is accepted.
+    await nav(bWallet, "Wallet");
+    await main(bWallet).locator('[data-testid="banner"]').click();
+    await main(bWallet).locator('[data-testid="waiting-for-you"]').getByRole("button", { name: "Accept" }).click();
     await toast(bWallet, "Accepted");
     const line = tokensCard(page).locator(".line", { hasText: `Token #${token}` });
     await line.waitFor({ timeout: 60000 });
