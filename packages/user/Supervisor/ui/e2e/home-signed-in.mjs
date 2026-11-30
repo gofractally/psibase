@@ -1,0 +1,238 @@
+// Someone signed in on this browser opens the network's own pages
+// (gofractally/psibase#2326). In Chromium with a virtual passkey, against a
+// running node with the wallet and the home page installed, whose sign-up
+// service uses the development provider or a stand-in provider with a page
+// (#login, #approve), such as demo/local-node/oauth-stub.py.
+//
+//   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node home-signed-in.mjs <port> [name]
+//
+// The rules it holds the pages to:
+//   - signed in at the wallet, the network's home page (the network link,
+//     which is the root host, and the `www` home page) opens with no
+//     passkey prompt and no question, as the account that is signed in;
+//   - an app that sends the visitor straight back does not cost them their
+//     sign-in: the page says so and asks for no passkey, and trying again
+//     works.
+//
+// Every step prints "ok" or "FAIL"; the first failure ends the run.
+import { chromium } from "playwright-core";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const S = "https";
+const rand = () =>
+    Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+const port = process.argv[2] ?? "8443";
+const A = process.argv[3] ?? `ha${rand()}1`;
+const wallet = process.env.WALLET ?? "tokens2";
+const root = `psibase.localhost:${port}`;
+const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
+const shots = process.env.SHOTS ?? "/tmp/home-signed-in-shots";
+fs.mkdirSync(shots, { recursive: true });
+const exe =
+    process.env.CHROME ??
+    path.join(
+        os.homedir(),
+        "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
+        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    );
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+
+const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+await context.addInitScript(() => {
+    if (!navigator.credentials) return;
+    for (const m of ["get", "create"]) {
+        const orig = navigator.credentials[m].bind(navigator.credentials);
+        navigator.credentials[m] = (o) => {
+            if (o && o.publicKey && o.uiMode !== "immediate") console.log(`PASSKEY_PROMPT ${m}`);
+            return orig(o);
+        };
+    }
+});
+const page = await context.newPage();
+const log = [];
+const visited = [];
+page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
+page.on("response", (r) => {
+    if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
+});
+page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
+const cdp = await context.newCDPSession(page);
+await cdp.send("WebAuthn.enable");
+await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+        protocol: "ctap2",
+        ctap2Version: "ctap2_1",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        hasPrf: true,
+        hasLargeBlob: true,
+        automaticPresenceSimulation: true,
+    },
+});
+
+let passed = 0;
+const step = async (label, fn) => {
+    log.length = 0;
+    visited.length = 0;
+    try {
+        const out = await fn();
+        passed++;
+        console.log(`ok   ${label}${out ? " — " + out : ""}`);
+    } catch (e) {
+        const shot = `${shots}/fail.png`;
+        await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+        console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
+        console.log(`     at ${page.url()}  (${shot})`);
+        const text = await page.locator("body").innerText().catch(() => "");
+        console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
+        console.log("     visited: " + visited.join(" -> ").slice(0, 900));
+        for (const l of log.slice(-25)) console.log("     " + l);
+        console.log(`\n${passed} passed, 1 failed`);
+        await browser.close();
+        process.exit(1);
+    }
+};
+const check = (ok, what) => {
+    if (!ok) throw new Error(what);
+};
+
+const T = 30000;
+const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
+const prompts = () => log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
+const sessionSub = async (host) => {
+    const c = (await context.cookies(`${S}://${host}.${root}/`)).find((c) => c.name === "__Host-SESSION");
+    if (!c || !c.value) return undefined;
+    return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
+};
+const hasSession = () => page.evaluate(() => !!localStorage.getItem("psibase.guest-session.v1"));
+
+/** Waits until the browser rests on a page of `host` that is not the sign-in page. */
+const lands = async (host, what) => {
+    const end = Date.now() + T;
+    for (;;) {
+        const at = new URL(page.url());
+        if (at.host === `${host}.${root}`) {
+            await page.waitForTimeout(600);
+            if (new URL(page.url()).host === `${host}.${root}`) return;
+        }
+        // A screen of the sign-in page that waits for the visitor is not
+        // what was asked for.
+        for (const view of ["welcome", "account", "refused"]) {
+            if (await visible(`#view-${view}:not([hidden])`))
+                throw new Error(`${what}: the sign-in page stopped at its "${view}" screen`);
+        }
+        if (Date.now() > end) throw new Error(`${what}: did not reach ${host}.${root}`);
+        await page.waitForTimeout(200);
+    }
+};
+
+/** From the first screen's button to the wallet, doing each thing a visitor would once. */
+const carryOn = async () => {
+    const did = [];
+    const once = async (what, run) => {
+        if (did.includes(what)) return;
+        did.push(what);
+        await run();
+    };
+    const end = Date.now() + 90000;
+    for (;;) {
+        if (Date.now() > end) throw new Error(`did not reach the wallet; did: ${did.join(", ") || "nothing"}`);
+        const at = new URL(page.url());
+        if (at.host === `${wallet}.${root}` && !(await visible("#signin"))) {
+            await page.waitForTimeout(400);
+            if (new URL(page.url()).host === `${wallet}.${root}`) return did;
+        }
+        if (await visible("#acct-providers button")) {
+            await once("provider", () => page.click("#acct-providers button >> nth=0"));
+        } else if (await visible("#login")) {
+            await once("provider-page", async () => {
+                await page.fill("#login", A);
+                await page.click("#approve");
+            });
+        }
+        await page.waitForTimeout(300);
+    }
+};
+
+await step(`${A} signs up on the way to the wallet`, async () => {
+    await page.goto(`${S}://${wallet}.${root}/`);
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    await page.fill("#start-name", A);
+    await page.click("#btn-create");
+    await carryOn();
+    check((await sessionSub(wallet)) === A, `the wallet's session is ${await sessionSub(wallet)}`);
+});
+
+// Where the home page is served: the host `homepage` redirects to.
+let home = "homepage";
+
+await step("the network link (the root host) opens the home page: no passkey, no question", async () => {
+    await page.goto(`${S}://${root}/`);
+    // It rests on the host the home page is served at, or on a screen of
+    // the sign-in page (which `lands` reports).
+    await page.waitForFunction(
+        (suffix) =>
+            (location.host.endsWith(suffix) &&
+                !["homepage", "supervisor"].includes(location.host.split(".")[0])) ||
+            ["welcome", "account", "refused"].some((v) => {
+                const el = document.getElementById(`view-${v}`);
+                return el && !el.hidden;
+            }),
+        `.${root}`,
+        { timeout: T },
+    );
+    const at = new URL(page.url()).host.split(".")[0];
+    if (at !== "supervisor") home = at;
+    await lands(home, "opening the network's home page");
+    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
+    check(!visited.some((u) => u.includes("step=account")), "the visitor was asked which account to use");
+    check((await sessionSub(home)) === A, `the home page's session is ${await sessionSub(home)}`);
+    return `served at ${home}.${root}, as ${A}`;
+});
+
+await step("the same again, now that the home page has a session: straight in", async () => {
+    await page.goto(`${S}://${root}/`);
+    await lands(home, "opening the home page a second time");
+    check(!visited.some((u) => u.includes("sign-in.html")), "it went through the sign-in page");
+    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
+});
+
+await step("the `www` home page opens the same way", async () => {
+    await page.goto(`${S}://www.${root}/`);
+    await lands("www", "opening www");
+    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
+    check(!visited.some((u) => u.includes("step=account")), "the visitor was asked which account to use");
+    check((await sessionSub("www")) === A, `www's session is ${await sessionSub("www")}`);
+});
+
+await step("an app that sends the visitor straight back does not cost them the sign-in", async () => {
+    // As the sign-in page finds things when an app refused the session it
+    // was just given, twice: the marks it leaves on the way out are set by
+    // hand, since no app here refuses.
+    await page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    await page.evaluate((app) => {
+        sessionStorage.setItem(`psibase.sign-in.returned.${app}`, String(Date.now()));
+        sessionStorage.setItem(`psibase.sign-in.retried.${app}`, String(Date.now()));
+    }, wallet);
+    log.length = 0;
+    await page.goto(`${SIGN_IN}?app=${wallet}&path=/`);
+    await page.waitForSelector("#view-refused:not([hidden])", { timeout: T });
+    const said = await page.locator("#view-refused").innerText();
+    check(said.includes(`signed in as ${A}`), `it said: ${said.replace(/\s+/g, " ")}`);
+    check(await hasSession(), "the browser's sign-in was thrown away");
+    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
+    await page.click("#btn-refused-retry");
+    await lands(wallet, "trying again");
+    check(prompts() === 0, `trying again asked for the passkey ${prompts()} times`);
+    check((await sessionSub(wallet)) === A, `the wallet's session is ${await sessionSub(wallet)}`);
+    return said.replace(/\s+/g, " ").slice(0, 120);
+});
+
+console.log(`\n${passed} passed, 0 failed`);
+await browser.close();

@@ -1516,11 +1516,28 @@ namespace
          app = AccountNumber{
              std::string_view{request.host}.substr(0, request.host.size() - rootHost.size() - 1)};
 
+      // The home page is the app `homepage` wherever it is served: its
+      // account redirects to the host its pages are at (the one named after
+      // the network), and a login to `homepage` is a login to those pages.
+      // Only this one alias is followed; any other account's redirect gives
+      // its tokens nothing at the destination. It is asked for only when a
+      // token for `homepage` arrives at another host.
+      std::optional<AccountNumber> homepageHost;
+      auto                         servesHomepage = [&]
+      {
+         if (app == HttpServer::homepageService)
+            return false;
+         if (!homepageHost)
+            homepageHost = to<HttpServer>().homepageHost();
+         return *homepageHost == app;
+      };
+
       auto isValidJwt = [&](const LoginTokenData& decoded)
       {
          if (decoded.aud != rootHost || !checkExp(decoded.exp))
             return false;
-         if (decoded.sub == AccountNumber{} || decoded.app == app)
+         if (decoded.sub == AccountNumber{} || decoded.app == app ||
+             (decoded.app == HttpServer::homepageService && servesHomepage()))
             return true;
          // An account's token for another app. Tokens issued before
          // tokens named an app (none) are no good for anything.

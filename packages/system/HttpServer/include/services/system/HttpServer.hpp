@@ -145,6 +145,10 @@ namespace SystemService
 
       /// Removes the redirect set with `setRedirect` for the sender's subdomain. No-op if none is set.
       void clearRedirect();
+
+      /// The account whose subdomain serves the home page: the destination
+      /// of `homepage`'s redirect, or `homepage` itself if it has none.
+      psibase::AccountNumber homepageHost();
    };
    PSIO_REFLECT(HttpServer,
                 method(sendProds, action),
@@ -161,7 +165,8 @@ namespace SystemService
                 method(rootHost, attr(host, utf8)),
                 method(getSiblingUrl, req, socket, destination, keepTarget),
                 method(setRedirect, destination),
-                method(clearRedirect))
+                method(clearRedirect),
+                method(homepageHost))
 
    PSIBASE_REFLECT_TABLES(HttpServer, HttpServer::Tables, HttpServer::Session)
 }  // namespace SystemService

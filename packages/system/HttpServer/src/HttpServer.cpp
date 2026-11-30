@@ -650,6 +650,11 @@ namespace SystemService
       });
    }
 
+   AccountNumber HttpServer::homepageHost()
+   {
+      return getRedirect(homepageService).value_or(homepageService);
+   }
+
    void HttpServer::clearRedirect()
    {
       auto table = Tables{getReceiver()}.open<RedirectTable>();
