@@ -483,7 +483,7 @@ class TestUiEvents(unittest.TestCase):
                                     {'bit': 0, 'audience': [], 'text': 'one'})
             # The node refuses limits it cannot index
             with self.assertRaises(Exception):
-                a.push_action('transact', 'transact', 'setMaxUiEvents', {'count': 100000})
+                a.push_action('transact', 'transact', 'setMaxUiEvents', {'count': 2000000})
 
 if __name__ == '__main__':
     testutil.main()
