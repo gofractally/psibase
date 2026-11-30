@@ -38,6 +38,9 @@ export const noteWalletTokens = (tokens: readonly TokenInfo[]) => {
 /** Whether the live wallet keeps this token's symbol current. */
 export const followsToken = (tokenId: number) => followed.has(tokenId);
 
+/** The token's symbol as this page knows it; empty if it has none. */
+export const tokenSymbol = (tokenId: number) => symbols.get(tokenId) ?? "";
+
 export const tokenName = (tokenId: number) => {
     const symbol = symbols.get(tokenId);
     return symbol ? symbol.toUpperCase() : `Token #${tokenId}`;

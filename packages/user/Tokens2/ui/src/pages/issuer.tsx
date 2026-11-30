@@ -515,7 +515,13 @@ export const Issuer = () => {
     const owned = useOwnedTokens(user);
 
     return (
-        <PageContainer className="max-w-2xl space-y-6">
+        <PageContainer className="space-y-5 px-5 pt-1.5">
+            <div>
+                <h1 className="text-3xl font-bold tracking-tight">Issue</h1>
+                <div className="text-muted-foreground text-[13px]">
+                    Create a token, and look after the ones you own
+                </div>
+            </div>
             <CreateToken user={user} />
 
             <div className="space-y-4">
