@@ -132,6 +132,26 @@ namespace psibase
 
    using EventAudience = std::variant<EventReaders, EventKey>;
 
+   /// Who a service's history event is streamed to, said by the event
+   /// itself: a history event whose FIRST argument is an `Audience` is sent
+   /// to the connections of those accounts (or of anybody the node serves,
+   /// with `everyone`) as it happens. Any other history event is streamed
+   /// to nobody: it is stored and indexed, and is seen only through its
+   /// service's own queries, which decide who may. The audience is an
+   /// argument like the rest, so it is stored with the event.
+   struct Audience
+   {
+      std::vector<AccountNumber> readers;
+      bool                       everyone = false;
+      PSIO_REFLECT(Audience, readers, everyone)
+   };
+
+   /// A history event's data begins with the name its service's schema
+   /// knows it by (its method number, 8 bytes), followed by its packed
+   /// argument list. That is how the node's history index, which is keyed
+   /// by name and decodes by schema, knows what it is given.
+   inline constexpr std::size_t eventNameSize = 8;
+
    /// What a service gives to emitEvent.
    struct UiEvent
    {
@@ -170,18 +190,10 @@ namespace psibase
    inline constexpr std::uint64_t blockEventBit = std::uint64_t{1} << 55;
 
    /// The transaction service's history event for every transaction that
-   /// was applied: event bit `transactionAppliedBit`, readable by the
-   /// accounts the transaction's actions were sent as (at most the first
-   /// 64 distinct ones) and by nobody else. The block is the one the event
-   /// arrives in. Whoever signs for an account matches the id against
-   /// what it signed: one it does not know was signed somewhere else. A
-   /// transaction that fails emits nothing; it is not in a block.
-   struct TransactionApplied
-   {
-      Checksum256 id = {};
-      PSIO_REFLECT(TransactionApplied, id)
-   };
-   inline constexpr std::uint64_t transactionAppliedBit = 1;
+   /// was applied is `transact`'s `applied(Audience who, Checksum256 id)`
+   /// (services/system/Transact.hpp): the second of its history events, so
+   /// its event bit is this.
+   inline constexpr std::uint64_t transactionAppliedBit = 2;
 
    /// An event as a test reads it back from the tester (TestChain::takeEvents):
    /// what a node would hold of it once the block it was emitted in is the
@@ -291,45 +303,6 @@ namespace psibase
       std::uint32_t oldest = 0;
       PSIO_REFLECT(EventsGap, sub, oldest)
    };
-   // What the node gives a node-local event consumer (gofractally/psibase#2311,
-   // section 4): a service the node's operator named, which the node calls
-   // on a thread of its own, off the chain's, once for each of these in
-   // order (`onEvents`). The history index is one. A consumer sees every
-   // event of the kinds it was named for, with its audience, so it is
-   // trusted with all of it.
-
-   /// A block became the head: its events of the consumer's kinds, in the
-   /// order emitted, each the packed UiEvent as a subscriber's is (checked,
-   /// the service and kind written by the node) with the audience, which
-   /// the consumer stores so that a later query applies the rule the live
-   /// stream applied. A block with none is delivered too: it is how the
-   /// consumer knows how far it is.
-   struct ConsumerBlock
-   {
-      std::uint32_t                  blockNum = 0;
-      Checksum256                    blockId  = {};
-      Checksum256                    previous = {};
-      std::vector<std::vector<char>> events;
-      PSIO_REFLECT(ConsumerBlock, blockNum, blockId, previous, events)
-   };
-   /// The chain switched forks: the head is this block. What the consumer
-   /// stored for later blocks is not part of the chain and is removed.
-   struct ConsumerHead
-   {
-      std::uint32_t blockNum = 0;
-      Checksum256   blockId  = {};
-      PSIO_REFLECT(ConsumerHead, blockNum, blockId)
-   };
-   /// The consumer fell too far behind and the node went on without it:
-   /// the blocks after this one, up to the next it is given, were not
-   /// delivered. (Reading them again from the block log is not built.)
-   struct ConsumerMissed
-   {
-      std::uint32_t after = 0;
-      PSIO_REFLECT(ConsumerMissed, after)
-   };
-   using EventConsumerMessage = std::variant<ConsumerBlock, ConsumerHead, ConsumerMissed>;
-
    /// A connection that falls too far behind is closed. Whatever the
    /// reason a connection ends, the client connects again, reads its state
    /// again and subscribes again.

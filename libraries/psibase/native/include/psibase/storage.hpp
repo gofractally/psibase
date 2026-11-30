@@ -79,6 +79,7 @@ namespace psibase::storage
       std::unique_ptr<impl> self;
       friend class read_session;
       friend class write_session;
+      friend class owned_writer;
    };
 
    class read_session
@@ -155,6 +156,30 @@ namespace psibase::storage
       void        require_writable() const;
    };
 
+   // A writer of trees that belong to one thread (gofractally/psibase#2311:
+   // the history index of a block, built while another thread executes the
+   // block). It has an engine write session of its own, made on the thread
+   // that asks for the writer and used on that thread only, so its edits
+   // do not enter, and never wait behind, the gate every other writer of
+   // this database shares. What it builds is committed to an engine root
+   // of its own and is from then on an immutable tree like any other: the
+   // chain's writer stores it in a revision beside the trees it built
+   // itself.
+   class owned_writer
+   {
+     public:
+      ~owned_writer();
+      // As write_session::apply: the changes, in key order, as one edit of
+      // `source`, which becomes the new tree. The delta keeps them.
+      void apply(shared_root& source, delta& changes);
+
+     private:
+      struct impl;
+      std::unique_ptr<impl> self;
+      owned_writer();
+      friend class database;
+   };
+
    struct database_state;
    // A flat key/value tree on an engine root of its own (root 2), for data
    // that can be rebuilt: the node's compiled service modules.
@@ -226,6 +251,8 @@ namespace psibase::storage
       database(const std::filesystem::path&, const database_config&, open_mode);
       std::shared_ptr<database>      clone() const;
       std::shared_ptr<write_session> start_write_session();
+      // Called on the thread that will use it. See owned_writer.
+      std::shared_ptr<owned_writer>  start_owned_writer();
       std::shared_ptr<read_session>  start_read_session();
       std::optional<bool>   is_slow() const;  // unknown: generic API has no pressure signal
       std::filesystem::path directory() const;

@@ -234,6 +234,7 @@ function(add suffix)
             native/src/SystemContext.cpp
             native/src/TransactionContext.cpp
             native/src/UiEvents.cpp
+            native/src/EventIndexer.cpp
             native/src/UsageMeter.cpp
             native/src/usePsitri.cpp
             native/src/psitriStorage.cpp

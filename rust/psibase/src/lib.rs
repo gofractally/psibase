@@ -11,6 +11,7 @@ mod db;
 mod depgraph;
 mod flags;
 mod graph_ql;
+mod history_event;
 mod http;
 mod ip_text;
 pub mod image_content_type;
@@ -54,6 +55,7 @@ pub use db::*;
 pub use depgraph::*;
 pub use flags::*;
 pub use graph_ql::*;
+pub use history_event::*;
 pub use http::*;
 #[cfg(not(target_family = "wasm"))]
 pub use local_socket::*;

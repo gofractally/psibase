@@ -410,6 +410,13 @@ namespace SystemService
          {
             /// Emitted at the start of each block
             void blockStart(psibase::BlockNum blockNum, psibase::BlockTime blockTime) {}
+            /// A transaction was applied (gofractally/psibase#2311): to
+            /// the accounts its top-level actions were sent as (at most
+            /// the first 64 distinct ones) and nobody else. Whoever signs
+            /// for an account matches the id against what it signed: one
+            /// it does not know was signed somewhere else. A transaction
+            /// that fails emits nothing; it is in no block.
+            void applied(psibase::Audience who, psibase::Checksum256 id) {}
          };
       };
    };
@@ -444,7 +451,9 @@ namespace SystemService
    )
 
    PSIBASE_REFLECT_TABLES(Transact, Transact::Tables)
-   PSIBASE_REFLECT_HISTORY_EVENTS(Transact, method(blockStart, blockNum, blockTime));
+   PSIBASE_REFLECT_HISTORY_EVENTS(Transact,
+                                  method(blockStart, blockNum, blockTime),
+                                  method(applied, who, id));
    PSIBASE_PUBLIC_EVENT(Transact::Events::History::blockStart)
 
    // The status will never be nullopt during transaction execution or during RPC.

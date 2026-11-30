@@ -1,3 +1,4 @@
+#include <psibase/EventIndexer.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
@@ -124,6 +125,11 @@ namespace psibase
          if (keepUiEvents && systemContext.uiEvents)
             // And one more, the node's own (addBlockEvent)
             uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1] + 1);
+         // A node that delivers no UI events still indexes history
+         if (keepUiEvents && !uiEvents && systemContext.eventIndexer)
+            uiEvents = std::make_unique<UiEventBlock>(maxEvents[0] + maxEvents[1] + 1);
+         if (keepUiEvents)
+            beginIndexing();
       }
       transactionBytes = 0;
       startBytes       = 0;
@@ -859,6 +865,17 @@ namespace psibase
 
       callOnBlock();
 
+      // The block waits for its history index (the back-pressure) and
+      // stores the tree the indexer built beside the state. What this
+      // thread wrote to that database itself goes on top of it.
+      if (indexing)
+      {
+         auto index = systemContext.eventIndexer->finish(
+             std::exchange(indexing, 0), uiEvents ? uiEvents->count() : 0);
+         if (index)
+            db.adoptRoot(DbId::writeOnly, index);
+      }
+
       return {session.writeRevision(status->head->blockId), status->head->blockId};
    }
 
@@ -1037,6 +1054,7 @@ namespace psibase
          if (commit)
          {
             session.commit();
+            publishEvents();
             callOnTransaction(id, trace);
             active = true;
          }
@@ -1061,7 +1079,46 @@ namespace psibase
       }
    }
 
-   BlockContext::~BlockContext() = default;
+   BlockContext::~BlockContext()
+   {
+      // Abandoned: the indexer stops reading the buffer before it goes
+      if (indexing)
+         systemContext.eventIndexer->abandon(indexing);
+   }
+
+   void BlockContext::beginIndexing()
+   {
+      if (indexing || !uiEvents || !systemContext.eventIndexer || isReadOnly)
+         return;
+      // This thread's own changes to the history database stay aside until
+      // the indexer's tree is there to put them on. (Not possible once
+      // something was written to it: then the block is not indexed.)
+      try
+      {
+         db.deferFold(DbId::writeOnly);
+      }
+      catch (std::exception& e)
+      {
+         return;
+      }
+      indexing = systemContext.eventIndexer->begin(current.header.blockNum, db.getBaseRevision(),
+                                                   uiEvents.get());
+   }
+
+   void BlockContext::publishEvents()
+   {
+      if (indexing && uiEvents)
+         systemContext.eventIndexer->publish(indexing, uiEvents->count());
+   }
+
+   void BlockContext::execIndexerAction(Action&& action)
+   {
+      SignedTransaction  trx;
+      TransactionTrace   trace;
+      auto&              atrace = trace.actionTraces.emplace_back();
+      TransactionContext tc{*this, trx, trace, DbMode::callback()};
+      tc.execNonTrxAction(0, action, atrace);
+   }
 
    void BlockContext::emitEvent(AccountNumber         service,
                                 EventKind             kind,

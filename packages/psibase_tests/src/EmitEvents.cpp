@@ -16,9 +16,9 @@ void EmitEvents::init()
    to<UserService::Packages>().setSchema(ServiceSchema::make<EmitEvents>());
 }
 
-psibase::EventNumber EmitEvents::foo(std::string s, int i)
+void EmitEvents::foo(std::string s, int i)
 {
-   return emit().history().e(s, i);
+   emit().history().e(s, i);
 }
 
 void EmitEvents::foo2(std::string s, int i)
@@ -31,7 +31,7 @@ psibase::EventNumber EmitEvents::emitMerkle(std::string s)
    return emit().merkle().m(s);
 }
 
-psibase::EventNumber EmitEvents::emitFail(std::string s, int i)
+void EmitEvents::emitFail(std::string s, int i)
 {
    emit().history().e(s, i);
    abortMessage("die");

@@ -105,6 +105,9 @@ namespace psibase
       ConstRevisionPtr getHead();
       ConstRevisionPtr emptyRevision();
       WriterPtr        createWriter();
+      // A writer with an engine session of its own, for the thread that
+      // calls this (storage::owned_writer). See Database::setOwnedWriter.
+      std::shared_ptr<storage::owned_writer> createOwnedWriter();
       void             setHead(Writer& writer, ConstRevisionPtr revision);
       ConstRevisionPtr getRevision(Writer& writer, const Checksum256& blockId);
       void             removeRevisions(Writer& writer, const Checksum256& irreversible);
@@ -222,6 +225,22 @@ namespace psibase
 
       void             setRevision(ConstRevisionPtr revision);
       ConstRevisionPtr getBaseRevision();
+
+      // The history index of a block is built by another thread, in a
+      // Database of its own on the same base revision, while this one
+      // executes the block (gofractally/psibase#2311). When that thread has
+      // finished, its tree of `db` replaces this session's: adoptRoot. This
+      // session's own changes to `db` are few (they are not the index) and
+      // are applied on top of the adopted tree when the revision is
+      // written, so until then they must stay aside and not be made into a
+      // tree: deferFold says so, before anything is written. Both need the
+      // top-level write session and nothing nested.
+      // The trees of `db` are edited with this writer, on this thread,
+      // from now on (the indexer's Database: the chain's writer and its
+      // gate are not used for them).
+      void setOwnedWriter(DbId db, std::shared_ptr<storage::owned_writer> writer);
+      void deferFold(DbId db);
+      void adoptRoot(DbId db, const ConstRevisionPtr& from);
       ConstRevisionPtr getModifiedRevision();
       Session          startRead();
       Session          startWrite(WriterPtr writer);

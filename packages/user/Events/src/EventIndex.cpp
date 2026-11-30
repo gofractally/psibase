@@ -73,8 +73,12 @@ namespace
           DbId::writeOnly,
           psio::encode(psio::key{}, std::tuple(EventIndex::service, secondaryIndexTableNum))};
       EventIndexHandle handle{KvMode::write};
-      bool             operator()(EventTable& events, EventDb db, std::uint64_t eventNum)
+      // Set when the last event was not indexed because its service has
+      // no schema at all (yet)
+      bool noSchema = false;
+      bool operator()(EventTable& events, EventDb db, std::uint64_t eventNum)
       {
+         noSchema = false;
          auto row = events.getView(eventNum);
          if (!row)
             return false;
@@ -82,7 +86,10 @@ namespace
          const EventSchema* type =
              cache.getSchemaType({}, db, (*row)->service(), (*row)->type());
          if (!type)
+         {
+            noSchema = !cache.cache.contains((*row)->service().unpack());
             return true;
+         }
 
          // An event whose bytes are not its argument list is not indexed
          psio::pssz_ir::Value value;
@@ -254,7 +261,11 @@ namespace
 
 // Checks event tables that have been marked as dirty and
 // queues any required index updates.
-void queueIndexChanges()
+//
+// `historyEnd`: the number of the first history event that is indexed with
+// the new set of indexes as it arrives; an index that is added is filled in
+// for the events before it.
+void queueIndexChanges(std::uint64_t historyEnd)
 {
    auto status          = EventIndex{}.open<DbIndexStatusTable>().getIndex<0>();
    auto getNextEventNum = [&](EventDb db)
@@ -308,7 +319,9 @@ void queueIndexChanges()
             PendingIndexRecord queueItem{nextSeq, dirty.db, dirty.service, dirty.event, info};
             if (add)
             {
-               queueItem.endKey = getNextEventNum(dirty.db);
+               queueItem.endKey = dirty.db == EventDb::historyEvent
+                                      ? historyEnd
+                                      : getNextEventNum(dirty.db);
             }
             auto existing = queue.getIndex<1>().get(queueItem.byIndex());
             if (existing && (existing->endKey != 0) != add)
@@ -390,13 +403,52 @@ void EventIndex::sync()
    }
 }
 
+void EventIndex::indexNew(std::uint64_t first, std::uint32_t count)
+{
+   check(getSender() == Events::service, "wrong sender");
+   // The first events of a block: index requests made by earlier blocks
+   // are taken up here, on the indexer's thread, where every event up to
+   // the last block is in view and the ones of this block follow.
+   if ((first & 0xffffffffu) == 0)
+   {
+      queueIndexChanges(first);
+      processQueue(1000);
+   }
+   IndexWriter writer;
+   auto        events    = Events{}.openEvents(EventDb::historyEvent, KvMode::read);
+   auto        unindexed = EventIndex{}.open<UnindexedTable>();
+
+   // Earlier events whose service had no schema: a few at a time, and not
+   // for ever (a service may never have one)
+   constexpr std::uint64_t keepBlocks = 4096;
+   std::vector<std::uint64_t> done;
+   std::uint32_t              tried = 0;
+   for (auto row : unindexed.getIndex<0>())
+   {
+      if (++tried > 256 || row.id >= first)
+         break;
+      if (!writer(events, EventDb::historyEvent, row.id) || !writer.noSchema ||
+          (row.id >> 32) + keepBlocks < (first >> 32))
+         done.push_back(row.id);
+   }
+   for (auto id : done)
+      unindexed.erase(id);
+
+   for (std::uint64_t id = first, end = first + count; id != end; ++id)
+   {
+      if (!writer(events, EventDb::historyEvent, id))
+         abortMessage(std::format("Missing event {}", id));
+      if (writer.noSchema)
+         unindexed.put({id});
+   }
+}
+
 void EventIndex::onBlock()
 {
    // Index everything the block emitted. One pass per block: each emitting
    // service's schema is fetched and compiled once, not once per transaction.
+   // (Index requests are taken up by the indexer's thread: indexNew.)
    sync();
-   queueIndexChanges();
-   processQueue(1000);
 }
 
 PSIBASE_DISPATCH(UserService::EventIndex)
