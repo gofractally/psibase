@@ -32,6 +32,7 @@ import {
     heldAccounts,
     logoutFor,
     rememberChoice,
+    setCurrent,
     loadDevice,
     loginFor,
     notePasskey,
@@ -690,25 +691,37 @@ let suppliedPassword: string | undefined;
 // no secret).
 let passwordWasUsed = false;
 
-// How the first screen's password field is kept out of sight when this
-// device does not know that the passkey needs one. Managers differ in which
-// of these they still fill ("opacity", "tiny", "clip", "offscreen"); change
-// it here.
-const UNSEEN_FIELD = "opacity";
+// The first screen's password field belongs to passkeys that work with a
+// password, and is in the page only when this browser knows its passkey is
+// one. A password field anywhere in a form makes a password manager offer
+// to fill it, so for everyone else it is taken out of the document: they
+// are asked for a passkey and nothing more (gofractally/psibase#2316). A
+// passkey that turns out to need its password asks for it on its own screen
+// after the passkey prompt.
+let passField:
+    | { wrap: HTMLElement; input: HTMLInputElement; parent: HTMLElement; before: Element | null }
+    | undefined;
+
+const passwordField = () => {
+    if (!passField) {
+        const wrap = $("start-pass-wrap");
+        passField = {
+            wrap,
+            input: $<HTMLInputElement>("start-pass"),
+            parent: wrap.parentElement as HTMLElement,
+            before: wrap.nextElementSibling,
+        };
+    }
+    return passField;
+};
 
 const showPasswordField = (visible: boolean) => {
-    const wrap = $("start-pass-wrap");
-    const input = $<HTMLInputElement>("start-pass");
+    const field = passwordField();
     if (visible) {
-        delete wrap.dataset.unseen;
-        input.tabIndex = 0;
-        input.removeAttribute("aria-hidden");
+        if (!field.wrap.isConnected) field.parent.insertBefore(field.wrap, field.before);
     } else {
-        wrap.dataset.unseen = UNSEEN_FIELD;
-        // Out of the tab order and unannounced. If a manager turns out to
-        // skip a field for either of these, they go before the trick does.
-        input.tabIndex = -1;
-        input.setAttribute("aria-hidden", "true");
+        field.input.value = "";
+        field.wrap.remove();
     }
 };
 
@@ -765,7 +778,7 @@ const readStart = async (): Promise<{ name: string; exists: boolean } | undefine
         );
         return undefined;
     }
-    const typed = $<HTMLInputElement>("start-pass").value.trim();
+    const typed = passwordField().input.value.trim();
     suppliedPassword = looksLikeWif(typed) ? typed : undefined;
     passwordWasUsed = false;
     return { name, exists: found.exists };
@@ -833,8 +846,13 @@ const signIn = async (mode: Mode) => {
         if (held.includes(name) || start.exists) unlocked.wipe();
 
         if (held.includes(name)) {
-            // Theirs: signed in, and this app is entered as it.
-            if (accountStep) {
+            // Theirs: signed in, and this app is entered as it. They named
+            // the account and proved it is theirs, so they are not then
+            // asked which account to continue as. Only a visit that came
+            // for something else (the manage step, or creating, recovering
+            // or importing an account) goes on to that.
+            setCurrent(name);
+            if (step === "manage" || (accountStep && query.get("intent"))) {
                 const kept = new URLSearchParams(window.location.search);
                 kept.delete("failed");
                 window.location.replace(`${window.location.pathname}?${kept}`);
@@ -858,7 +876,7 @@ const signIn = async (mode: Mode) => {
                 // The password is half of the keys: a wrong one derives
                 // keys that match nothing. Ask for it in plain sight.
                 showPasswordField(true);
-                $<HTMLInputElement>("start-pass").value = "";
+                passwordField().input.value = "";
                 setNotice(
                     `That password does not open ${name} with this passkey. Check the entry for ${name} in your password manager.`,
                 );
@@ -1142,7 +1160,7 @@ const start = async () => {
         forget.hidden = true;
         $("foot-id").textContent = "";
         $<HTMLInputElement>("start-name").value = "";
-        $<HTMLInputElement>("start-pass").value = "";
+        passwordField().input.value = "";
         verifiedHolder = {};
         wanted = undefined;
         chosenLabel = undefined;
