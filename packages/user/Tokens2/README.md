@@ -115,7 +115,7 @@ The rules are written once, in `core/src/actions.rs`, against a trait (`core/src
 | Settings | | The last token number, the system token |
 | Token | id (also by NFT, and by symbol) | Precision, flags, the ownership NFT, issued, burned, the most that may be issued, and the symbol the symbol service has put on it |
 | Icon | token | The icon's hash and type |
-| Record | (account, token) | What the account can spend; the totals it holds for others and others hold for it that it could withdraw; accept, ask or reject; the escrows it may withdraw from that have no tag (at most 16, kept in the record so that a deposit at an exchange or a savings pocket costs no extra row); its offers as a trustee (at most 16) |
+| Record | (account, token) | What the account can spend; the totals it holds for others and others hold for it that it could withdraw; accept, ask or reject; the escrows it may withdraw from that have no tag (up to 16, kept in the record so that a deposit at an exchange or a savings pocket costs no extra row; one opened when the record is full has a row instead, so that nobody can fill an account's record to shut it out); its offers as a trustee (at most 16) |
 | Escrow | (beneficiary, trustee, type, token, tag) | Every other escrow: those the beneficiary cannot withdraw from (fuel), and those with a tag |
 | Pending | (beneficiary, trustee, token, tag), also by trustee | Transfers that wait, with their memo and data |
 

@@ -56,6 +56,8 @@ const zHeld = z.object({
     amount: z.string(),
     /** The type of the escrow: 2 is fuel. */
     kind: z.number().int(),
+    /** Which of several escrows this is; empty for the one without a tag. */
+    tag: z.string(),
     /** The account may take these back itself. */
     withdrawable: z.boolean(),
     /** They leave only all at once. */
@@ -85,10 +87,14 @@ export const zActivity = z.object({
     cursor: z.string(),
     kind: z.string(),
     tokenId: z.number().int(),
-    account: z.string(),
-    counterparty: z.string(),
-    /** The trustee of the escrow, for held, released and moved. */
-    custodian: z.string(),
+    /**
+     * Where the funds were: `fromHolder` held them for `fromOwner` (the
+     * same account twice is its own balance), and where they went.
+     */
+    fromHolder: z.string(),
+    fromOwner: z.string(),
+    toHolder: z.string(),
+    toOwner: z.string(),
     /** What it did to the user's own balance. */
     effect: z.enum(["neither", "incoming", "outgoing"]),
     amount: z.string(),

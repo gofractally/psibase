@@ -239,15 +239,20 @@ fn put<L: Ledger>(
         let beneficiary = w.record(addr.beneficiary);
         beneficiary.held_for_me = beneficiary.held_for_me.checked_add(amount).ok_or(Error::Overflow)?;
     }
-    let inline = found.map_or(is_inline(addr, settings), |f| f.inline);
+    // A new escrow of the kind that lives in its beneficiary's record
+    // goes there while the record has room, and has a row of its own once
+    // it is full. Being full refuses nobody: anyone can open escrows in an
+    // account's name (a trustee, on its own offer), so a limit that
+    // refused would be one account's to use up for another.
+    let inline = match found {
+        Some(f) => f.inline,
+        None => is_inline(addr, settings) && w.peek(addr.beneficiary).claimable.len() < MAX_INLINE,
+    };
     if inline {
         let list = &mut w.record(addr.beneficiary).claimable;
         match list.iter_mut().find(|e| e.trustee == addr.trustee && e.kind == addr.kind) {
             Some(e) => e.amount = e.amount.checked_add(amount).ok_or(Error::Overflow)?,
-            None => {
-                require(list.len() < MAX_INLINE, Error::TooManyEscrows)?;
-                list.push(Inline { trustee: addr.trustee, kind: addr.kind, amount, settings });
-            }
+            None => list.push(Inline { trustee: addr.trustee, kind: addr.kind, amount, settings }),
         }
     } else {
         let token = w.token;
@@ -255,6 +260,13 @@ fn put<L: Ledger>(
             Some(mut row) => {
                 row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?;
                 row
+            }
+            // A row keeps the memo and data of the transfer that opened
+            // it, where the escrow has a tag or cannot be withdrawn from.
+            // One that is in a row only because the record was full keeps
+            // none, as it would have kept none there.
+            None if is_inline(addr, settings) => {
+                Row { amount, settings, memo: String::new(), data: Vec::new() }
             }
             None => Row { amount, settings, memo: memo.into(), data: data.into() },
         };

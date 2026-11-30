@@ -1,27 +1,25 @@
 // A history entry in plain words, from the point of view of the user.
 //
-// The ledger records where funds went, not who moved them, and the
-// wording follows that. The accounts of an entry, as the plugin names
-// them:
-//   transferred, credited, debited, returned: `account` sent,
-//     `counterparty` receives;
-//   held: `account` paid, `custodian` holds it for `counterparty`;
-//   released: `account` received what `custodian` held for `counterparty`;
-//   moved: what `custodian` held for `account` it now holds for
-//     `counterparty`;
-//   the rest: the one account, with no counterparty.
+// The ledger records where funds were and where they went, not who moved
+// them, and an entry is worded from exactly that: the kind of movement,
+// and the two places. A place is "holder held it for owner"; the same
+// account twice is that account's own balance. Where the record does not
+// say who acted (funds leaving an escrow can be moved by its holder or,
+// if it lets them, by its owner), the words do not either.
+//
 // What the entry did to the user's own balance is not worked out here:
-// the plugin says (`effect`), from where the funds were and went.
+// the plugin says (`effect`), from the same two places.
 
 import { formatAmount } from "./decimal";
 
 export type ActivityLike = {
     kind: string;
-    account: string;
-    counterparty: string;
-    custodian: string;
+    fromHolder: string;
+    fromOwner: string;
+    toHolder: string;
+    toOwner: string;
     effect: "neither" | "incoming" | "outgoing";
-    /** The wording of held, released and moved names the amount. */
+    /** The wording of what is held and released names the amount. */
     amount: string;
 };
 
@@ -34,92 +32,133 @@ export type ActivityText = {
 const EFFECT = { incoming: "in", outgoing: "out", neither: "none" } as const;
 
 function title(a: ActivityLike, me: string): string {
-    // In the two-party kinds, whether the user is the one who sent.
-    const iAmFirst = a.account === me;
-    const them = (iAmFirst ? a.counterparty : a.account) || "someone";
     const amount = formatAmount(a.amount);
-    const holder = a.custodian || "someone";
-    const iHold = a.custodian === me;
+    const name = (account: string) => account || "someone";
+    const from = { holder: name(a.fromHolder), owner: name(a.fromOwner) };
+    const to = { holder: name(a.toHolder), owner: name(a.toOwner) };
 
     switch (a.kind) {
         case "minted":
             return "Minted";
         case "burned":
             return "Burned";
-        case "recalled":
-            // With a second account the tokens were not in a balance:
-            // the first held them for the second, or had sent them and
-            // they were waiting.
-            return iAmFirst ? "Recalled by issuer" : `Recalled from ${a.account}`;
-        case "transferred":
-            return iAmFirst ? `Sent to ${them}` : `Received from ${them}`;
-        case "credited":
-            // An entry says what happened, not how things stand now: the
-            // transfer may since have been accepted, declined or cancelled,
-            // and each of those has its own entry.
-            return iAmFirst
-                ? `Sent to ${them}, for them to accept`
-                : `${them} sent this, for you to accept`;
-        case "debited":
-            return iAmFirst
-                ? `${them} accepted your transfer`
-                : `Received from ${them}`;
-        // A transfer that waited went back to its sender: the sender
-        // cancelled it or the receiver declined it.
-        case "returned":
-            return iAmFirst
-                ? `Transfer to ${them} came back`
-                : `Transfer from ${them} went back`;
 
-        // From a balance into an escrow: `account` paid.
+        case "recalled":
+            if (from.holder === from.owner) {
+                return from.holder === me
+                    ? "Recalled by issuer"
+                    : `Recalled from ${from.holder}`;
+            }
+            // Not from a balance: from what one account held for another,
+            // or had sent it and it was waiting.
+            if (from.holder === me)
+                return `The issuer recalled ${amount} you held for ${from.owner}`;
+            if (from.owner === me)
+                return `The issuer recalled ${amount} that ${from.holder} held for you`;
+            return `Recalled from what ${from.holder} held for ${from.owner}`;
+
+        case "transferred":
+            return from.holder === me
+                ? `Sent to ${to.holder}`
+                : `Received from ${from.holder}`;
+
+        // Into a transfer that waits: its sender holds it for its
+        // receiver. An entry says what happened, not how things stand
+        // now: the transfer may since have been accepted, declined or
+        // cancelled, and each of those has its own entry.
+        case "credited": {
+            const sender = to.holder;
+            const receiver = to.owner;
+            if (sender === me) return `Sent to ${receiver}, for them to accept`;
+            if (receiver === me) return `${sender} sent this, for you to accept`;
+            // Neither: it was paid out of an escrow the user is part of.
+            const holder =
+                from.holder === me
+                    ? "you"
+                    : from.holder === sender
+                      ? "it"
+                      : from.holder;
+            const owner =
+                from.owner === me
+                    ? "you"
+                    : from.owner === sender
+                      ? "them"
+                      : from.owner;
+            return `${sender} sent ${receiver} ${amount} out of what ${holder} held for ${owner}, for them to accept`;
+        }
+        // Out of one, to its receiver.
+        case "debited":
+            return from.holder === me
+                ? `${from.owner} accepted your transfer`
+                : `Received from ${from.holder}`;
+        // Out of one, back to its sender: the sender cancelled it or the
+        // receiver declined it.
+        case "returned":
+            return from.holder === me
+                ? `Transfer to ${from.owner} came back`
+                : `Transfer from ${from.holder} went back`;
+
+        // From a balance into an escrow. Only an account itself spends
+        // its balance, so who paid is known.
         case "held": {
-            const payer = a.account;
-            const owner = a.counterparty;
-            if (iHold) {
-                if (payer === me) return `You set aside ${amount} as held for ${owner}`;
-                if (payer === owner) return `${owner} deposited ${amount} with you`;
-                return `${payer} added ${amount} to what you hold for ${owner}`;
+            const payer = from.holder;
+            if (to.holder === me) {
+                if (to.owner === me) return `You set aside ${amount} for yourself`;
+                if (payer === me)
+                    return `You set aside ${amount} as held for ${to.owner}`;
+                if (payer === to.owner)
+                    return `${to.owner} deposited ${amount} with you`;
+                return `${payer} added ${amount} to what you hold for ${to.owner}`;
             }
             if (payer === me) {
-                return owner === me
-                    ? `Deposited with ${holder}`
-                    : `Paid into what ${holder} holds for ${owner}`;
+                return to.owner === me
+                    ? `Deposited with ${to.holder}`
+                    : `Paid into what ${to.holder} holds for ${to.owner}`;
             }
-            return payer === a.custodian
-                ? `${holder} now holds ${amount} for you`
-                : `${payer} added ${amount} to what ${holder} holds for you`;
+            return payer === to.holder
+                ? `${to.holder} now holds ${amount} for you`
+                : `${payer} added ${amount} to what ${to.holder} holds for you`;
         }
 
-        // From an escrow into a balance: `account` received.
+        // From an escrow into a balance. Its holder may have moved it, or
+        // its owner: the record says only where it went.
         case "released": {
-            const receiver = a.account;
-            const owner = a.counterparty;
-            if (iHold) {
-                if (receiver === me) return `You took back ${amount} you held for ${owner}`;
-                if (receiver === owner) return `${amount} you held for ${owner} went to their balance`;
-                return `${amount} you held for ${owner} went to ${receiver}`;
-            }
+            const receiver = to.holder;
             if (receiver === me) {
-                return owner === me
-                    ? `From what ${holder} held for you`
-                    : `Received from what ${holder} held for ${owner}`;
+                if (from.holder === me) {
+                    return from.owner === me
+                        ? `${amount} you had set aside came back to your balance`
+                        : `${amount} you held for ${from.owner} came back to your balance`;
+                }
+                return from.owner === me
+                    ? `From what ${from.holder} held for you`
+                    : `Received from what ${from.holder} held for ${from.owner}`;
             }
-            return receiver === a.custodian
-                ? `${holder} took back ${amount} it held for you`
-                : `${amount} that ${holder} held for you went to ${receiver}`;
+            if (from.holder === me) {
+                return receiver === from.owner
+                    ? `${amount} you held for ${from.owner} went to their balance`
+                    : `${amount} you held for ${from.owner} went to ${receiver}`;
+            }
+            return receiver === from.holder
+                ? `${amount} that ${from.holder} held for you went to ${from.holder}'s own balance`
+                : `${amount} that ${from.holder} held for you went to ${receiver}`;
         }
 
-        // Between two escrows: an exchange filling a trade.
+        // Between two escrows, of one holder or of two.
         case "moved": {
-            const before = a.account;
-            const after = a.counterparty;
-            if (iHold) {
-                return before === after
-                    ? `You moved ${amount} between what you hold for ${after}`
-                    : `You moved ${amount} you held for ${before} to what you hold for ${after}`;
+            const what =
+                from.holder === me
+                    ? `${amount} you held for ${from.owner === me ? "yourself" : from.owner}`
+                    : `${amount} that ${from.holder} held for ${from.owner === me ? "you" : from.owner}`;
+            const whom = to.owner === me ? "you" : to.owner;
+            if (to.holder === from.holder) {
+                return to.owner === from.owner
+                    ? `${what} was moved between two escrows`
+                    : `${what} is now held for ${whom}`;
             }
-            if (after === me) return `${holder} moved ${amount} into what it holds for you`;
-            return `${amount} that ${holder} held for you is now held for ${after}`;
+            return to.holder === me
+                ? `${what} is now held by you for ${to.owner === me ? "yourself" : to.owner}`
+                : `${what} is now held by ${to.holder} for ${whom}`;
         }
         default:
             return a.kind;

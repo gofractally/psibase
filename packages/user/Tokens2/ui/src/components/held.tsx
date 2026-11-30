@@ -103,7 +103,7 @@ export const HeldForYou = ({ wallet }: { wallet: Wallet }) => {
                 <ul className="divide-y">
                     {rows.map((held) => (
                         <Row
-                            key={`${held.custodian}/${held.kind}/${held.tokenId}`}
+                            key={`${held.custodian}/${held.kind}/${held.tag}/${held.tokenId}`}
                             wallet={wallet}
                             tokenId={held.tokenId}
                             amount={held.amount}
@@ -123,6 +123,7 @@ export const HeldForYou = ({ wallet }: { wallet: Wallet }) => {
                                             held.tokenId,
                                             held.custodian,
                                             held.kind,
+                                            held.tag,
                                             held.amount,
                                         ])
                                     }

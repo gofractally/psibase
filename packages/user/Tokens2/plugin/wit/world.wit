@@ -77,6 +77,9 @@ interface types {
         /// The type of the escrow: 0 none, 2 fuel; from 16 up, whatever
         /// the custodian means by it.
         kind: u8,
+        /// Which of several escrows between the same two accounts this
+        /// is: 32 hex digits, or empty for the one without a tag.
+        tag: string,
         /// The account may take these back itself (`withdraw`). Where it
         /// may not (fuel), only the custodian moves them.
         withdrawable: bool,
@@ -120,31 +123,27 @@ interface types {
     }
 
     /// One entry of an account's history. The ledger records where funds
-    /// went, not who moved them, and the entries say the same.
+    /// went, not who moved them, and an entry says the same: what kind of
+    /// movement it was, and the two places.
     record activity {
         /// Where this entry is, for `page`'s `after`.
         cursor: string,
-        /// minted, burned, recalled; transferred (it landed); credited
-        /// (sent, and it waits); debited (a waiting transfer was
-        /// accepted); returned (a waiting transfer went back to its
-        /// sender); held (from a balance into an escrow); released (from
-        /// an escrow into a balance); moved (between two escrows).
+        /// minted, burned, recalled; transferred (balance to balance);
+        /// credited (into a transfer that waits: its sender holds it for
+        /// its receiver); debited (out of one, to its receiver); returned
+        /// (out of one, back to its sender); held (a balance to an
+        /// escrow); released (an escrow to a balance); moved (escrow to
+        /// escrow).
         kind: string,
         token-id: u32,
-        /// The accounts involved; `counterparty` may be empty.
-        /// - transferred, credited, debited, returned: `account` is the
-        ///   sender and `counterparty` the receiver.
-        /// - held: `account` paid, and `custodian` holds it for
-        ///   `counterparty`.
-        /// - released: `account` received what `custodian` held for
-        ///   `counterparty`.
-        /// - moved: what `custodian` held for `account` it now holds for
-        ///   `counterparty`.
-        account: string,
-        counterparty: string,
-        /// The trustee of the escrow, for held, released and moved;
-        /// empty otherwise.
-        custodian: string,
+        /// Where the funds were: `from-holder` held them for
+        /// `from-owner`. The same account twice is that account's own
+        /// balance. Both empty for minted.
+        from-holder: string,
+        from-owner: string,
+        /// Where they went, likewise. Both empty for burned and recalled.
+        to-holder: string,
+        to-owner: string,
         effect: balance-effect,
         amount: string,
         memo: string,
@@ -207,9 +206,10 @@ interface transfer {
     decline: func(token-id: u32, creditor: string, tag: string, amount: string) -> result<_, error>;
     /// Takes back the transfer `tag` that the user sent to `debitor`.
     cancel: func(token-id: u32, debitor: string, tag: string, amount: string) -> result<_, error>;
-    /// Takes `amount` of what `custodian` holds for the user, in an
-    /// escrow of type `kind`, into the user's balance.
-    withdraw: func(token-id: u32, custodian: string, kind: u8, amount: string) -> result<_, error>;
+    /// Takes `amount` of what `custodian` holds for the user, in the
+    /// escrow of type `kind` with this `tag` (empty for none), into the
+    /// user's balance.
+    withdraw: func(token-id: u32, custodian: string, kind: u8, tag: string, amount: string) -> result<_, error>;
     burn: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
 }
 

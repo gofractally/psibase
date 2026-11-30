@@ -70,6 +70,8 @@ export type Held = {
     amount: Decimal;
     /** The type of the escrow: 2 is fuel. */
     kind: number;
+    /** Which of several escrows this is; empty for the one without a tag. */
+    tag: string;
     /** The account may take these back itself (`withdraw`). */
     withdrawable: boolean;
     /** They leave only all at once. */
@@ -113,14 +115,14 @@ export type Activity = {
     kind: string;
     tokenId: TID;
     /**
-     * The sender; for held, who paid; for released, who received; for
-     * moved, whom it was held for before.
+     * Where the funds were: `fromHolder` held them for `fromOwner` (the
+     * same account twice is that account's own balance). Empty for minted.
      */
-    account: string;
-    /** The receiver; for held, released and moved, whom it is held for. */
-    counterparty: string;
-    /** The trustee of the escrow, for held, released and moved. */
-    custodian: string;
+    fromHolder: string;
+    fromOwner: string;
+    /** Where they went, likewise. Empty for burned and recalled. */
+    toHolder: string;
+    toOwner: string;
     /** What it did to the user's own balance. */
     effect: "neither" | "incoming" | "outgoing";
     amount: Decimal;
@@ -202,7 +204,13 @@ class Transfer extends PluginInterface {
     /** Takes what `custodian` holds for the user into the user's balance. */
     get withdraw() {
         return this._call<
-            [tokenId: TID, custodian: Account, kind: number, amount: Decimal]
+            [
+                tokenId: TID,
+                custodian: Account,
+                kind: number,
+                tag: string,
+                amount: Decimal,
+            ]
         >("withdraw");
     }
 

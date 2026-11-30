@@ -172,6 +172,7 @@ fn wallet(view: &View) -> types::Wallet {
                 token_id: line.token_id,
                 amount: line.amount,
                 kind: line.kind,
+                tag: line.tag,
                 withdrawable: line.withdrawable,
                 whole_only: line.whole_only,
             })
@@ -335,9 +336,15 @@ impl Transfer for Tokens2Plugin {
     }
 
     #[psibase_plugin::authorized(High)]
-    fn withdraw(token_id: u32, custodian: String, kind: u8, amount: String) -> Result<(), Error> {
+    fn withdraw(token_id: u32, custodian: String, kind: u8, tag: String, amount: String) -> Result<(), Error> {
         let me = me()?;
-        let from = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag: String::new() };
+        // The escrow as the wallet listed it: its tag is part of which
+        // escrow it is, and empty names the one without.
+        let tag = match logic::tag_value(&tag) {
+            Some(tag) => logic::tag_text(tag),
+            None => return Err(ErrorType::Query("not an escrow's tag".into()).into()),
+        };
+        let from = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag };
         let amount = amount_of(token_id, &amount)?;
         Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), amount, String::new(), vec![], false);
         Ok(())
@@ -487,9 +494,10 @@ impl Queries for Tokens2Plugin {
                     cursor: line.cursor,
                     kind: line.kind,
                     token_id: line.token_id,
-                    account: line.account,
-                    counterparty: line.counterparty,
-                    custodian: line.custodian,
+                    from_holder: line.from_holder,
+                    from_owner: line.from_owner,
+                    to_holder: line.to_holder,
+                    to_owner: line.to_owner,
                     effect: match line.effect {
                         "incoming" => types::BalanceEffect::Incoming,
                         "outgoing" => types::BalanceEffect::Outgoing,

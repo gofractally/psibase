@@ -8,7 +8,12 @@ import { useFoundToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { isZero, normalizeAmount } from "@/lib/decimal";
 import { buildRequestLink } from "@/lib/request-link";
-import { TOKEN_NAME_PATTERN, tokenName, tokenOf } from "@/lib/wallet";
+import {
+    TOKEN_NAME_PATTERN,
+    listedBalances,
+    tokenName,
+    tokenOf,
+} from "@/lib/wallet";
 
 import { CopyButton } from "@shared/components/copy-button";
 import { PageContainer } from "@shared/components/page-container";
@@ -30,10 +35,20 @@ export const Receive = () => {
             ? (location.state.token as number)
             : undefined;
 
-    const [tokenId, setTokenId] = useState<number | undefined>(preset);
+    // The list offers the user's own tokens. One chosen on another page
+    // that is not among them (the user has none of it yet) is named in
+    // the field below instead, by its number.
+    const listed =
+        preset !== undefined &&
+        listedBalances(wallet).some((b) => b.tokenId === preset);
+    const [tokenId, setTokenId] = useState<number | undefined>(
+        listed ? preset : undefined,
+    );
     // A token the user does not hold yet is named by its symbol or its
     // number, and looked up: the link carries the number.
-    const [otherToken, setOtherToken] = useState("");
+    const [otherToken, setOtherToken] = useState(
+        preset !== undefined && !listed ? `#${preset}` : "",
+    );
     const other = otherToken.trim();
     const found = useFoundToken(tokenId === undefined ? other : "");
     const otherOk = other === "" || TOKEN_NAME_PATTERN.test(other);
