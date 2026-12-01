@@ -127,3 +127,83 @@ fn what_an_account_is_sent_keeps_its_view_current(chain: psibase::Chain) -> Resu
     assert_eq!(kinds_seen.len(), 6, "every kind of event was emitted: {kinds_seen:?}");
     Ok(())
 }
+
+/// Asks the query service as `asker` (nobody for `None`) and says whether
+/// the answer was a refusal.
+fn refused(chain: &Chain, asker: Option<AccountNumber>, query: &str) -> Result<bool, psibase::Error> {
+    let token = match asker {
+        Some(account) => chain.login(account, Wrapper::SERVICE)?,
+        None => String::new(),
+    };
+    let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, query, &token)?;
+    Ok(reply["errors"][0]["message"].as_str().is_some_and(|m| m.starts_with("permission denied")))
+}
+
+// Looking one NFT up by its id is open to everybody; a list is given to
+// the account it is about, and a list of every NFT to nobody.
+#[psibase::test_case(packages("Nft"))]
+fn an_nft_is_looked_up_by_anybody_and_listed_only_for_its_owner_or_issuer(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    // Alice mints two and gives bob one: alice is the issuer of both.
+    let a = Wrapper::push_from(&chain, alice);
+    let kept = a.mint(None).get()?;
+    let given = a.mint(None).get()?;
+    a.transfer(given, bob, "".into()).get()?;
+    chain.finish_block();
+
+    let by_owner = |who: AccountNumber| format!(r#"{{ nfts(user: "{who}") {{ edges {{ node {{ id }} }} }} }}"#);
+    let by_issuer = |who: AccountNumber| format!(r#"{{ nfts(issuer: "{who}") {{ edges {{ node {{ id owner }} }} }} }}"#);
+    let both = |issuer: AccountNumber, owner: AccountNumber| {
+        format!(r#"{{ nfts(issuer: "{issuer}", user: "{owner}") {{ edges {{ node {{ id }} }} }} }}"#)
+    };
+    let everything = "{ nfts { edges { node { id } } } }".to_string();
+    let ids = |asker: AccountNumber, query: &str| -> Result<Vec<u64>, psibase::Error> {
+        let token = chain.login(asker, Wrapper::SERVICE)?;
+        let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, query, &token)?;
+        Ok(reply["data"]["nfts"]["edges"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{asker} was not answered: {reply}"))
+            .iter()
+            .map(|edge| edge["node"]["id"].as_u64().unwrap())
+            .collect())
+    };
+
+    // What an account owns: that account, and nobody else.
+    assert_eq!(ids(bob, &by_owner(bob))?, vec![given as u64]);
+    assert_eq!(ids(alice, &by_owner(alice))?, vec![kept as u64]);
+    for asker in [None, Some(alice), Some(carol)] {
+        assert!(refused(&chain, asker, &by_owner(bob))?, "{asker:?} was given what bob owns");
+    }
+    // What an issuer minted, with who holds each: that issuer.
+    assert_eq!(ids(alice, &by_issuer(alice))?, vec![kept as u64, given as u64]);
+    for asker in [None, Some(bob), Some(carol)] {
+        assert!(refused(&chain, asker, &by_issuer(alice))?, "{asker:?} was given who holds what alice minted");
+    }
+    // An issuer's NFTs that an account owns: either of the two.
+    assert_eq!(ids(alice, &both(alice, bob))?, vec![given as u64]);
+    assert_eq!(ids(bob, &both(alice, bob))?, vec![given as u64]);
+    assert!(refused(&chain, Some(carol), &both(alice, bob))?);
+    assert!(refused(&chain, None, &both(alice, bob))?);
+    // Every NFT there is: nobody.
+    for asker in [None, Some(alice), Some(bob)] {
+        assert!(refused(&chain, asker, &everything)?, "{asker:?} was given every NFT");
+    }
+
+    // One NFT, by its id: anybody, signed in or not, is told its owner.
+    let one = format!(r#"{{ nftDetails(nftId: {given}) {{ id owner {{ account }} }} }}"#);
+    for asker in [None, Some(carol)] {
+        let token = match asker {
+            Some(account) => chain.login(account, Wrapper::SERVICE)?,
+            None => String::new(),
+        };
+        let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, &one, &token)?;
+        assert_eq!(reply["data"]["nftDetails"]["owner"]["account"], "bob", "{asker:?}: {reply}");
+    }
+    assert_eq!(Wrapper::push_from(&chain, carol).getNft(given).get()?.map(|nft| nft.owner), Some(bob));
+    Ok(())
+}

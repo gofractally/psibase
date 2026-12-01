@@ -70,39 +70,6 @@ namespace
    {
       return Producer{.name = name, .auth = Claim{}};
    }
-
-   struct Node
-   {
-      uint32_t      id;
-      AccountNumber issuer;
-      AccountNumber owner;
-   };
-   PSIO_REFLECT(Node, id, issuer, owner);
-
-   struct Edge
-   {
-      Node node;
-   };
-   PSIO_REFLECT(Edge, node);
-
-   struct UserNfts
-   {
-      std::vector<Edge> edges;
-   };
-   PSIO_REFLECT(UserNfts, edges);
-
-   struct Data
-   {
-      UserNfts nfts;
-   };
-   PSIO_REFLECT(Data, nfts);
-
-   struct QueryRoot
-   {
-      Data data;
-   };
-   PSIO_REFLECT(QueryRoot, data);
-
 }  // namespace
 
 // Tx can be staged on behalf of prods-strong and prods-weak
@@ -160,23 +127,15 @@ SCENARIO("Producers")
       };
       auto proposed = [&](AccountNumber acc) { return std::vector<Action>{mintAction(acc)}; };
 
-      auto getNfts = [](DefaultTestChain& t, AccountNumber acc)
+      // The nft service lists an account's NFTs for that account alone. A
+      // test reads the service's table itself, by its index by owner.
+      auto getNfts = [](DefaultTestChain&, AccountNumber acc)
       {
-         std::string      query_str = "query Nfts { nfts( user: \"" + acc.str() +
-                                      "\" ) { edges { node { id issuer owner } } } "
-                                      "}";
-         std::string_view query_sv  = query_str;
-
-         auto query = GraphQLBody{query_sv};
-
-         //psibase::writeConsole("Querying: " + std::string(query_sv) + "\n");
-         auto res = t.post(Nft::service, "/graphql", query);
-
-         auto body = std::string(res.body.begin(), res.body.end());
-         //psibase::writeConsole(body + "\n");
-         auto response_root = psio::from_ijson<QueryRoot>(body);
-
-         return response_root.data.nfts.edges.size();
+         std::size_t count = 0;
+         for ([[maybe_unused]] auto nft :
+              Nft::Tables{Nft::service}.open<NftTable>().getIndex<1>().subindex(acc))
+            ++count;
+         return count;
       };
 
       t.startBlock();
