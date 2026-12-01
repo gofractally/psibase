@@ -31,39 +31,6 @@ namespace
        "HEfwKktshavRCyzHq3X55sdfgs6hRANCAARZ0Aumf5wa4PWSWxJFdN1qliUbma5a\n"
        "CgAuh9li58vzfwZFSjjdS6gbPG7+ZblPqv0jHj+pziAfYH5lzpVjD+kp\n"
        "-----END PRIVATE KEY-----\n");
-
-   struct Node
-   {
-      uint32_t      id;
-      AccountNumber issuer;
-      AccountNumber owner;
-   };
-   PSIO_REFLECT(Node, id, issuer, owner);
-
-   struct Edge
-   {
-      Node node;
-   };
-   PSIO_REFLECT(Edge, node);
-
-   struct UserNfts
-   {
-      std::vector<Edge> edges;
-   };
-   PSIO_REFLECT(UserNfts, edges);
-
-   struct Data
-   {
-      UserNfts nfts;
-   };
-   PSIO_REFLECT(Data, nfts);
-
-   struct QueryRoot
-   {
-      Data data;
-   };
-   PSIO_REFLECT(QueryRoot, data);
-
 }  // namespace
 
 // Tx can be staged on behalf of an account using auth-delegate
@@ -94,18 +61,16 @@ SCENARIO("AuthDelegate")
       };
       auto proposed   = std::vector<Action>{mintAction};
 
+      // The nft service lists an account's NFTs for that account alone. A
+      // test reads the service's table itself, by its index by owner.
       auto aliceNfts = [&]()
       {
-         auto query = GraphQLBody{
-             "query Nfts { nfts( user: \"alice\" ) { edges { node { id issuer owner } } } "
-             "}"};
-
-         auto res = t.post(Nft::service, "/graphql", query);
-
-         auto body          = std::string(res.body.begin(), res.body.end());
-         auto response_root = psio::from_ijson<QueryRoot>(body);
-
-         return response_root.data.nfts.edges.size();
+         auto acc = "alice"_a;
+         std::size_t count = 0;
+         for ([[maybe_unused]] auto nft :
+              Nft::Tables{Nft::service}.open<NftTable>().getIndex<1>().subindex(acc))
+            ++count;
+         return count;
       };
 
       THEN("Alice has not minted any NFTs")

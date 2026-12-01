@@ -45,38 +45,6 @@ namespace
                            "-----END PRIVATE KEY-----\n")};
 
    //{"data": {"nfts":{"edges":[{"node":{"id":2,"issuer":"alice","owner":"alice"}}]}}}
-   struct Node
-   {
-      uint32_t      id;
-      AccountNumber issuer;
-      AccountNumber owner;
-   };
-   PSIO_REFLECT(Node, id, issuer, owner);
-
-   struct Edge
-   {
-      Node node;
-   };
-   PSIO_REFLECT(Edge, node);
-
-   struct UserNfts
-   {
-      std::vector<Edge> edges;
-   };
-   PSIO_REFLECT(UserNfts, edges);
-
-   struct Data
-   {
-      UserNfts nfts;
-   };
-   PSIO_REFLECT(Data, nfts);
-
-   struct QueryRoot
-   {
-      Data data;
-   };
-   PSIO_REFLECT(QueryRoot, data);
-
 }  // namespace
 
 // Tx can be staged on behalf of an account using auth-sig
@@ -111,25 +79,14 @@ SCENARIO("AuthSig")
              .rawData = psio::to_pssz(std::tuple(nftId, receiver, psibase::Memo{"Memo"}))};
       };
 
-      auto getNfts = [](DefaultTestChain& t, AccountNumber acc) -> std::vector<uint32_t>
+      // The nft service lists an account's NFTs for that account alone. A
+      // test reads the service's table itself, by its index by owner.
+      auto getNfts = [](DefaultTestChain&, AccountNumber acc) -> std::vector<uint32_t>
       {
-         std::string query_str = "query Nfts { nfts( user: \"" + acc.str() +
-                                 "\" ) { edges { node { id issuer owner } } } "
-                                 "}";
-         std::string_view query_sv = query_str;
-
-         auto query = GraphQLBody{query_sv};
-
-         std::cout << "Querying: " << std::string(query_sv) << "\n";
-         auto res = t.post(Nft::service, "/graphql", query);
-
-         auto body = std::string(res.body.begin(), res.body.end());
-         std::cout << "Response: " << body << "\n";
-         auto response_root = psio::from_ijson<QueryRoot>(body);
-
-         return response_root.data.nfts.edges |
-                std::views::transform([](auto edge) { return edge.node.id; }) |
-                std::ranges::to<std::vector>();
+         std::vector<uint32_t> ids;
+         for (auto nft : Nft::Tables{Nft::service}.open<NftTable>().getIndex<1>().subindex(acc))
+            ids.push_back(nft.id);
+         return ids;
       };
 
       THEN("Alice has not minted any NFTs")

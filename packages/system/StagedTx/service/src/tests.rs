@@ -8,53 +8,25 @@ mod tests {
     use psibase::services::auth_delegate::Wrapper as AuthDelegate;
     use psibase::services::nft as Nft;
     use psibase::*;
-    use serde::Deserialize;
-    use serde_json::Value;
     use Nft::Nft as NftRecord;
 
-    #[derive(Deserialize)]
-    struct Response {
-        data: Data,
-    }
-
-    #[derive(Deserialize)]
-    struct Data {
-        nfts: UserNfts,
-    }
-
-    #[derive(Deserialize)]
-    struct UserNfts {
-        edges: Vec<Edge>,
-    }
-
-    #[derive(Deserialize)]
-    #[allow(dead_code)]
-    struct Edge {
-        node: NftRecord,
-    }
-
+    /// How many NFTs `user` owns.
+    ///
+    /// The nft service lists an account's NFTs for that account alone, and
+    /// the accounts here cannot always sign in to ask (their authorization
+    /// is what these tests change). So each NFT is looked up by its id,
+    /// which anybody may do: ids are given out in order from 1, and
+    /// nothing here burns one.
     fn get_nr_nfts(chain: &Chain, user: AccountNumber) -> Result<usize, psibase::Error> {
-        let res: Value = chain.graphql(
-            Nft::SERVICE,
-            &format!(
-                r#"
-                query Nfts {{
-                    nfts(user: "{}") {{
-                        edges {{
-                            node {{
-                                id
-                                issuer
-                                owner
-                            }}
-                        }}
-                    }}
-                }}"#,
-                user
-            ),
-        )?;
-
-        let response_root: Response = serde_json::from_value(res)?;
-        Ok(response_root.data.nfts.edges.len())
+        let nfts = Nft::Wrapper::push(chain);
+        let mut owned = 0;
+        for id in 1.. {
+            match nfts.getNft(id).get()? {
+                Some(NftRecord { owner, .. }) => owned += usize::from(owner == user),
+                None => break,
+            }
+        }
+        Ok(owned)
     }
 
     #[psibase::test_case(packages("StagedTx", "Nft", "AuthSig"))]

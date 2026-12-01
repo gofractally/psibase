@@ -172,9 +172,15 @@ mod service {
             Ok(AccountView { owned, offers, autoAccept })
         }
 
-        /// NFTs filtered by issuer, holder, or both.
+        /// A list of NFTs: those `user` owns, those `issuer` minted, or
+        /// those of `issuer` that `user` owns.
         ///
-        /// With neither argument, lists every NFT.
+        /// Listing is not open to everybody. What an account owns is
+        /// listed for that account, what an issuer minted (and so who
+        /// holds each) for that issuer, and both together for either of
+        /// the two; with neither argument, which would be every NFT there
+        /// is, for nobody. One NFT is looked up by its id by anybody
+        /// (`nftDetails`, `nftStatus`).
         async fn nfts(
             &self,
             issuer: Option<AccountNumber>,
@@ -184,6 +190,11 @@ mod service {
             before: Option<String>,
             after: Option<String>,
         ) -> async_graphql::Result<Connection<RawKey, Nft>> {
+            if !crate::may_list(self.user, issuer, user) {
+                return Err(async_graphql::Error::new(
+                    "permission denied: an account's NFTs are listed for that account and an issuer's for that issuer; look one NFT up by its id with `nftDetails`. Send a listing through `nft:plugin/authorized::graphql`.",
+                ));
+            }
             let table = NftTable::with_service(psibase::services::nft::SERVICE);
             match (issuer, user) {
                 (None, None) => {
@@ -373,7 +384,106 @@ mod service {
             "permission denied: nft::serveSys only callable by 'http-server'",
         );
 
+        // A registered server may be reused by another account: a session
+        // for that account's host must not open the private queries here.
+        // Nor may a request that came through another app's host (the
+        // node's `/proxy/nft/...`, gofractally/psibase#2328): it arrives
+        // as a request to this service's own host with the session of the
+        // app's host, so `user` is that app's visitor and it is the app's
+        // page that asks. An app reads what is an account's through this
+        // service's plugin, which asks the user first.
+        let root = http_server::Wrapper::call().rootHost(request.host.clone());
+        let root = root.to_string_lossy();
+        let own_host = format!("{}.{root}", psibase::services::nft::SERVICE);
+        let user = (!crate::came_through_another_app(&request)
+            && request.host.eq_ignore_ascii_case(&own_host))
+        .then_some(user)
+        .flatten();
+
         None.or_else(|| serve_graphql(&request, Query { user }))
             .or_else(|| serve_graphiql(&request))
+    }
+}
+
+/// The header the node puts on a request it hands on from another app's
+/// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
+/// The node strips it from every request that did not come that way.
+pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// Whether the request was made by another app's page, through the node.
+pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
+    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+}
+
+/// Whether `asker` may be given a list of NFTs narrowed to those `issuer`
+/// minted, those `owner` holds, or both.
+///
+/// Looking one NFT up by its id is open to everybody; a list is an answer
+/// to "what does this account hold" or "who holds what this issuer made",
+/// and is given to the account it is about: the owner for what they own,
+/// the issuer for what it minted, either for both together. Every NFT
+/// there is, is listed for nobody. (This is the one place that decides,
+/// so that more can be allowed here later: an issuer's NFTs minted as
+/// listable, an explorer the node's operator names.)
+pub fn may_list(
+    asker: Option<psibase::AccountNumber>,
+    issuer: Option<psibase::AccountNumber>,
+    owner: Option<psibase::AccountNumber>,
+) -> bool {
+    let Some(asker) = asker else {
+        return false;
+    };
+    match (issuer, owner) {
+        (None, None) => false,
+        (Some(issuer), None) => asker == issuer,
+        (None, Some(owner)) => asker == owner,
+        (Some(issuer), Some(owner)) => asker == issuer || asker == owner,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psibase::{account, AccountNumber, HttpHeader, HttpRequest};
+
+    #[test]
+    fn a_list_is_given_to_the_account_it_is_about_and_to_nobody_else() {
+        let (alice, bob, maker) = (account!("alice"), account!("bob"), account!("maker"));
+        let (a, b, m) = (Some(alice), Some(bob), Some(maker));
+        // What an account owns: that account.
+        assert!(may_list(a, None, a));
+        assert!(!may_list(b, None, a));
+        assert!(!may_list(m, None, a));
+        // What an issuer minted, and who holds it: that issuer.
+        assert!(may_list(m, m, None));
+        assert!(!may_list(a, m, None));
+        // An issuer's NFTs that an account owns: either of the two.
+        assert!(may_list(a, m, a));
+        assert!(may_list(m, m, a));
+        assert!(!may_list(b, m, a));
+        // Every NFT there is: nobody, whoever asks.
+        for asker in [None, a, m] {
+            assert!(!may_list(asker, None, None));
+        }
+        // Nobody signed in: nothing.
+        for (issuer, owner) in [(m, None), (None, a), (m, a)] {
+            assert!(!may_list(None, issuer, owner));
+        }
+        let _: AccountNumber = alice;
+    }
+
+    #[test]
+    fn a_request_through_another_apps_host_is_known_by_its_header() {
+        let request = |headers: Vec<HttpHeader>| HttpRequest {
+            host: "nft.psibase.io".into(),
+            method: "POST".into(),
+            target: "/graphql".into(),
+            contentType: "application/json".into(),
+            headers,
+            body: Vec::new().into(),
+        };
+        assert!(!came_through_another_app(&request(vec![])));
+        assert!(came_through_another_app(&request(vec![HttpHeader::new("X-Psibase-Via", "storeapp")])));
+        assert!(came_through_another_app(&request(vec![HttpHeader::new("x-psibase-via", "storeapp")])));
     }
 }
