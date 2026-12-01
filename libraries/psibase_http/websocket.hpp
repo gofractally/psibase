@@ -3,6 +3,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/websocket/error.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
@@ -41,6 +42,9 @@ namespace psibase::http
                          boost::beast::websocket::close_code code =
                              boost::beast::websocket::close_code::normal)   = 0;
       virtual void onLock(CloseLock&& l, std::shared_ptr<WebSocket>&& self) = 0;
+      // The socket only answers queries from now on: it is closed when it
+      // has asked nothing for a while, or has been so for long enough
+      virtual void startAnswerOnly(std::shared_ptr<WebSocket>&& self) = 0;
    };
 
    struct WebSocket : AutoCloseSocket,
@@ -138,7 +142,15 @@ namespace psibase::http
       }
       // ---- UI events: UiEventSink, called on the hub's dispatch thread ----
 
-      std::shared_ptr<UiEventSink> uiEventSink() override { return shared_from_this(); }
+      // Whoever takes the sink may subscribe it: from here on the hub is
+      // told when the socket ends, however it ends and whether or not it
+      // was ever sent anything (a subscription made by a query is sent
+      // nothing until an event comes)
+      std::shared_ptr<UiEventSink> uiEventSink() override
+      {
+         uiSubscribedOnce.store(true, std::memory_order_relaxed);
+         return shared_from_this();
+      }
       void                         enqueue(QueueItem&& item)
       {
          bool first;
@@ -203,22 +215,74 @@ namespace psibase::http
       }
       // The node has all the subscribers it takes: the connection is
       // closed and told why. The client tries another node, or later.
-      void uiRefused() override { uiTooSlow(true, "too many subscribers", ""); }
+      // (Every answer that is waiting is still sent before the close.)
+      void uiRefusedNow() { uiTooSlow(true, "too many subscribers", "", true); }
+      // One subscriber too many. A page's first view comes over this
+      // socket, as the answers to its queries: so it is not closed at
+      // once but only answers queries (it is not subscribed, and nothing
+      // is written for it), and is closed, 1013, when it has asked
+      // nothing for a while or has been answer-only for long enough
+      // (EventLimits). Unless there are too many of those as well.
+      void uiRefused() override
+      {
+         auto&      limits = eventLimits();
+         const auto cap    = limits.maxAnswerOnly.load() ? limits.maxAnswerOnly.load()
+                                                         : limits.maxSubscribers.load();
+         if (limits.answerOnly.fetch_add(1) >= cap)
+         {
+            limits.answerOnly.fetch_sub(1);
+            uiRefusedNow();
+            return;
+         }
+         uiAnswerOnlyCounted.store(true);
+         const auto now = eventClockMs();
+         uiAnswerOnlySince.store(now);
+         uiLastRequestMs.store(now);
+         uiAnswerOnlyFlag.store(true);
+         PSIBASE_LOG(logger, info)
+             << "One subscriber too many: the connection only answers queries, then closes";
+         bool ready;
+         {
+            std::lock_guard l{mutex};
+            ready = impl && state == StateType::normal;
+         }
+         if (ready)
+            impl->startAnswerOnly(shared_from_this());
+         else
+            uiNoLongerAnswerOnly();
+      }
+      bool uiAnswerOnly() const override { return uiAnswerOnlyFlag.load(); }
+      // The socket has ended, or is ending: it is not counted any more.
+      // Exactly once, however it ends.
+      void uiNoLongerAnswerOnly()
+      {
+         if (uiAnswerOnlyCounted.exchange(false))
+            eventLimits().answerOnly.fetch_sub(1);
+      }
       void uiEnded(BlockNum, const char* why) override { uiTooSlow(true, "too slow", why); }
       // Too far behind: the connection is closed, and what was waiting for
       // it is dropped (all but the message being written, if one is). The
       // client connects again, queries and subscribes again.
       // `writing`: the message at the front is being written and stays;
       // otherwise nothing is in flight and everything goes.
+      // `refused`: the connection was not behind, it was one too many:
+      // what is waiting for it (the answer to its query, its first view)
+      // is still sent, and then it is closed.
       void uiTooSlow(bool        writing = true,
                      const char* reason  = "too slow",
-                     const char* why     = "expired")
+                     const char* why     = "expired",
+                     bool        refused = false)
       {
          std::deque<QueueItem> dropped;
          {
             std::lock_guard l{mutex};
-            closeReason      = reason;
-            const auto keep  = writing ? std::size_t{1} : std::size_t{0};
+            closeReason = reason;
+            // The client is told which it was by the code as well: one
+            // that is too slow is at fault (1008), one that is refused is
+            // to try again later (1013)
+            uiCloseCode = refused ? boost::beast::websocket::close_code::try_again_later
+                                  : boost::beast::websocket::close_code::policy_error;
+            const auto keep = refused ? outbox.size() : writing ? std::size_t{1} : std::size_t{0};
             if (outbox.size() > keep)
             {
                dropped.assign(std::make_move_iterator(outbox.begin() + keep),
@@ -271,6 +335,7 @@ namespace psibase::http
          if (uiSubscribedOnce.exchange(false, std::memory_order_relaxed))
             if (auto hub = server.sharedState->uiEvents())
                hub->unsubscribe(this);
+         uiNoLongerAnswerOnly();
       }
 
       void handleMessage(CloseLock&& l, bool binary);
@@ -466,7 +531,15 @@ namespace psibase::http
       std::vector<std::uint32_t> uiSizes;
       std::size_t                uiWriting = 0;
       // Why the socket is closing, if it has something to say
+      // Answer-only (see uiRefused): since when, and when it last asked
+      // anything
+      std::atomic<bool>          uiAnswerOnlyFlag{false};
+      std::atomic<bool>          uiAnswerOnlyCounted{false};
+      std::atomic<std::uint64_t> uiAnswerOnlySince{0};
+      std::atomic<std::uint64_t> uiLastRequestMs{0};
       std::string closeReason;
+      // And the code that goes with it, if the socket has one of its own
+      std::optional<boost::beast::websocket::close_code> uiCloseCode;
       //
       std::function<void(const std::error_code&, std::vector<char>&&)> readCallback;
    };
@@ -481,6 +554,41 @@ namespace psibase::http
          boost::asio::dispatch(
              stream.get_executor(), [self = std::move(self)]() mutable
              { static_cast<WebSocketImpl*>(self->impl.get())->writeLoop(std::move(self)); });
+      }
+      // The connection's own timer, on its own executor
+      std::optional<boost::asio::steady_timer> answerOnlyTimer;
+      void startAnswerOnly(std::shared_ptr<WebSocket>&& self) override
+      {
+         boost::asio::post(stream.get_executor(),
+                           [self = std::move(self)]() mutable
+                           {
+                              auto ptr = static_cast<WebSocketImpl*>(self->impl.get());
+                              ptr->answerOnlyTimer.emplace(ptr->stream.get_executor());
+                              ptr->answerOnlyWait(std::move(self));
+                           });
+      }
+      void answerOnlyWait(std::shared_ptr<WebSocket>&& self)
+      {
+         {
+            std::lock_guard l{self->mutex};
+            if (self->state != WebSocket::StateType::normal)
+               return;
+         }
+         const auto now = eventClockMs();
+         const auto end = std::min(self->uiLastRequestMs.load() + EventLimits::answerOnlyIdleMs,
+                                   self->uiAnswerOnlySince.load() + EventLimits::answerOnlyMaxMs);
+         if (now >= end)
+         {
+            self->uiRefusedNow();
+            return;
+         }
+         answerOnlyTimer->expires_after(std::chrono::milliseconds{end - now});
+         answerOnlyTimer->async_wait(
+             [self = std::move(self)](const std::error_code& ec) mutable
+             {
+                if (!ec)
+                   static_cast<WebSocketImpl*>(self->impl.get())->answerOnlyWait(std::move(self));
+             });
       }
       void startRead(std::shared_ptr<WebSocket>&& self) override
       {
@@ -525,6 +633,8 @@ namespace psibase::http
             std::lock_guard l{self->mutex};
             if (!self->closeReason.empty())
                reason.reason = self->closeReason;
+            if (self->uiCloseCode)
+               reason.code = *self->uiCloseCode;
          }
          stream.async_close(
              reason,

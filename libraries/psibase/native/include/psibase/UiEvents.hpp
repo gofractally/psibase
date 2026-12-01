@@ -268,8 +268,12 @@ namespace psibase
       /// take what it was given.
       virtual void uiEnded(BlockNum after, const char* why) { uiReset(after, true); }
       /// The node has as many subscribers as it takes: the sink was not
-      /// subscribed, and (a connection) closes saying so.
+      /// subscribed. A connection then only answers queries for a while
+      /// (see EventLimits) and closes saying so.
       virtual void uiRefused() { uiReset(0, true); }
+      /// Whether the sink was refused and only answers queries: it is not
+      /// subscribed again, even when there is room.
+      virtual bool uiAnswerOnly() const { return false; }
    };
 
    /// Limits of the socket side that the node's options set
@@ -285,6 +289,22 @@ namespace psibase
       /// The lag budget of the node's hub (UiEventHub::lagBudgetMs), in
       /// milliseconds (psinode --socket-lag-budget)
       std::atomic<std::uint32_t> lagBudgetMs{50};
+
+      // A socket whose subscription is one too many is not closed at
+      // once: a page's first view comes over this socket, as the answers
+      // to its queries. It becomes ANSWER-ONLY: it is not subscribed (no
+      // EventsSubscribed, no events, not counted as a subscriber, nothing
+      // is written for it), every query on it is answered as usual, and
+      // the node closes it with 1013 "too many subscribers" when it has
+      // asked nothing for answerOnlyIdleMs, and in any case
+      // answerOnlyMaxMs after it became answer-only.
+      static constexpr std::uint64_t answerOnlyIdleMs = 2000;
+      static constexpr std::uint64_t answerOnlyMaxMs  = 10000;
+      /// The most answer-only sockets at once (0: as many as
+      /// maxSubscribers). One more is closed at once.
+      std::atomic<std::uint32_t> maxAnswerOnly{0};
+      /// The answer-only sockets there are now
+      std::atomic<std::uint32_t> answerOnly{0};
    };
    EventLimits& eventLimits();
 
@@ -335,6 +355,11 @@ namespace psibase
       /// How many sinks are subscribed
       std::size_t subscribers() const { return bySink.size(); }
       bool        subscribed(const UiEventSink* sink) const { return bySink.contains(sink); }
+      /// Forgets the sinks that are gone (the dispatcher holds them
+      /// weakly, and one may go without having said so). What
+      /// `subscribers` says afterwards is the sinks that are alive.
+      /// Returns how many were forgotten.
+      std::size_t prune();
       /// Overload: ends, as too slow, the hundredth (at least one) of the
       /// sinks that have something waiting, the ones with the most first.
       /// Returns how many. A sink with nothing waiting is never ended:
@@ -526,6 +551,14 @@ namespace psibase
       std::uint64_t lagBudgetMs = 50;
       /// The most sinks subscribed at once (0: eventLimits().maxSubscribers)
       std::uint32_t maxSubscribers = 0;
+      /// For how long UI events are still written after the last
+      /// subscriber has gone: a client that comes back within a moment (a
+      /// page that reconnects) is then not a first subscriber in the
+      /// middle of a block, to be told to read again.
+      std::uint64_t idleGraceMs = 2000;
+      /// How many sinks are subscribed now: what is counted against the
+      /// limit (any thread)
+      std::uint32_t subscribers() const { return subscribersNow_.load(std::memory_order_relaxed); }
       /// Whether the dispatch thread is over its budget right now
       bool overloaded() const { return overloaded_.load(std::memory_order_relaxed); }
       /// The same for the history indexer within a block. (At the end of
@@ -702,9 +735,14 @@ namespace psibase
 
       // ---- between threads ----
 
-      // How many sinks are subscribed or have asked to be: whether an
-      // event is wanted
+      // How many sinks are subscribed or have asked to be,
       std::atomic<std::int64_t> wanted_{0};
+      // and what the chain thread looks at, with one load: until when
+      // (eventClockMs) events are wanted. For ever while that count is
+      // not zero; a grace after it has become zero; 0: never yet.
+      static constexpr std::uint64_t forEver = ~std::uint64_t{0};
+      std::atomic<std::uint64_t>     wantedUntil_{0};
+      std::atomic<std::uint32_t>     subscribersNow_{0};
       std::atomic<std::uint64_t> cursor_{0};
       // The indexer: whether a block is being indexed, how far it has
       // read, and whether it sleeps

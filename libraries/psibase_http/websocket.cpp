@@ -43,6 +43,8 @@ void WebSocket::handleMessage(CloseLock&& l, bool binary)
    auto data        = std::span{static_cast<const char*>(inbuffer.data()), inbuffer.size()};
    auto clearBuffer = psibase::finally{[this] { input.consume(input.size()); }};
    auto flags       = binary ? WebSocketFlags::binary : WebSocketFlags::text;
+   // (An answer-only socket is closed when it has asked nothing for a while)
+   uiLastRequestMs.store(eventClockMs(), std::memory_order_relaxed);
 
    // Usage metering: the wall clock of handling this message
    auto             usageRecord = this->usage();
