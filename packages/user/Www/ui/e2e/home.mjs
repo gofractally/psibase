@@ -623,7 +623,7 @@ await step("e", "the page itself opened no WebSocket and asked for nothing but i
     check(own.length >= 3, `only ${own.length} requests were seen`);
     const allowed = (r) => {
         const u = new URL(r.url);
-        return u.origin === HOME && r.method === "GET" && (u.pathname === "/" || u.pathname === "/boot.js" || u.pathname === "/common/session" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js") && !u.search;
+        return u.origin === HOME && r.method === "GET" && (u.pathname === "/" || u.pathname === "/boot.js" || u.pathname === "/common/whoami" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js") && !u.search;
     };
     const other = own.filter((r) => !allowed(r));
     check(other.length === 0, `the page asked for ${other.map((r) => `${r.method} ${r.url}`).join(", ")}`);
