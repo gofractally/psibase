@@ -257,7 +257,27 @@ namespace psibase
       /// Events were lost. `unsubscribed`: and no more follow; the sink
       /// (a connection) closes.
       virtual void uiReset(BlockNum after, bool unsubscribed) = 0;
+      /// How much the sink was given and has not sent yet (entries of its
+      /// queue). When the dispatch thread is over its lag budget, the
+      /// sinks with the most are the ones that go.
+      virtual std::size_t uiBacklog() const { return 0; }
+      /// The node has as many subscribers as it takes: the sink was not
+      /// subscribed, and (a connection) closes saying so.
+      virtual void uiRefused() { uiReset(0, true); }
    };
+
+   /// Limits of the socket side that the node's options set
+   /// (psinode --max-websockets) and that are read as it runs
+   struct EventLimits
+   {
+      /// The most sockets that are subscribed to events at once; one more
+      /// is refused and closed ("too many subscribers"). 4096 by default:
+      /// each is matched against every event, and can have up to
+      /// maxUiPendingEntries entries waiting. (Connections that do not
+      /// subscribe, such as peers, are not counted.)
+      std::atomic<std::uint32_t> maxSubscribers{4096};
+   };
+   EventLimits& eventLimits();
 
    /// Event records of one block lying one after another in the ring: what
    /// one transaction added (in two parts if the ring's end fell between).
@@ -305,6 +325,12 @@ namespace psibase
       void                       unsubscribe(const UiEventSink* sink);
       /// How many sinks are subscribed
       std::size_t subscribers() const { return bySink.size(); }
+      bool        subscribed(const UiEventSink* sink) const { return bySink.contains(sink); }
+      /// Overload: ends, as too slow, the hundredth (at least one) of the
+      /// sinks that have something waiting, the ones with the most first.
+      /// Returns how many. A sink with nothing waiting is never ended:
+      /// that would not help.
+      std::size_t shed(BlockNum block);
       /// The first block a subscription returned by subscribe wants (0:
       /// whatever comes next), and its number
       BlockNum      from(std::uint32_t index) const { return subs[index].from; }
@@ -481,7 +507,16 @@ namespace psibase
       /// that has not read the transaction before the one just published.
       /// 0: it never waits. (The owner's rule: the other threads are one
       /// transaction of events behind; 50 ms is the lag allowed.)
+      ///
+      /// The same budget is the dispatch thread's own: when it delivers a
+      /// transaction's events later than this after they were published,
+      /// it ends the connections with the most waiting (see
+      /// UiEventDispatcher::shed) until it is on time again.
       std::uint64_t lagBudgetMs = 50;
+      /// The most sinks subscribed at once (0: eventLimits().maxSubscribers)
+      std::uint32_t maxSubscribers = 0;
+      /// Whether the dispatch thread is over its budget right now
+      bool overloaded() const { return overloaded_.load(std::memory_order_relaxed); }
       /// The same for the history indexer within a block. (At the end of
       /// a block the indexer is waited for without limit.)
       std::uint64_t indexLagBudgetMs = 50;
@@ -584,6 +619,8 @@ namespace psibase
          std::atomic<std::uint64_t> lagWaitMicros{0};
          std::atomic<std::uint64_t> lagExceeded{0};   // and went on without it
          std::atomic<std::uint64_t> lapped{0};        // the dispatch thread was written over
+         std::atomic<std::uint64_t> shed{0};          // connections ended for being behind
+         std::atomic<std::uint64_t> refused{0};       // subscriptions over the limit
          // The same for the indexer, which is always waited for in the end
          std::atomic<std::uint64_t> indexLagWaits{0};
          std::atomic<std::uint64_t> indexLagWaitMicros{0};
@@ -660,6 +697,7 @@ namespace psibase
       std::atomic<std::uint64_t> cursor_{0};
       // The indexer: whether a block is being indexed, how far it has
       // read, and whether it sleeps
+      std::atomic<bool>          overloaded_{false};
       std::atomic<bool>          indexing_{false};
       std::atomic<std::uint64_t> indexCursor_{0};
       std::atomic<std::uint32_t> indexSleeping_{0};

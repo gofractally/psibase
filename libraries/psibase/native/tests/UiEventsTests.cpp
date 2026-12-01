@@ -2459,3 +2459,147 @@ TEST_CASE("dispatch thread: written over by the chain thread, its subscribers re
    CHECK(sink->wasReset().size() == 1);
    hub->stop();
 }
+
+// ---------------------------------------------------------------------
+// How many subscribe, and who goes when the dispatch thread is behind
+// (gofractally/psibase#2311)
+
+namespace
+{
+   // A connection as the dispatcher sees it: how much waits in its queue
+   struct QueueSink : TestSink
+   {
+      std::size_t backlog = 0;
+      bool        refused = false;
+      std::size_t uiBacklog() const override { return backlog; }
+      void        uiRefused() override { refused = true; }
+   };
+}  // namespace
+
+TEST_CASE("subscribers: the node takes so many; one more is refused and the others go on",
+          "[uievents][limits]")
+{
+   auto hub            = std::make_shared<UiEventHub>();
+   hub->maxSubscribers = 3;
+   hub->start(UiEventHub::Mode::manual);
+   std::vector<std::shared_ptr<QueueSink>> sinks;
+   for (int i = 0; i < 5; ++i)
+   {
+      sinks.push_back(std::make_shared<QueueSink>());
+      hub->subscribe(sinks.back(), tokensFrom());
+   }
+   hub->pump();
+   for (int i = 0; i < 5; ++i)
+   {
+      INFO("sink " << i);
+      CHECK(sinks[i]->refused == (i >= 3));
+      CHECK(sinks[i]->subscribed.size() == (i < 3 ? 1u : 0u));
+   }
+   CHECK(hub->counters.refused.load() == 2);
+   // One that is subscribed may change what it is subscribed to
+   hub->subscribe(sinks[0], tokensFrom(0, 4));
+   hub->pump();
+   CHECK(!sinks[0]->refused);
+
+   auto block      = hub->open();
+   block->blockNum = 1;
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "e", true));
+   block->blockId = idOf(1);
+   hub->publish(std::move(block));
+   hub->pump();
+   for (int i = 0; i < 5; ++i)
+      CHECK(sinks[i]->received.size() == (i < 3 ? 1u : 0u));
+
+   // One leaves: there is room for one more, and events are still wanted
+   hub->unsubscribe(sinks[1].get());
+   hub->subscribe(sinks[4], tokensFrom());
+   hub->pump();
+   CHECK(sinks[4]->subscribed.size() == 1);
+   // The ones that were refused do not count as wanting events
+   hub->unsubscribe(sinks[0].get());
+   hub->unsubscribe(sinks[2].get());
+   hub->unsubscribe(sinks[4].get());
+   hub->pump();
+   block           = hub->open();
+   block->blockNum = 2;
+   const auto before = hub->counters.written.load();
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "nobody", true));
+   CHECK(hub->counters.written.load() == before);
+   hub->stop();
+}
+
+TEST_CASE("dispatch thread over its budget: the connections with the most waiting go",
+          "[uievents][limits]")
+{
+   auto hub         = std::make_shared<UiEventHub>();
+   hub->lagBudgetMs = 20;
+   hub->start(UiEventHub::Mode::manual);
+   // 250 connections: a hundredth is two
+   std::vector<std::shared_ptr<QueueSink>> sinks;
+   for (int i = 0; i < 250; ++i)
+   {
+      sinks.push_back(std::make_shared<QueueSink>());
+      hub->subscribe(sinks.back(), tokensFrom());
+   }
+   hub->pump();
+   auto block      = hub->open();
+   block->blockNum = 1;
+   auto transaction = [&](std::string_view data)
+   {
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+      hub->stream(*block);
+   };
+   auto ended = [&]
+   {
+      std::vector<int> result;
+      for (int i = 0; i < 250; ++i)
+         if (!sinks[i]->resets.empty())
+         {
+            CHECK(sinks[i]->resets == std::vector<std::pair<BlockNum, bool>>{{1, true}});
+            result.push_back(i);
+         }
+      return result;
+   };
+
+   // On time: nobody goes, whatever waits in their queues
+   sinks[7]->backlog   = 900;
+   sinks[100]->backlog = 500;
+   sinks[30]->backlog  = 50;
+   transaction("on time");
+   hub->pump();
+   CHECK(!hub->overloaded());
+   CHECK(ended().empty());
+
+   // Late: the two with the most waiting are ended as too slow; the rest
+   // were given the events and stay
+   transaction("late");
+   std::this_thread::sleep_for(std::chrono::milliseconds{40});
+   hub->pump();
+   CHECK(hub->overloaded());
+   CHECK(ended() == std::vector<int>{7, 100});
+   CHECK(hub->counters.shed.load() == 2);
+   CHECK(sinks[30]->received.size() == 2);
+   CHECK(sinks[0]->received.size() == 2);
+
+   // Still late: the next one. A connection with nothing waiting is never
+   // ended, however late this thread is
+   transaction("late again");
+   std::this_thread::sleep_for(std::chrono::milliseconds{40});
+   hub->pump();
+   CHECK(ended() == std::vector<int>{7, 30, 100});
+   transaction("and again");
+   std::this_thread::sleep_for(std::chrono::milliseconds{40});
+   hub->pump();
+   CHECK(hub->overloaded());
+   CHECK(ended().size() == 3);
+   CHECK(hub->counters.shed.load() == 3);
+
+   // On time again: it is over
+   transaction("in step");
+   hub->pump();
+   CHECK(!hub->overloaded());
+   CHECK(sinks[0]->received.size() == 5);
+   // The ones that were ended are sent nothing more
+   CHECK(sinks[7]->received.size() == 2);
+   hub->stop();
+}

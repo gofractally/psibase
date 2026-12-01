@@ -646,7 +646,7 @@ def _init_softhsm(dir, pin, module):
     return env
 
 class Node(API):
-    def __init__(self, executable='psinode', dir=None, hostname=None, producer=None, p2p=True, listen=[], log_filter=None, log_format=None, database_cache_policy=None, start=True, softhsm=None, trustfile=None, env={}):
+    def __init__(self, executable='psinode', dir=None, hostname=None, producer=None, p2p=True, listen=[], log_filter=None, log_format=None, database_cache_policy=None, start=True, softhsm=None, trustfile=None, env={}, extra_args=[]):
         '''
         Create a new psinode server
         If dir is not specified, the server will reside in a temporary directory
@@ -674,6 +674,7 @@ class Node(API):
             listen = [listen]
         self.listen = listen
         self.p2p = p2p
+        self.extra_args = list(extra_args)
         if start:
             self.start(database_cache_policy=database_cache_policy)
     def node_args(self):
@@ -691,6 +692,7 @@ class Node(API):
             args.append('--p2p')
         if database_cache_policy is not None:
             args.extend(['--database-cache-policy', str(database_cache_policy)])
+        args.extend(self.extra_args)
         env = dict(os.environ)
         # Each test node has a new database directory, and with it a new, empty
         # cache of compiled services. Share the user's cache so a service is

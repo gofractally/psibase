@@ -197,17 +197,24 @@ namespace psibase::http
          }
          uiTooSlow();
       }
+      std::size_t uiBacklog() const override
+      {
+         return uiPendingEntries.load(std::memory_order_relaxed);
+      }
+      // The node has all the subscribers it takes: the connection is
+      // closed and told why. The client tries another node, or later.
+      void uiRefused() override { uiTooSlow(true, "too many subscribers"); }
       // Too far behind: the connection is closed, and what was waiting for
       // it is dropped (all but the message being written, if one is). The
       // client connects again, queries and subscribes again.
       // `writing`: the message at the front is being written and stays;
       // otherwise nothing is in flight and everything goes.
-      void uiTooSlow(bool writing = true)
+      void uiTooSlow(bool writing = true, const char* reason = "too slow")
       {
          std::deque<QueueItem> dropped;
          {
             std::lock_guard l{mutex};
-            closeReason      = "too slow";
+            closeReason      = reason;
             const auto keep  = writing ? std::size_t{1} : std::size_t{0};
             if (outbox.size() > keep)
             {
@@ -217,7 +224,7 @@ namespace psibase::http
             }
          }
          clearOutbox(std::move(dropped), make_error_code(boost::asio::error::operation_aborted));
-         PSIBASE_LOG(logger, info) << "Closing a connection that fell behind on events";
+         PSIBASE_LOG(logger, info) << "Closing a connection: " << reason;
          uiClosed();
          close(close_code::error);
       }
