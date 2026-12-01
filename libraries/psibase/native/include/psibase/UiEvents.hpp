@@ -3,33 +3,42 @@
 // UI events on the node (gofractally/psibase#2311). The types a service and
 // a client see are in psibase/UiEvent.hpp.
 //
-// Who owns what:
+// One ring (EventStream), one writer, readers that never touch the writer:
 //
-//   chain thread     the UiEventBlock of the block being executed. An emit
-//                    is one copy from wasm memory to the end of its buffer.
-//                    After each transaction that succeeded, the events it
-//                    added are copied into stream memory (EventStream) and
-//                    the dispatch thread is told where they are: a block
-//                    reaches its subscribers a transaction at a time. The
-//                    block's own event comes last, when the block is
-//                    finished and is the head.
-//   dispatch thread  (whatever UiEventHub::start was given to post to; one
-//                    thing at a time) the subscriptions. It checks the
-//                    events where they lie in stream memory and gives each
-//                    connection small entries that point at the ones that
-//                    are its own. No connection ever holds a block's buffer.
+//   chain thread     the only writer. An emit that somebody wants is one
+//                    copy from wasm memory into the ring at the writer's
+//                    private tail; one that nobody wants (no socket is
+//                    subscribed) is not written at all. A transaction that
+//                    succeeded stores the tail in `published` and wakes the
+//                    dispatch thread if, and only if, it sleeps: no
+//                    allocation, no mutex, nothing posted. One that failed
+//                    takes the tail back. Beside events the ring holds what
+//                    happened to blocks: started, a transaction ended,
+//                    finished (the head), given up, the head changed.
+//   dispatch thread  a thread of the hub's own. Reads from its cursor to
+//                    `published`, checks each event where it lies (the
+//                    chain thread never does), and gives each connection
+//                    small entries that point at the events that are its
+//                    own. It copies no event. With nothing to do it sleeps.
 //   a connection     its own bounded queue of entries. To send, it copies
-//                    its events out of stream memory into its own buffer
-//                    and writes to the network from there.
+//                    its events out of the ring into its own buffer and
+//                    writes to the network from there.
 //
-// Data goes one way: chain thread -> dispatch thread -> connections.
-// Nothing comes back to the chain thread, and it waits for nobody. Stream
-// memory is written by the chain thread only and is never unmapped or
-// reference counted: what is in it is good until a time (its expiration),
-// after which a connection that has not yet copied it out is too slow and
-// is closed. A block that is given up after part of it was sent (it failed,
-// or another block took its place) is taken back: exactly the connections
+// The ring is never unmapped, reference counted or edited: what is in it
+// is good until it is written over or its time (its expiration) has
+// passed, after which a connection that has not copied it out is too slow
+// and is closed. The chain thread does not lose its progress to sockets:
+// after each transaction it checks, with one load, that the dispatch
+// thread has read the transaction before; if not it waits, once, for at
+// most the lag budget, and then goes on. A dispatch thread that the writer
+// came round to tells its subscribers to read again.
+//
+// A block that is given up after part of it was sent (it failed, or
+// another block took its place) is taken back: exactly the connections
 // that were sent part of it are told EventsReset(the block before it).
+// Events that were not written because nobody was subscribed leave their
+// block incomplete: whoever subscribed meanwhile is told EventsReset(that
+// block) when it ends, and is exact from the next block on.
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/UiEvent.hpp>
@@ -37,6 +46,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <bit>
 #include <cstdint>
@@ -45,114 +55,69 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
 namespace psibase
 {
-   /// The events of one block, of every kind, in the order they were
-   /// emitted: one flat buffer.
-   ///
-   ///   [u32 offset] * (maxEvents + 1)   where each record starts, and the end
-   ///   records, back to back, each:     [u64 caller][u8 kind][packed UiEvent]
-   ///
-   /// The buffer is address space reserved for the most a block may hold
-   /// (the chain's maxUiEvents, each at most maxUiEventSize); memory is
-   /// used only as far as it is written, and it is never moved or grown. `caller` is the service that
-   /// called emitEvent, written by the node.
-   class UiEventBlock
-   {
-     public:
-      explicit UiEventBlock(std::uint32_t maxEvents);
-      ~UiEventBlock();
-      UiEventBlock(const UiEventBlock&)            = delete;
-      UiEventBlock& operator=(const UiEventBlock&) = delete;
-
-      // Set when the block is published
-      BlockNum    blockNum = 0;
-      Checksum256 blockId  = {};
-      Checksum256 previous = {};
-
-      std::uint32_t maxEvents() const { return maxEvents_; }
-
-      // ---- chain thread ----
-
-      /// One copy. The caller has checked the chain's limit and that the
-      /// event is no larger than maxUiEventSize.
-      void append(AccountNumber caller, EventKind kind, std::span<const char> event);
-      /// For undoing the events of a transaction that failed
-      struct Mark
-      {
-         std::uint32_t count = 0;
-         std::uint32_t end   = 0;
-      };
-      Mark mark() const { return {count_, end_}; }
-      void rollback(Mark m);
-      /// Keeps the first `count` events
-      void rollbackTo(std::uint32_t count);
-      /// Empty again, for the next block. Memory beyond a few megabytes is
-      /// given back.
-      void clear();
-
-      // ---- dispatch thread, then anyone ----
-
-      std::uint32_t count() const { return count_; }
-      AccountNumber caller(std::uint32_t i) const;
-      EventKind     kind(std::uint32_t i) const;
-      /// Which records are history events, in order: what a consumer that
-      /// indexes history reads, without looking at the others. Written by
-      /// the chain thread as it appends.
-      const std::vector<std::uint32_t>& history() const { return history_; }
-      /// The packed UiEvent as the service wrote it. Nobody changes it:
-      /// whoever reads a block checks an event for itself and takes who
-      /// emitted it and its kind from `caller` and `kind`, not from what
-      /// the event says (see checkedRecord).
-      std::span<const char> event(std::uint32_t i) const;
-
-      const char* records() const { return base_ + tableBytes_; }
-      char*       records() { return base_ + tableBytes_; }
-
-      // ---- the hub's, on the chain thread ----
-
-      /// How many of the records are in stream memory already
-      std::uint32_t streamed = 0;
-      /// Which block of the stream this is (0: nothing of it was streamed)
-      std::uint64_t streamToken = 0;
-      /// Called if the buffer is cleared or destroyed after part of it was
-      /// streamed and before the block was published: the block was given up
-      std::function<void()> onAbandon;
-
-     private:
-      std::uint32_t offset(std::uint32_t i) const
-      {
-         std::uint32_t result;
-         std::memcpy(&result, base_ + std::size_t{i} * 4, 4);
-         return result;
-      }
-      char*         base_       = nullptr;
-      std::size_t   mapped_     = 0;
-      std::size_t   tableBytes_ = 0;
-      std::uint32_t maxEvents_  = 0;
-      std::uint32_t count_      = 0;
-      std::uint32_t end_        = 0;
-      std::vector<std::uint32_t> history_;
-   };
-
    /// A clock that is read without a system call: std::chrono::steady_clock,
    /// which on macOS is mach_absolute_time (the commpage) and on Linux
    /// clock_gettime through the vDSO. Milliseconds since the process
    /// started using it.
    std::uint64_t eventClockMs();
 
-   /// Stream memory: where the dispatch thread puts its one copy of the
-   /// events it delivers, for connections to copy out of.
+   // What is in the ring: records, one after another, each a multiple of
+   // 16 bytes and never split across the ring's end:
+   //
+   //    [u32 size of this record][u64 service][u8 kind][u8 what it is]
+   //    [u8 unused bytes at its end][u8 flags] and then what it holds
+   //
+   // An event holds the packed UiEvent as the service wrote it; `service`
+   // is who emitted it. Nobody changes a record once it is written:
+   // whoever copies an event out writes who emitted it and its kind into
+   // the body of its own copy (copyRun). The other records say what
+   // happened to a block; their `service` is the block's token (which
+   // block of the stream it is) and they hold an EventControl.
+   inline constexpr std::size_t streamRecordHeader = 16;
+   enum class EventRecord : std::uint8_t
+   {
+      event            = 0,
+      pad              = 1,  // nothing: the rest of the ring before its end
+      blockStart       = 2,
+      transactionEnd   = 3,
+      blockEnd         = 4,  // the block is finished and is the head
+      blockAbandoned   = 5,
+      headChanged      = 6,
+   };
+   // Flags of a record that is not an event
+   inline constexpr std::uint8_t eventsSkipped = 1;  // events of the block were not written
+   inline constexpr std::uint8_t eventsStarted = 2;  // (blockEnd) a blockStart went before
+   /// What a record that is not an event holds
+   struct EventControl
+   {
+      std::uint64_t timeMs   = 0;  // eventClockMs when it was written
+      BlockNum      blockNum = 0;
+      std::uint32_t unused   = 0;
+      Checksum256   blockId  = {};
+      Checksum256   previous = {};
+   };
+   static_assert(sizeof(EventControl) == 80);
+
+   /// The ring: where the chain thread writes what readers on other
+   /// threads read in place.
    ///
-   /// One ring of address space, written from front to back and then again
-   /// from the front. It is never unmapped and nothing counts references to
-   /// it: a position in the stream is a 64-bit count of bytes ever written,
-   /// so a reader can tell, after it has copied, whether what it copied was
-   /// written over meanwhile (`intact`). The writer says how far it has
-   /// claimed BEFORE it writes there.
+   /// One mapping of address space, made once and never moved, written
+   /// from front to back and then again from the front. A position is a
+   /// 64-bit count of bytes ever passed, so a reader can tell, after it
+   /// has read, whether what it read was written over meanwhile
+   /// (`intact`): the writer says how far it has claimed BEFORE it writes
+   /// there. What the writer has written is the readers' only from
+   /// `published` on, which the writer stores when a transaction has
+   /// succeeded; before that it may take its tail back.
+   ///
+   /// Memory is used only where something was written within about a
+   /// lifetime: what lies behind is given back to the system (`release`).
    ///
    /// One writer (the chain thread); any number of readers on any thread.
    class EventStream
@@ -167,35 +132,63 @@ namespace psibase
 
       // ---- the writer ----
 
-      /// `size` contiguous bytes (at most capacity). What was there is
-      /// gone from the moment this returns. Returns their position.
-      std::uint64_t allocate(std::size_t size, char*& dest);
+      /// A record of `size` bytes (a multiple of 16, at most capacity) at
+      /// the tail: its header is written, what it holds is the caller's to
+      /// fill in (the returned pointer). What was there is gone from the
+      /// moment this returns. `pad`: how many of its last bytes are unused.
+      char* record(EventRecord   type,
+                   std::uint64_t service,
+                   std::uint8_t  kind,
+                   std::uint8_t  flags,
+                   std::size_t   size,
+                   std::uint8_t  pad = 0);
+      /// An event record: one copy of `event`. Returns its position.
+      std::uint64_t event(AccountNumber caller, EventKind kind, std::span<const char> event);
+      /// How long the record of an event of this size is
+      static std::size_t eventRecordSize(std::size_t eventSize)
+      {
+         return (streamRecordHeader + eventSize + 15) & ~std::size_t{15};
+      }
+      /// Where the next record goes
+      std::uint64_t tail() const { return tail_; }
+      /// Takes the tail back: what was written from `pos` on was never
+      /// published (a transaction that failed). Not behind `published`.
+      void rewind(std::uint64_t pos) { tail_ = pos; }
+      /// What was written is the readers' from now on
+      void publish() { published_.store(tail_, std::memory_order_seq_cst); }
+      /// Everything written so far was written by `now` and may be given
+      /// back to the system `lifetimeMs` later; gives back what is due.
+      void release(std::uint64_t now, std::uint64_t lifetimeMs);
 
       // ---- readers ----
 
-      /// Whether [pos, pos + size) has not been written over. A reader
-      /// copies and then asks; true means the copy is of what was put there.
+      std::uint64_t published() const { return published_.load(std::memory_order_seq_cst); }
+      /// Whether what was at `pos` has not been written over. A reader
+      /// reads and then asks; true means it read what was put there.
       bool intact(std::uint64_t pos) const
       {
-         return head_.load(std::memory_order_seq_cst) <= pos + capacity_;
+         return claimed_.load(std::memory_order_seq_cst) <= pos + capacity_;
       }
       const char* at(std::uint64_t pos) const { return base_ + (pos % capacity_); }
 
      private:
-      char*                      base_     = nullptr;
-      std::size_t                capacity_ = 0;
-      std::atomic<std::uint64_t> head_{0};
+      char*       base_     = nullptr;
+      std::size_t capacity_ = 0;
+      // The furthest the writer ever claimed: it only grows, also when the
+      // tail is taken back
+      std::atomic<std::uint64_t> claimed_{0};
+      std::atomic<std::uint64_t> published_{0};
+      std::uint64_t              tail_ = 0;
+      // Writer only: up to where memory was given back, and where the
+      // tail stood at which time since
+      std::uint64_t freed_ = 0;
+      struct Passed
+      {
+         std::uint64_t pos  = 0;
+         std::uint64_t time = 0;
+      };
+      std::deque<Passed> passed_;
    };
-
-   // What is in stream memory: records, one after another, each
-   //
-   //    [u32 size of this record][u64 the service that emitted it]
-   //    [u8 its kind][3 unused][packed UiEvent, as the service wrote it]
-   //
-   // Nobody changes a record once it is written. Who emitted an event and
-   // its kind are in front of it; whoever copies one out writes them into
-   // the body of its own copy (copyRun).
-   inline constexpr std::size_t streamRecordHeader = 16;
 
    /// A run: records lying one after another in stream memory, every one
    /// of them for the connection that was given the run.
@@ -262,9 +255,10 @@ namespace psibase
       virtual void uiReset(BlockNum after, bool unsubscribed) = 0;
    };
 
-   /// Records of one block lying one after another in stream memory: what
-   /// one transaction added, or all of a block. The dispatch thread keeps
-   /// it for a subscription that starts at a block already gone by.
+   /// Event records of one block lying one after another in the ring: what
+   /// one transaction added (in two parts if the ring's end fell between).
+   /// The dispatch thread makes it as it reads, and keeps it for a
+   /// subscription that starts at a block already gone by.
    struct StreamedBlock
    {
       // The first of its block: with it, the block is there from its start
@@ -316,32 +310,26 @@ namespace psibase
       /// sink is gone or cannot take it, or the block is no longer there.
       bool replay(std::uint32_t index, const StreamedBlock& block);
 
-      /// The writer's half (the chain thread): copies records [first, last)
-      /// of the block once into stream memory, as they are, each behind who
-      /// emitted it and its kind. Touches nothing of the dispatcher but
-      /// stream memory. One part, unless they are more than stream memory
-      /// holds at once.
-      std::vector<StreamedBlock> write(const UiEventBlock& block,
-                                       std::uint32_t       first,
-                                       std::uint32_t       last);
-      /// The dispatch thread's half: checks each record where it lies (one
-      /// that is not a UiEvent with one type bit is sent to nobody) and
-      /// gives each subscriber its runs. False, and nobody was given
-      /// anything, if the part was written over or expired meanwhile.
+      /// Checks each record of a part where it lies (one that is not a
+      /// UiEvent with one type bit is sent to nobody) and gives each
+      /// subscriber its runs. False, and nobody was given anything, if the
+      /// part was written over or expired meanwhile.
       bool deliver(StreamedBlock& part);
-      /// Both, for a whole block
-      StreamedBlock dispatch(const UiEventBlock& block);
-      StreamedBlock dispatch(const std::shared_ptr<UiEventBlock>& block) { return dispatch(*block); }
 
-      /// Stream memory and how long what is put in it may be copied out.
-      /// The defaults: 64 MiB, which holds the events of several full
-      /// seconds of an ordinary chain (when more is streamed than fits in
-      /// a lifetime, the oldest is written over early and whoever had not
-      /// copied it yet is too slow); and 5 seconds, a few block intervals,
-      /// so that a connection is given time to send what one block brought
-      /// before the next ones arrive, and a subscription that starts just
-      /// after its query finds the blocks in between still there.
-      explicit UiEventDispatcher(std::size_t streamBytes = std::size_t{64} << 20);
+      /// The ring and how long what is put in it may be copied out.
+      ///
+      /// The lifetime, 5 seconds: a few block intervals, so that a
+      /// connection has time to send what one block brought before the
+      /// next ones arrive, and a subscription that starts just after its
+      /// query finds the blocks in between still there.
+      ///
+      /// The size, 1 GiB of address space: what the chain's limits allow
+      /// to be emitted in a lifetime. A block may hold 65536 events
+      /// (ConfigRow: 8192 UI + 57344 history) of at most maxUiEventSize
+      /// (about 2.6 KB) each, 170 MB, and there is a block a second.
+      /// Memory is used only for what was written within about a lifetime
+      /// (EventStream::release), so an ordinary chain uses little of it.
+      explicit UiEventDispatcher(std::size_t streamBytes = std::size_t{1} << 30);
       EventStream&       stream() { return stream_; }
       const EventStream& stream() const { return stream_; }
       std::uint64_t lifetimeMs = 5000;
@@ -414,45 +402,108 @@ namespace psibase
                 std::span<const std::uint32_t> events);
    };
 
-   /// The node's UI events: gives the chain thread a buffer per block,
-   /// takes the block when it becomes the head, and runs the dispatcher.
+   class UiEventHub;
+
+   /// The block the chain thread is executing, as the hub knows it: what
+   /// the block's events are written through. Destroyed without having
+   /// been published, the block was given up.
+   class UiEventBlock
+   {
+     public:
+      ~UiEventBlock();
+      UiEventBlock(const UiEventBlock&)            = delete;
+      UiEventBlock& operator=(const UiEventBlock&) = delete;
+
+      // blockNum and previous are set before the block's first event;
+      // blockId when the block is finished
+      BlockNum    blockNum = 0;
+      Checksum256 blockId  = {};
+      Checksum256 previous = {};
+
+      /// An event was emitted. If anyone wants it, it is copied into the
+      /// ring: its one copy. The caller has checked the chain's limit and
+      /// that the event is no larger than maxUiEventSize.
+      void append(AccountNumber caller, EventKind kind, std::span<const char> event);
+      /// For undoing the events of a transaction that failed
+      struct Mark
+      {
+         std::uint64_t tail    = ~std::uint64_t{0};
+         std::uint32_t count   = 0;
+         bool          skipped = false;
+      };
+      Mark mark() const;
+      void rollback(const Mark& m);
+      /// Events of the block that are in the ring
+      std::uint32_t count() const;
+
+     private:
+      friend class UiEventHub;
+      UiEventBlock() = default;
+      std::shared_ptr<UiEventHub> hub;
+      std::uint64_t               token = 0;
+   };
+
+   /// The node's UI events: the ring, the chain thread's end of it, and
+   /// the dispatch thread.
    ///
-   /// A hub that was not started keeps nothing: open() returns null and an
-   /// emit is then a size check and two additions.
+   /// A hub that was not started keeps nothing: open() returns null.
    class UiEventHub : public std::enable_shared_from_this<UiEventHub>
    {
      public:
-      /// Runs a function on the dispatch thread: one at a time, in order.
-      using Post = std::function<void(std::function<void()>)>;
-
-      /// How much stream memory there is and for how long what is put in
-      /// it may be copied out (see UiEventDispatcher)
-      explicit UiEventHub(std::size_t   streamBytes = std::size_t{64} << 20,
+      /// How much address space the ring has and for how long what is put
+      /// in it may be copied out (see UiEventDispatcher)
+      explicit UiEventHub(std::size_t   streamBytes = std::size_t{1} << 30,
                           std::uint64_t lifetimeMs  = 5000);
       ~UiEventHub();
+
+      enum class Mode
+      {
+         threaded,  // the hub's own dispatch thread: a node
+         manual,    // whoever calls pump() is the dispatch thread: a test
+      };
       /// Events are kept and delivered from now on
-      void start(Post post);
-      /// No more are kept. Nothing is posted after this returns.
+      void start(Mode mode = Mode::threaded);
+      /// No more are kept. The dispatch thread has ended when this returns.
       void stop();
       bool enabled() const { return enabled_.load(std::memory_order_relaxed); }
 
+      /// Every event is written, subscribed to or not (a tester reads them
+      /// all through `tap`). Set before start.
+      bool keepAll = false;
+      /// Every history event is written, subscribed to or not: a node
+      /// that indexes history has a reader for them at all times. Then
+      /// only UI events that nobody was subscribed to leave a block
+      /// incomplete. Set before start.
+      bool keepHistory = false;
+      /// For how long the chain thread waits, once, for a dispatch thread
+      /// that has not read the transaction before the one just published.
+      /// 0: it never waits. (The owner's rule: the other threads are one
+      /// transaction of events behind; 50 ms is the lag allowed.)
+      std::uint64_t lagBudgetMs = 50;
+      /// Whether that is checked after every transaction, or only when a
+      /// block ends
+      static constexpr bool lagCheckedPerTransaction = true;
+
       // ---- chain thread ----
 
-      /// An empty buffer for a block, or null if the hub is not started
-      std::unique_ptr<UiEventBlock> open(std::uint32_t maxEvents);
-      /// A transaction of the block succeeded: the events added since the
-      /// last call go to their subscribers now. The block's blockNum and
-      /// previous are set. A buffer that is cleared or destroyed after
-      /// this and before publish takes the block back (see onAbandon).
+      /// The hub's name for a block that is about to execute, or null if
+      /// the hub is not started
+      std::unique_ptr<UiEventBlock> open();
+      /// A transaction of the block succeeded: what it wrote is published,
+      /// and the dispatch thread is woken if it sleeps. Nothing if it
+      /// wrote nothing.
       void stream(UiEventBlock& block);
       /// The block is finished and is the head. Its blockNum, blockId and
-      /// previous are set. What was not streamed yet (the block's own
-      /// event, which is appended last) goes out now.
+      /// previous are set, and its own event was appended.
       void publish(std::unique_ptr<UiEventBlock> block);
       /// The head is this block, and its events (if it was not the last
       /// block published) were not seen: subscribers are told to read their
       /// state again.
       void headChanged(BlockNum blockNum, const Checksum256& blockId);
+      /// Returns when the dispatch thread has read everything published
+      /// and done everything asked of it (a tester, before it looks at
+      /// what `tap` was given). In manual mode: pump().
+      void drain();
 
       // ---- any thread ----
 
@@ -461,33 +512,131 @@ namespace psibase
       /// the dispatcher only holds a weak reference.
       void unsubscribe(const UiEventSink* sink);
 
-     private:
-      void recycle(UiEventBlock* block);
-      bool post(std::function<void()> f);
-      // Chain thread: the block's records not yet in stream memory
-      std::vector<StreamedBlock> writeRest(UiEventBlock& block);
-      std::atomic<std::uint64_t> tokens{0};
+      // ---- the dispatch thread (manual mode: the caller) ----
 
-     public:
+      /// Does everything there is to do
+      void pump();
       /// Called on the dispatch thread with each part that was checked and
       /// delivered (a tester reads a chain's events here). Set before start.
       std::function<void(const StreamedBlock&, const EventStream&)> tap;
 
+      /// What happened, for whoever measures (any thread)
+      struct Counters
+      {
+         std::atomic<std::uint64_t> written{0};       // events put in the ring
+         std::atomic<std::uint64_t> skipped{0};       // events nobody wanted
+         std::atomic<std::uint64_t> published{0};     // transactions that published
+         std::atomic<std::uint64_t> wakes{0};         // of the dispatch thread
+         std::atomic<std::uint64_t> lagWaits{0};      // the chain thread waited
+         std::atomic<std::uint64_t> lagWaitMicros{0};
+         std::atomic<std::uint64_t> lagExceeded{0};   // and went on without it
+         std::atomic<std::uint64_t> lapped{0};        // the dispatch thread was written over
+      };
+      Counters                   counters;
+      const EventStream& ring() const { return dispatcher.stream(); }
+      /// Where the dispatch thread has read to
+      std::uint64_t cursor() const { return cursor_.load(std::memory_order_seq_cst); }
+
      private:
-
+      friend class UiEventBlock;
       std::atomic<bool> enabled_{false};
-      std::mutex        mutex;  // post_; held while posting
-      Post              post_;
-      // Taken by whichever thread drops the last reference to a block, which
-      // can be inside a post: not the same mutex.
-      std::mutex                                 poolMutex;
-      std::vector<std::unique_ptr<UiEventBlock>> pool;
+      Mode              mode_ = Mode::manual;
 
-      // Dispatch thread only
+      // ---- the chain thread's ----
+
+      struct Writer
+      {
+         std::uint64_t token    = 0;  // the block being written; 0: none
+         std::uint64_t newest   = 0;  // the newest block ever written
+         BlockNum      blockNum = 0;
+         Checksum256   previous = {};
+         bool          started  = false;  // its blockStart is in the ring,
+         std::uint64_t startPos = 0;      // here
+         bool          skipped  = false;  // events of it were not written
+         bool          told     = false;  // part of it was published
+         std::uint32_t count    = 0;      // its events in the ring
+         // Where the transaction before the one last published ended
+         std::uint64_t lagTarget = 0;
+         std::uint64_t lastEnd   = 0;
+         // The dispatch thread did not make it within the budget: it is
+         // not waited for again until it has caught up
+         bool late = false;
+      } w;
+      std::atomic<std::uint64_t> tokens{0};
+      // Whether `block` is the one being written (it is made that if it is
+      // newer); false: a newer one took its place
+      bool current(UiEventBlock& block);
+      void control(EventRecord type, std::uint64_t token, std::uint8_t flags,
+                   BlockNum blockNum, const Checksum256& blockId, const Checksum256& previous);
+      void emit(UiEventBlock& block, AccountNumber caller, EventKind kind,
+                std::span<const char> event);
+      void rollback(UiEventBlock& block, const UiEventBlock::Mark& m);
+      void abandon(UiEventBlock& block);
+      void abandonWriting();
+      // Readers may read up to the tail; the dispatch thread is woken if
+      // it sleeps
+      void published();
+      void checkLag();
+
+      // ---- between threads ----
+
+      // How many sinks are subscribed or have asked to be: whether an
+      // event is wanted
+      std::atomic<std::int64_t> wanted_{0};
+      std::atomic<std::uint64_t> cursor_{0};
+      // Where the last record is that says what the head is (a block's
+      // end, or that the head changed): where a dispatch thread that was
+      // written over starts again
+      std::atomic<std::uint64_t> headRecord_{~std::uint64_t{0}};
+      // 1: the dispatch thread sleeps (or is about to) and is to be woken
+      std::atomic<std::uint32_t> sleeping_{0};
+      std::atomic<bool>          stopping_{false};
+      std::atomic<bool>          running_{false};  // there is a dispatch thread
+      void                       wake();
+      // The chain thread waits for the cursor
+      std::atomic<bool>       chainWaiting_{false};
+      std::mutex              chainMutex;
+      std::condition_variable chainWake;
+      // What was asked of the dispatch thread
+      struct Request
+      {
+         std::shared_ptr<UiEventSink> sink;
+         const UiEventSink*           key = nullptr;  // unsubscribe
+         UiSubscription               subscription;
+      };
+      std::mutex           requestMutex;
+      std::vector<Request> requests;
+      std::uint64_t        requestsMade = 0;  // under requestMutex
+      std::atomic<std::uint64_t> requestsDone{0};
+      std::atomic<bool>    requested_{false};
+      void                 request(Request&& r);
+      std::thread          thread;
+      void                 run();
+
+      // ---- dispatch thread only ----
+
       UiEventDispatcher dispatcher;
-      // The blocks still in stream memory, oldest first, for a
-      // subscription that starts at a block already gone by. Emptied when
-      // the chain does not continue from the last of them.
+      void              process();
+      void              takeRequests();
+      std::int64_t      counted = 0;  // the sinks in `wanted_`
+      void              countSubscribers(std::int64_t asked);
+      void              subscribeNow(const std::shared_ptr<UiEventSink>& sink,
+                                     const UiSubscription&               subscription);
+      // The writer came round to what was not read yet: nothing is known
+      // until a block ends
+      void lapped();
+      bool resync = false;
+      // The event records read since the last record that was not one
+      StreamedBlock pending;
+      // And the parts before it of the same transaction (the ring's end
+      // fell between)
+      std::vector<StreamedBlock> pendingParts;
+      void          flush(std::uint64_t writtenMs);
+      void          blockEnded(std::uint64_t token, const EventControl& c, std::uint8_t flags);
+      void          headIs(BlockNum blockNum, const Checksum256& blockId);
+      // The blocks still in the ring, oldest first, for a subscription
+      // that starts at a block already gone by. Emptied when the chain
+      // does not continue from the last of them.
       std::deque<StreamedBlock> recent;
       void                      forgetExpired();
       // The block that is being streamed: parts of it were delivered and
@@ -502,8 +651,9 @@ namespace psibase
          // being switched to): nothing of it is delivered until it is
          // finished, after its subscribers were told to read again
          bool deferred = false;
-         // Part of it was written over before it was delivered: nothing
-         // more of it is, and everyone reads again when it is finished
+         // Part of it reached nobody (it was written over, or was never
+         // written): nothing more of it is delivered, and everyone reads
+         // again when it is finished
          bool                       lost      = false;
          std::uint32_t              delivered = 0;
          std::vector<StreamedBlock> held;

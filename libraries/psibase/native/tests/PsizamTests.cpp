@@ -2709,12 +2709,14 @@ TEST_CASE("UI events: counted on every node, limited, forgotten with a failed tr
       TempDirectory artifacts;
       NativeService fixture{artifacts.path / "modules"};
       auto          hub = std::make_shared<psibase::UiEventHub>();
+      // Every event is written, as if a socket were subscribed
+      hub->keepAll = true;
       if (kept)
-         hub->start([](std::function<void()> f) { f(); });
+         hub->start(psibase::UiEventHub::Mode::manual);
       fixture.system.uiEvents = hub;
       auto& block             = fixture.block;
       block.maxEvents         = {4, 2};
-      block.uiEvents          = hub->open(6);
+      block.uiEvents          = hub->open();
       CHECK(!!block.uiEvents == kept);
       auto keptCount = [&] { return block.uiEvents ? block.uiEvents->count() : 0u; };
 
@@ -2798,11 +2800,27 @@ TEST_CASE("UI events: counted on every node, limited, forgotten with a failed tr
 
       if (kept)
       {
-         // What was kept is what was counted, in order, with the caller
+         // What is in the ring is what was counted, in order: the events
+         // of the transactions that failed were taken back
          REQUIRE(block.uiEvents->count() == 4);
-         CHECK(block.uiEvents->caller(0) == service);
-         CHECK(std::as_const(*block.uiEvents).event(2).size() == 30);
-         CHECK(std::as_const(*block.uiEvents).event(3).size() == 1);
+         std::vector<std::uint32_t> sizes;
+         std::vector<std::uint64_t> callers;
+         hub->tap = [&](const psibase::StreamedBlock& part, const psibase::EventStream& stream)
+         {
+            for (std::size_t i = 0; i + 1 < part.offsets.size(); ++i)
+            {
+               sizes.push_back(part.offsets[i + 1] - part.offsets[i]);
+               std::uint64_t caller;
+               std::memcpy(&caller, stream.at(part.pos + part.offsets[i]) + 4, 8);
+               callers.push_back(caller);
+            }
+         };
+         hub->stream(*block.uiEvents);
+         hub->pump();
+         REQUIRE(sizes.size() == 4);
+         CHECK(callers[0] == service.value);
+         CHECK(sizes[2] == psibase::EventStream::eventRecordSize(30));
+         CHECK(sizes[3] == psibase::EventStream::eventRecordSize(1));
       }
       hub->stop();
    }

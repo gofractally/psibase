@@ -13,6 +13,7 @@
 #include <psibase/fileUtil.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/http.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/log.hpp>
 #include <psibase/node.hpp>
 #include <psibase/prefix.hpp>
@@ -1488,6 +1489,9 @@ void run(const std::string&              db_path,
    // transaction behind the chain's (gofractally/psibase#2311).
    system->eventIndexer = std::make_shared<psibase::EventIndexer>(
        [sharedState] { return sharedState->getSystemContext(); });
+   // They are in the ring whether or not a socket is subscribed
+   if (auto hub = sharedState->uiEvents())
+      hub->keepHistory = true;
    auto proofSystem = sharedState->getSystemContext();
 
    // Usage metering: continue from the stored counters and tell the

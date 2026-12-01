@@ -47,6 +47,7 @@ namespace psibase
       // it emitted is forgotten, like its writes.
       BlockContext::EventMark eventStart      = {};
       std::uint64_t           indexStart      = 0;
+      UiEventBlock::Mark      streamStart     = {};
       int                       uncaughtAtStart = 0;
 
       // Whether this context keeps a trace (SystemContext::trace)

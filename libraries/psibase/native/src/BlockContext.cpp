@@ -123,10 +123,14 @@ namespace psibase
          eventCount      = {};
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
-            // And one more, the node's own (addBlockEvent)
          {
-            uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1] + 1);
+            uiEvents = systemContext.uiEvents->open();
             streamTo = systemContext.uiEvents.get();
+            if (uiEvents)
+            {
+               uiEvents->blockNum = current.header.blockNum;
+               uiEvents->previous = current.header.previous;
+            }
          }
          if (keepUiEvents)
             beginIndexing();
@@ -1176,20 +1180,23 @@ namespace psibase
       return indexing ? systemContext.eventIndexer->position(indexing) : 0;
    }
 
-   void BlockContext::rollbackEvents(const EventMark& mark, std::uint64_t indexed)
+   UiEventBlock::Mark BlockContext::streamedEvents() const
    {
-      // What the buffer holds is the events counted, of every kind
-      std::uint32_t kept = 0;
-      for (auto n : mark)
-         kept += n;
-      if (uiEvents && uiEvents->count() > kept)
-         uiEvents->rollbackTo(kept);
+      return uiEvents ? uiEvents->mark() : UiEventBlock::Mark{};
+   }
+
+   void BlockContext::rollbackEvents(const EventMark&          mark,
+                                     std::uint64_t             indexed,
+                                     const UiEventBlock::Mark& streamed)
+   {
+      if (uiEvents)
+         uiEvents->rollback(streamed);
       if (indexing)
          systemContext.eventIndexer->rollback(indexing, indexed);
       eventCount = mark;
    }
 
-   void BlockContext::addBlockEvent(UiEventBlock& events, const BlockHeader& header)
+   std::vector<char> BlockContext::blockEvent(const BlockHeader& header, const Checksum256& blockId)
    {
       BlockEvent block{
           .blockNum  = header.blockNum,
@@ -1198,7 +1205,7 @@ namespace psibase
                            .count(),
           .producer  = header.producer,
           .commitNum = header.commitNum,
-          .blockId   = events.blockId,
+          .blockId   = blockId,
           .previous  = header.previous,
       };
       UiEvent event{
@@ -1206,7 +1213,12 @@ namespace psibase
           .body     = psio::nested<UiEventBody>::from(
               UiEventBody{blockEventService, blockEventBit, psio::to_pssz(block)}),
       };
-      events.append(blockEventService, EventKind::ui, psio::to_pssz(event));
+      return psio::to_pssz(event);
+   }
+
+   void BlockContext::addBlockEvent(UiEventBlock& events, const BlockHeader& header)
+   {
+      events.append(blockEventService, EventKind::ui, blockEvent(header, events.blockId));
    }
 
    std::unique_ptr<UiEventBlock> BlockContext::takeUiEvents(const Checksum256& blockId)

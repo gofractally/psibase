@@ -108,7 +108,7 @@ namespace psibase::http
 
       void stop()
       {
-         // Nothing is posted to the strand after this
+         // The dispatch thread has ended after this
          if (sharedState)
          {
             if (auto hub = sharedState->uiEvents())
@@ -472,13 +472,12 @@ namespace psibase::http
       }
 
       // UI events (gofractally/psibase#2311) are matched to subscribers on
-      // one strand of the server.
+      // a thread of the hub's own.
       if (http_config->ui_events)
       {
          if (auto hub = sharedState->uiEvents())
          {
-            hub->start([strand = net::make_strand(ioc)](std::function<void()> f)
-                       { net::post(strand, std::move(f)); });
+            hub->start();
             PSIBASE_LOG(loggers::generic::get(), info) << "UI events are kept and delivered";
          }
       }

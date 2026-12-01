@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <psibase/UiEvents.hpp>
 #include <psibase/Prover.hpp>
 #include <psibase/SystemContext.hpp>
 #include <psibase/UiEvent.hpp>
@@ -15,8 +16,6 @@
 namespace psibase
 {
    struct UsageRecord;
-   class UiEventBlock;
-   class UiEventHub;
    // A block producer is not ready to apply a transaction from its queue in
    // the block it has open: the transaction needs service code this node has
    // not compiled (WasmCache::mustDefer). Nothing about the transaction: it
@@ -115,7 +114,11 @@ namespace psibase
       // Forgets what was emitted since the mark: the transaction failed.
       // `indexed`: where the indexer's region stood (indexedEvents) when
       // the transaction began
-      void          rollbackEvents(const EventMark& mark, std::uint64_t indexed);
+      void          rollbackEvents(const EventMark&          mark,
+                                   std::uint64_t             indexed,
+                                   const UiEventBlock::Mark& streamed);
+      // Where the ring stands, for a transaction to return to
+      UiEventBlock::Mark streamedEvents() const;
       std::uint64_t indexedEvents() const;
       // The block is the head: its events, for UiEventHub::publish. Null if
       // none were kept.
@@ -124,6 +127,8 @@ namespace psibase
       // kept, as its last. For a node, before it publishes the block; a
       // test reads only what services emitted.
       static void addBlockEvent(UiEventBlock& events, const BlockHeader& header);
+      // That event, packed
+      static std::vector<char> blockEvent(const BlockHeader& header, const Checksum256& blockId);
 
       // Both of these are supersets of the actual values,
       // as they are not reverted when a transaction fails.
