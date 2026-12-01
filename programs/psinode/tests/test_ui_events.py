@@ -523,6 +523,71 @@ class TestUiEvents(unittest.TestCase):
                         self.assertEqual(kind, RESET)
 
     @testutil.psinode_test
+    async def test_slowest_is_shed(self, cluster):
+        # When the thread that serves subscriptions is behind the chain by
+        # its budget (--socket-lag-budget), the connections with the most
+        # waiting are closed, "too slow", and the others go on. With a
+        # budget of 0 it is behind whenever a transaction arrives, so the
+        # test does not depend on how fast the machine is: a socket that
+        # never reads is closed as soon as something waits for it in the
+        # node; one that reads has nothing waiting and stays.
+        (a,) = cluster.complete(*testutil.generate_names(1),
+                                extra_args=['--socket-lag-budget', '0'])
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        alice_token = transact.login('alice')
+        url = websocket_url(a, '/subscribe', service='x-events')
+        def shed():
+            with a.get('/native/admin/perf', service='x-admin') as reply:
+                reply.raise_for_status()
+                return reply.json()['events']['socketsShed']
+        async def push(method, data):
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
+        # The one that never reads: signed in as alice, so that it alone is
+        # sent the events that name her. A queue of one message that nobody
+        # takes stops the library from reading the socket.
+        stalled = await websockets.unix_connect(a.socketpath, url, max_queue=1)
+        await stalled.send(request(token=alice_token))
+        await stalled.send(request(subscribe=filters([{'service': EMITTER}])))
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            reader = Listener(ws)
+            await reader.subscribe([{'service': EMITTER}])
+            # (past the block they subscribed in)
+            await asyncio.sleep(1.5)
+            self.assertEqual(await asyncio.to_thread(shed), 0)
+            # Events for alice only, until the socket's buffers are full
+            # and they wait in the node: then the next one ends it
+            big = 'x' * 1500
+            for n in range(1500):
+                await push('hist', {'bit': 0, 'audience': ['alice'], 'text': big})
+                if n % 10 == 9 and await asyncio.to_thread(shed):
+                    break
+            self.assertEqual(await asyncio.to_thread(shed), 1)
+            # It is told why, once it reads
+            reason = None
+            try:
+                while True:
+                    await asyncio.wait_for(stalled.recv(), 10)
+            except websockets.exceptions.ConnectionClosed as e:
+                reason = e.rcvd.reason if e.rcvd is not None else None
+            self.assertEqual(reason, 'too slow')
+            # The one that reads was sent none of that, had nothing
+            # waiting, and goes on
+            await asyncio.sleep(0.5)
+            await push('pub', {'bit': 0, 'text': 'still here'})
+            texts = []
+            while 'still here' not in texts:
+                kind, _, events = parse(await asyncio.wait_for(ws.recv(), 15))
+                self.assertIn(kind, (EVENTS, RESET))
+                texts += [e[2].decode() for e in events]
+            await push('pub', {'bit': 0, 'text': 'and here'})
+            self.assertEqual([t[0] for t in await reader.texts(1)], ['and here'])
+            self.assertEqual(await asyncio.to_thread(shed), 1)
+
+    @testutil.psinode_test
     async def test_block_in_parts(self, cluster):
         # A transaction's events are sent when the transaction has
         # succeeded. The block's own event is the last of its block, sent

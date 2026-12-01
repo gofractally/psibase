@@ -195,7 +195,7 @@ namespace psibase::http
             enqueue({.data = psio::to_pssz(EventSocketMessage{EventsReset{after}})});
             return;
          }
-         uiTooSlow();
+         uiTooSlow(true, "too slow", "behind");
       }
       std::size_t uiBacklog() const override
       {
@@ -203,13 +203,16 @@ namespace psibase::http
       }
       // The node has all the subscribers it takes: the connection is
       // closed and told why. The client tries another node, or later.
-      void uiRefused() override { uiTooSlow(true, "too many subscribers"); }
+      void uiRefused() override { uiTooSlow(true, "too many subscribers", ""); }
+      void uiEnded(BlockNum, const char* why) override { uiTooSlow(true, "too slow", why); }
       // Too far behind: the connection is closed, and what was waiting for
       // it is dropped (all but the message being written, if one is). The
       // client connects again, queries and subscribes again.
       // `writing`: the message at the front is being written and stays;
       // otherwise nothing is in flight and everything goes.
-      void uiTooSlow(bool writing = true, const char* reason = "too slow")
+      void uiTooSlow(bool        writing = true,
+                     const char* reason  = "too slow",
+                     const char* why     = "expired")
       {
          std::deque<QueueItem> dropped;
          {
@@ -224,7 +227,9 @@ namespace psibase::http
             }
          }
          clearOutbox(std::move(dropped), make_error_code(boost::asio::error::operation_aborted));
-         PSIBASE_LOG(logger, info) << "Closing a connection: " << reason;
+         // The log says which it was; the client is told the reason only
+         PSIBASE_LOG(logger, info) << "Closing a connection: " << reason
+                                   << (why[0] ? " (" : "") << why << (why[0] ? ")" : "");
          uiClosed();
          close(close_code::error);
       }

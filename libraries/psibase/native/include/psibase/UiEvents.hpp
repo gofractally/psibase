@@ -261,6 +261,12 @@ namespace psibase
       /// queue). When the dispatch thread is over its lag budget, the
       /// sinks with the most are the ones that go.
       virtual std::size_t uiBacklog() const { return 0; }
+      /// The sink is ended for being behind, and no more follows. `why`
+      /// is for the node's log (the client is told "too slow" whatever
+      /// it was): "shed" when the dispatch thread was over its budget and
+      /// this sink had the most waiting, "queue full" when it could not
+      /// take what it was given.
+      virtual void uiEnded(BlockNum after, const char* why) { uiReset(after, true); }
       /// The node has as many subscribers as it takes: the sink was not
       /// subscribed, and (a connection) closes saying so.
       virtual void uiRefused() { uiReset(0, true); }
@@ -276,6 +282,9 @@ namespace psibase
       /// maxUiPendingEntries entries waiting. (Connections that do not
       /// subscribe, such as peers, are not counted.)
       std::atomic<std::uint32_t> maxSubscribers{4096};
+      /// The lag budget of the node's hub (UiEventHub::lagBudgetMs), in
+      /// milliseconds (psinode --socket-lag-budget)
+      std::atomic<std::uint32_t> lagBudgetMs{50};
    };
    EventLimits& eventLimits();
 
@@ -508,10 +517,12 @@ namespace psibase
       /// 0: it never waits. (The owner's rule: the other threads are one
       /// transaction of events behind; 50 ms is the lag allowed.)
       ///
-      /// The same budget is the dispatch thread's own: when it delivers a
-      /// transaction's events later than this after they were published,
-      /// it ends the connections with the most waiting (see
-      /// UiEventDispatcher::shed) until it is on time again.
+      /// The same budget is the dispatch thread's own: when it comes to a
+      /// transaction's events this long or longer after they were
+      /// published, it first ends the connections with the most waiting
+      /// (see UiEventDispatcher::shed), and does so until it is on time
+      /// again. (So with 0 the chain thread never waits, and whoever has
+      /// anything waiting when a transaction arrives is behind.)
       std::uint64_t lagBudgetMs = 50;
       /// The most sinks subscribed at once (0: eventLimits().maxSubscribers)
       std::uint32_t maxSubscribers = 0;

@@ -2570,8 +2570,8 @@ TEST_CASE("dispatch thread over its budget: the connections with the most waitin
    CHECK(!hub->overloaded());
    CHECK(ended().empty());
 
-   // Late: the two with the most waiting are ended as too slow; the rest
-   // were given the events and stay
+   // Late: the two with the most waiting are ended as too slow, before
+   // the transaction is handed out; the rest are given it and stay
    transaction("late");
    std::this_thread::sleep_for(std::chrono::milliseconds{40});
    hub->pump();
@@ -2600,6 +2600,17 @@ TEST_CASE("dispatch thread over its budget: the connections with the most waitin
    CHECK(!hub->overloaded());
    CHECK(sinks[0]->received.size() == 5);
    // The ones that were ended are sent nothing more
-   CHECK(sinks[7]->received.size() == 2);
+   CHECK(sinks[7]->received.size() == 1);
+   CHECK(sinks[30]->received.size() == 2);
+
+   // With no budget at all, whoever has anything waiting when a
+   // transaction arrives is behind
+   hub->lagBudgetMs    = 0;
+   sinks[200]->backlog = 1;
+   transaction("no budget");
+   hub->pump();
+   CHECK(ended() == std::vector<int>{7, 30, 100, 200});
+   CHECK(sinks[0]->received.size() == 6);
+   CHECK(sinks[0]->resets.empty());
    hub->stop();
 }
