@@ -4,7 +4,7 @@ import {
     useInfiniteQuery,
 } from "@tanstack/react-query";
 
-import { mergeHead } from "@/lib/history-merge";
+import { mergeHead, readUntilSettled } from "@/lib/history-merge";
 import QueryKey from "@/lib/query-keys";
 import { type ActivityPage, zActivityPage } from "@/lib/schemas";
 
@@ -86,14 +86,20 @@ async function refreshOnce(
 // events, so a read made the instant an event arrives can come back
 // without the entry the event is about. Seen in a browser: of 24
 // transfers in a row, the last was missing from the open list.
+//
+// And one read that gains an entry need not have gained the newest: the
+// events of a block come a transaction at a time, and a read made between
+// two of them, or one that an earlier call's read was still in flight
+// for, brings the first movement and not the second. So the lists are
+// read until a read that gains nothing follows one that gained.
 const RETRY_AFTER_MS = [0, 600, 2000];
 const latest = new Map<string, number>();
 
 /**
  * Brings the history lists on screen up to date after the live wallet
- * showed that something moved. It reads until a list gains an entry, at
- * most three times over a few seconds; a later call takes over from an
- * earlier one.
+ * showed that something moved. It reads until the lists have gained
+ * something and then gain nothing more, at most three times over a few
+ * seconds; a later call takes over from an earlier one.
  */
 export async function refreshHistoryHead(
     queryClient: QueryClient,
@@ -101,9 +107,9 @@ export async function refreshHistoryHead(
 ): Promise<void> {
     const turn = (latest.get(user) ?? 0) + 1;
     latest.set(user, turn);
-    for (const wait of RETRY_AFTER_MS) {
-        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-        if (latest.get(user) !== turn) return;
-        if (await refreshOnce(queryClient, user)) return;
-    }
+    await readUntilSettled(
+        () => refreshOnce(queryClient, user),
+        () => latest.get(user) === turn,
+        RETRY_AFTER_MS,
+    );
 }

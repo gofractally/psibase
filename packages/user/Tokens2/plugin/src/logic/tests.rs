@@ -196,11 +196,19 @@ fn events_keep_the_wallet_current_through_their_bytes() {
     // The token was not in the view: it is missing until supplied.
     assert_eq!(bob.missing_tokens(), vec![t]);
     bob.supply_token(t, tokens2_core::view::read_token(&l, t).unwrap());
-    assert_eq!(bob, snapshot(&l, n("bob"), 2, &BTreeSet::new()));
+    assert_eq!(bob, View { since: bob.since, ..snapshot(&l, n("bob"), 2, &BTreeSet::new()) });
     assert_eq!(wallet(&bob).balances[0].amount, "25.50");
-    // A block the view already covers changes nothing.
-    assert!(apply_bodies(&mut bob, 2, &bodies));
+    // A block before the one the view has come to changes nothing, and
+    // neither does the block a view was read at.
+    assert!(apply_bodies(&mut bob, 1, &bodies));
     assert_eq!(wallet(&bob).balances[0].amount, "25.50");
+    let mut read_at_two = snapshot(&l, n("bob"), 2, &BTreeSet::new());
+    assert!(apply_bodies(&mut read_at_two, 2, &bodies));
+    assert_eq!(wallet(&read_at_two).balances[0].amount, "25.50");
+    // A further part of the block the view has come to is applied: the
+    // node sends a block's events a transaction at a time, and never the
+    // same part twice. (These bodies again are a second transfer of 25.50.)
+    assert!(block_events(&bob, 2, &bodies).is_some());
 }
 
 #[test]

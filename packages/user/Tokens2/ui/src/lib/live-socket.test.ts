@@ -137,6 +137,40 @@ describe("LiveSession", () => {
         expect(h.calls[1].block).toBe(2);
     });
 
+    it("applies every part of a block that comes in several messages, and nothing of the answer's block", async () => {
+        const h = harness();
+        h.session.receive(result(5));
+        h.calls[0].done.resolve(view(5, []));
+        await tick();
+        // The answer's own block, should the node repeat any of it.
+        h.session.receive(events(5));
+        await tick();
+        expect(h.calls).toHaveLength(1);
+        // Block 6 in three parts, a transaction at a time; the second and
+        // third arrive while the first is being applied.
+        h.session.receive(events(6));
+        h.session.receive(events(6));
+        h.session.receive(events(6));
+        await tick();
+        expect(h.calls).toHaveLength(2);
+        h.calls[1].done.resolve(view(6, [6]));
+        await tick();
+        expect(h.calls).toHaveLength(3);
+        expect(h.calls[2].block).toBe(6);
+        expect(h.calls[2].state).toEqual(new Uint8Array([6]));
+        h.calls[2].done.resolve(view(6, [6, 6]));
+        await tick();
+        h.calls[3].done.resolve(view(6, [6, 6, 6]));
+        await tick();
+        // A part of an earlier block after that is not applied.
+        h.session.receive(events(5));
+        h.session.receive(events(7));
+        await tick();
+        expect(h.calls.map((c) => c.block)).toEqual([5, 6, 6, 6, 7]);
+        expect(h.wallets.map((w) => w.applied.length)).toEqual([0, 1, 2, 3]);
+        expect(h.failures()).toBe(0);
+    });
+
     it("ignores a second answer", async () => {
         const h = harness();
         h.session.receive(result(1));

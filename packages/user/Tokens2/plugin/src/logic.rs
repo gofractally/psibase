@@ -366,6 +366,7 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
     let mut view = View {
         me,
         block,
+        since: block,
         watched: watch.iter().copied().filter(|id| *id != 0).collect(),
         ..View::default()
     };
@@ -498,11 +499,17 @@ pub fn tokens_from_json(json: &str) -> Result<Vec<(u32, TokenInfo)>> {
 // ---------------------------------------------------------------------
 // Keeping the view current
 
-/// The events of this service among one block's bodies, in order. Bodies
-/// of other services, and bodies that are not an event of this one, are
-/// passed over. `None`: the view already covers `block`.
+/// The events of this service among the bodies of one message of a
+/// block's events, in order. Bodies of other services, and bodies that
+/// are not an event of this one, are passed over. `None`: the view
+/// already covers `block` (it was read at that block or a later one, or
+/// has moved on to a later block).
+///
+/// A block's events come in one message or in several, a transaction at
+/// a time: a later part of the block the view has come to is taken like
+/// the first.
 pub fn block_events(view: &View, block: u32, bodies: &[Vec<u8>]) -> Option<Vec<Event>> {
-    if block <= view.block {
+    if !view.takes(block) {
         return None;
     }
     let service = tokens2::SERVICE.value;

@@ -644,7 +644,7 @@ fn a_tokens_symbol_is_what_the_symbol_service_says_and_everybody_is_told() {
     for view in [&mut holder, &mut public] {
         deliver(view, 1, &emitted, &l);
         assert_eq!(view.tokens[&t].symbol, cfe);
-        assert_eq!(*view, snapshot(&l, view.me, 1, &view.watched));
+        assert_eq!(*view, View { since: view.since, ..snapshot(&l, view.me, 1, &view.watched) });
     }
 
     // Saying the same again changes nothing and tells nobody.
@@ -697,8 +697,43 @@ fn a_record_that_is_full_of_escrows_refuses_nobody() {
     // And what bob's page shows follows it, event by event.
     let emitted = l.take_events();
     deliver(&mut view, 1, &emitted, &l);
-    assert_eq!(view, snapshot(&l, BOB, 1, &BTreeSet::new()));
+    assert_eq!(view, View { since: view.since, ..snapshot(&l, BOB, 1, &BTreeSet::new()) });
     l.check(t);
+}
+
+#[test]
+fn a_view_takes_the_blocks_after_the_one_it_was_read_at_each_in_as_many_parts_as_it_comes() {
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 100);
+    l.take_events();
+    // Read at block 5: that block is in it whole.
+    let mut bob = snapshot(&l, BOB, 5, &BTreeSet::new());
+    assert!(!bob.takes(4) && !bob.takes(5), "a view takes events of the block it was read at");
+    assert!(bob.takes(6));
+    // Two transfers to bob in block 6, sent as two parts.
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 3).unwrap();
+    let first = l.take_events();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 4).unwrap();
+    let second = l.take_events();
+    let mine = |emitted: &[(Audience, Event)]| -> Vec<Event> {
+        emitted.iter().filter(|(audience, _)| audience.includes(Some(BOB))).map(|(_, e)| e.clone()).collect()
+    };
+    assert!(bob.apply_block(6, &mine(&first)));
+    // The view has come to block 6, and the block's next part is still taken.
+    assert_eq!(bob.block, 6);
+    assert!(bob.takes(6), "the second part of a block is refused");
+    assert!(bob.apply_block(6, &mine(&second)));
+    for id in bob.missing_tokens() {
+        bob.supply_token(id, read_token(&l, id).unwrap());
+    }
+    assert_eq!(bob, View { since: 5, ..snapshot(&l, BOB, 6, &BTreeSet::new()) });
+    // Held as bytes between parts, it still knows where it was read.
+    let held = View::from_bytes(&bob.to_bytes()).unwrap();
+    assert_eq!(held, bob);
+    assert!(!held.takes(5) && held.takes(6) && held.takes(7));
+    // On to block 7: nothing more of block 6 is taken.
+    assert!(bob.apply_block(7, &[]));
+    assert!(!bob.takes(6) && bob.takes(7) && bob.takes(8));
 }
 
 // ---- the invariant ----
@@ -716,7 +751,15 @@ fn deliver(view: &mut View, block: u32, emitted: &[(Audience, Event)], l: &MemLe
             events::unpack_body(body).unwrap().1
         })
         .collect();
-    assert!(view.apply_block(block, &received), "{} was sent an event it could not apply", view.me);
+    // As a node sends them: in parts, a transaction at a time, while the
+    // block is being built. Where the cut falls differs from block to
+    // block and from reader to reader; a part may be empty.
+    let cut = (block as usize * 7 + view.me as usize) % (received.len() + 1);
+    for part in [&received[..cut], &received[cut..]] {
+        assert!(view.takes(block), "{} does not take a part of block {block}", view.me);
+        assert!(view.apply_block(block, part), "{} was sent an event it could not apply", view.me);
+    }
+    assert!(!view.takes(block - 1), "{} takes a block it has gone past", view.me);
     for id in view.missing_tokens() {
         view.supply_token(id, read_token(l, id).expect("a mentioned token exists"));
     }
@@ -801,7 +844,8 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
 
         for view in &mut views {
             deliver(view, block, &emitted, &l);
-            let fresh = snapshot(&l, view.me, block, &view.watched);
+            // The same but for the block it was read at.
+            let fresh = View { since: view.since, ..snapshot(&l, view.me, block, &view.watched) };
             assert_eq!(*view, fresh, "seed {seed} block {block} reader {}", view.me);
             // Held as bytes between blocks, as a page holds it.
             *view = View::from_bytes(&view.to_bytes()).expect("a view reads its own bytes");

@@ -73,6 +73,7 @@ fn recorded_events_take_the_first_query_to_the_last() {
         }
         assert!(applied > 0, "{user}: the recording holds no events");
         last.block = view.block;
+        last.since = view.since;
         assert_eq!(view, last, "reader {user:?} watching {watch:?}");
         eprintln!("{user:>8} watching {watch:?}: {applied} events applied, views agree");
     }
