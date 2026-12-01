@@ -22,7 +22,12 @@ pub struct Plugin {
 /// A type as a person reads it.
 pub fn type_text(schema: &Schema, ty: &AnyType) -> String {
     match &ty.value {
-        AnyValue::Type(named) => named.r#type.trim_start_matches('@').to_string(),
+        // `@N` is a type with no name of its own: what it is, is written out.
+        AnyValue::Type(named) if named.r#type.starts_with('@') => match schema.get(&named.r#type) {
+            Some(inner) => type_text(schema, inner),
+            None => named.r#type.clone(),
+        },
+        AnyValue::Type(named) => named.r#type.clone(),
         AnyValue::Int(int) => format!("{}{}", if int.isSigned { "i" } else { "u" }, int.bits),
         AnyValue::Float(float) => format!("f{}", float.exp + float.mantissa + 1),
         AnyValue::List(list) => format!("[{}]", type_text(schema, &list.r#type)),
@@ -32,6 +37,7 @@ pub fn type_text(schema: &Schema, ty: &AnyType) -> String {
         AnyValue::Tuple(tuple) => {
             format!("({})", tuple.members.iter().map(|m| type_text(schema, m)).collect::<Vec<_>>().join(", "))
         }
+        AnyValue::Custom(custom) if custom.id == "utf8" => "string".to_string(),
         AnyValue::Custom(custom) => custom.id.clone(),
         AnyValue::Nested(nested) => format!("nested {}", type_text(schema, &nested.r#type)),
         AnyValue::Struct(s) => members(schema, &s.members),

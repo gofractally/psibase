@@ -71,11 +71,11 @@ impl Apps {
 
     pub fn plugin(&self, service: &str) -> Result<Code> {
         let bytes = self.bytes(service, PLUGIN_FILE).with_context(|| format!("{service} has no client plugin"))?;
-        Code::load(&self.engine, service, &bytes)
+        Code::load(&self.engine, service, &bytes, Some(&self.home.path("cache")))
     }
 
     pub fn view(&self, service: &str) -> Result<Code> {
         let bytes = self.bytes(service, VIEW_FILE).with_context(|| format!("{service} has no terminal view"))?;
-        Code::load(&self.engine, &format!("{service}/view"), &bytes)
+        Code::load(&self.engine, &format!("{service}/view"), &bytes, Some(&self.home.path("cache")))
     }
 }

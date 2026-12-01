@@ -93,7 +93,7 @@ fn balances() -> Connection<api::BalanceLine> {
 #[test]
 fn a_read_before_the_first_answer_waits_for_it() {
     let subscription = start();
-    broker::request(plugin, VIEW, 7, "summary", vec![]);
+    broker::request(plugin, VIEW, 7, "summary", psio::to_pssz(&()));
     assert!(sent().is_empty(), "nothing is answered before the wallet is read");
     let out = answer(subscription, 40);
     assert_eq!(events_of(&out), ["token_changed", "balance_changed", "synced"]);
@@ -150,7 +150,7 @@ fn events_change_the_tables_and_say_so() {
     assert_eq!(waiting.edges.len(), 1);
     let transfer = &waiting.edges[0].node;
     assert_eq!((transfer.debitor.as_str(), transfer.amount.as_str(), transfer.incoming, transfer.token.as_str()), ("carol", "1.0000", false, "PSI"));
-    let summary: api::Summary = call("summary", vec![]).unwrap();
+    let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
     assert_eq!((summary.block, summary.waiting_from_me, summary.waiting_for_me), (43, 1, 0));
 }
 
@@ -164,7 +164,7 @@ fn when_the_subscription_ends_the_plugin_says_stale_and_asks_again() {
     // It reads its watch list and subscribes again, with no timer between.
     let range = one(out, "table_range");
     // What it holds is still answered, and says it is not current.
-    let summary: api::Summary = call("summary", vec![]).unwrap();
+    let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
     assert_eq!((summary.status.as_str(), summary.reason.as_str(), summary.block), (sync::STALE, "the connection dropped", 40));
     assert_eq!(balances().edges[0].node.amount, "100.0000");
 
@@ -173,7 +173,7 @@ fn when_the_subscription_ends_the_plugin_says_stale_and_asks_again() {
     let out = answer(again.request, 50);
     // Nothing changed meanwhile: only that it is current again.
     assert_eq!(events_of(&out), ["synced"]);
-    let summary: api::Summary = call("summary", vec![]).unwrap();
+    let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
     assert_eq!((summary.status.as_str(), summary.block), (sync::LIVE, 50));
 }
 

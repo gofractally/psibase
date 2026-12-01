@@ -60,7 +60,7 @@ table!(Waiting, transient, (u32, String, String, String), |row| (
 
 /// What another account holds for the user (not a waiting transfer).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Held {
+pub struct HeldRow {
     pub token_id: u32,
     pub custodian: String,
     pub kind: u8,
@@ -69,7 +69,7 @@ pub struct Held {
     pub withdrawable: bool,
     pub whole_only: bool,
 }
-table!(Held, transient, (u32, String, u8, String), |row| (
+table!(HeldRow as "Held", transient, (u32, String, u8, String), |row| (
     row.token_id,
     row.custodian.clone(),
     row.kind,
@@ -91,15 +91,15 @@ table!(Sync, transient, u8, |row| row.id);
 /// What the user asked for and what became of it. Keyed so that the newest
 /// comes first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Request {
+pub struct RequestRow {
     pub newest_first: u64,
     pub request: api::Request,
 }
-table!(Request, transient, u64, |row| row.newest_first);
+table!(RequestRow as "Request", transient, u64, |row| row.newest_first);
 
-impl Request {
-    pub fn of(request: api::Request) -> Request {
-        Request { newest_first: u64::MAX - request.id, request }
+impl RequestRow {
+    pub fn of(request: api::Request) -> RequestRow {
+        RequestRow { newest_first: u64::MAX - request.id, request }
     }
 }
 
@@ -178,8 +178,8 @@ fn waiting_row(line: &logic::PendingLine) -> Waiting {
     }
 }
 
-fn held_row(line: &logic::HeldLine) -> Held {
-    Held {
+fn held_row(line: &logic::HeldLine) -> HeldRow {
+    HeldRow {
         token_id: line.token_id,
         custodian: line.custodian.clone(),
         kind: line.kind,
@@ -522,7 +522,7 @@ pub async fn request_asked(what: String) -> Result<api::Request> {
         transaction: String::new(),
         at: pcp::now_ms(),
     };
-    Table::<Request>::new().put(&Request::of(request.clone())).await?;
+    Table::<RequestRow>::new().put(&RequestRow::of(request.clone())).await?;
     emit().request_changed(request.clone());
     Ok(request)
 }
@@ -543,7 +543,7 @@ pub async fn request_done(mut request: api::Request, outcome: &Result<host::Appl
         let mut s = s.borrow_mut();
         s.open_requests = s.open_requests.saturating_sub(1);
     });
-    Table::<Request>::new().put(&Request::of(request.clone())).await?;
+    Table::<RequestRow>::new().put(&RequestRow::of(request.clone())).await?;
     emit().request_changed(request);
     Ok(())
 }

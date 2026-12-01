@@ -224,7 +224,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut vault = vault::FileVault::new(&home);
             match command {
                 KeyCommand::Generate { name } => {
-                    println!("{}", vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?);
+                    println!("{}", vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?.trim_end());
                 }
                 KeyCommand::Import { file, name } => {
                     let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
@@ -234,12 +234,12 @@ async fn run(cli: Cli) -> Result<()> {
                     };
                     let public = vault.import(&name, &text, &passphrase("A passphrase to keep the key under: ")?)?;
                     eprintln!("the key `{name}` is in the vault; its public key:");
-                    println!("{public}");
+                    println!("{}", public.trim_end());
                 }
                 KeyCommand::Export { name } => {
-                    println!("{}", vault.export(&name, &passphrase("The key's passphrase: ")?)?);
+                    println!("{}", vault.export(&name, &passphrase("The key's passphrase: ")?)?.trim_end());
                 }
-                KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?),
+                KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?.trim_end()),
                 KeyCommand::List => {
                     for name in vault.names()? {
                         println!("{name}");
