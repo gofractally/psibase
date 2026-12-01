@@ -1,0 +1,20 @@
+[package]
+name = "genesis-pkg"
+description = "What a booted network starts with: the default token PSI, resource billing in it switched on, and the funding of new accounts."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "Genesis"
+services = ["genesis"]
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+genesis = { path = "service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

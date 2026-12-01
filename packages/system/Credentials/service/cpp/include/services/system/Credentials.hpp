@@ -7,7 +7,6 @@
 #include <psibase/time.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/Transact.hpp>
-#include <services/user/Tokens.hpp>
 #include "psibase/crypto.hpp"
 
 namespace SystemService
@@ -50,11 +49,10 @@ namespace SystemService
                      std::optional<uint32_t>                   expires,
                      const std::vector<psibase::MethodNumber>& allowed_actions);
 
-      /// Notifies the credentials service that tokens have been credited to a credential
-      ///
-      /// This notification must be called after crediting the credential's service, or else
-      /// the credited tokens will not be aplied to a particular credential.
-      void resource(uint32_t id, UserService::Quantity amount);
+      // A credential's fuel is the reserve of `cred-sys` named by the credential's
+      // id: `VirtualServer::fuelAddress(CREDENTIAL_SENDER, std::to_string(id))`.
+      // Whoever funds a credential transfers into it, in the token resources are
+      // billed in.
 
       /// Gets the fingerprint of the specified credential pubkey
       psibase::Checksum256 getFingerprint(uint32_t id);
@@ -79,7 +77,6 @@ namespace SystemService
       method(isAuthSys, sender, authorizers),
       method(isRejectSys, sender, rejecters),
       method(issue, pubkey_fingerprint, expires, allowed_actions),
-      method(resource, id, amount),
       method(get_active),
       method(getFingerprint, id),
       method(get_expiry_date, id),

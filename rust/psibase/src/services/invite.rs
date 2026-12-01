@@ -52,6 +52,12 @@ pub struct InvPayload {
 
 /// This interface should be implemented by a service that wants to handle hooks from the invite service
 /// to be notified when an event occurs related to an invite.
+/// The escrow type, of the invite service's own, of an inviter's deposit:
+/// `invite.<inviter>.<KIND_DEPOSIT>` in the token resources are billed in.
+/// An inviter pays for invites by transferring into it; what an invite did
+/// not use comes back to it, and the inviter withdraws from it when they like.
+pub const KIND_DEPOSIT: u8 = crate::services::tokens2::KIND_FIRST_FREE;
+
 #[crate::service(
     name = "invite-hk",
     actions = "hooks_actions",
@@ -89,6 +95,15 @@ mod service {
         unimplemented!()
     }
 
+    /// Publishes this service's offers for its two escrow types in the token
+    /// resources are billed in, so that an inviter's transfer into their
+    /// deposit ([`super::KIND_DEPOSIT`]) opens it. Anybody may call it, any
+    /// number of times: send it ahead of the first deposit.
+    #[action]
+    fn openDeposits() {
+        unimplemented!()
+    }
+
     /// Returns the current minimum cost of creating an invite that can create the specified number of
     /// accounts.
     #[action]
@@ -107,9 +122,10 @@ mod service {
     /// - `useHooks` is a flag that indicates whether to use hooks to notify the caller when
     ///    the invite is updated
     /// - `resources` is the amount of resources stored in the invite (used when creating
-    ///               new accounts). The caller must send this amount of system tokens to this
-    ///               invite service before calling this action. Use the query interface to check
-    ///               the resources required for an invite of the specified number of accounts.
+    ///               new accounts), in the token resources are billed in. It is taken from
+    ///               the caller's deposit with this service, which must hold at least that
+    ///               much. Use the query interface to check the resources required for an
+    ///               invite of the specified number of accounts.
     ///
     /// If `useHooks` is true, the caller must be an account with a service deployed on it
     /// that implements the InviteHooks interface.

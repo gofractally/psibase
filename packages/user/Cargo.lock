@@ -1846,6 +1846,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "genesis"
+version = "0.29.0"
+dependencies = [
+ "genesis-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "genesis-pkg"
+version = "0.29.0"
+dependencies = [
+ "genesis",
+ "psibase-user-workspace-hack",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"

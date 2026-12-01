@@ -20,7 +20,10 @@ namespace UserService
       constexpr std::string_view inviteHooksRequired =
           "To enable hooks, the invite creator must be a service that implements the 'InviteHooks' "
           "interface";
-      constexpr std::string_view systemTokenDNE = "System token does not exist";
+      constexpr std::string_view billingTokenDNE =
+          "Resource billing is not initialized: there is no token to pay for an invite in";
+      constexpr std::string_view notEnoughDeposited =
+          "The inviter's deposit with the invite service holds less than the resources named";
       constexpr std::string_view notEnoughResources =
           "Resources provided for the invite are below the required minimum";
       constexpr std::string_view inviteIdTaken   = "Invite ID already taken";

@@ -8,7 +8,6 @@
 #include <services/test/CredResThief.hpp>
 #include <services/user/Invite.hpp>
 #include <services/system/VirtualServer.hpp>
-#include <services/user/Tokens.hpp>
 #include <services/user/Tokens2.hpp>
 
 using namespace SystemService;
@@ -31,8 +30,6 @@ TEST_CASE("Steal resources")
 
    auto alice  = AccountNumber{"alice"};
    auto bob    = AccountNumber{"bob"};
-   auto sys    = t.from(alice).to<Tokens>().getSysToken().returnVal().value().id;
-   auto faucet = AccountNumber{"faucet-tok"};
 
    auto alicePriv = PrivateKeyInfo::create();
    auto alicePub  = getSubjectPublicKeyInfo(alicePriv);
@@ -41,10 +38,7 @@ TEST_CASE("Steal resources")
    auto bobPriv = PrivateKeyInfo::create();
    auto bobPub  = getSubjectPublicKeyInfo(bobPriv);
 
-   t.from(alice).to<Tokens>().debit(sys, faucet, 100'000'0000, "");
    t.setAuth<AuthSig::AuthSig>(alice, alicePub);
-
-   t.from(bob).to<Tokens>().debit(sys, faucet, 100'000'0000, "");
 
    // Resources are billed in a token of tokens2: alice issues one here. Fuel is
    // bought with a transfer into the account's fuel, or into a named reserve of it.
@@ -70,8 +64,6 @@ TEST_CASE("Steal resources")
           .succeeded();
    };
 
-   // The fee receiver accepts the token
-   REQUIRE(t.from(bob).to<Tokens2>().setState(fuelToken, Tokens2::State::accept).succeeded());
    REQUIRE(t.to<VirtualServer>().init_billing(bob, fuelToken).succeeded());
    REQUIRE(buyFuel(VirtualServer::fuelAddress(alice), 100'0000));
    REQUIRE(buyFuel(VirtualServer::fuelAddress(bob), 100'0000));
@@ -85,9 +77,8 @@ TEST_CASE("Steal resources")
    // Create an invite using bobPub. Its credential is the second, and well
    // funded: that is what the thief is after.
    //
-   // The invite is made before billing is enabled, and its credential's reserve
-   // is paid into directly: Invite and Credentials still take their payment in
-   // the old token service, so with billing enabled an invite cannot fund it.
+   // The invite is made before billing is enabled, when an invite takes no
+   // payment, and its credential's reserve is paid into directly, as anybody may.
    auto invRes      = std::uint64_t{10'000'0000};
    auto fingerprint = bobPub.fingerprint();
    auto payload     = InvPayload{.fingerprint{fingerprint.begin(), fingerprint.end()}};

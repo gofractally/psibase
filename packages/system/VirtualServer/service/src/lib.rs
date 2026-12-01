@@ -739,7 +739,14 @@ mod service {
             return;
         }
 
-        let billing = is_billing_enabled();
+        // A write is billed to an account only inside a transaction that has a
+        // billable account: one `Transact` runs with authorization, and settles
+        // (`finishTx`). The transactions of a boot have none and are never
+        // settled, whether or not billing has been enabled by then: what they
+        // write is accounted like everything written before billing, on the
+        // curve alone.
+        let billing =
+            is_billing_enabled() && tx_cache::billable::get_billable_account().is_some();
         let sub = tx_cache::billable::get_sub(user);
 
         let cost = match db_id {

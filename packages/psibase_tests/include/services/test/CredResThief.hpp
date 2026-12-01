@@ -42,11 +42,6 @@ namespace TestService
       // that a single key will be able to authorize both the user and the
       // credential. The sender must use auth-sig.
       void create();
-      // Buys resources for the sender's helper credential. These resources will not
-      // actually be consumed, because billing is switched to a different
-      // credential, but they may need to be present so the transaction doesn't
-      // time out early.
-      void buyRes(UserService::Quantity amount);
       // After setting up the service, call this action as the first action
       // in a transaction with cred-sys as the sender. This ensures that
       // cred-sys calling bill_to_sub has the intended effect.
@@ -61,7 +56,6 @@ namespace TestService
    };
    PSIO_REFLECT(CredResThief,
                 method(create),
-                method(buyRes, amount),
                 method(bill, key, method),
                 method(useDisk, n));
    PSIBASE_REFLECT_TABLES(CredResThief, CredResThief::Tables)

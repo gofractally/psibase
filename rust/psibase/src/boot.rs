@@ -239,6 +239,18 @@ pub fn get_initial_actions<
         builder.push(act)?;
     }
 
+    // What a package must do once everything is installed and the system
+    // accounts exist (its `script/postboot.json`). Still part of the boot:
+    // the actions are sent as whoever they name, with no authorization.
+    builder.set_label("Starting the network".to_string());
+    let mut actions = Vec::new();
+    for s in &mut service_packages[..] {
+        s.postboot(schemas, &mut actions)?;
+    }
+    for act in actions {
+        builder.push(act)?;
+    }
+
     builder.push(transact::Wrapper::pack().finishBoot())?;
 
     Ok(())

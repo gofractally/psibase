@@ -1,0 +1,257 @@
+//! What a booted network starts with (gofractally/psibase#2331):
+//!
+//! * one default token, `PSI`: an ordinary transferable token of the
+//!   `tokens2` service, with the symbol `psi`, 4 decimal places and at most
+//!   1,000,000,000 ever issued, all of it issued at boot;
+//! * the chain's resource billing set to take it, and switched on;
+//! * the accounts that act from the first block (the producers, `root`, and
+//!   `accounts`, as which the command line approves a new account's name)
+//!   given fuel, and the first producer a treasury;
+//! * the rest held here to fund new accounts: the node's sign-up service
+//!   creates an account and, in the same transaction, calls `welcome`, which
+//!   gives the account 100 PSI and 10 PSI of fuel.
+//!
+//! The setup runs once, from this package's scripts, each step as the
+//! service whose authority it needs. `start` is in the package's postboot
+//! script: it runs at the very end of a boot, when every package is
+//! installed and the accounts it funds exist. Billing is on from then on:
+//! an account with no fuel cannot send a transaction.
+
+pub mod tables;
+
+/// One PSI, in the units amounts are counted in (4 decimal places).
+pub const PSI: u64 = 1_0000;
+pub const PRECISION: u8 = 4;
+/// The most PSI that may ever be issued. All of it is issued at boot.
+pub const MAX_ISSUED: u64 = 1_000_000_000 * PSI;
+/// The token's symbol.
+pub const SYMBOL: psibase::AccountNumber = psibase::account!("psi");
+
+/// What `welcome` gives a new account to spend,
+pub const WELCOME_BALANCE: u64 = 100 * PSI;
+/// and as fuel.
+pub const WELCOME_FUEL: u64 = 10 * PSI;
+
+/// What the first producer is given to spend at boot: the network's first
+/// treasury.
+pub const TREASURY: u64 = 10_000_000 * PSI;
+/// The fuel each producer starts with.
+pub const PRODUCER_FUEL: u64 = 100_000 * PSI;
+/// The fuel `root` starts with: it is the account the command line acts as
+/// (creating accounts, installing packages), which stores a great deal.
+pub const ROOT_FUEL: u64 = 1_000_000 * PSI;
+/// The fuel the `accounts` service starts with: when `root` creates an account,
+/// the transaction's first action (approving the name) is sent as `accounts`,
+/// which is therefore the account billed.
+pub const ACCOUNTS_FUEL: u64 = 100_000 * PSI;
+/// The fuel a sign-up sponsor is kept at: it is topped up to this with every
+/// account it creates, since creating accounts is what it spends fuel on.
+pub const SPONSOR_FUEL: u64 = 1_000 * PSI;
+
+#[psibase::service(name = "genesis", tables = "tables::tables")]
+pub mod service {
+    use crate::tables::tables::{ConfigRow, ConfigTable, SponsorRow, SponsorTable};
+    use crate::{
+        ACCOUNTS_FUEL, MAX_ISSUED, PRECISION, PRODUCER_FUEL, PSI, ROOT_FUEL, SPONSOR_FUEL, SYMBOL, TREASURY,
+        WELCOME_BALANCE, WELCOME_FUEL,
+    };
+    use psibase::services::{
+        accounts::Wrapper as Accounts,
+        nft::Wrapper as Nft,
+        producers::{self, Wrapper as Producers},
+        symbol::Wrapper as Symbol,
+        tokens::{Precision, Quantity},
+        tokens2::{Address, Wrapper as Tokens2, STATE_ACCEPT},
+        virtual_server::{fuel_address, Wrapper as VirtualServer},
+    };
+    use psibase::*;
+
+    fn config() -> ConfigRow {
+        ConfigTable::read()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_else(|| abort_message("the default token has not been created"))
+    }
+
+    fn own() -> Address {
+        Address::own(Wrapper::SERVICE)
+    }
+
+    fn held() -> u64 {
+        Tokens2::call().getBalance(config().token, Wrapper::SERVICE).value
+    }
+
+    /// Moves `amount` from what this service holds to `to`.
+    fn pay(token: u32, to: Address, amount: u64, memo: &str) {
+        if amount > 0 {
+            Tokens2::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), false);
+        }
+    }
+
+    /// Gives `account` fuel.
+    fn fuel(token: u32, account: AccountNumber, amount: u64) {
+        pay(token, fuel_address(account, None), amount, "");
+    }
+
+    /// Creates the default token and issues all of it to this service, which
+    /// stays its owner.
+    #[action]
+    fn create_token() {
+        assert_eq!(get_sender(), get_service(), "Unauthorized");
+        let table = ConfigTable::read_write();
+        assert!(table.get_index_pk().get(&()).is_none(), "the default token already exists");
+
+        let token = Tokens2::call().create(Precision::new(PRECISION).unwrap(), MAX_ISSUED.into());
+        // Ownership is offered to the creator; take it if it did not land.
+        let nft = Tokens2::call().getToken(token).unwrap().nft;
+        if Nft::call().getNft(nft).map(|n| n.owner) != Some(Wrapper::SERVICE) {
+            Nft::call().debit(nft, "".into());
+        }
+        Tokens2::call().mint(token, MAX_ISSUED.into(), "initial issue".into());
+        table.put(&ConfigRow { token, started: false }).unwrap();
+    }
+
+    /// Puts the symbol `psi` on the default token, and makes it the token
+    /// symbols are sold for. Runs as the `symbol` service, which alone may
+    /// create a symbol without a sale.
+    #[action]
+    fn set_symbol() {
+        assert_eq!(get_sender(), Symbol::SERVICE, "Unauthorized");
+        let token = config().token;
+        Symbol::call_as(Symbol::SERVICE).admin_create(SYMBOL, Wrapper::SERVICE);
+
+        let symbol = Symbol::call().getSymbol(SYMBOL);
+        if Nft::call().getNft(symbol.ownerNft).map(|n| n.owner) != Some(Wrapper::SERVICE) {
+            Nft::call().debit(symbol.ownerNft, "".into());
+        }
+        // The symbol service holds a symbol's NFT while the symbol is in use.
+        Nft::call().credit(symbol.ownerNft, Symbol::SERVICE, "symbol for a token".into());
+        Symbol::call().assign(token, SYMBOL);
+        Symbol::call_as(Symbol::SERVICE).setSaleToken(token);
+    }
+
+    /// Sets the chain's resource billing to take the default token, with the
+    /// first producer as the fee receiver. Runs as `vserver`.
+    #[action]
+    fn init_billing() {
+        assert_eq!(get_sender(), VirtualServer::SERVICE, "Unauthorized");
+        let producer = *Producers::call()
+            .getProducers()
+            .first()
+            .expect("no producer");
+        VirtualServer::call_as(VirtualServer::SERVICE).init_billing(producer, config().token);
+    }
+
+    /// The end of the boot: gives fuel to the accounts that act from the
+    /// first block (each producer, `root` and `accounts`), gives the first producer the
+    /// treasury, and switches billing on. Runs as `vserver`, once.
+    #[action]
+    fn start() {
+        assert_eq!(get_sender(), VirtualServer::SERVICE, "Unauthorized");
+        let table = ConfigTable::read_write();
+        let mut config = config();
+        assert!(!config.started, "the network has already been started");
+        config.started = true;
+        table.put(&config).unwrap();
+        let token = config.token;
+
+        let producers = Producers::call().getProducers();
+        for producer in &producers {
+            fuel(token, *producer, PRODUCER_FUEL);
+        }
+        if Accounts::call().exists(producers::ROOT) {
+            fuel(token, producers::ROOT, ROOT_FUEL);
+        }
+        fuel(token, Accounts::SERVICE, ACCOUNTS_FUEL);
+        if let Some(first) = producers.first() {
+            // The treasury lands in the producer's balance: it accepts the token.
+            Tokens2::call_from(*first).setState(token, STATE_ACCEPT);
+            pay(token, Address::own(*first), TREASURY, "treasury");
+        }
+
+        // As `vserver`, which sent this action and alone may switch billing on.
+        VirtualServer::call_from(VirtualServer::SERVICE).enable_billing();
+    }
+
+    /// The default token.
+    #[action]
+    fn get_token() -> Option<u32> {
+        ConfigTable::read().get_index_pk().get(&()).map(|c| c.token)
+    }
+
+    /// What is left to fund new accounts with.
+    #[action]
+    fn get_remaining() -> Quantity {
+        Quantity::new(held())
+    }
+
+    /// Lets `account` fund the accounts it creates (`welcome`), or stops it.
+    /// A sponsor is given fuel, since creating accounts is what it spends
+    /// fuel on. For a producer, or this service.
+    #[action]
+    fn set_sponsor(account: AccountNumber, enabled: bool) {
+        let sender = get_sender();
+        assert!(
+            sender == get_service() || Producers::call().getProducers().contains(&sender),
+            "only a producer names a sign-up sponsor",
+        );
+        let table = SponsorTable::read_write();
+        if enabled {
+            assert!(Accounts::call().exists(account), "no such account");
+            table.put(&SponsorRow { account }).unwrap();
+            fuel(config().token, account, SPONSOR_FUEL);
+        } else {
+            table.erase(&account);
+        }
+    }
+
+    /// Whether `account` is a sign-up sponsor.
+    #[action]
+    fn is_sponsor(account: AccountNumber) -> bool {
+        SponsorTable::read().get_index_pk().get(&account).is_some()
+    }
+
+    /// Funds an account the sender has just created: 100 PSI in its balance
+    /// and 10 PSI of fuel. For a sign-up sponsor, in the transaction that
+    /// creates the account.
+    ///
+    /// The PSI lands in the account's balance with nothing for its owner to
+    /// do: the account's state for PSI is set to accept, as the account,
+    /// before the transfer. (A transfer to a balance lands only if that
+    /// account accepts the token; otherwise it waits to be accepted.)
+    ///
+    /// The sponsor's own fuel is topped back up, so that it can go on
+    /// creating accounts. When what this service holds does not cover all of
+    /// it, the action fails, and with it the sign-up.
+    #[action]
+    fn welcome(account: AccountNumber) {
+        let sponsor = get_sender();
+        assert!(
+            SponsorTable::read().get_index_pk().get(&sponsor).is_some(),
+            "only a sign-up sponsor funds new accounts",
+        );
+        assert!(Accounts::call().exists(account), "no such account");
+        let token = config().token;
+
+        // This service owns the token, so it may read any escrow of it.
+        let sponsor_fuel = Tokens2::call()
+            .getEscrow(token, fuel_address(sponsor, None))
+            .value;
+        let top_up = SPONSOR_FUEL.saturating_sub(sponsor_fuel);
+        let needed = WELCOME_BALANCE + WELCOME_FUEL + top_up;
+        let left = held();
+        if left < needed {
+            abort_message(&format!(
+                "the funds for new accounts are used up: {left} left of the {needed} a new account takes (in 1/{PSI} PSI)"
+            ));
+        }
+
+        Tokens2::call_from(account).setState(token, STATE_ACCEPT);
+        pay(token, Address::own(account), WELCOME_BALANCE, "Welcome");
+        fuel(token, account, WELCOME_FUEL);
+        fuel(token, sponsor, top_up);
+    }
+}
+
+#[cfg(test)]
+mod tests;

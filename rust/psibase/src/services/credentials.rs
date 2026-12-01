@@ -6,7 +6,7 @@ pub const CREDENTIAL_SENDER: AccountNumber = account!("cred-sys");
 #[allow(unused_variables, non_snake_case)]
 pub mod service {
     use crate::{
-        services::{tokens::Quantity, transact::ServiceMethod},
+        services::transact::ServiceMethod,
         AccountNumber, Claim, MethodNumber, TimePointSec,
     };
 
@@ -68,15 +68,6 @@ pub mod service {
         expires: Option<u32>,
         allowed_actions: Vec<MethodNumber>,
     ) -> u32 {
-        unimplemented!()
-    }
-
-    /// Notifies the credentials service that tokens have been credited to a credential
-    ///
-    /// This notification must be called after crediting the credential's service, or else
-    /// the credited tokens will not be aplied to a particular credential.
-    #[action]
-    fn resource(id: u32, amount: Quantity) {
         unimplemented!()
     }
 

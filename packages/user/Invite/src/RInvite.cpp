@@ -1,7 +1,9 @@
 #include <psibase/psibase.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/Credentials.hpp>
+#include <services/system/VirtualServer.hpp>
 #include <services/user/Invite.hpp>
+#include <services/user/Tokens2.hpp>
 #include "psibase/Actor.hpp"
 #include "psibase/Rpc.hpp"
 #include "psibase/serveGraphQL.hpp"
@@ -82,18 +84,27 @@ namespace UserService
                 range, page, allRows);
          }
 
+         /// The token an invite is paid for in: the one resources are billed in. Its
+         /// number in the token service on `tokens2`; nothing where billing is not
+         /// initialized.
+         std::optional<std::uint32_t> billingToken() const
+         {
+            return to<SystemService::VirtualServer>().get_billing_token();
+         }
+
          /// This query returns the current cost of creating an invite, with a 50% buffer added to account for possible
          /// resource cost increases between when the query is made and when the invite is created.
          auto getInviteCost(uint16_t numAccounts) const
          {
-            auto sys = to<Tokens>().getSysToken();
-            if (!sys.has_value())
+            auto id    = to<SystemService::VirtualServer>().get_billing_token();
+            auto token = id ? to<Tokens2>().getToken(*id) : std::optional<Tokens2Token>{};
+            if (!token.has_value())
             {
                return Decimal{Quantity{0ULL}, Precision{0}};
             }
             auto cost = to<Invite>().getInvCost(numAccounts);
             cost += cost / 2;  // 50% buffer to allow resource cost increase
-            return Decimal{cost, sys->precision};
+            return Decimal{cost, Precision{token->precision}};
          }
 
          auto history(uint32_t inviteId, psio::graphql::page_args page) const
@@ -107,6 +118,7 @@ namespace UserService
       PSIO_REFLECT(Query,
                    method(inviteById, inviteId),
                    method(invitesByInviter, inviter, range, page),
+                   method(billingToken),
                    method(getInviteCost, numAccounts),
                    method(history, inviteId, page))
 

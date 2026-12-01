@@ -7,10 +7,8 @@ pub mod service {
     use crate::tables::tables::*;
     use crate::CRED_SYS;
     use psibase::services::{
-        tokens::{Quantity, Wrapper as Tokens},
-        tokens2::{Address, Wrapper as Tokens2},
         transact::{ServiceMethod, Wrapper as Transact},
-        virtual_server::{fuel_address, Wrapper as VirtualServer},
+        virtual_server::Wrapper as VirtualServer,
     };
     use psibase::*;
 
@@ -139,49 +137,12 @@ pub mod service {
         Credential::add(pubkey_fingerprint, expires, allowed_actions)
     }
 
-    /// Notifies the credentials service that tokens have been credited to a credential
-    ///
-    /// This notification must be called after crediting the credential's service, or else
-    /// the credited tokens will not be aplied to a particular credential.
-    #[action]
-    fn resource(id: u32, amount: Quantity) {
-        let credential = CredentialTable::read()
-            .get_index_pk()
-            .get(&id)
-            .expect("Credential not found");
-
-        assert_eq!(
-            credential.issuer,
-            get_sender(),
-            "Only the issuer can credit this credential",
-        );
-        let sys = Tokens::call()
-            .getSysToken()
-            .expect("System token not found")
-            .id;
-
-        Tokens::call().debit(sys, get_sender(), amount, "".into());
-        Tokens::call().credit(sys, CRED_SYS, amount, "".into());
-        Tokens::call_as(CRED_SYS).debit(sys, SERVICE, amount, "".into());
-
-        // A credential's fuel is the named reserve of `cred-sys` that carries its
-        // id: bought, like all fuel, with a transfer in the tokens2 token resources
-        // are billed in. NOT PORTED: what was taken from the issuer above is the old
-        // token service's, so until this service takes its payment in tokens2,
-        // `cred-sys` has nothing to make this transfer with.
-        let fuel_token = VirtualServer::call()
-            .get_billing_token()
-            .expect("Billing not initialized");
-        Tokens2::call_as(CRED_SYS).transfer(
-            fuel_token,
-            Address::own(CRED_SYS),
-            fuel_address(CRED_SYS, Some(&id.to_string())),
-            amount,
-            "".into(),
-            Vec::new(),
-            false,
-        );
-    }
+    // A credential's fuel is the reserve of `cred-sys` named by the
+    // credential's id: the escrow `fuel_address(CRED_SYS, Some(id))` of
+    // `psibase::services::virtual_server`. Whoever funds a credential
+    // transfers into it, in the token resources are billed in; this service
+    // takes no part. A transaction signed by the credential is billed to it
+    // (`checkAuthSys`), and `consume` returns what is left to `cred-sys`.
 
     /// Gets the fingerprint of the specified credential pubkey
     #[allow(non_snake_case)]

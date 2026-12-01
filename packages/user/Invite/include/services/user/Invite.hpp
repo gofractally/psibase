@@ -8,6 +8,7 @@
 #include <services/system/CommonTables.hpp>
 #include <services/user/InviteErrors.hpp>
 #include <services/user/InviteTables.hpp>
+#include <services/user/Tokens2.hpp>
 #include <services/user/tokenTypes.hpp>
 
 namespace UserService
@@ -46,6 +47,23 @@ namespace UserService
 
          void init();
 
+         /// The escrow type, of this service's own, of an inviter's deposit:
+         /// `invite.<inviter>.<kindDeposit>` in the token resources are billed in
+         /// (`VirtualServer::get_billing_token`). An inviter pays for invites by
+         /// transferring into it; `createInvite` draws on it, what an invite did not
+         /// use comes back to it, and the inviter withdraws from it when they like.
+         static constexpr std::uint8_t kindDeposit = UserService::Tokens2::Kind::firstFree;
+         /// The escrow type of what is held for one invite's new accounts:
+         /// `invite.<inviter>.<kindHeld>.<tag of the invite id>`. Only this service
+         /// moves it.
+         static constexpr std::uint8_t kindHeld = UserService::Tokens2::Kind::firstFree + 1;
+
+         /// Publishes this service's offers for the two escrow types in the token
+         /// resources are billed in, so that an inviter's transfer into their
+         /// deposit opens it. Anybody may call it, any number of times: send it
+         /// ahead of the first deposit (the plugin sends it with every invite).
+         void openDeposits();
+
          /// Returns the current minimum cost of creating an invite that can create the specified number of
          /// accounts.
          Quantity getInvCost(uint16_t numAccounts);
@@ -61,9 +79,10 @@ namespace UserService
          /// - `useHooks` is a flag that indicates whether to use hooks to notify the caller when
          ///    the invite is updated
          /// - `resources` is the amount of resources stored in the invite (used when creating
-         ///               new accounts). The caller must send this amount of system tokens to this
-         ///               invite service before calling this action. Use the query interface to check
-         ///               the resources required for an invite of the specified number of accounts.
+         ///               new accounts), in the token resources are billed in. It is taken from
+         ///               the caller's deposit with this service (`kindDeposit`), which must
+         ///               hold at least that much. Use the query interface to check the resources
+         ///               required for an invite of the specified number of accounts.
          ///
          /// If `useHooks` is true, the caller must be an account with a service deployed on it
          /// that implements the InviteHooks interface.
@@ -85,7 +104,8 @@ namespace UserService
          /// Delete the invite and associated data.
          /// Can only be called by the invite creator.
          ///
-         /// If the invite was holding a balance of tokens, the tokens are refunded to the invite creator.
+         /// If the invite was holding a balance of tokens, the tokens are returned to the invite
+         /// creator's deposit with this service.
          /// The return value contains the refund quantity.
          Quantity delInvite(uint32_t inviteId);
 
@@ -109,6 +129,7 @@ namespace UserService
       // clang-format off
       PSIO_REFLECT(Invite,
          method(init),
+         method(openDeposits),
          method(getInvCost, numAccounts),
          method(createInvite, inviteId, payload, numAccounts, useHooks, resources),
          method(createAccount, account, accountKey),

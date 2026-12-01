@@ -312,6 +312,7 @@ pub struct PackagedService<R: Read + Seek> {
     services: Vec<(AccountNumber, usize, ServiceInfo)>,
     data: Vec<(AccountNumber, usize)>,
     postinstall: Vec<PrettyAction>,
+    postboot: Vec<PrettyAction>,
     hash: Checksum256,
 }
 
@@ -587,6 +588,11 @@ impl<R: Read + Seek> PackagedService<R> {
         } else {
             Vec::new()
         };
+        let postboot = if let Ok(file) = archive.by_name("script/postboot.json") {
+            psio::from_ijson::<Vec<PrettyAction>>(&std::io::read_to_string(file)?)?
+        } else {
+            Vec::new()
+        };
 
         Ok(PackagedService {
             archive: archive,
@@ -594,6 +600,7 @@ impl<R: Read + Seek> PackagedService<R> {
             services: services,
             data: data,
             postinstall,
+            postboot,
             hash,
         })
     }
@@ -735,6 +742,30 @@ impl<R: Read + Seek> PackagedService<R> {
     }
     pub fn read_postinstall(&mut self) -> Result<Vec<PrettyAction>, anyhow::Error> {
         Ok(self.postinstall.clone())
+    }
+    pub fn read_postboot(&mut self) -> Result<Vec<PrettyAction>, anyhow::Error> {
+        Ok(self.postboot.clone())
+    }
+    /// The package's `script/postboot.json`: actions that run once, at the
+    /// very end of a boot that includes the package, after every package is
+    /// installed and the system accounts (the first producer, `root`) exist.
+    /// What a network must have before it takes its first transaction, and
+    /// that depends on everything else being in place, goes here. Installing
+    /// the package on a running chain does not run them.
+    pub fn postboot(
+        &mut self,
+        schemas: &SchemaMap,
+        actions: &mut Vec<Action>,
+    ) -> Result<(), anyhow::Error> {
+        actions.append(
+            &mut self
+                .postboot
+                .iter()
+                .map(|act| act.to_action(schemas))
+                .collect::<Result<Vec<Action>, anyhow::Error>>()
+                .with_context(|| format!("Invalid postboot script for {}", self.meta.name))?,
+        );
+        Ok(())
     }
     pub fn postinstall(
         &mut self,
@@ -991,7 +1022,7 @@ impl<R: Read + Seek> PackagedService<R> {
         schemas: &mut SchemaMap,
     ) -> Result<(), anyhow::Error> {
         self.get_all_schemas(schemas);
-        for act in &self.postinstall {
+        for act in self.postinstall.iter().chain(&self.postboot) {
             act.load_schemas(fetcher, schemas).await?
         }
         Ok(())

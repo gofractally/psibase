@@ -963,16 +963,10 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     Ok(())
 }
 
-// Ignored until Invite and Credentials are ported to tokens2: both still
-// take payment in the old `tokens` service, while resources are billed in a
-// tokens2 token, so an invite cannot fund its credential or its new account.
-#[ignore = "Invite and Credentials are still on the old tokens service"]
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "Invite", "Credentials"))]
 fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let invite = invite::Wrapper::SERVICE;
     let cred_sys = credentials::CREDENTIAL_SENDER;
-    // The old system token, which Invite and Credentials take payment in.
-    let sys: psibase::services::tokens::TID = 1;
     let token_prod = chain.login(PRODUCER_ACCOUNT, Wrapper::SERVICE)?;
 
     let token = initial_setup(&chain)?;
@@ -995,8 +989,23 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let min_cost = Decimal::from_str(&min_cost).unwrap().quantity;
     assert!(min_cost.value > 0, "Cost of an invite should be > 0");
 
-    psibase::services::tokens::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .credit(sys, invite, min_cost, "".into())
+    // The inviter pays into its deposit with the invite service, which the
+    // invite draws on: part goes to the invite's credential, whose reserve
+    // pays for the transaction that creates the account, and part is held
+    // for the new account's fuel.
+    invite::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .openDeposits()
+        .get()?;
+    Tokens2::push_from(&chain, PRODUCER_ACCOUNT)
+        .transfer(
+            token,
+            Address::own(PRODUCER_ACCOUNT),
+            Address::held(invite, PRODUCER_ACCOUNT, invite::KIND_DEPOSIT),
+            min_cost,
+            "".into(),
+            vec![],
+            false,
+        )
         .get()?;
     let inv_pubkey_der = pem::parse(public_key.trim())
         .map_err(|e| psibase::Error::new(e))?
@@ -1074,6 +1083,12 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
             .raw_retval,
     )?;
     assert_eq!(cred_resources.value, min_resource_buffer);
+
+    // The new account has the fuel the invite held for it.
+    let new_fuel = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .get_resources(account!("alicealice"))
+        .get()?;
+    assert!(new_fuel.value > 0, "the invited account has no fuel");
 
     Ok(())
 }
