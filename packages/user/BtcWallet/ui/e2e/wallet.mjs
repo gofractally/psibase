@@ -10,8 +10,8 @@
 //     yarn node e2e/wallet.mjs <port> [name]
 //
 // What it holds the wallet to:
-//   - a new account is led to make its vault, and comes back to a wallet
-//     with addresses derived from the vault's public keys;
+//   - a new account's vault is made by its passkey at sign-up, and the
+//     wallet opens with addresses derived from the vault's public keys;
 //   - a payment from a native SegWit address and one from a Taproot
 //     address are signed by the vault with no passkey prompt, and the
 //     transactions that are broadcast are valid: each input's signature
@@ -167,7 +167,7 @@ const check = (ok, what) => {
 };
 const T = 45000;
 const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
-const prompts = () => log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
+const prompts = (host) => log.filter((l) => l.includes("PASSKEY_PROMPT") && (!host || l.includes(host))).length;
 const shot = (name) => page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
 
 /** Through the sign-in page to the wallet, doing each thing a visitor would once. */
@@ -223,16 +223,10 @@ const pay = async (to, amount) => {
     return btc.Transaction.fromRaw(hex.decode(posted[posted.length - 1]), { allowUnknownOutputs: true });
 };
 
-await step(`${A} signs up and opens the wallet: it asks for a vault, the vault is made on its own page, and the wallet opens`, async () => {
+await step(`${A} signs up and opens the wallet: the passkey that made the account made its vault, and the wallet opens with nothing more asked`, async () => {
     await enter(A);
-    const toVault = page.getByRole("link", { name: "Create vault" }).or(page.getByRole("button", { name: "Create vault" })).first();
-    await toVault.waitFor({ timeout: T });
-    await shot("1-needs-vault");
-    await toVault.click();
-    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
-    await page.click("#act");
-    await page.waitForURL((u) => u.origin === WALLET, { timeout: T });
     await page.getByTestId("balance").waitFor({ timeout: T });
+    check(prompts(`vault.${root}`) === 0 && prompts(`btcwallet.${root}`) === 0, "a passkey was asked for outside the sign-in page");
     await shot("2-empty-wallet");
 });
 
@@ -338,8 +332,10 @@ await step("an existing wallet is brought in by typing its phrase on the vault's
     await page.goto(`${WALLET}/settings`);
     await page.getByTestId("import-wallet").click();
     await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
-    await page.waitForSelector("#import:not([hidden])", { timeout: T });
+    await page.waitForFunction(() => document.getElementById("lede")?.textContent?.includes("asks to use keys"), null, { timeout: T });
     check((await page.locator("#lede").innerText()).includes("btcwallet asks to use keys you already have"), "the vault does not say who asks");
+    await page.click("#act");
+    await page.waitForSelector("#import:not([hidden])", { timeout: T });
     // The phrase of BIP84's test vectors.
     await page.fill("#import-words", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
     await page.click('#import button[type="submit"]');

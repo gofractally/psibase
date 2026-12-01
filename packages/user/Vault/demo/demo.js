@@ -74,8 +74,9 @@ const refresh = async () => {
         $("state").className = status.state === "unlocked" ? "ok" : "";
         const unlock = $("unlock");
         unlock.hidden = !(status.state === "none" || status.state === "locked");
-        unlock.textContent = status.state === "none" ? "Create this account's vault" : "Unlock the vault";
-        unlock.href = `${status.page}&return=${encodeURIComponent(location.href)}`;
+        unlock.textContent = "Unlock with your passkey";
+        // The account's passkey, on the network's sign-in page, and back.
+        unlock.href = `${siblingUrl(null, "supervisor", null)}/sign-in.html?${new URLSearchParams({ step: "vault", account: status.account, return: location.href })}`;
         const signIn = $("sign-in");
         signIn.hidden = status.state !== "signed-out";
         signIn.href = `${siblingUrl(null, "supervisor", null)}/sign-in.html?${new URLSearchParams({ app: location.hostname.split(".")[0], path: "/" })}`;

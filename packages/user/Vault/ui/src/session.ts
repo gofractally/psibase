@@ -4,8 +4,7 @@ import { scryptAsync } from "@noble/hashes/scrypt";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import { ERASABLE, IMPORTED, Keys, cleanPhrase } from "./core";
-import { rootFrom, stateKey, wrapKey } from "./derive";
-import { createPasskey, readSecret } from "./passkey";
+import { stateKey } from "./derive";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -94,69 +93,72 @@ export const destroyErasable = async (account: string, service: string, name: st
     }
 };
 
-/** Makes the account's vault: a new secret, wrapped under a new passkey. */
-export const createVault = async (account: string, onSecondTouch: () => void) => {
-    const id = await idOf(account);
-    if (await store.load(id)) throw new Error("This account already has a vault in this browser.");
-    const { credentialId, secret } = await createPasskey(rootHost().replace(/:\d+$/, ""), account, onSecondTouch);
-    const chainBytes = await chainId();
-    const root = rootFrom(chainBytes, secret);
-    secret.fill(0);
-    const v = crypto.getRandomValues(new Uint8Array(32));
-    await store.create(id, await store.wrap(id, wrapKey(chainBytes, root, account), credentialId, v));
-    root.fill(0);
-    await store.remember(id, v);
-    v.fill(0);
-};
-
-/** Unlocks the account's vault with one of its passkeys. */
-export const unlockVault = async (account: string) => {
-    const id = await idOf(account);
-    const record = await store.load(id);
-    if (!record) throw new Error("This account has no vault in this browser.");
-    const { credentialId, secret } = await readSecret(record.wrappers.map((w) => w.credentialId));
-    const chainBytes = await chainId();
-    const root = rootFrom(chainBytes, secret);
-    secret.fill(0);
-    const wrapper = record.wrappers.find((w) => bytesToHex(w.credentialId) === bytesToHex(credentialId));
-    if (!wrapper) throw new Error("That passkey is not one of this vault's.");
-    let v: Uint8Array;
-    try {
-        v = await store.unwrap(id, wrapKey(chainBytes, root, account), wrapper);
-    } catch {
-        // The vault is never replaced because it would not open.
-        throw new Error("That passkey did not open this vault.");
-    } finally {
-        root.fill(0);
-    }
-    await store.remember(id, v);
-    v.fill(0);
-};
-
 export const lockVault = async (account: string) => store.lock(await idOf(account));
 
+/** Thrown where the account's passkey has to be used first. */
+export class NeedsPasskey extends Error {
+    constructor() {
+        super("Your passkey is needed for this.");
+    }
+}
+
 /**
- * V, by the passkey and not from the cache: for what must not happen just
- * because the vault was left unlocked (showing private material, making a
- * backup).
+ * Opens the account's vault with a wrap key (gofractally/psibase#2334,
+ * sections 2 and 8). The key is made from the account's passkey where the
+ * passkey is used, at sign-in, and comes here through Supervisor's origin;
+ * the vault never sees the passkey or its root.
+ *
+ * - No vault yet: one is made, with a new secret (or the one just read
+ *   from a backup file), wrapped under this key.
+ * - A vault: it is unlocked if the key opens one of its wrappers. If it
+ *   opens none the vault is left exactly as it is: it is never replaced
+ *   because it would not open.
+ *
+ * `fresh`: the passkey was used just now for the vault's own page, which
+ * may then do the one thing it asked for.
  */
-const secretByPasskey = async (account: string): Promise<Uint8Array> => {
+export const openWith = async (
+    account: string,
+    key: Uint8Array,
+    credentialId: Uint8Array,
+    fresh: boolean,
+): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
     const record = await store.load(id);
-    if (!record) throw new Error("This account has no vault in this browser.");
-    const { credentialId, secret } = await readSecret(record.wrappers.map((w) => w.credentialId));
-    const chainBytes = await chainId();
-    const root = rootFrom(chainBytes, secret);
-    secret.fill(0);
-    const wrapper = record.wrappers.find((w) => bytesToHex(w.credentialId) === bytesToHex(credentialId));
-    try {
-        if (!wrapper) throw new Error();
-        return await store.unwrap(id, wrapKey(chainBytes, root, account), wrapper);
-    } catch {
-        throw new Error("That passkey did not open this vault.");
-    } finally {
-        root.fill(0);
+    let outcome: "created" | "restored" | "unlocked" = "unlocked";
+    let v: Uint8Array | undefined;
+    if (!record) {
+        const restoring = await store.takeRestore(id);
+        v = restoring?.v ?? crypto.getRandomValues(new Uint8Array(32));
+        await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state);
+        outcome = restoring ? "restored" : "created";
+    } else {
+        for (const wrapper of record.wrappers) {
+            try {
+                v = await store.unwrap(id, key, wrapper);
+                break;
+            } catch {
+                // Not this wrapper's key.
+            }
+        }
+        if (!v) throw new Error("wrong-passkey");
     }
+    await store.remember(id, v);
+    v.fill(0);
+    if (fresh) await store.markProved(id);
+    return outcome;
+};
+
+/** Whether the passkey was used just now for the vault's page. */
+export const isProved = async (account: string) => store.isProved(await idOf(account));
+
+/** V, for one action that the passkey was just used for. */
+const secretByPasskey = async (account: string): Promise<Uint8Array> => {
+    const id = await idOf(account);
+    if (!(await store.takeProved(id))) throw new NeedsPasskey();
+    const v = await store.recall(id);
+    if (!v) throw new NeedsPasskey();
+    return v;
 };
 
 /** The 24 words of one of a service's hierarchies, after the passkey. */
@@ -197,63 +199,6 @@ export const importPhrase = async (account: string, service: string, name: strin
         v.fill(0);
     }
 };
-
-/**
- * Replaces the vault's passkey (section 10). The secret, and so every key,
- * stays what it is; only what unlocks it changes.
- *
- * 1. the present passkey opens the vault;
- * 2. a new passkey is made and a wrapper of the same secret under it is
- *    added, beside the old one;
- * 3. the new passkey alone is used to open what is stored, and what it
- *    opens is compared with the secret;
- * 4. only then are the old wrappers dropped.
- *
- * Stopping anywhere before the last step leaves the vault openable by the
- * old passkey, and after step 2 by either.
- */
-export const replacePasskey = async (account: string, say: (stage: string) => void) => {
-    const id = await idOf(account);
-    say("First, your present passkey.");
-    const v = await secretByPasskey(account);
-    try {
-        const chainBytes = await chainId();
-        say("Now create the new passkey.");
-        const made = await createPasskey(rootHost().replace(/:\d+$/, ""), account, () =>
-            say("One more touch: confirm with the passkey you just made."),
-        );
-        const root = rootFrom(chainBytes, made.secret);
-        made.secret.fill(0);
-        await store.addWrapper(id, await store.wrap(id, wrapKey(chainBytes, root, account), made.credentialId, v));
-        root.fill(0);
-
-        say("Last, use the new passkey once more, to be sure it opens the vault.");
-        const check = await readSecret([made.credentialId]);
-        const again = rootFrom(chainBytes, check.secret);
-        check.secret.fill(0);
-        const stored = (await store.load(id))?.wrappers.find(
-            (w) => bytesToHex(w.credentialId) === bytesToHex(made.credentialId),
-        );
-        let opened: Uint8Array | undefined;
-        try {
-            opened = stored && (await store.unwrap(id, wrapKey(chainBytes, again, account), stored));
-        } catch {
-            opened = undefined;
-        } finally {
-            again.fill(0);
-        }
-        if (!opened || bytesToHex(opened) !== bytesToHex(v))
-            throw new Error("The new passkey did not open the vault. Your present passkey still does; nothing was removed.");
-        opened.fill(0);
-        await store.keepOnlyWrapper(id, made.credentialId);
-        await store.remember(id, v);
-    } finally {
-        v.fill(0);
-    }
-};
-
-/** How many passkeys open the account's vault. */
-export const passkeyCount = async (account: string) => (await store.load(await idOf(account)))?.wrappers.length ?? 0;
 
 // ------------------------------------------------------------ backup file
 //
@@ -328,11 +273,12 @@ export const backupFile = async (account: string, password: string): Promise<str
 };
 
 /**
- * Brings a vault back from a backup file: the same secret, so the same
- * keys, wrapped under a new passkey. Only where the account has no vault:
- * one that exists is never replaced.
+ * Reads a vault from a backup file and holds it until the account's
+ * passkey is used: it is then wrapped under that passkey (`openWith`), with
+ * the same secret and so the same keys. Only where the account has no
+ * vault: one that exists is never replaced.
  */
-export const restoreVault = async (account: string, text: string, password: string, onSecondTouch: () => void) => {
+export const restoreVault = async (account: string, text: string, password: string) => {
     const id = await idOf(account);
     if (await store.load(id)) throw new Error("This account already has a vault in this browser.");
     let file: BackupFile;
@@ -358,17 +304,11 @@ export const restoreVault = async (account: string, text: string, password: stri
         throw new Error("The password does not open that backup.");
     }
     if (v.length !== 32) throw new Error("That backup is damaged.");
-    const { credentialId, secret } = await createPasskey(rootHost().replace(/:\d+$/, ""), account, onSecondTouch);
-    const chainBytes = await chainId();
-    const root = rootFrom(chainBytes, secret);
-    secret.fill(0);
-    await store.create(
+    await store.holdRestore(
         id,
-        await store.wrap(id, wrapKey(chainBytes, root, account), credentialId, v),
+        v,
         file.state && { nonce: hexToBytes(file.state.nonce), data: hexToBytes(file.state.data) },
     );
-    root.fill(0);
-    await store.remember(id, v);
     v.fill(0);
 };
 

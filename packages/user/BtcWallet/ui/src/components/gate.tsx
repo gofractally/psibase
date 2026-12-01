@@ -84,16 +84,16 @@ export const Gate = (): ReactNode => {
         return (
             <Card
                 icon={<KeyRound className="size-8" />}
-                title="Create your wallet's vault"
+                title="Set up your wallet"
                 action={
                     <PrimaryButton className="w-full" onClick={unlock}>
-                        Create vault
+                        Continue with your passkey
                     </PrimaryButton>
                 }
             >
                 <p>
-                    The vault makes and keeps the keys to your bitcoin on this
-                    device. You will come straight back here when it is done.
+                    Your passkey makes the vault that keeps this wallet's
+                    keys on this device. You will come straight back here.
                 </p>
                 <KeysNote />
             </Card>
@@ -105,7 +105,7 @@ export const Gate = (): ReactNode => {
                 title="Unlock your vault"
                 action={
                     <PrimaryButton className="w-full" onClick={unlock}>
-                        Unlock
+                        Unlock with your passkey
                     </PrimaryButton>
                 }
             >

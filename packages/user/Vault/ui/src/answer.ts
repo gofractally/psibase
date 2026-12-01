@@ -9,7 +9,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { ERASABLE, IMPORTED, type KeyRef, VaultError } from "./core";
 import { accountNumber } from "./derive";
-import { createErasable, keysOf, stateOf, ticketFor } from "./session";
+import { createErasable, keysOf, openWith, stateOf, ticketFor } from "./session";
 
 interface WireRef {
     seed: string;
@@ -37,6 +37,11 @@ export type Op =
     /** Asks that the vault's own page take a phrase in, under a name of the imported kind. */
     | { op: "import-ticket"; seed: string }
     | { op: "list-imported" }
+    /**
+     * From Supervisor's sign-in page only, where the account's passkey was
+     * just used: the wrap key made from it, which opens or makes the vault.
+     */
+    | { op: "unlock"; wrapKey: string; credentialId: string; fresh?: boolean }
     /** Makes an erasable sub-seed of the caller's, under a name of that kind. */
     | { op: "create-erasable"; seed: string }
     | { op: "list-erasable" }
@@ -57,6 +62,21 @@ export const answer = async (service: string, account: string, request: Op): Pro
     if (accountNumber(service) === 0n || accountNumber(account) === 0n)
         throw new VaultError("invalid-input", "the caller is not named");
     if (request.op === "status") return { state: await stateOf(account) };
+
+    if (request.op === "unlock") {
+        // Only Supervisor's own pages make this request: an app's call goes
+        // through host:vault, which has no such operation.
+        if (service !== "supervisor") throw new VaultError("invalid-input", "not a request an app can make");
+        const key = hexToBytes(request.wrapKey);
+        if (key.length !== 32) throw new VaultError("invalid-input", "a wrap key is 32 bytes");
+        try {
+            return { outcome: await openWith(account, key, hexToBytes(request.credentialId), request.fresh === true) };
+        } catch (e) {
+            if (e instanceof Error && e.message === "wrong-passkey")
+                throw new VaultError("wrong-passkey", "that passkey does not open this account's vault");
+            throw e;
+        }
+    }
 
     if (request.op === "export-ticket" || request.op === "import-ticket" || request.op === "destroy-ticket") {
         // Nothing private is returned or taken here: only the id of a

@@ -4,7 +4,9 @@
 // Per account and network there are two things:
 //
 // - the header: one wrapper of V per passkey (V encrypted under that
-//   passkey's wrap key). Not secret; useless without the passkey.
+//   passkey's wrap key). Not secret; useless without the passkey. The wrap
+//   key is made from the account's passkey where that passkey is used, at
+//   sign-in, and handed to the vault; the vault never sees the passkey.
 // - the cache: V itself, encrypted under an AES-GCM key that the browser
 //   will not export, so that a page load does not ask for the passkey. It
 //   has an end, and it is gone at lock.
@@ -48,6 +50,12 @@ export interface VaultRecord {
      */
     state?: { nonce: Uint8Array; data: Uint8Array };
     cache?: Cache;
+    /**
+     * Until when the account's passkey counts as just used: set when
+     * sign-in hands over the wrap key after a prompt made for the vault,
+     * and spent by the one action that asked for it.
+     */
+    proved?: number;
 }
 
 /** What the encrypted state holds. */
@@ -116,23 +124,6 @@ export const unwrap = async (id: string, wrapKey: Uint8Array, wrapper: Wrapper):
 export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"]) => {
     if (await load(id)) throw new Error("This account already has a vault in this browser.");
     await save({ id, revision: 1, wrappers: [wrapper], state });
-};
-
-/** One more way to unlock: a wrapper of the same V under another passkey. */
-export const addWrapper = async (id: string, wrapper: Wrapper) => {
-    const record = await load(id);
-    if (!record) throw new Error("No vault to add a passkey to.");
-    await save({ ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] });
-};
-
-/** Drops every wrapper but one passkey's. Only once that one is known to work. */
-export const keepOnlyWrapper = async (id: string, credentialId: Uint8Array) => {
-    const record = await load(id);
-    if (!record) return;
-    const same = (a: Uint8Array) => a.length === credentialId.length && a.every((v, i) => v === credentialId[i]);
-    const kept = record.wrappers.filter((w) => same(w.credentialId));
-    if (kept.length !== 1) throw new Error("The passkey to keep is not one of this vault's.");
-    await save({ ...record, revision: record.revision + 1, wrappers: kept });
 };
 
 export const readContents = async (id: string, stateKey: Uint8Array): Promise<Contents> => {
@@ -214,16 +205,59 @@ export const putTicket = async (ticket: Omit<Ticket, "id" | "until">): Promise<s
     return id.slice("ticket:".length);
 };
 
-/** The ticket, once: it is deleted as it is read. */
-export const takeTicket = async (ticket: string): Promise<Ticket | undefined> => {
-    const id = `ticket:${ticket}`;
-    const found = (await run<unknown>("readonly", (s) => s.get(id))) as Ticket | undefined;
-    if (!found) return undefined;
-    await run("readwrite", (s) => s.delete(id));
-    return found.until > Date.now() ? found : undefined;
+/** The ticket, while it lasts. It is dropped when what it asked for is done. */
+export const readTicket = async (ticket: string): Promise<Ticket | undefined> => {
+    const found = (await run<unknown>("readonly", (s) => s.get(`ticket:${ticket}`))) as Ticket | undefined;
+    return found && found.until > Date.now() ? found : undefined;
 };
+export const dropTicket = (ticket: string) => run("readwrite", (s) => s.delete(`ticket:${ticket}`));
 
 export const lock = async (id: string) => {
     const record = await load(id);
-    if (record?.cache) await save({ ...record, cache: undefined });
+    if (record?.cache) await save({ ...record, cache: undefined, proved: undefined });
+};
+
+/** How long a passkey prompt made for the vault's page stays good for its action. */
+const PROVED_MS = 5 * 60 * 1000;
+
+export const markProved = async (id: string) => {
+    const record = await load(id);
+    if (record) await save({ ...record, proved: Date.now() + PROVED_MS });
+};
+export const isProved = async (id: string) => ((await load(id))?.proved ?? 0) > Date.now();
+/** True once, if the passkey was just used for the vault's page. */
+export const takeProved = async (id: string) => {
+    const record = await load(id);
+    if (!record || (record.proved ?? 0) <= Date.now()) return false;
+    await save({ ...record, proved: undefined });
+    return true;
+};
+
+// A vault read from a backup file, waiting for the account's passkey to be
+// used so that it can be wrapped under it. Kept as the unlocked cache is:
+// under a key the browser will not export, for a few minutes.
+
+interface Restoring {
+    id: string;
+    key: CryptoKey;
+    iv: Uint8Array;
+    data: ArrayBuffer;
+    state?: VaultRecord["state"];
+    until: number;
+}
+
+export const holdRestore = async (id: string, v: Uint8Array, state?: VaultRecord["state"]) => {
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, v as BufferSource);
+    await run("readwrite", (s) => s.put({ id: `restore:${id}`, key, iv, data, state, until: Date.now() + PROVED_MS }));
+};
+
+export const takeRestore = async (id: string): Promise<{ v: Uint8Array; state?: VaultRecord["state"] } | undefined> => {
+    const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;
+    if (!found) return undefined;
+    await run("readwrite", (s) => s.delete(`restore:${id}`));
+    if (found.until <= Date.now()) return undefined;
+    const v = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: found.iv as BufferSource }, found.key, found.data));
+    return { v, state: found.state };
 };

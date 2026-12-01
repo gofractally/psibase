@@ -1,31 +1,31 @@
-// The vault's own page: make, unlock, lock, back up or restore one
-// account's vault; show a recovery phrase an app asked to have shown; take
-// one in that an app asked for.
+// The vault's own page: see, lock, back up or restore one account's vault;
+// show a recovery phrase, take one in, or destroy keys, when an app asked.
 //
 //   /?account=<name>&return=<url on this network>
 //   /?account=<name>&export=<ticket>&return=<url>     (tickets are made through Supervisor)
 //   /?account=<name>&import=<ticket>&return=<url>
+//   /?account=<name>&destroy=<ticket>&return=<url>
 //
-// The account is named by whoever sent the visitor here. It does not have
-// to be proven: a vault is a secret of this browser's own making, and
-// making one under a name gives nothing of anyone else's.
+// The vault has no passkey of its own: it is opened by the account's
+// passkey, which is used on the network's sign-in page. Where this page
+// needs the passkey it sends the visitor there and is come back to
+// (`go` names what to carry on with).
 import { accountNumber } from "./derive";
-import { Cancelled } from "./passkey";
 import {
+    NeedsPasskey,
     type State,
     backupFile,
-    createVault,
     destroyErasable,
     importPhrase,
+    isProved,
     lockVault,
     phraseByPasskey,
-    replacePasskey,
     restoreVault,
     rootHost,
     stateOf,
-    unlockVault,
+    supervisorOrigin,
 } from "./session";
-import { type Ticket, takeTicket } from "./store";
+import { type Ticket, dropTicket, readTicket } from "./store";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = new URLSearchParams(location.search);
@@ -51,16 +51,33 @@ const say = (id: string, text: string) => {
     el.hidden = !text;
 };
 
+/**
+ * To the sign-in page for the account's passkey, and back. `fresh`: the
+ * passkey is asked for whatever the vault's state, for one action here.
+ */
+const toPasskey = (back: string, fresh: boolean) => {
+    const params = new URLSearchParams({ step: "vault", account, return: back });
+    if (fresh) params.set("fresh", "1");
+    location.assign(`${supervisorOrigin()}/sign-in.html?${params}`);
+};
+
+/** This page again, to carry on with `go` once the passkey has been used. */
+const hereWith = (go: string) => {
+    const url = new URL(location.href);
+    url.searchParams.set("go", go);
+    return url.href;
+};
+
 const WORDS: Record<State, { state: string; lede: string; act: string }> = {
     none: {
         state: "No vault yet",
-        lede: "Make a vault for this account. You will be asked to create a passkey; it is what unlocks the vault from now on.",
-        act: "Create vault",
+        lede: "This account's vault is made with its passkey, the one you sign in with. It holds the keys apps use for you.",
+        act: "Continue with your passkey",
     },
     locked: {
         state: "Locked",
-        lede: "Use this vault's passkey to unlock it. Apps you use can then ask it for signatures until it locks again.",
-        act: "Unlock with passkey",
+        lede: "Use your passkey to unlock the vault. Apps you use can then ask it for signatures until it locks again.",
+        act: "Unlock with your passkey",
     },
     unlocked: {
         state: "Unlocked",
@@ -70,12 +87,17 @@ const WORDS: Record<State, { state: string; lede: string; act: string }> = {
 };
 
 /** What the page is showing besides the vault's state. */
-let panel: "none" | "backup" | "restore" | "phrase" = "none";
-/** A request to show a phrase, or to take one in, read once from its ticket. */
+let panel: "none" | "backup" | "restore" | "phrase" | "import" = "none";
+/** A request to show a phrase, take one in or destroy keys, from its ticket. */
 let asked: Ticket | undefined;
+let ticketId = "";
 const showing = () => asked?.kind === "export";
 const taking = () => asked?.kind === "import";
 const destroying = () => asked?.kind === "destroy";
+const finished = async () => {
+    if (ticketId) await dropTicket(ticketId);
+    asked = undefined;
+};
 
 const render = async () => {
     $("host").textContent = location.hostname;
@@ -98,38 +120,40 @@ const render = async () => {
     $("backup").hidden = panel !== "backup";
     $("restore").hidden = panel !== "restore";
     $("phrase").hidden = panel !== "phrase";
-    $("import").hidden = !(taking() && state !== "none");
+    $("import").hidden = panel !== "import";
     const plain = panel === "none";
     $("show-backup").hidden = !(plain && state !== "none" && !asked);
     $("show-restore").hidden = !(plain && state === "none");
-    $("replace-passkey").hidden = !(plain && state !== "none" && !asked);
     $("lock").hidden = !(plain && state === "unlocked" && !asked);
 
-    if (asked && destroying() && state !== "none") {
-        $("title").textContent = "Destroy keys";
-        say(
-            "lede",
-            `${asked.service} asks to destroy its keys "${asked.seed}". Everything they protect is lost for good in this vault. A backup file saved before now still holds them. You will be asked for your passkey.`,
-        );
-        say("act", "Destroy these keys");
-    } else if (taking() && state !== "none") {
-        $("title").textContent = "Bring in a recovery phrase";
-        say(
-            "lede",
-            `${asked!.service} asks to use keys you already have. Enter their recovery phrase below. It is kept in this vault; ${asked!.service} does not receive it. You will be asked for your passkey.`,
-        );
-        say("act", "");
-    } else if (asked && showing() && state !== "none" && panel !== "phrase") {
-        // An app asked, through Supervisor, that one of its phrases be shown.
-        $("title").textContent = "Show a recovery phrase";
-        say(
-            "lede",
-            `${asked.service} asks to show you the recovery phrase of its keys "${asked.seed}". It is shown on this page only; ${asked.service} does not receive it. You will be asked for your passkey.`,
-        );
-        say("act", "Show the phrase");
+    if (asked && state !== "none" && plain) {
+        const what = destroying()
+            ? {
+                  title: "Destroy keys",
+                  lede: `${asked.service} asks to destroy its keys "${asked.seed}". Everything they control is lost for good in this vault. A backup file saved before now still holds them. You will be asked for your passkey.`,
+                  act: "Destroy these keys",
+              }
+            : taking()
+              ? {
+                    title: "Bring in a recovery phrase",
+                    lede: `${asked.service} asks to use keys you already have. You will be asked for your passkey, and then for their recovery phrase. It is kept in this vault; ${asked.service} does not receive it.`,
+                    act: "Continue with your passkey",
+                }
+              : {
+                    title: "Show a recovery phrase",
+                    lede: `${asked.service} asks to show you the recovery phrase of its keys "${asked.seed}". It is shown on this page only; ${asked.service} does not receive it. You will be asked for your passkey.`,
+                    act: "Show the phrase",
+                };
+        $("title").textContent = what.title;
+        say("lede", what.lede);
+        say("act", what.act);
     } else if (panel === "phrase") {
         $("title").textContent = "Recovery phrase";
         say("lede", `The 24 words of ${asked?.service ?? "the app"}'s keys "${asked?.seed ?? ""}", in order. They restore those keys anywhere a standard 24-word phrase is accepted.`);
+        say("act", "");
+    } else if (panel === "import") {
+        $("title").textContent = "Bring in a recovery phrase";
+        say("lede", `Enter the recovery phrase of the keys ${asked?.service ?? "the app"} is to use.`);
         say("act", "");
     } else {
         $("title").textContent = "Vault";
@@ -149,38 +173,44 @@ const busy = (on: boolean) => {
     for (const el of document.querySelectorAll<HTMLButtonElement>("button")) el.disabled = on;
 };
 
-/** Runs one action, with its failure said in words and a cancelled passkey said in none. */
-const run = async (action: () => Promise<void>) => {
+/**
+ * Runs one action. If it needs the passkey first, the visitor goes to use
+ * it and comes back to `go`; a failure is said in words.
+ */
+const run = async (go: string, action: () => Promise<void>) => {
     say("notice", "");
     busy(true);
     try {
         await action();
     } catch (e) {
-        // A closed passkey dialog and a device that would not make or use
-        // one look the same to a page; either way nothing was changed.
-        say(
-            "notice",
-            e instanceof Cancelled
-                ? "No passkey was used, so nothing was changed. If your device refused, it may be unable to hold another passkey."
-                : e instanceof Error
-                  ? e.message
-                  : String(e),
-        );
+        if (e instanceof NeedsPasskey) {
+            toPasskey(hereWith(go), true);
+            return;
+        }
+        say("notice", e instanceof Error ? e.message : String(e));
     } finally {
         busy(false);
     }
     await render();
 };
 
-$("act").addEventListener("click", () =>
-    run(async () => {
+/** Shows `panel` once the passkey has just been used; otherwise goes to use it. */
+const openPanel = async (which: "backup" | "import") => {
+    if (!(await isProved(account))) return toPasskey(hereWith(which), true);
+    panel = which;
+    await render();
+};
+
+const act = () =>
+    run(showing() ? "show" : "destroy", async () => {
         const state = await stateOf(account);
         if (asked && destroying() && state !== "none") {
             await destroyErasable(account, asked.service, asked.seed);
-            asked = undefined;
+            await finished();
             if (returnTo) location.replace(returnTo);
             return;
         }
+        if (asked && taking() && state !== "none") return openPanel("import");
         if (asked && showing() && state !== "none") {
             const phrase = await phraseByPasskey(account, asked.service, asked.seed);
             $("words").replaceChildren(
@@ -189,16 +219,16 @@ $("act").addEventListener("click", () =>
             panel = "phrase";
             return;
         }
-        if (state === "none")
-            await createVault(account, () => say("lede", "One more touch: confirm with the passkey you just made."));
-        else await unlockVault(account);
-        if (returnTo && !asked) location.replace(returnTo);
-    }),
-);
+        // No vault, or a locked one: the account's passkey makes or opens
+        // it, and the visitor goes on to where they were headed.
+        toPasskey(returnTo && !asked ? returnTo : location.href, false);
+    });
 
-$("phrase-hide").addEventListener("click", () => {
+$("act").addEventListener("click", () => void act());
+
+$("phrase-hide").addEventListener("click", async () => {
     $("words").replaceChildren();
-    asked = undefined;
+    await finished();
     panel = "none";
     if (returnTo) location.replace(returnTo);
     else void render();
@@ -206,28 +236,19 @@ $("phrase-hide").addEventListener("click", () => {
 
 $("import").addEventListener("submit", (event) => {
     event.preventDefault();
-    void run(async () => {
+    void run("import", async () => {
         const words = $<HTMLTextAreaElement>("import-words");
         await importPhrase(account, asked!.service, asked!.seed, words.value);
         words.value = "";
-        asked = undefined;
+        await finished();
+        panel = "none";
         if (returnTo) location.replace(returnTo);
     });
 });
 
-$("lock").addEventListener("click", () => run(() => lockVault(account)));
+$("lock").addEventListener("click", () => run("", () => lockVault(account)));
 
-$("replace-passkey").addEventListener("click", () =>
-    run(async () => {
-        await replacePasskey(account, (stage) => say("lede", stage));
-        say("notice", "");
-    }),
-);
-
-$("show-backup").addEventListener("click", () => {
-    panel = "backup";
-    void render();
-});
+$("show-backup").addEventListener("click", () => void openPanel("backup"));
 $("backup-cancel").addEventListener("click", () => {
     panel = "none";
     $<HTMLFormElement>("backup").reset();
@@ -235,7 +256,7 @@ $("backup-cancel").addEventListener("click", () => {
 });
 $("backup").addEventListener("submit", (event) => {
     event.preventDefault();
-    void run(async () => {
+    void run("backup", async () => {
         const password = $<HTMLInputElement>("backup-pass").value;
         if (password !== $<HTMLInputElement>("backup-pass2").value)
             throw new Error("The two passwords are not the same.");
@@ -264,30 +285,39 @@ $("restore-cancel").addEventListener("click", () => {
 });
 $("restore").addEventListener("submit", (event) => {
     event.preventDefault();
-    void run(async () => {
+    void run("", async () => {
         const file = $<HTMLInputElement>("restore-file").files?.[0];
         if (!file) throw new Error("Choose the backup file.");
-        if (file.size > 16384) throw new Error("That is not a vault backup file.");
-        await restoreVault(account, await file.text(), $<HTMLInputElement>("restore-pass").value, () =>
-            say("lede", "One more touch: confirm with the passkey you just made."),
-        );
+        if (file.size > 65536) throw new Error("That is not a vault backup file.");
+        await restoreVault(account, await file.text(), $<HTMLInputElement>("restore-pass").value);
         $<HTMLFormElement>("restore").reset();
-        panel = "none";
-        if (returnTo) location.replace(returnTo);
+        // Read and held; the account's passkey now makes it this browser's.
+        toPasskey(returnTo ?? location.origin + location.pathname + `?account=${account}`, false);
     });
 });
 
 const start = async () => {
     const kind = query.has("import") ? "import" : query.has("destroy") ? "destroy" : "export";
-    const ticket = query.get(kind);
-    if (ticket) {
-        const found = await takeTicket(ticket);
+    ticketId = query.get(kind) ?? "";
+    if (ticketId) {
+        const found = await readTicket(ticketId);
         // A ticket for another account or of the other kind, or one that
         // has run out, does nothing.
         if (found && found.account === account && found.kind === kind) asked = found;
         else say("notice", "That request has run out. Ask again from the app.");
     }
+    // Back from the passkey: carry on with what was being done.
+    const go = query.get("go");
+    if (go) {
+        const url = new URL(location.href);
+        url.searchParams.delete("go");
+        history.replaceState(null, "", url);
+    }
+    if (go === "backup" || (go === "import" && taking())) {
+        if (await isProved(account)) panel = go;
+    }
     await render();
+    if ((go === "show" && showing()) || (go === "destroy" && destroying())) await act();
 };
 
 void start().catch((e) => say("notice", e instanceof Error ? e.message : String(e)));

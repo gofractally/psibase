@@ -9,7 +9,7 @@
 // What it holds the pages to:
 //   - an app's page gets a public key and a signature through Supervisor,
 //     and the signature is valid; the private key is in no storage but the
-//     vault origin's;
+//     vault origin's; the account's one passkey opens it;
 //   - an app's page that messages the vault directly gets no answer;
 //   - the same key reference is another key for another app;
 //   - a page load asks for no passkey, and loads no vault frame until a key
@@ -102,6 +102,8 @@ const T = 30000;
 const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
 const text = async (sel) => ((await page.locator(sel).innerText()) ?? "").trim();
 const prompts = (host) => log.filter((l) => l.includes("PASSKEY_PROMPT") && (!host || l.includes(host))).length;
+/** The passkey was asked for once, on the sign-in page, and nowhere else. */
+const once = () => prompts() === 1 && prompts(`supervisor.${root}`) === 1;
 const stateIs = (want) =>
     page.waitForFunction((w) => document.getElementById("state")?.textContent === w, want, { timeout: T });
 
@@ -138,25 +140,15 @@ const enter = async (url, name) => {
     }
 };
 
-await step(`${A} signs up and opens the demo app: no vault yet, and the vault was not loaded to find that out twice`, async () => {
+await step(`${A} signs up and opens the demo app: the one passkey made the account and its vault, and the app can use its key at once`, async () => {
     await enter(`${DEMO}/`, A);
-    await stateIs("this account has no vault in this browser yet");
-    check((await text("#account")) === A, `signed in as ${await text("#account")}`);
-    check(await visible("#unlock"), "no way to make a vault is offered");
-    check(!(await visible("#use")), "the key is offered with no vault");
-});
-
-await step("the vault is made on the vault's own page, with a passkey of the vault's host, and the app is unlocked on return", async () => {
-    await page.click("#unlock");
-    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
-    check((await text("#state-text")) === "No vault yet", `the vault page says ${await text("#state-text")}`);
-    await page.click("#act");
-    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
     await stateIs("unlocked");
-    check(prompts(`vault.${root}`) >= 1, "no passkey was made on the vault's host");
-    check(prompts(`supervisor.${root}`) === 0 && prompts(`vaultdemo.${root}`) === 0, "a passkey was asked for outside the vault's origin");
+    check((await text("#account")) === A, `signed in as ${await text("#account")}`);
     await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
-    return `public key ${(await text("#pub")).slice(0, 18)}…`;
+    check(prompts(`vault.${root}`) === 0 && prompts(`vaultdemo.${root}`) === 0, "a passkey was asked for outside the sign-in page");
+    const held = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
+    check(held.length === 1, `the device holds ${held.length} passkeys: ${held.map((c) => c.rpId)}`);
+    return `one passkey (${held[0].rpId}); public key ${(await text("#pub")).slice(0, 18)}…`;
 });
 
 let firstKey = "";
@@ -224,7 +216,7 @@ await step("the same key reference is another key for another app", async () => 
     return `${firstKey.slice(0, 14)}… and ${other.slice(0, 14)}…`;
 });
 
-await step("locked, the vault signs nothing, and unlocking takes its passkey", async () => {
+await step("locked, the vault signs nothing, and the account's passkey unlocks it", async () => {
     await page.goto(`${VAULT}/?account=${A}&return=${encodeURIComponent(`${DEMO}/`)}`);
     await page.waitForSelector("#lock:not([hidden])", { timeout: T });
     await page.click("#lock");
@@ -233,13 +225,11 @@ await step("locked, the vault signs nothing, and unlocking takes its passkey", a
     await stateIs("locked");
     check(!(await visible("#use")), "the key is offered while the vault is locked");
     await page.click("#unlock");
-    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
-    await page.click("#act");
-    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    await page.waitForURL((u) => u.origin === DEMO && !u.href.includes("sign-in"), { timeout: T });
     await stateIs("unlocked");
     await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
     check((await text("#pub")) === firstKey, "the key is another one after unlocking");
-    check(prompts(`vault.${root}`) === 1, `unlocking asked for the passkey ${prompts(`vault.${root}`)} times`);
+    check(once(), `unlocking asked for the passkey ${prompts()} times, ${prompts(`vault.${root}`)} of them at the vault`);
 });
 
 await step("the app asks that its recovery phrase be shown: the vault shows 24 words on its own page, after the passkey, and the app gets none", async () => {
@@ -253,7 +243,7 @@ await step("the app asks that its recovery phrase be shown: the vault shows 24 w
     await page.waitForSelector("#phrase:not([hidden])", { timeout: T });
     const words = await page.locator("#words li").allInnerTexts();
     check(words.length === 24 && words.every((w) => /^[a-z]+$/.test(w.trim())), `shown: ${words.length} words`);
-    check(prompts(`vault.${root}`) === 1, "the words were shown without the passkey");
+    check(once(), `showing the words asked for the passkey ${prompts()} times`);
     await page.screenshot({ path: `${shots}/vault-phrase.png` });
     await page.click("#phrase-hide");
     await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
@@ -288,7 +278,7 @@ await step("a key under an erasable sub-seed is used, then destroyed on the vaul
     await page.waitForFunction(() => document.getElementById("erasable")?.textContent === "none", null, { timeout: T });
     await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
     check((await text("#pub")) === firstKey, "destroying one sub-seed changed another key");
-    check(prompts(`vault.${root}`) === 1, "the keys were destroyed without the passkey");
+    check(once(), `destroying the keys asked for the passkey ${prompts()} times`);
     // Made again under the same name, it is another key: the old one cannot come back.
     await page.click("#erasable-make");
     await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("erasable")?.textContent ?? ""), null, { timeout: T });
@@ -301,6 +291,9 @@ await step("a recovery phrase from elsewhere is typed on the vault's page and be
     await page.waitForFunction(() => document.getElementById("imported")?.textContent === "nothing", null, { timeout: T });
     await page.click("#import");
     await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
+    await page.waitForFunction(() => document.getElementById("lede")?.textContent?.includes("asks to use keys"), null, { timeout: T });
+    check(!(await visible("#import-words")), "a phrase can be typed before the passkey");
+    await page.click("#act");
     await page.waitForSelector("#import:not([hidden])", { timeout: T });
     await page.fill("#import-words", "abandon abandon abandon");
     await page.click('#import button[type="submit"]');
@@ -317,47 +310,15 @@ await step("a recovery phrase from elsewhere is typed on the vault's page and be
         `the key is ${await text("#imported-pub")}`,
     );
     check((await text("#pub")) === firstKey, "bringing a phrase in changed the app's own key");
-    check(prompts(`vault.${root}`) === 1, "the phrase was taken in without the passkey");
-});
-
-await step("the passkey is replaced: the new one is used to open the vault before the old is dropped, and no key changes", async () => {
-    await page.goto(`${VAULT}/?account=${A}&return=${encodeURIComponent(`${DEMO}/`)}`);
-    await page.waitForSelector("#replace-passkey:not([hidden])", { timeout: T });
-    const wrappers = () =>
-        page.evaluate(
-            () =>
-                new Promise((resolve) => {
-                    const open = indexedDB.open("psibase-vault");
-                    open.onsuccess = () => {
-                        const all = open.result.transaction("vaults").objectStore("vaults").getAll();
-                        all.onsuccess = () => resolve(all.result.filter((r) => r.wrappers).map((r) => r.wrappers.length));
-                    };
-                }),
-        );
-    check(String(await wrappers()) === "1", `before: ${await wrappers()} passkeys`);
-    await page.click("#replace-passkey");
-    // The present passkey, a new one, and the new one again.
-    await page.waitForFunction(() => !document.getElementById("replace-passkey")?.disabled, null, { timeout: T });
-    await page.waitForSelector("#replace-passkey:not([hidden])", { timeout: T });
-    check(!(await visible("#notice")), `it said: ${await text("#notice").catch(() => "")}`);
-    check(String(await wrappers()) === "1", `after: ${await wrappers()} passkeys`);
-    const made = log.filter((l) => l.includes("PASSKEY_PROMPT create")).length;
-    const used = log.filter((l) => l.includes("PASSKEY_PROMPT get")).length;
-    check(made === 1 && used >= 2, `passkeys made: ${made}; used: ${used}`);
-    // Locked and unlocked with the new passkey: the same key as ever.
-    await page.click("#lock");
-    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Locked", null, { timeout: T });
-    await page.click("#act");
-    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
-    await stateIs("unlocked");
-    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
-    check((await text("#pub")) === firstKey, "the key changed with the passkey");
+    check(once(), `taking the phrase in asked for the passkey ${prompts()} times`);
 });
 
 let backup = "";
 await step("a backup file is saved after the passkey, under a password; a short password is refused", async () => {
     await page.goto(`${VAULT}/?account=${A}`);
+    await page.waitForSelector("#show-backup:not([hidden])", { timeout: T });
     await page.click("#show-backup");
+    await page.waitForSelector("#backup:not([hidden])", { timeout: T });
     await page.fill("#backup-pass", "correct horse battery");
     await page.fill("#backup-pass2", "correct horse battery");
     const [download] = await Promise.all([page.waitForEvent("download", { timeout: T }), page.click('#backup button[type="submit"]')]);
@@ -365,11 +326,11 @@ await step("a backup file is saved after the passkey, under a password; a short 
     const file = JSON.parse(backup);
     check(file.kind === "psibase-vault-backup" && file.account === A && file.kdf.name === "scrypt", "the file is not a vault backup");
     check(file.data.length === 96, `the file holds ${file.data.length / 2} bytes, not a wrapped 32`);
-    check(prompts(`vault.${root}`) === 1, "the backup was made without the passkey");
+    check(once(), `the backup asked for the passkey ${prompts()} times`);
     return `${download.suggestedFilename()}, ${backup.length} bytes`;
 });
 
-await step("with the browser's copy of the vault gone, the file and its password bring back the same keys under a new passkey", async () => {
+await step("with the browser's copy of the vault gone, the file and its password bring back the same keys under the account's passkey", async () => {
     await page.goto(`${VAULT}/?account=${A}&return=${encodeURIComponent(`${DEMO}/`)}`);
     await page.evaluate(
         () =>
@@ -381,12 +342,6 @@ await step("with the browser's copy of the vault gone, the file and its password
     );
     await page.reload();
     await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "No vault yet", null, { timeout: T });
-    // The vault's old passkeys open nothing now; they are taken off the
-    // device, as their owner would. (The test device also holds only a
-    // few passkeys, and refuses to make another when it is full.)
-    for (const c of (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials)
-        if (c.rpId === `vault.${root.replace(/:\d+$/, "")}`)
-            await cdp.send("WebAuthn.removeCredential", { authenticatorId, credentialId: c.credentialId });
     await page.click("#show-restore");
     const file = `${shots}/backup.json`;
     fs.writeFileSync(file, backup);
@@ -407,6 +362,8 @@ await step("with the browser's copy of the vault gone, the file and its password
         "the phrase that was brought in did not come back with the vault",
     );
     fs.rmSync(file);
+    const held = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
+    check(held.length === 1, `the device holds ${held.length} passkeys at the end`);
 });
 
 console.log(`\n${passed} passed, 0 failed`);

@@ -13,6 +13,7 @@
 //
 // The active key then goes into the supervisor's key store, the account is
 // added to the passkey's encrypted account list, and the owner key is wiped.
+import { openVault } from "./vault";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { accountKeys, publicKeyPem, sha256Hex } from "./account-keys";
 import {
@@ -656,6 +657,8 @@ export const runAccountStep = async (ctx: PageContext) => {
         rememberOnDevice(entry, true);
         // The passkey that made the keys is this account's passkey.
         noteCredential(name, unlocked.credentialId);
+        // And it makes the account's vault.
+        await openVault(unlocked, name);
         $("done-detail").textContent = `You're ${name} now`;
         ctx.show("done");
         await new Promise((r) => setTimeout(r, 900));

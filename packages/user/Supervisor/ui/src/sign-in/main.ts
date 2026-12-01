@@ -1427,6 +1427,11 @@ const start = async () => {
             setBelow("", { label: "Back", run: () => window.history.back() });
             return;
         }
+        if (step === "vault") {
+            const { runVaultStep } = await import("./vault");
+            await runVaultStep(pageContext(session));
+            return;
+        }
         if (step === "manage") {
             const { runManageStep } = await import("./manage");
             await runManageStep(pageContext(session));

@@ -90,7 +90,12 @@ export const vaultKeys: WalletKeys = {
             unlockUrl: (returnTo: string) =>
                 signedOut
                     ? signInUrl(new URL(returnTo).pathname)
-                    : `${status.page}&return=${encodeURIComponent(returnTo)}`,
+                    : // The account's passkey, on the network's sign-in page, and back.
+                      `${siblingUrl(null, "supervisor", null)}/sign-in.html?${new URLSearchParams({
+                          step: "vault",
+                          account: status.account!,
+                          return: returnTo,
+                      })}`,
         };
     },
 

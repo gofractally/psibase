@@ -4,6 +4,7 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the supervisor's
 // key store; owner keys are nowhere.
+import { openVault } from "./vault";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
@@ -338,6 +339,8 @@ export const claimByName = async (
     await adoptFor("supervisor", name, found.keys.activePem);
     rememberOnDevice(entry, false);
     noteCredential(name, unlocked.credentialId);
+    // The same use of the passkey opens the account's vault.
+    await openVault(unlocked, name);
     return "held";
 };
 

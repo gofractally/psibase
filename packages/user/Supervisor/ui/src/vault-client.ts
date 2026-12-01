@@ -1,6 +1,6 @@
 // Supervisor's side of the vault (gofractally/psibase#2334, section 1).
 //
-// The vault is another origin, vault.<root>. It holds the passkey and every
+// The vault is another origin, vault.<root>. It holds its secret and every
 // private key; this origin holds none and never receives one. What crosses
 // is a request (which service is calling, for which account, which
 // operation) and an answer that is a public key, a signature or derived

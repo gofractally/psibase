@@ -43,6 +43,7 @@ export class VaultError extends Error {
     constructor(
         readonly code:
             | "locked"
+            | "wrong-passkey"
             | "invalid-input"
             | "unsupported-suite"
             | "expected-public-key-mismatch",

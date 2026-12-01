@@ -32,6 +32,7 @@ const PURPOSE = {
     active: 4,
     listLocator: 5,
     listKey: 6,
+    vaultWrap: 7,
 } as const;
 
 const u32le = (v: number) => {
@@ -104,6 +105,14 @@ export const listLocator = (chainId: Uint8Array, root: Uint8Array) =>
     H(chainId, PURPOSE.listLocator, need(root, 32, "root"));
 export const listKey = (chainId: Uint8Array, root: Uint8Array) =>
     H(chainId, PURPOSE.listKey, need(root, 32, "root"));
+
+/**
+ * The key an account's vault secret is wrapped under
+ * (gofractally/psibase#2334, section 2). The vault is given this and
+ * nothing else of what the passkey unlocked.
+ */
+export const vaultWrapKey = (chainId: Uint8Array, root: Uint8Array, account: bigint) =>
+    H(chainId, PURPOSE.vaultWrap, need(root, 32, "root"), u64le(account));
 
 // ------------------------------------------------- account name -> number
 // As psibase::AccountNumber (NameEncoder<u64, 10>{36}): at most 10 characters.

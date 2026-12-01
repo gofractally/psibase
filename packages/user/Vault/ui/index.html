@@ -170,18 +170,17 @@
                 <input id="restore-file" type="file" accept=".json,application/json" required />
                 <label for="restore-pass">Its password</label>
                 <input id="restore-pass" type="password" autocomplete="current-password" required />
-                <p class="small">You will be asked to create a passkey. It unlocks the restored vault on this browser from now on.</p>
+                <p class="small">You will then be asked for your account's passkey, which unlocks the restored vault from now on.</p>
                 <button class="primary" type="submit">Restore the vault</button>
                 <button type="button" id="restore-cancel">Cancel</button>
             </form>
 
             <button id="show-backup" hidden>Save a backup file…</button>
-            <button id="replace-passkey" hidden>Replace the passkey…</button>
             <button id="show-restore" hidden>Restore from a backup file…</button>
             <button id="lock" hidden>Lock the vault</button>
             <a class="btn" id="back" hidden>Back</a>
             <ul>
-                <li>Your keys are made and kept here, on <span id="host"></span>, and unlocked by your passkey.</li>
+                <li>Your keys are made and kept here, on <span id="host"></span>, and unlocked by the passkey you sign in with.</li>
                 <li>Apps never receive a key. They ask for a signature, and get only that.</li>
                 <li>A vault lives in the browser it was made in. Save a backup file, or write down an app's recovery phrase, before trusting it with anything you cannot afford to lose.</li>
             </ul>
