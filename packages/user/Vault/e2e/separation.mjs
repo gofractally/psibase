@@ -14,10 +14,14 @@
 //   - the same key reference is another key for another app;
 //   - a page load asks for no passkey, and loads no vault frame until a key
 //     is asked for; a locked vault signs nothing;
-//   - signing in is on the vault's origin: the passkey is made for the
-//     vault's host and never asked for anywhere else, and of what it gives
-//     and what is made from it only the account's active key is on
-//     Supervisor's origin (the interim of #2334: the plugins' key store).
+//   - the passkey is made for the vault's host and never asked for
+//     anywhere else, and nothing it gives or that is made from it, the
+//     account's active key included, is on Supervisor's origin or an
+//     app's;
+//   - an account's transactions are signed in the vault (the plugins' key
+//     store is the vault's): a real one goes through, a locked vault sends
+//     the visitor to the vault's page and back, and without the vault's
+//     copy of the key nothing can sign.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
 import { chromium } from "playwright-core";
@@ -89,7 +93,13 @@ page.on("console", (m) => {
     log.push(`[console.${m.type()}] ${said.slice(0, 300)}`);
 });
 page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-page.on("request", (r) => r.url().startsWith(`${VAULT}/frame.html`) && frames.push(r.url()));
+// The vault's frame, each time it is loaded, with the page that was at the top.
+const topOf = (frame) => {
+    let top = frame;
+    while (top?.parentFrame()) top = top.parentFrame();
+    return top?.url() ?? "";
+};
+page.on("request", (r) => r.url().startsWith(`${VAULT}/frame.html`) && frames.push(`${r.url()} under ${topOf(r.frame())}`));
 const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
 const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -252,11 +262,17 @@ const accountNumber = (name) => {
     return result << 8n;
 };
 
-await step("nothing the passkey gave or made can be read on Supervisor's origin or the app's: not its secret, the root, the guest key, the owner key or the vault's wrap key (the active key is Supervisor's to hold, in the plugins' encrypted store)", async () => {
-    check(passkeySecrets.size === 1, `the passkey gave ${passkeySecrets.size} secrets`);
+/** What the account's passkey gave when the account was made (hex). */
+let firstSecret = "";
+/**
+ * Looks for everything the passkey gave or made, the account's active key
+ * included, in all that script on Supervisor's origin and on the app's can
+ * read back.
+ */
+const searchStorage = async () => {
     const chainId = Buffer.from(await (await context.request.get(`${SUPERVISOR}/common/chainid`)).json(), "hex");
     const account = u64le(accountNumber(A));
-    const secret = Buffer.from([...passkeySecrets][0], "hex");
+    const secret = Buffer.from(firstSecret, "hex");
     const rootKey = H(chainId, 1, secret);
     const guest = H(chainId, 2, rootKey, Buffer.from([0]));
     const owner = H(chainId, 3, rootKey, account, u64le(0n), Buffer.from([0]));
@@ -356,17 +372,22 @@ await step("nothing the passkey gave or made can be read on Supervisor's origin 
     check(supervisor.values > 5, `only ${supervisor.values} values were read on Supervisor's origin`);
     const elsewhere = [...supervisor.hits.map((h) => [...h, "supervisor"]), ...app.hits.map((h) => [...h, "the app"])];
     check(supervisor.hits.some(([what, where]) => what === "control" && where.startsWith("localStorage test.control")), "the search did not find the key the test put there itself");
-    // The active key is the one thing Supervisor is given; it keeps it in
-    // the plugins' store, which is encrypted where it rests.
-    const wrong = elsewhere.filter(([what]) => what !== "active key" && what !== "control");
+    // Not the active key either: the vault derives it and keeps it, and
+    // the plugins have it sign there.
+    const wrong = elsewhere.filter(([what]) => what !== "control");
     check(wrong.length === 0, `found outside the vault's origin: ${wrong.map(([what, where, who]) => `${what} at ${who}'s ${where}`).join("; ")}`);
-    const activeAt = [...new Set(supervisor.hits.filter(([what]) => what === "active key").map(([, where]) => where))];
     check(!app.hits.length, `the app's storage holds ${app.hits}`);
     check(!supervisor.dbs.includes("psibase-sign-in") && !supervisor.dbs.includes("psibase-vault"), `Supervisor's origin has ${supervisor.dbs}`);
     // And on the vault's own origin none of it is kept in the clear: what
     // is kept there is under keys the browser will not export.
     check(!vault.hits.length, `readable in the vault's own storage: ${vault.hits}`);
-    return `searched ${supervisor.values} values on Supervisor's origin (${supervisor.dbs}; ${supervisor.local.length} local keys) and ${app.values} on the app's: the test's own key was found, none of the passkey's${activeAt.length ? `; the active key in the clear at ${activeAt.join(", ")}` : ""}`;
+    return `searched ${supervisor.values} values on Supervisor's origin (${supervisor.dbs}; ${supervisor.local.length} local keys) and ${app.values} on the app's: the test's own key was found, none of the passkey's or the account's`;
+};
+
+await step("nothing the passkey gave or made can be read on Supervisor's origin or the app's: not its secret, the root, the guest key, the owner key, the vault's wrap key, or the account's active key", async () => {
+    check(passkeySecrets.size === 1, `the passkey gave ${passkeySecrets.size} secrets`);
+    firstSecret = [...passkeySecrets][0];
+    return searchStorage();
 });
 
 await step("the secret is in the vault origin's storage and in no other", async () => {
@@ -398,7 +419,10 @@ await step("a page load asks for no passkey and loads the vault only because thi
     frames.length = 0;
     await page.goto(`${S}://www.${root}/`);
     await page.waitForTimeout(2500);
-    check(frames.length === 0, `a page that asked for no key loaded the vault ${frames.length} times`);
+    // (On the way in, the sign-in page has the vault sign the account's
+    // login to this app; that is the sign-in page's frame, not the app's.)
+    const underApp = frames.filter((f) => new URL(f.split(" under ")[1] || "about:blank").host === `www.${root}`);
+    check(underApp.length === 0, `a page that asked for no key loaded the vault ${underApp.length} times: ${underApp}`);
 });
 
 await step("the same key reference is another key for another app", async () => {
@@ -427,6 +451,196 @@ await step("locked, the vault signs nothing, and the account's passkey unlocks i
     await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
     check((await text("#pub")) === firstKey, "the key is another one after unlocking");
     check(once(), `unlocking asked for the passkey ${prompts()} times, ${prompts(`vault.${root}`)} of them at the vault`);
+});
+
+// ------------------------------------------- transactions, signed in the vault
+//
+// The plugins' key store is the vault's (host:crypto forwards to it): an
+// account's transactions are signed there, with a key that was never on
+// Supervisor's origin.
+
+const B = `vb${rand()}1`;
+const SIGN_IN = `${SUPERVISOR}/sign-in.html`;
+const record = async (name) => {
+    const r = await context.request.post(`${S}://auth-sig.${root}/graphql`, {
+        headers: { "Content-Type": "application/graphql" },
+        data: `{ account(name: "${name}") { state partner owner { seq } active { seq } } }`,
+    });
+    if (!r.ok()) throw new Error("record query " + r.status() + " " + (await r.text()).slice(0, 120));
+    return (await r.json()).data?.account;
+};
+const sessionSub = async (host) => {
+    const c = (await context.cookies(`${S}://${host}/`)).find((c) => c.name === "__Host-SESSION");
+    return c?.value ? JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub : undefined;
+};
+/** The account step for `app`, and the button that enters it as `name`. */
+const continueAs = async (app, name) => {
+    await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
+    await page.click(`#acct-list button:has-text("Continue as ${name}")`, { timeout: T });
+};
+const vaultTimes = () =>
+    log
+        .map((l) => /Supervisor: (\S+) asked the vault (\d+) time\(s\): (\d+) ms in all, (\d+) ms of it waiting for the vault, (\d+) ms in the run/.exec(l))
+        .filter(Boolean)
+        .map(([, call, asked, all, waited, last]) => `${call}: ${all} ms in all (${last} ms for the run that went through, ${waited} ms at the vault, asked ${asked}x)`);
+
+await step(`a real transaction is signed in the vault: ${A} creates the account ${B}, pushed with ${A}'s active key`, async () => {
+    await page.goto(`${SIGN_IN}?step=account&intent=new&app=vaultdemo&path=/`);
+    await page.waitForSelector("#view-welcome:not([hidden]) #start-name", { timeout: T });
+    await page.fill("#start-name", B);
+    await page.waitForFunction(() => document.getElementById("btn-create-label")?.textContent?.trim() === "Sign up", null, { timeout: T });
+    await page.click("#btn-create");
+    // The passkey for ${B} is made on the vault's page; then ${A} creates it.
+    await page.click(`#acct-list button:has-text("with ${A}")`, { timeout: T });
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: 60000 });
+    await stateIs("unlocked");
+    check((await text("#account")) === B, `the app was entered as ${await text("#account")}`);
+    const made = await record(B);
+    check(made?.partner === A && made.state === "normal", `${B} is ${JSON.stringify(made)}`);
+    const times = vaultTimes().filter((t) => !t.startsWith("host:vault"));
+    check(times.some((t) => t.includes("create-account-with")), `the transaction did not ask the vault for its signature: ${times.join("; ") || "nothing"}`);
+    check(prompts(`supervisor.${root}`) === 0 && prompts(`vaultdemo.${root}`) === 0, "a passkey was asked for outside the vault's host");
+    // And back to ${A} in this app, for what follows.
+    await continueAs("vaultdemo", A);
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    await page.waitForFunction((a) => document.getElementById("account")?.textContent === a, A, { timeout: T });
+    return times.join("; ");
+});
+
+await step("after the transaction, still none of it on Supervisor's origin or the app's", async () => searchStorage());
+
+await step(`with ${A}'s vault locked, a transaction as ${A} sends the visitor to the vault's page; the passkey unlocks it, they are back where they were, and the transaction goes through`, async () => {
+    await page.goto(`${VAULT}/?account=${A}`);
+    await page.waitForSelector("#lock:not([hidden])", { timeout: T });
+    await page.click("#lock");
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Locked", null, { timeout: T });
+    log.length = 0;
+    const been = [];
+    const note = (f) => f === page.mainFrame() && been.push(f.url());
+    page.on("framenavigated", note);
+    // Entering an app as ${A} is a login, which ${A}'s key signs.
+    await continueAs("exchange", A);
+    await page.waitForURL((u) => u.origin === VAULT && u.pathname === "/passkey.html", { timeout: T });
+    const asked = new URL(page.url()).searchParams;
+    check(asked.get("do") === "vault" && asked.get("account") === A, `the vault's page was opened as ${page.url()}`);
+    // The passkey is used there; then the visitor is back on the step they were on.
+    await page.waitForURL((u) => u.origin === SUPERVISOR && u.searchParams.get("step") === "account", { timeout: T });
+    check(once(), `unlocking asked for the passkey ${prompts()} times, ${prompts(`vault.${root}`)} of them at the vault`);
+    check((await sessionSub(`exchange.${root}`)) === undefined, "the app was entered while the vault was locked");
+    await page.click(`#acct-list button:has-text("Continue as ${A}")`, { timeout: T });
+    await page.waitForURL((u) => u.host === `exchange.${root}` && u.pathname === "/", { timeout: T });
+    await page.waitForLoadState("load");
+    page.off("framenavigated", note);
+    check((await sessionSub(`exchange.${root}`)) === A, `the app's session is ${await sessionSub(`exchange.${root}`)}`);
+    check(prompts() === 1, `the passkey was asked for ${prompts()} times in all`);
+    // Back at the demo app, for what follows.
+    await page.goto(`${DEMO}/`);
+    await stateIs("unlocked");
+    return `by way of ${been.map((u) => new URL(u).host.split(".")[0] + new URL(u).pathname).filter((v, i, all) => v !== all[i - 1]).join(" > ")}`;
+});
+
+await step("a key a caller hands to the key store is kept by the vault and signs there, by its public key however that is written; a key for one transaction signs and is not kept; an app's service cannot ask", async () => {
+    // As host:crypto's import-key, import-key-transient, sign and delete-key
+    // reach the vault: from a page of Supervisor's, as the `host` service.
+    const pair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const once_ = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" });
+    const pem = (k) => k.privateKey.export({ format: "pem", type: "pkcs8" });
+    const spki = (k) => k.publicKey.export({ format: "der", type: "spki" }).toString("hex");
+    const message = crypto.randomBytes(48);
+    const digest = crypto.createHash("sha256").update(message).digest("hex");
+    const p = await context.newPage();
+    await p.goto(`${SUPERVISOR}/signed-in.html`);
+    const ask = (service, request) =>
+        p.evaluate(
+            async ([vault, service, request]) => {
+                const frame =
+                    document.querySelector("iframe") ??
+                    (await new Promise((ok) => {
+                        const el = document.createElement("iframe");
+                        addEventListener("message", function ready(e) {
+                            if (e.origin === vault && e.data?.type === "vault-ready") (removeEventListener("message", ready), ok(el));
+                        });
+                        el.src = `${vault}/frame.html`;
+                        document.body.append(el);
+                    }));
+                const id = crypto.randomUUID();
+                return new Promise((ok) => {
+                    addEventListener("message", function heard(e) {
+                        if (e.origin !== vault || e.data?.type !== "vault-reply" || e.data.id !== id) return;
+                        removeEventListener("message", heard);
+                        ok(e.data);
+                    });
+                    frame.contentWindow.postMessage({ type: "vault-request", id, service, account: "host", request }, vault);
+                });
+            },
+            [VAULT, service, request],
+        );
+    const valid = (key, answer) =>
+        answer.ok && crypto.verify("sha256", message, { key: key.publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(answer.value.signature, "hex"));
+    const kept = await ask("host", { op: "ks/import", privateKey: pem(pair) });
+    check(kept.ok && !JSON.stringify(kept).includes("PRIVATE"), `handing the key in said ${JSON.stringify(kept)}`);
+    const signed = await ask("host", { op: "ks/sign", digest, publicKey: spki(pair) });
+    check(valid(pair, signed), `the signature of the key that was handed in: ${JSON.stringify(signed)}`);
+    check(!JSON.stringify(signed).includes(pair.privateKey.export({ format: "jwk" }).d), "the answer holds the private key");
+    // A key for the transaction being made: it comes with the request, and is not kept.
+    const passing = await ask("host", { op: "ks/sign", digest, publicKey: spki(once_), transient: pem(once_) });
+    check(valid(once_, passing), `the signature of the key for one transaction: ${JSON.stringify(passing)}`);
+    const after = await ask("host", { op: "ks/sign", digest, publicKey: spki(once_) });
+    check(!after.ok && after.code === "no-key", `the key for one transaction was kept: ${JSON.stringify(after)}`);
+    // Not for an app's service, which reaches the vault as itself.
+    for (const request of [{ op: "ks/sign", digest, publicKey: spki(pair) }, { op: "ks/import", privateKey: pem(once_) }, { op: "ks/delete", publicKey: spki(pair) }]) {
+        const refused = await ask("vaultdemo", request);
+        check(!refused.ok && refused.code === "invalid-input", `an app's service was answered: ${JSON.stringify(refused)}`);
+    }
+    check(valid(pair, await ask("host", { op: "ks/sign", digest, publicKey: spki(pair) })), "an app's request removed the key");
+    await ask("host", { op: "ks/delete", publicKey: spki(pair) });
+    const gone = await ask("host", { op: "ks/sign", digest, publicKey: spki(pair) });
+    check(!gone.ok && gone.code === "no-key", `the key signs after it was deleted: ${JSON.stringify(gone)}`);
+    await p.close();
+    return "kept, signed with, refused to an app, deleted";
+});
+
+await step(`the key is nowhere but the vault: with the vault's copy of ${A}'s active key removed, nothing on Supervisor's origin can sign as ${A}`, async () => {
+    const p = await context.newPage();
+    await p.goto(`${VAULT}/frame.html`);
+    const removed = await p.evaluate(async () => {
+        const db = await new Promise((ok, no) => {
+            const r = indexedDB.open("psibase-vault");
+            r.onsuccess = () => ok(r.result);
+            r.onerror = () => no(r.error);
+        });
+        return new Promise((ok, no) => {
+            const tx = db.transaction("vaults", "readwrite");
+            const store = tx.objectStore("vaults");
+            const keys = store.getAllKeys();
+            let gone = 0;
+            keys.onsuccess = () => {
+                for (const id of keys.result) if (String(id).startsWith("key:")) (store.delete(id), ++gone);
+            };
+            tx.oncomplete = () => ok(gone);
+            tx.onerror = () => no(tx.error);
+        });
+    });
+    await p.close();
+    check(removed >= 1, "the vault kept no key to remove");
+    log.length = 0;
+    await continueAs("chainmail", A);
+    await page.waitForSelector("#acct-notice:not([hidden])", { timeout: T });
+    const said = (await page.locator("#acct-notice").innerText()).trim();
+    check(new URL(page.url()).origin === SUPERVISOR, `the visitor was sent on to ${page.url()}`);
+    check((await sessionSub(`chainmail.${root}`)) === undefined, `the app was entered as ${await sessionSub(`chainmail.${root}`)}`);
+    check(log.some((l) => l.includes("No key for this account is kept in this browser")), "the login failed for another reason");
+    // ${B}'s passkey leaves the device: what follows has a vault restored
+    // for ${A} on a browser that has lost it, where the device offers every
+    // passkey it has and the one for ${A} is the one to pick.
+    for (const c of (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials)
+        if (Buffer.from(c.userHandle ?? "", "base64").toString().startsWith(`${B}@`))
+            await cdp.send("WebAuthn.removeCredential", { authenticatorId, credentialId: c.credentialId });
+    // Back at the demo app, for what follows (which asks the vault for the
+    // app's own keys, not for the account's).
+    await page.goto(`${DEMO}/`);
+    await stateIs("unlocked");
+    return `${removed} key(s) removed from the vault; then: "${said}"`;
 });
 
 await step("the app asks that its recovery phrase be shown: the vault shows 24 words on its own page, after the passkey, and the app gets none", async () => {

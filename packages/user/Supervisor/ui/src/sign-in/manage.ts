@@ -8,7 +8,7 @@ import { type KeySpec, publicKeyPem } from "./key-format";
 import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./context";
 import {
     type ChainRecord,
-    adoptFor,
+    adoptFromVault,
     dropFromDevice,
     fetchRecord,
     forgetAccount,
@@ -17,7 +17,7 @@ import {
     rememberOnDevice,
 } from "./device";
 import { pushAsOwner } from "./owner-tx";
-import { type AccountKeys, type Unlocked, accountKeys, activeKeyFromVault } from "./passkey";
+import { type AccountKeys, type Unlocked, accountKeys, exportKeyPage } from "./passkey";
 
 // What x-usage reports for the caller (packages/local/XUsage). The node
 // measures by connection identity: the account a login token names,
@@ -125,7 +125,7 @@ export const runManageStep = async (ctx: PageContext) => {
             await owner(name, keys, "setActive", { active: spec(next.active) });
             await new Promise((r) => setTimeout(r, 1200));
             const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
-            await adoptFor("supervisor", name, (await activeKeyFromVault(unlocked, name, record.owner.seq, seq)).pem);
+            await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
             rememberOnDevice(entry, false);
             return `Other devices can no longer sign as ${name}. They get the new key the next time they sign in with your passkey.`;
         });
@@ -170,108 +170,18 @@ export const runManageStep = async (ctx: PageContext) => {
     //
     // The account's signing (active) key as an ordinary key file, for the
     // command-line tool, a bot, or signing when no browser is at hand
-    // (gofractally/psibase#2275, use case U10). The vault derives it again
-    // from the passkey and hands it over (passkey.ts `activeKeyFromVault`:
-    // the active key is the one private key that comes to this origin); it
-    // is held in this page while the panel is open, and never stored.
-    // The owner key is not exported: a copy of it in a file would outlive
-    // the moment the passkey was used, which is the one thing it must not do.
-    let exported: { name: string; pem: string; wif: string; seq: string } | undefined;
-
-    const closeExport = () => {
-        exported = undefined;
-        void render();
-    };
-
+    // (gofractally/psibase#2275, use case U10). The key is the vault's: it
+    // is shown on the vault's own page, after the passkey is used there,
+    // and comes to no other page. The visitor returns here.
     const exportKey = async (name: string) => {
         notice();
-        let unlocked: Unlocked | undefined;
         try {
-            unlocked = await ctx.unlock(
-                "Confirm with your passkey",
-                `Exporting the signing key of ${name}.`,
-                name,
-            );
-            const found = await keysFor(net, unlocked, name);
-            if (!found || !found.ownsIt) {
-                throw new Error(
-                    `This passkey does not hold the owner key of ${name}, so it cannot export its signing key.`,
-                );
-            }
-            const active = await activeKeyFromVault(unlocked, name, found.record.owner.seq, found.record.active.seq);
-            exported = { name, pem: active.filePem, wif: active.wif, seq: active.seq };
-            await render();
+            const record = await fetchRecord(authOrigin, name, net.token);
+            if (!record) throw new Error(`${name} could not be read.`);
+            window.location.assign(exportKeyPage(name, record.owner.seq, record.active.seq, window.location.href));
         } catch (e) {
-            await render();
-            if (!ctx.isCancelled(e)) {
-                notice(e instanceof Error ? e.message : "Something went wrong.");
-            }
-        } finally {
-            unlocked?.wipe();
+            notice(e instanceof Error ? e.message : "Something went wrong.");
         }
-    };
-
-    const exportPanel = (key: { name: string; pem: string; wif: string; seq: string }) => {
-        const file = `${key.name}.active.pem`;
-        const panel = el("div", { class: "si-panel si-export" });
-        // The key as one line, the form people expect for a key of this kind.
-        const shown = el("pre", { class: "si-code si-key" });
-        shown.id = "export-wif";
-        shown.textContent = key.wif;
-        const download = el("button", {
-            class: "si-btn si-ghost",
-            text: "Download as a key file (PEM)",
-            type: "button",
-        });
-        download.addEventListener("click", () => {
-            const url = URL.createObjectURL(
-                new Blob([key.pem], { type: "application/x-pem-file" }),
-            );
-            const link = el("a");
-            link.href = url;
-            link.download = file;
-            document.body.append(link);
-            link.click();
-            link.remove();
-            // The download has its own copy by now.
-            setTimeout(() => URL.revokeObjectURL(url), 10_000);
-            saved.hidden = false;
-        });
-        const copy = el("button", { class: "si-btn si-primary", text: "Copy the key", type: "button" });
-        copy.addEventListener("click", () => {
-            void navigator.clipboard.writeText(key.wif).then(
-                () => (copy.textContent = "Copied"),
-                () => (copy.textContent = "Could not copy"),
-            );
-        });
-        const saved = el("p", {
-            class: "si-hint",
-            text: `Saved as ${file}. Keep it somewhere only you can read.`,
-        });
-        saved.hidden = true;
-        const command = el("pre", { class: "si-code" });
-        const node = `${window.location.protocol}//${window.location.host.split(".").slice(1).join(".")}`;
-        command.textContent = `psibase push -a ${node} -s ${file} actions.json\n\n(${file} can be the downloaded key file, or a file holding the key text above)`;
-        const done = el("button", { class: "si-btn si-ghost", text: "Done", type: "button" });
-        done.addEventListener("click", closeExport);
-        panel.append(
-            el("h2", { class: "si-panel-title", text: `Signing key of ${key.name}` }),
-            el("p", {
-                class: "si-hint",
-                text: `Anyone with this file can act as ${key.name}: send transactions and sign in. It cannot change the owner key or the recovery partner, and it stops working when you choose "Sign out other devices". This is signing key number ${key.seq}.`,
-            }),
-            shown,
-            el("div", { class: "si-actions" }, copy, download),
-            saved,
-            el("p", { class: "si-label", text: "Use it with the command-line tool" }),
-            command,
-            el("p", {
-                class: "si-hint",
-                text: "This is the key in the form Bitcoin wallets use (it starts with K or L), so tools for that format can read it. Neither the text nor the file is protected by a password. The key is gone from this page when you press Done or leave.",
-            }),
-            done,
-        );
-        return panel;
     };
 
     const remove = async (name: string) => {
@@ -606,19 +516,12 @@ export const runManageStep = async (ctx: PageContext) => {
                 if (open) return;
                 selected = account.name;
                 tab = undefined;
-                exported = undefined;
                 notice();
                 void render();
             });
             side.append(head);
             if (open && record) {
-                // While a key is on show nothing else is, so it cannot be
-                // left behind a tab.
-                main.append(
-                    exported?.name === account.name
-                        ? exportPanel(exported)
-                        : detail(account.name, record),
-                );
+                main.append(detail(account.name, record));
             }
         }
         const usage = await usageLine();

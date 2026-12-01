@@ -148,6 +148,12 @@ const named = (name: string) => {
 
 export const stateKey = (v: Uint8Array, scope: Scope) => K(v, scope, 1);
 
+/**
+ * K(4): the key the account's own active key is kept under in the key
+ * store (keystore.ts), so that it can be used only while V is at hand.
+ */
+export const keystoreKey = (v: Uint8Array, scope: Scope) => K(v, scope, 4);
+
 /** A sub-seed that exists for as long as V does. */
 export const fixedSubSeed = (v: Uint8Array, scope: Scope, service: string, name: string) =>
     K(v, scope, 2, u64le(numberOf(service, "service")), named(name));

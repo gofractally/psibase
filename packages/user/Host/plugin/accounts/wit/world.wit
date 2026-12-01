@@ -96,6 +96,21 @@ interface admin {
     /// in to `app`, and whoever was logged in to it before still is.
     adopt-account-for: func(app: string, account: string, private-key: string) -> result<_, error>;
 
+    /// As `adopt-account-for`, for an account whose active key the key vault already
+    /// holds: the vault derived it from the account's passkey and kept it, and it was
+    /// never anywhere else, so there is no private key to pass.
+    /// Callable only by the supervisor.
+    ///
+    /// Parameters:
+    /// * `app`: The app to log the account in to
+    /// * `account`: The name of an existing account that uses the `auth-sig` auth service
+    ///
+    /// The account is logged in to `app` first, which the key vault signs with the
+    /// account's active key: if it does not hold that key, the login fails and nothing
+    /// changes. On success the account is known to this device, `app` is one of its
+    /// connected apps, and it is logged in to `app`.
+    adopt-vault-account-for: func(app: string, account: string) -> result<_, error>;
+
     /// The accounts known to this device: those that were imported or adopted here.
     /// Callable only by the supervisor.
     known-accounts: func() -> list<string>;

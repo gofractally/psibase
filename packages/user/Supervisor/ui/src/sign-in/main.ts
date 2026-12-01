@@ -26,6 +26,7 @@ import {
     type View,
 } from "./context";
 import { dropHeld, holdRoot, takeHeldRoot } from "./held-root";
+import { takeVaultLocked } from "../vault-locked";
 import {
     type GuestSigner,
     type SignupEnv,
@@ -1310,6 +1311,29 @@ const start = async () => {
         }
         window.location.replace(`${siblingOrigin("vault")}/passkey.html?${to}`);
         return;
+    }
+    // A transaction in an app found the account's vault locked, and the
+    // app's page sent the visitor here (vault-locked.ts): they go on to the
+    // vault's page, which unlocks it with the passkey, and from there back
+    // to the page they were on.
+    if (query.has("refresh")) {
+        const locked = takeVaultLocked();
+        if (locked && ACCOUNT_NAME.test(locked)) {
+            const app = query.get("app") ?? "";
+            const path = query.get("path") ?? "/";
+            const safe = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
+            const origin = app === "supervisor" ? window.location.origin : ACCOUNT_NAME.test(app) ? siblingOrigin(app) : "";
+            if (origin) {
+                window.location.replace(
+                    `${siblingOrigin("vault")}/passkey.html?${new URLSearchParams({
+                        do: "vault",
+                        account: locked,
+                        return: `${origin}${safe ? path : "/"}`,
+                    })}`,
+                );
+                return;
+            }
+        }
     }
     // Back from the vault's page, where a passkey was made or used.
     const back = await takeReturn();

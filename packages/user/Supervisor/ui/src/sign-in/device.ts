@@ -2,8 +2,8 @@
 // plugins that hold their active keys.
 //
 // What is kept here is public: account names and the sequence values their
-// keys were derived with. The active private keys are in the supervisor's
-// key store; owner keys are nowhere.
+// keys were derived with. The active private keys are in the vault's key
+// store; owner keys are nowhere.
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
@@ -20,7 +20,7 @@ import {
     type PasskeyLabel,
     type PasskeyNotes,
     accountKeys,
-    activeKeyFromVault,
+    adoptInVault,
     noteFor,
     notesOnChain,
     openVault,
@@ -392,22 +392,18 @@ const accountsAdmin = (method: string, ...params: unknown[]): Call => ({
     params,
 });
 
-/**
- * Puts an account's active key in the supervisor's key store and signs the
- * account in to `app`. The key store looks the account up through its own
- * query path, which can trail the node's view by a block, so "not found" is
- * retried.
- */
-export const adoptFor = async (app: string, account: string, activePem: string) => {
+// The key store looks an account up through its own query path, which can
+// trail the node's view by a block, so "not found" is tried again.
+const adopting = async (adopt: () => Promise<unknown>) => {
     let lastError: unknown;
     for (let attempt = 0; attempt < 8; ++attempt) {
         try {
-            await callPlugin(accountsAdmin("adoptAccountFor", app, account, activePem));
+            await adopt();
             return;
         } catch (e) {
             lastError = e;
             const text = String((e as Error)?.message ?? e).toLowerCase();
-            if (!text.includes("not found") && !text.includes("active key")) break;
+            if (!text.includes("not found") && !text.includes("active key") && !text.includes("no key")) break;
             await new Promise((r) => setTimeout(r, 700));
         }
     }
@@ -415,16 +411,29 @@ export const adoptFor = async (app: string, account: string, activePem: string) 
 };
 
 /**
- * `adoptFor` with the account's active key under a passkey, which the vault
- * hands over for this (passkey.ts `activeKeyFromVault`: the one private key
- * that comes to this origin).
+ * Signs an account in to `app` with a key the visitor brought as a key
+ * file (imported-key.ts). The key is theirs and was pasted into this page;
+ * `host:crypto` hands it to the vault, which keeps it from then on and
+ * signs with it.
+ */
+export const adoptFor = (app: string, account: string, activePem: string) =>
+    adopting(() => callPlugin(accountsAdmin("adoptAccountFor", app, account, activePem)));
+
+/**
+ * Signs an account in to `app` with its passkey. The vault derives the
+ * account's active key and keeps it in its own key store (passkey.ts
+ * `adoptInVault`); the plugins are told the account is to be used here,
+ * and sign its login with that key, in the vault.
  */
 export const adoptFromVault = async (
     app: string,
     unlocked: Unlocked,
     account: string,
     keys: Pick<AccountKeys, "owner" | "active">,
-) => adoptFor(app, account, (await activeKeyFromVault(unlocked, account, keys.owner.seq, keys.active.seq)).pem);
+) => {
+    await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
+    await adopting(() => callPlugin(accountsAdmin("adoptVaultAccountFor", app, account)));
+};
 
 export const loginFor = (app: string, account: string) =>
     callPlugin(accountsAdmin("loginFor", app, account));

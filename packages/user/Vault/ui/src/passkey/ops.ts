@@ -3,25 +3,24 @@
 //
 // Each request names a handle: what a passkey unlocked, kept here (held.ts).
 // The root is read from it, used for the one thing asked, and wiped. What
-// goes back is a public key, a signature, ciphertext or a yes; with one
-// exception, `activeKey`, which is marked.
+// goes back is a public key, a signature, ciphertext or a yes: never a
+// private key. The account's active key, which signs its transactions, is
+// put in the vault's key store from here (`adopt`).
+import { keepAccountKey } from "../keystore";
 import { openWith } from "../session";
 import {
     accountNumber,
     activeSecret,
     bytesToHex,
-    exportedKeyPem,
     hexToBytes,
     listKey,
     listLocator,
     ownerSecret,
-    privateKeyPem,
     publicKeyHex,
     signDigest,
     signText,
     vaultWrapKey,
 } from "./account-keys";
-import { wifEncode } from "./common-lib";
 import { worksWithPassword } from "./hints";
 import { hold, release, take } from "./held";
 import { fromB64Url } from "./labels";
@@ -38,7 +37,7 @@ import {
     relabelPasskey,
     unlockWith,
 } from "./passkey";
-import { type ActiveKey, type Capabilities, type Described, GUEST_TEXTS, type KeySpec, type PasskeyOp } from "./wire";
+import { type Adopted, type Capabilities, type Described, GUEST_TEXTS, type KeySpec, type PasskeyOp } from "./wire";
 
 /** A refusal with a name Supervisor's page can act on. */
 export class PasskeyError extends Error {
@@ -128,32 +127,38 @@ export const openVaultWith = async (kept: Unlocked, account: string, fresh: bool
     }
 };
 
-/**
- * THE ONE PRIVATE KEY THAT LEAVES THE VAULT'S ORIGIN.
- *
- * The account's ACTIVE key, given to Supervisor's sign-in page: for the
- * plugins' key store, which still signs the account's transactions, and
- * for the key file its holder may export there. This is the interim of
- * #2334: it ends when the account's own keys become vault objects (section
- * 3) and signing is asked of the vault. Nothing else private is returned by
- * anything in this file: not the owner key (which signs here, `pk/sign-
- * owner`), not the guest key, not the root.
- */
-const activeKey = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): ActiveKey => {
+/** The account's active private key under what `kept` holds: used here, and wiped by the caller. */
+export const activeKeyOf = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): Uint8Array => {
     const n = numberOf(account);
     const owner = ownerSecret(kept.chainId, kept.root, n, ownerSeq);
-    const active = activeSecret(kept.chainId, owner, n, activeSeq);
     try {
-        return {
-            pem: privateKeyPem(active),
-            filePem: exportedKeyPem(active),
-            wif: wifEncode(active),
-            seq: activeSeq.toString(),
-        };
+        return activeSecret(kept.chainId, owner, n, activeSeq);
     } finally {
         owner.fill(0);
+    }
+};
+
+/**
+ * The account is signed in on this browser: its vault is opened (or made)
+ * with its passkey, and its active key, derived here, is put in the
+ * vault's key store, where the plugins have it sign the account's
+ * transactions. The key is never anywhere but this origin.
+ */
+const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): Promise<Adopted> => {
+    let vault: Adopted["vault"];
+    try {
+        vault = await openVaultWith(kept, account, false);
+    } catch (e) {
+        if (!(e instanceof Error && e.message === "wrong-passkey")) throw e;
+        vault = "wrong-passkey";
+    }
+    const active = activeKeyOf(kept, account, ownerSeq, activeSeq);
+    try {
+        await keepAccountKey(account, { curve: "k1", secret: active });
+    } finally {
         active.fill(0);
     }
+    return { ...publicKeys(kept, account, ownerSeq, activeSeq), vault };
 };
 
 /** Whether this frame may use a passkey at all; undefined where the browser does not say. */
@@ -239,8 +244,9 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
                     owner.fill(0);
                 }
             }
-            case "pk/active-key":
-                return activeKey(kept, request.account, seq(request.ownerSeq), seq(request.activeSeq));
+            case "pk/adopt":
+                // (Awaited here: what `kept` holds is wiped when this returns.)
+                return await adopt(kept, request.account, seq(request.ownerSeq), seq(request.activeSeq));
             case "pk/list-locator":
                 return { locator: bytesToHex(listLocator(kept.chainId, kept.root)) };
             case "pk/list-open": {

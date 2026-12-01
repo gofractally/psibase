@@ -63,6 +63,18 @@
                 <button id="fb-cancel" type="button">Cancel</button>
             </div>
 
+            <!-- The account's signing key, shown to its holder here and nowhere else -->
+            <div id="export" hidden>
+                <pre class="key" id="export-wif"></pre>
+                <p class="warn" id="export-warn"></p>
+                <button class="primary" id="export-copy" type="button">Copy the key</button>
+                <button id="export-download" type="button">Download as a key file (PEM)</button>
+                <p class="small" id="export-saved" hidden></p>
+                <label for="export-command">Use it with the command-line tool</label>
+                <pre class="key" id="export-command"></pre>
+                <button id="export-done" type="button">Done</button>
+            </div>
+
             <ul>
                 <li>Your passkey belongs to <span id="host"></span>, and is only ever used here.</li>
                 <li>Its secret never leaves this page. The page you came from is told only that the passkey was used, and is given public keys and signatures.</li>

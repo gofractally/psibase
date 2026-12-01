@@ -9,6 +9,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { ERASABLE, IMPORTED, type KeyRef, VaultError } from "./core";
 import { accountNumber } from "./derive";
+import { type KeyStoreOp, keyStoreOp } from "./keystore";
 import { createErasable, keysOf, stateOf, ticketFor } from "./session";
 
 interface WireRef {
@@ -40,6 +41,8 @@ export type Op =
     /** Makes an erasable sub-seed of the caller's, under a name of that kind. */
     | { op: "create-erasable"; seed: string }
     | { op: "list-erasable" }
+    /** From Supervisor's `host` service only: the plugins' key store. */
+    | KeyStoreOp
     /** Asks that the vault's own page destroy one, after its prompt and the passkey. */
     | { op: "destroy-ticket"; seed: string };
 
@@ -57,6 +60,16 @@ export const answer = async (service: string, account: string, request: Op): Pro
     if (accountNumber(service) === 0n || accountNumber(account) === 0n)
         throw new VaultError("invalid-input", "the caller is not named");
     if (request.op === "status") return { state: await stateOf(account) };
+
+    if (typeof request.op === "string" && request.op.startsWith("ks/")) {
+        // The plugins' key store (keystore.ts). Only `host`, the service of
+        // Supervisor's own plugins, is forwarded here: `host:crypto` asks
+        // through Supervisor itself, never through `host:vault`, which is
+        // how an app's plugin reaches the vault and which has no such
+        // operation.
+        if (service !== "host") throw new VaultError("invalid-input", "not a request an app can make");
+        return keyStoreOp(request as KeyStoreOp);
+    }
 
     if (request.op === "export-ticket" || request.op === "import-ticket" || request.op === "destroy-ticket") {
         // Nothing private is returned or taken here: only the id of a

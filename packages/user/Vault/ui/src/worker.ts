@@ -22,6 +22,7 @@ self.onmessage = (event: MessageEvent<Ask>) => {
                 id,
                 ok: false,
                 code: e instanceof VaultError ? e.code : "failed",
+                detail: e instanceof VaultError ? e.detail : undefined,
                 message: e instanceof Error ? e.message : String(e),
             }),
     );

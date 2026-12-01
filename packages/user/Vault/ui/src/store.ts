@@ -104,6 +104,18 @@ export const load = (id: string) =>
     run<VaultRecord | undefined>("readonly", (s) => s.get(id));
 const save = (record: VaultRecord) => run("readwrite", (s) => s.put(record));
 
+// Other things this origin keeps beside the vaults, each under an id of
+// its own kind (the key store's records: keystore.ts).
+export const getRecord = <T>(id: string) => run<T | undefined>("readonly", (s) => s.get(id));
+export const putRecord = <T extends { id: string }>(record: T) => run("readwrite", (s) => s.put(record));
+/** Keeps `record` unless one of its id is there already; says whether it was kept. */
+export const addRecord = <T extends { id: string }>(record: T) =>
+    run("readwrite", (s) => s.add(record)).then(
+        () => true,
+        () => false,
+    );
+export const deleteRecord = (id: string) => run("readwrite", (s) => s.delete(id));
+
 const aad = (id: string) => new TextEncoder().encode(`psibase/vault/v1\n${id}`);
 const aes = (raw: Uint8Array, usage: KeyUsage[]) =>
     crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, usage);

@@ -195,8 +195,11 @@ const enter = async (page, url, name, host = new URL(url).host) => {
                 await page.fill("#start-name", name);
                 await page.click("#btn-create");
             });
-        } else if (await visible("#acct-providers button")) {
-            await once("provider", () => page.click("#acct-providers button >> nth=0"));
+        } else if (await visible('#view-welcome:not([hidden]) #notice:has-text("There is no account called")')) {
+            // Not an account yet. A first account is signed up for with the
+            // provider's button under "New here?", then the username the
+            // provider's handle proposes, then its passkey.
+            await once("provider", () => page.click("#start-providers button >> nth=0"));
         } else if (await visible("#login")) {
             await once("login", async () => {
                 await page.fill("#login", name);

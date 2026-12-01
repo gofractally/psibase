@@ -10,9 +10,10 @@
 // page asks for public keys, for signatures, and for the vault to be
 // opened.
 //
-// ONE PRIVATE KEY CROSSES, and only by `pk/active-key`: an account's ACTIVE
-// key, for Supervisor's plugin key store, until the account's own keys are
-// vault objects (section 3).
+// NO PRIVATE KEY CROSSES. An account's active key, which signs its
+// transactions, is derived here and kept in the vault's key store
+// (keystore.ts), where the plugins' `host:crypto` has it sign; its holder
+// can have it shown, on the vault's own page (page.ts `do=export`).
 import type { PasskeyLabel, PasskeyNotes } from "./labels";
 
 /** A public key as the chain stores it (hex DER), and its sequence number. */
@@ -62,8 +63,12 @@ export type PasskeyOp =
     | { op: "pk/account-keys"; handle: string; account: string; ownerSeq: string; activeSeq: string }
     /** A signature by the account's owner key over a transaction's digest (hex). */
     | { op: "pk/sign-owner"; handle: string; account: string; ownerSeq: string; digest: string }
-    /** THE ONE PRIVATE KEY THAT CROSSES: the account's active key. */
-    | { op: "pk/active-key"; handle: string; account: string; ownerSeq: string; activeSeq: string }
+    /**
+     * Opens (or makes) the account's vault with its passkey and puts the
+     * account's active key in the vault's key store, where the plugins
+     * sign with it. Supervisor is told the public keys, and nothing else.
+     */
+    | { op: "pk/adopt"; handle: string; account: string; ownerSeq: string; activeSeq: string }
     | { op: "pk/list-locator"; handle: string }
     | { op: "pk/list-open"; handle: string; blob: string }
     | { op: "pk/list-seal"; handle: string; accounts: ListedAccount[] }
@@ -80,14 +85,11 @@ export interface Capabilities {
     discard: boolean;
 }
 
-/** The account's active key in the forms Supervisor's page uses it in. */
-export interface ActiveKey {
-    /** PKCS#8 PEM, for the plugin key store. */
-    pem: string;
-    /** PKCS#8 PEM with the public key, as a key file. */
-    filePem: string;
-    wif: string;
-    seq: string;
+/** What `pk/adopt` says: the account's public keys, and what became of its vault. */
+export interface Adopted {
+    owner: KeySpec;
+    active: KeySpec;
+    vault: "created" | "restored" | "unlocked" | "wrong-passkey";
 }
 
 /** The vault's page for what a frame cannot do: /passkey.html?... */

@@ -10,7 +10,8 @@
 #   SKIP_BUILD=1  upload what is already built
 #
 # What it does, each through the account's own actions:
-#   - builds host:vault and uploads it to `host` as /vault.wasm;
+#   - builds host:vault and host:accounts and uploads them to `host` as
+#     /vault.wasm and /accounts.wasm;
 #   - builds and uploads Supervisor's files (its side of the vault, and the
 #     sign-in page, which uses the account's passkey through the vault);
 #   - creates `vault`, uploads its site, sets its content policy and makes
@@ -34,7 +35,7 @@ site() { # <account> <directory>: the account exists and holds the directory's f
 
 if [ -z "${SKIP_BUILD:-}" ]; then
     (cd "$SRC/packages" && cargo component build -r --target wasm32-wasip1 --manifest-path Cargo.toml \
-        --target-dir "$TARGET" -p host-vault 2>&1 | grep -E "^error|Finished" || true)
+        --target-dir "$TARGET" -p host-vault -p host-accounts 2>&1 | grep -E "^error|Finished" || true)
     for ui in Supervisor Vault BtcWallet; do
         [ -f "$SRC/packages/user/$ui/ui/index.html" ] || continue
         (cd "$SRC/packages/user/$ui/ui" && yarn build 2>&1 | grep -E "error|built in" | sed "s|^|$ui: |")
@@ -43,6 +44,10 @@ fi
 
 P upload -S host -t application/wasm "$TARGET/wasm32-wasip1/release/host_vault.wasm" /vault.wasm > /dev/null
 echo "host: /vault.wasm uploaded"
+# host:accounts adopts an account whose key the vault holds (no private key
+# is passed to it): the sign-in page needs this build of it.
+P upload -S host -t application/wasm "$TARGET/wasm32-wasip1/release/host_accounts.wasm" /accounts.wasm > /dev/null
+echo "host: /accounts.wasm uploaded"
 P upload -r -S supervisor "$SRC/packages/user/Supervisor/ui/dist" / 2>&1 | grep -c "<===" | sed 's|^|supervisor: files uploaded: |'
 
 site vault "$SRC/packages/user/Vault/ui/dist"

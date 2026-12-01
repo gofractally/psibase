@@ -22,6 +22,24 @@ const filesystem = filesystemNs as any;
 const io = ioNs as any;
 const random = randomNs as any;
 
+// The time of day, as plugins read it. While a call into the plugins is
+// being made, the time stands still at `turnTime`: a call that asks the
+// vault for something is made again from the start with the answer
+// (supervisor.ts `lockedEntry`), and a transaction built again must be the
+// one that was signed, expiration included.
+let turnTime: number | undefined;
+/** Holds the plugins' clock at `ms` (milliseconds since the epoch); nothing lets it run. */
+export const holdPluginClock = (ms?: number) => {
+    turnTime = ms;
+};
+const wallClock = {
+    ...clocks.wallClock,
+    now: () =>
+        turnTime === undefined
+            ? clocks.wallClock.now()
+            : { seconds: BigInt(Math.floor(turnTime / 1000)), nanoseconds: (turnTime % 1000) * 1_000_000 },
+};
+
 // Whitelisted WASI imports. Each entry maps a WIT interface to its shim object.
 // As we discover that plugins need additional WASI imports, we can add them,
 // but each added shim should be validated.
@@ -32,7 +50,7 @@ function getWasiImports(): PluginImports {
         "wasi:cli/stderr": cli.stderr,
         "wasi:cli/stdin": cli.stdin,
         "wasi:cli/stdout": cli.stdout,
-        "wasi:clocks/wall-clock": clocks.wallClock,
+        "wasi:clocks/wall-clock": wallClock,
         "wasi:clocks/monotonic-clock": clocks.monotonicClock,
         "wasi:filesystem/types": filesystem.types,
         "wasi:filesystem/preopens": filesystem.preopens,

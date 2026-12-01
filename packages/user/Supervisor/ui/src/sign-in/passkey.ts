@@ -13,8 +13,9 @@
 // and comes back from with the handle (`resume`). A passkey is always MADE
 // on the vault's page: browsers want the visitor's own click for that.
 //
-// One private key comes to this origin, in one function here:
-// `activeKeyFromVault`.
+// No private key made from a passkey comes to this origin. The account's
+// active key, which signs its transactions, is kept in the vault's key
+// store, where the plugins have it sign (`adoptInVault`).
 import { siblingUrl } from "@psibase/common-lib";
 
 import {
@@ -27,7 +28,7 @@ import {
     toB64Url,
 } from "../../../../Vault/ui/src/passkey/labels";
 import {
-    type ActiveKey,
+    type Adopted,
     type Capabilities,
     type Described,
     type KeySpec,
@@ -359,28 +360,38 @@ export const accountKeys = async (
 };
 
 /**
- * THE ONE PRIVATE KEY THAT COMES TO SUPERVISOR'S ORIGIN.
- *
- * An account's ACTIVE key, from the vault: for the plugins' key store,
- * which still signs the account's transactions (device.ts `adoptFor`), and
- * for the key file its holder may export (manage.ts). This is the interim
- * of #2334: it ends when the account's own keys become vault objects
- * (section 3) and signing is asked of the vault. Nothing else private is
- * asked of the vault by this page, and the vault gives nothing else.
+ * The account is to sign on this browser: the vault opens (or makes) its
+ * vault with the passkey and puts the account's active key, which it
+ * derives, in its own key store, where the plugins' `host:crypto` has it
+ * sign. This page is told the public keys; the private key is never here.
  */
-export const activeKeyFromVault = (
+export const adoptInVault = (
     unlocked: Unlocked,
     name: string,
     ownerSeq: bigint | string,
     activeSeq: bigint | string,
-): Promise<ActiveKey> =>
-    ask<ActiveKey>({
-        op: "pk/active-key",
+): Promise<Adopted> =>
+    ask<Adopted>({
+        op: "pk/adopt",
         handle: unlocked.handle,
         account: name,
         ownerSeq: ownerSeq.toString(),
         activeSeq: activeSeq.toString(),
     });
+
+/**
+ * The vault's page that shows an account's signing key to its holder, after
+ * the passkey is used anew (Vault passkey/page.ts `do=export`). The key is
+ * derived and shown there, and the visitor comes back to `back`.
+ */
+export const exportKeyPage = (name: string, ownerSeq: bigint | string, activeSeq: bigint | string, back: string) =>
+    `${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams({
+        do: "export",
+        account: name,
+        owner: ownerSeq.toString(),
+        active: activeSeq.toString(),
+        return: back,
+    })}`;
 
 // ---------------------------------------------- the passkey's account list
 

@@ -39,6 +39,21 @@ pub fn adopt_account(account: String, private_key: String, app: &str) -> Result<
     Ok(())
 }
 
+/// Adopts an account whose active key the key vault holds already. Nothing is
+/// stored unless the login, which that key signs, succeeds.
+pub fn adopt_vault_account(account: String, app: &str) -> Result<(), Error> {
+    let Some(details) = AccountsQuery::get_account(&account)? else {
+        return Err(AccountNotFound(account.clone()).into());
+    };
+    if details.auth_service != "auth-sig" {
+        return Err(UnsupportedAuthService(details.auth_service).into());
+    }
+    AppsTable::new(app).login(&account)?;
+    AppsTable::new(HOST_APP).connect(&account);
+    UserTable::new(&account).add_connected_app(app);
+    Ok(())
+}
+
 /// The accounts known to this device
 pub fn known_accounts() -> Vec<String> {
     AppsTable::new(HOST_APP).get_connected_accounts()

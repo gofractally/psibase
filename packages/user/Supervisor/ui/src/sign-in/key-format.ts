@@ -1,5 +1,4 @@
-// How keys are written for the chain's services and for the plugins' key
-// store. Nothing here makes a key or signs: the keys made from a passkey
+// How keys are written for the chain's services and for `host:crypto`. Nothing here makes a key or signs: the keys made from a passkey
 // are made, and used, on the vault's origin (gofractally/psibase#2334).
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
@@ -29,9 +28,9 @@ const PKCS8_K1 = Uint8Array.from([
 
 /**
  * A private key the visitor pasted from a key file (imported-key.ts), as a
- * PKCS#8 PEM for the supervisor's key store. Never a key from a passkey:
- * those do not come to this origin, except the active key the vault hands
- * over already in this form (passkey.ts `activeKeyFromVault`).
+ * PKCS #8 PEM: the form `host:crypto` takes a key in, to hand it to the
+ * vault, which keeps it from then on. Never a key from a passkey: those
+ * are made on the vault's origin and do not come to this one.
  */
 export const privateKeyPem = (secret: Uint8Array): string => {
     if (secret.length !== 32) throw new Error("private key must be 32 bytes");

@@ -14,6 +14,10 @@
 //        Uses a passkey where the browser would not let the frame, or the
 //        passkey works with a password, which is typed here and nowhere
 //        else.
+//   ?do=export&account=<name>&owner=<seq>&active=<seq>&return=<sign-in page>
+//        Shows the account's signing (active) key to its holder, as a key
+//        file for the command line or a bot, after the passkey is used
+//        anew. The key is derived and shown here; it goes to no other page.
 //   ?do=vault&account=<name>[&fresh=1]&return=<a page of this network>
 //        Opens the account's vault with its passkey, for the vault's own
 //        page or an app that found it locked. `fresh`: the passkey is used
@@ -30,7 +34,9 @@ import { idOf } from "../session";
 import { bytesToHex } from "./account-keys";
 import { looksLikeWif, wifDecode } from "./common-lib";
 import { fromB64Url, accountOfUserId, userIdFor } from "./labels";
-import { holdAndDescribe, openVaultWith } from "./ops";
+import { exportedKeyPem } from "./account-keys";
+import { wifEncode } from "./common-lib";
+import { activeKeyOf, holdAndDescribe, openVaultWith } from "./ops";
 import {
     Cancelled,
     type PrfResult,
@@ -74,6 +80,7 @@ const screen = (title: string, lede: string, busy = false) => {
     $("cancel").hidden = true;
     $("fb-keep").hidden = true;
     $("fb-ask").hidden = true;
+    $("export").hidden = true;
 };
 
 /** One button, and optionally a way out. Resolves when the button is pressed. */
@@ -277,6 +284,68 @@ const withExisting = async () => {
     leave({ pk: described.handle });
 };
 
+/**
+ * The account's signing key as an ordinary key file (gofractally/
+ * psibase#2275, use case U10). It is derived again from the passkey, shown
+ * on this page while it is open, and stored nowhere. The owner key is not
+ * shown: a copy of it in a file would outlive the moment the passkey was
+ * used, which is the one thing it must not do.
+ */
+const exportActive = async () => {
+    const seq = (name: string) => {
+        const text = query.get(name) ?? "";
+        if (!/^\d{1,20}$/.test(text)) throw new Error("This page is reached from your accounts.");
+        return BigInt(text);
+    };
+    const ownerSeq = seq("owner");
+    const activeSeq = seq("active");
+    $("who").textContent = `${account} on ${rootName}`;
+    screen("Confirm with your passkey", `Showing the signing key of ${account}.`, true);
+    const record = await store.load(await idOf(account));
+    const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
+    const unlocked = await unlockWith(await withGesture("Use your passkey", () => readPasskey(known)));
+    let wif: string;
+    let pem: string;
+    try {
+        const active = activeKeyOf(unlocked, account, ownerSeq, activeSeq);
+        wif = wifEncode(active);
+        pem = exportedKeyPem(active);
+        active.fill(0);
+    } finally {
+        unlocked.wipe();
+    }
+    const file = `${account}.active.pem`;
+    screen(`Signing key of ${account}`, "");
+    $("export-wif").textContent = wif;
+    $("export-warn").textContent =
+        `Anyone with this key can act as ${account}: send transactions and sign in. It cannot change the owner key or the recovery partner, and it stops working when you choose "Sign out other devices". This is signing key number ${activeSeq}.`;
+    $("export-command").textContent = `psibase push -a ${location.protocol}//${rootHost()} -s ${file} actions.json\n\n(${file} can be the downloaded key file, or a file holding the key text above)`;
+    const copy = $<HTMLButtonElement>("export-copy");
+    copy.onclick = () =>
+        void navigator.clipboard.writeText(wif).then(
+            () => (copy.textContent = "Copied"),
+            () => (copy.textContent = "Could not copy"),
+        );
+    $("export-download").onclick = () => {
+        const url = URL.createObjectURL(new Blob([pem], { type: "application/x-pem-file" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = file;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        // The download has its own copy by now.
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        $("export-saved").textContent = `Saved as ${file}. Keep it somewhere only you can read.`;
+        $("export-saved").hidden = false;
+    };
+    $("export-done").onclick = () => {
+        $("export-wif").textContent = "";
+        if (back) location.replace(back.href);
+    };
+    $("export").hidden = false;
+};
+
 /** The vault's own unlock: nothing goes back but the visitor. */
 const openVault = async () => {
     const fresh = query.get("fresh") === "1";
@@ -348,6 +417,7 @@ const start = async () => {
     try {
         if (what === "create" && ACCOUNT_NAME.test(account)) await create();
         else if (what === "get") await withExisting();
+        else if (what === "export" && ACCOUNT_NAME.test(account)) await exportActive();
         else nothing();
     } catch (e) {
         fail(e);

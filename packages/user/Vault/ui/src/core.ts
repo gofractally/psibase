@@ -43,11 +43,14 @@ export class VaultError extends Error {
     constructor(
         readonly code:
             | "locked"
+            | "no-key"
             | "wrong-passkey"
             | "invalid-input"
             | "unsupported-suite"
             | "expected-public-key-mismatch",
         message: string,
+        /** What the one who asked can act on, beside the words: never anything secret. */
+        readonly detail?: Record<string, unknown>,
     ) {
         super(message);
         this.name = "VaultError";

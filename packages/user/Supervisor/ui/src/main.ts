@@ -34,6 +34,9 @@ const supervisor: AppInterface = new Supervisor();
 const callHandlers: CallHandler[] = [];
 
 const shouldHandleMessage = (message: MessageEvent) => {
+    // The vault's frame answers this window too (vault-client.ts hears
+    // those); they are not calls, and nothing is wrong with them.
+    if (message.origin === siblingUrl(null, "vault", null)) return false;
     const fromTop = message.source == window.top;
     const fromParent = message.source == window.parent;
 

@@ -17,12 +17,17 @@ export interface VaultAnswer {
     /** "locked", "unavailable", or the vault's own code for a refusal. */
     code?: string;
     message?: string;
+    /** What goes with a refusal that can be acted on (whose vault is locked). Never anything secret. */
+    detail?: Record<string, unknown>;
 }
 
 const LOAD_MS = 15_000;
 const ANSWER_MS = 30_000;
 
 const origin = () => siblingUrl(null, "vault", null);
+
+/** Whether the vault's frame is loaded already. */
+export const vaultIsOpen = () => frame !== undefined;
 
 /** The vault's page for an account: where its vault is made or unlocked. */
 export const vaultPage = (account: string) =>
@@ -103,8 +108,8 @@ export const vaultRequest = async (
                 event.data.id !== id
             )
                 return;
-            const { ok, value, code, message } = event.data;
-            done({ ok: ok === true, value, code, message });
+            const { ok, value, code, message, detail } = event.data;
+            done({ ok: ok === true, value, code, message, detail });
         };
         window.addEventListener("message", heard);
         target.postMessage({ type: "vault-request", id, service, account, request }, origin());

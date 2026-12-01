@@ -97,6 +97,51 @@ const keepAnswer = (key: string, response: HttpResponse) => {
     answers.set(key, { at: Date.now(), response });
 };
 
+// A call that is made again from the start (supervisor.ts `lockedEntry`:
+// the vault was asked for something part way) is given the answers its
+// queries had the first time, in the order it asked them. Without this a
+// transaction built again would refer to a later block than the one that
+// was signed. Only queries; whatever the call sends is sent again.
+let lastRound: Map<string, HttpResponse[]> | undefined;
+let thisRound: Map<string, HttpResponse[]> | undefined;
+
+/** Starts a round of one call: `again` if the call is being made again. */
+export const beginQueryRound = (again: boolean) => {
+    lastRound = again ? thisRound : undefined;
+    thisRound = new Map();
+};
+export const endQueryRounds = () => {
+    lastRound = thisRound = undefined;
+};
+
+// What the plugins write to their storage during a round is kept aside and
+// written when the round is over: if the round is cut off to ask the vault
+// something, the call is made again from the start, and what the plugins
+// wrote the first time must not be there a second time (an amount counted
+// twice). A round that ends, well or with an error, writes as before.
+let roundWrites: Map<Storage, Map<string, string | null>> | undefined;
+
+/** Starts keeping the plugins' writes aside. */
+export const beginRoundWrites = () => {
+    roundWrites = new Map();
+};
+/** The round is over: what was written is written. */
+export const commitRoundWrites = () => {
+    for (const [storage, writes] of roundWrites ?? []) {
+        for (const [key, value] of writes) {
+            if (value === null) storage.removeItem(key);
+            else storage.setItem(key, value);
+        }
+    }
+    roundWrites = undefined;
+};
+/** The round is to be made again: nothing of it was written. */
+export const abandonRoundWrites = () => {
+    roundWrites = undefined;
+};
+
+const copyOf = (response: HttpResponse): HttpResponse => ({ ...response, headers: [...response.headers] });
+
 const forgetAnswers = () => {
     answers.clear();
     pausedUntil = Date.now() + PAUSE_AFTER_WRITE_MS;
@@ -182,16 +227,30 @@ export class PluginHost implements HostInterface {
         withCredentials: boolean = false,
     ): HttpResponse {
         const cacheKey = queryCacheKey(req, this.rewriteUriHook(req.uri));
+        if (cacheKey && thisRound) {
+            // The same question at the same place in a call made again.
+            const asked = thisRound.get(cacheKey) ?? [];
+            thisRound.set(cacheKey, asked);
+            const before = lastRound?.get(cacheKey)?.[asked.length];
+            if (before) {
+                asked.push(before);
+                return copyOf(before);
+            }
+        }
+        const remember = (response: HttpResponse) => {
+            if (cacheKey && thisRound) thisRound.get(cacheKey)!.push(copyOf(response));
+            return response;
+        };
         if (cacheKey) {
             const kept = recentAnswer(cacheKey);
-            if (kept) return kept;
+            if (kept) return remember(kept);
         } else {
             // Anything that is not a query may change what queries answer.
             forgetAnswers();
         }
         const response = this.sendRequestNow(req, withCredentials);
         if (cacheKey && response.status === 200) keepAnswer(cacheKey, response);
-        return response;
+        return remember(response);
     }
 
     private sendRequestNow(
@@ -299,7 +358,8 @@ export class PluginHost implements HostInterface {
 
     private dbGet(duration: number, key: string): Uint8Array | null {
         const storage = this.getStorage(duration);
-        const storedValue = storage.getItem(key);
+        const written = roundWrites?.get(storage);
+        const storedValue = written?.has(key) ? written.get(key)! : storage.getItem(key);
         if (storedValue === null) {
             return null;
         }
@@ -309,12 +369,20 @@ export class PluginHost implements HostInterface {
     private dbSet(duration: number, key: string, value: Uint8Array): void {
         const storage = this.getStorage(duration);
         const base64Value = value.toBase64();
-        storage.setItem(key, base64Value);
+        if (roundWrites) this.aside(storage).set(key, base64Value);
+        else storage.setItem(key, base64Value);
     }
 
     private dbRemove(duration: number, key: string): void {
         const storage = this.getStorage(duration);
-        storage.removeItem(key);
+        if (roundWrites) this.aside(storage).set(key, null);
+        else storage.removeItem(key);
+    }
+
+    private aside(storage: Storage): Map<string, string | null> {
+        let writes = roundWrites!.get(storage);
+        if (!writes) roundWrites!.set(storage, (writes = new Map()));
+        return writes;
     }
 
     private privilegedPluginImports(): BridgeImports {

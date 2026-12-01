@@ -40,7 +40,28 @@ import { Plugins } from "./plugin/plugins";
 import { warm } from "./plugin/prefetch";
 import { getServiceMap } from "./plugin/service-context";
 import { withTransactionLock } from "./transaction-lock";
+import {
+    idOfPrivate,
+    idOfPublic,
+    parsePkcs8,
+    pemBody,
+    publicPem,
+    signDigest,
+} from "../../../Vault/ui/src/keystore-codec";
+import { holdPluginClock } from "./component-loading/loader";
+import { requestSignIn } from "./guest-session";
+import {
+    abandonRoundWrites,
+    beginQueryRound,
+    beginRoundWrites,
+    commitRoundWrites,
+    endQueryRounds,
+} from "./plugin/plugin-host";
+import { noteVaultLocked } from "./vault-locked";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
+
+const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
 import {
     OriginationData,
     assert,
@@ -66,7 +87,6 @@ const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("transact", "plugin"),
     pluginId("transact", "admin"),
     pluginId("clientdata", "plugin"),
-    pluginId("webcrypto", "plugin"),
 ];
 
 // The homepage is served from the network name's subdomain, but its plugins are
@@ -113,6 +133,14 @@ class VaultSignal extends Error {
 
 /** How many separate things one call may ask the vault for. */
 const MAX_VAULT_ROUNDS = 16;
+
+/**
+ * A signature that took the vault longer than this is not used: the
+ * transaction it is for was given its expiration before the wait (a login
+ * lives three seconds), so the transaction is made again and signed again,
+ * which is quick once the vault's frame is there.
+ */
+const STALE_SIGNATURE_MS = 700;
 
 // The supervisor facilitates all communication
 export class Supervisor implements AppInterface {
@@ -342,46 +370,104 @@ export class Supervisor implements AppInterface {
         return this.context.stack.export();
     }
 
-    importKey(privateKey: string): string {
-        // future: call out to SubtleCrypto
-        // future: store privateKey, indexed by pubKey
-        return this.supervisorCall(
-            getCallArgs("webcrypto", "plugin", "api", "import-key", [
-                privateKey,
-            ]),
-        );
+    // ------------------------------------------------- the key store
+    //
+    // `host:crypto` keeps no key itself and neither does this origin: the
+    // plugins' key store is the vault's (Vault keystore.ts, gofractally/
+    // psibase#2334). What follows is `host:crypto`'s way to it.
+    //
+    // A key a plugin hands in (`import-key`, `import-key-transient`) comes
+    // from that plugin, which holds it, and passes through here on its way
+    // to the vault. From then on it is kept there and signs there.
+
+    /** Keys handed in for the transaction being made now, by the name of their public key. */
+    private transientKeys = new Map<string, string>();
+    /** What was sent to the vault's key store and is not yet known to be done. */
+    private keyStoreWork = new Map<string, Promise<VaultAnswer>>();
+
+    /** Sends the key store something that needs no answer in the plugin's hand. Once per call. */
+    private toKeyStore(request: { op: string } & Record<string, unknown>) {
+        const key = JSON.stringify(request);
+        if (!this.keyStoreWork.has(key)) this.keyStoreWork.set(key, vaultRequest("host", "host", request));
     }
 
+    /** `import-key`: the key is the vault's to keep from here on. The plugin is told its public key. */
+    importKey(privateKey: string): string {
+        const key = parsePkcs8(pemBody(privateKey));
+        try {
+            this.toKeyStore({ op: "ks/import", privateKey });
+            return publicPem(key);
+        } finally {
+            key.secret.fill(0);
+        }
+    }
+
+    /**
+     * `import-key-transient`: a key for the transaction being made now (an
+     * invite's, a credential's). It goes to the vault with the request for
+     * its signature, signs there, and is kept nowhere; here it is held
+     * until the call is over.
+     */
     importKeyTransient(privateKey: string): string {
-        return this.supervisorCall(
-            getCallArgs("webcrypto", "plugin", "api", "import-key-transient", [
-                privateKey,
-            ]),
-        );
+        const key = parsePkcs8(pemBody(privateKey));
+        try {
+            this.transientKeys.set(idOfPrivate(key), privateKey);
+            return publicPem(key);
+        } finally {
+            key.secret.fill(0);
+        }
     }
 
     deleteKey(publicKey: Uint8Array): void {
-        this.supervisorCall(
-            getCallArgs("webcrypto", "plugin", "api", "delete-key", [
-                publicKey,
-            ]),
-        );
+        this.toKeyStore({ op: "ks/delete", publicKey: toHex(publicKey) });
     }
 
-    signExplicit(msg: Uint8Array, privateKey: string): Uint8Array {
-        // future: call out to SubtleCrypto
-        return this.supervisorCall(
-            getCallArgs("webcrypto", "plugin", "api", "sign-explicit", [
-                msg,
-                privateKey,
-            ]),
-        );
+    /**
+     * `sign-explicit`: the caller passes the private key (PKCS #8 DER) with
+     * the digest, and has the signature computed for it. Nothing is kept.
+     */
+    signExplicit(msg: Uint8Array, privateKey: Uint8Array | string): Uint8Array {
+        const key = parsePkcs8(typeof privateKey === "string" ? pemBody(privateKey) : privateKey);
+        try {
+            return signDigest(key, msg);
+        } finally {
+            key.secret.fill(0);
+        }
     }
 
-    sign(msg: Uint8Array, publicKey: string): Uint8Array {
-        // future: call out to SubtleCrypto
-        return this.supervisorCall(
-            getCallArgs("webcrypto", "plugin", "api", "sign", [msg, publicKey]),
+    /**
+     * `sign`: the vault signs with the key it keeps for the public key (DER
+     * SubjectPublicKeyInfo). The vault can only be asked by message, so the
+     * call is cut off here, the vault is asked, and the call is made again
+     * with the signature there for it (`lockedEntry`), as for `vaultCall`.
+     */
+    sign(msg: Uint8Array, publicKey: Uint8Array | string): Uint8Array {
+        const der = typeof publicKey === "string" ? pemBody(publicKey) : publicKey;
+        const transient = this.transientKeys.get(idOfPublic(der));
+        const request = {
+            op: "ks/sign",
+            digest: toHex(msg),
+            publicKey: toHex(der),
+            ...(transient ? { transient } : {}),
+        };
+        const key = `host\nks\n${request.digest}\n${request.publicKey}`;
+        const answer = this.vaultAnswers.get(key);
+        if (!answer) throw new VaultSignal(key, "host", "host", request);
+        if (answer.ok) return fromHex((answer.value as { signature: string }).signature);
+        if (answer.code === "locked") {
+            // The account's vault locked itself (twelve hours after its
+            // passkey was last used). The visitor is sent to the vault's
+            // page to unlock it and comes back to where they were
+            // (sign-in/main.ts reads the note).
+            const account = String(answer.detail?.account ?? "");
+            noteVaultLocked(account);
+            requestSignIn();
+            throw new Error(`${account || "The account"}'s vault is locked. Use your passkey to unlock it, then try again.`);
+        }
+        throw new Error(
+            answer.code === "no-key"
+                ? `No key for this account is kept in this browser (${String(answer.detail?.publicKey ?? "").slice(0, 16)}…). Sign in again.`
+                : (answer.message ?? "The vault did not sign."),
         );
     }
 
@@ -777,38 +863,77 @@ export class Supervisor implements AppInterface {
             // there for it. What a plugin did before the question is done
             // again, as after a prompt; a plugin that uses the vault asks
             // early and asks for everything at once.
+            //
+            // A transaction's signature is such a question (`sign`), asked
+            // when the transaction is complete and before it is sent. So
+            // that the transaction built again is the one that was signed,
+            // the plugins' clock stands still for the call and its queries
+            // are answered as they were the first time. Nothing has been
+            // sent when the question is asked, so nothing is sent twice.
             this.vaultAnswers.clear();
+            this.keyStoreWork.clear();
+            const began = performance.now();
+            let asked = 0;
+            let waited = 0;
+            holdPluginClock(Date.now());
             let result: any;
+            let lastRound = began;
             for (let round = 0; ; ++round) {
+                beginQueryRound(round > 0);
+                lastRound = performance.now();
                 try {
                     result = await withTransactionLock(async () => {
                         this.context = this.getCallContext();
+                        // What the plugins write to their storage in this
+                        // round is written when the round is over, and not
+                        // at all if the round is cut off to be made again.
+                        beginRoundWrites();
+                        try {
+                            // Starts the tx context.
+                            this.supervisorCall(
+                                getCallArgs("transact", "admin", "admin", "start-tx", []),
+                            );
 
-                        // Starts the tx context.
-                        this.supervisorCall(
-                            getCallArgs("transact", "admin", "admin", "start-tx", []),
-                        );
+                            // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
+                            //   preloaded.
+                            const result = this.call(args);
 
-                        // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
-                        //   preloaded.
-                        const result = this.call(args);
-
-                        // Closes the current tx context. If actions were added, tx is submitted.
-                        const txResult = this.supervisorCall(
-                            getCallArgs("transact", "admin", "admin", "finish-tx", []),
-                        );
-                        if (txResult !== null && txResult !== undefined) {
-                            console.warn(txResult);
+                            // Closes the current tx context. If actions were added, tx is submitted.
+                            const txResult = this.supervisorCall(
+                                getCallArgs("transact", "admin", "admin", "finish-tx", []),
+                            );
+                            if (txResult !== null && txResult !== undefined) {
+                                console.warn(txResult);
+                            }
+                            commitRoundWrites();
+                            return result;
+                        } catch (e) {
+                            if (e instanceof VaultSignal && round < MAX_VAULT_ROUNDS) abandonRoundWrites();
+                            else commitRoundWrites();
+                            throw e;
                         }
-                        return result;
                     });
                     break;
                 } catch (e) {
                     if (!(e instanceof VaultSignal) || round >= MAX_VAULT_ROUNDS) throw e;
-                    this.vaultAnswers.set(
-                        e.key,
-                        await vaultRequest(e.service, e.account, e.request),
-                    );
+                    const asking = performance.now();
+                    // What the call handed to the key store is there
+                    // before anything is asked of it.
+                    await Promise.all(this.keyStoreWork.values());
+                    const answer = await vaultRequest(e.service, e.account, e.request);
+                    const took = performance.now() - asking;
+                    asked += 1;
+                    waited += took;
+                    const signature = (e.request as { op?: string })?.op === "ks/sign";
+                    if (signature && answer.ok && took > STALE_SIGNATURE_MS) {
+                        // The vault was slow (its frame was not loaded
+                        // yet): a transaction made a while ago may run out
+                        // before it arrives. It is made anew, from now.
+                        holdPluginClock(Date.now());
+                        beginQueryRound(false);
+                    } else {
+                        this.vaultAnswers.set(e.key, answer);
+                    }
                     // The plugins were stopped part way: they start afresh.
                     this.plugins.disposeAll();
                     this.context = undefined;
@@ -816,6 +941,11 @@ export class Supervisor implements AppInterface {
                 }
             }
 
+            if (asked) {
+                console.debug(
+                    `Supervisor: ${args.service}:${args.plugin}/${args.intf ?? ""}.${args.method} asked the vault ${asked} time(s): ${Math.round(performance.now() - began)} ms in all, ${Math.round(waited)} ms of it waiting for the vault, ${Math.round(performance.now() - lastRound)} ms in the run that went through`,
+                );
+            }
             // Send plugin result to parent window
             this.replyToParent(id, result);
         } catch (e) {
@@ -849,7 +979,14 @@ export class Supervisor implements AppInterface {
             }
             this.replyToParent(id, result);
         } finally {
+            holdPluginClock(undefined);
+            endQueryRounds();
             this.vaultAnswers.clear();
+            this.transientKeys.clear();
+            // What was handed to the key store is there before the page is
+            // told the call is over (its next call may sign with it).
+            await Promise.all(this.keyStoreWork.values()).catch(() => undefined);
+            this.keyStoreWork.clear();
             this.plugins.disposeAll();
             this.cleanupSessionState();
         }

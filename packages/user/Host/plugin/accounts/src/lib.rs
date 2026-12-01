@@ -92,6 +92,11 @@ impl Admin for HostAccounts {
         import::adopt_account(account, private_key, &app)
     }
 
+    fn adopt_vault_account_for(app: String, account: String) -> Result<(), Error> {
+        check_caller(&["supervisor"], "adopt-vault-account-for@host:accounts/admin");
+        import::adopt_vault_account(account, &app)
+    }
+
     fn known_accounts() -> Vec<String> {
         check_caller(&["supervisor"], "known-accounts@host:accounts/admin");
         import::known_accounts()

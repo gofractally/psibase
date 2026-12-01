@@ -157,8 +157,8 @@ await step(`the call to action signs ${A} up and brings them back to their home 
     await page.goto(`${WWW}/`);
     await page.click("#landing .lp-hero [data-sign-in]");
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    await page.fill("#start-name", A);
-    await page.click("#btn-create");
+    // A first account: the provider's button, then the username, then its passkey.
+    await page.click("#start-providers button >> nth=0");
     const did = [];
     const once = async (what, run) => {
         if (did.includes(what)) return;
@@ -169,12 +169,12 @@ await step(`the call to action signs ${A} up and brings them back to their home 
     for (;;) {
         if (Date.now() > end) throw new Error(`did not get back to www; did: ${did.join(", ") || "nothing"}`);
         if (new URL(page.url()).host === `www.${root}`) break;
-        if (await visible("#acct-providers button")) await once("provider", () => page.click("#acct-providers button >> nth=0"));
-        else if (await visible("#login"))
+        if (await visible("#login"))
             await once("provider-page", async () => {
                 await page.fill("#login", A);
                 await page.click("#approve");
             });
+        else if (await visible("#acct-name-form:not([hidden]) #acct-create:not([disabled])")) await once("create", () => page.click("#acct-create"));
         await page.waitForTimeout(300);
     }
     await page.waitForSelector("#home #account-button", { timeout: T });
