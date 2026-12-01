@@ -1396,15 +1396,16 @@ const start = async () => {
         }
     });
 
-    // "intent=guest": an app's Log out. The account leaves this app; the
-    // visitor is then asked which account to use here, as on a first visit.
+    // "intent=guest": an app's Log out. The account leaves this app, and
+    // the visitor goes back to it. An app that serves visitors who are not
+    // signed in (the network's front page) shows them its own page; any
+    // other has the node send them here again, where they are asked which
+    // account to use, as on a first visit.
     if (query.get("intent") === "guest") {
-        working("Signing out", `of ${destination.app}.${rootName}`);
+        working("Signing out", `of ${servedAt}.${rootName}`);
         await logoutFor(destination.app).catch((e) => console.warn(e));
         rememberChoice(destination.app, undefined);
-        const kept = new URLSearchParams(window.location.search);
-        kept.delete("intent");
-        window.location.replace(`${window.location.pathname}?${kept}`);
+        window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
         return;
     }
 
