@@ -3,7 +3,7 @@ import { useEffect } from "react";
 
 import { switchToAccountUrl } from "../components/account-menu/links";
 import { supervisor } from "../lib/supervisor";
-import { useCurrentUser } from "./use-current-user";
+import { fetchCurrentUser, useCurrentUser } from "./use-current-user";
 
 // An app is one account in every tab (gofractally/psibase#2328): the node
 // knows the app's requests by one cookie for its host, which a switch
@@ -40,6 +40,135 @@ export const useOneAccountInEveryTab = () => {
         window.addEventListener("storage", changed);
         return () => window.removeEventListener("storage", changed);
     }, [user, isSuccess]);
+    useHostAgrees(isSuccess ? (user ?? null) : undefined);
+};
+
+/**
+ * The account the node takes this app's host for
+ * (gofractally/psibase#2328): the one its session cookie names, which the
+ * page cannot read. `null` is nobody. `undefined`: the node could not be
+ * asked, or does not answer this (an older node serves the app's own page
+ * here), and nothing is concluded from that.
+ */
+export const hostAccount = async (): Promise<string | null | undefined> => {
+    try {
+        const reply = await fetch("/common/whoami", { cache: "no-store" });
+        if (!reply.ok) return undefined;
+        const body: unknown = await reply.json();
+        if (typeof body !== "object" || body === null) return undefined;
+        const account = (body as { account?: unknown }).account;
+        if (typeof account === "string") return account;
+        return account === null ? null : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+// When this app last sent the visitor to the sign-in app to be entered
+// again, and as whom: `{account, at}`. Kept so that a browser that will
+// not keep the host's cookie is sent once and not round and round.
+const REENTERED_KEY = "psibase.account-reentered.v1";
+const REENTER_AGAIN_MS = 10 * 60 * 1000;
+const ASK_AGAIN_MS = 30 * 1000;
+const SETTLE_MS = 1500;
+
+/**
+ * Notes that the visitor is being sent to be entered as `account` again.
+ * False when they were sent for it a short while ago, or when there is no
+ * storage to remember it in: then they are not sent.
+ */
+const mayReenter = (account: string): boolean => {
+    try {
+        const kept = window.localStorage.getItem(REENTERED_KEY);
+        let last: { account?: unknown; at?: unknown } | null = null;
+        try {
+            last = kept ? JSON.parse(kept) : null;
+        } catch {
+            // Not what this wrote: as if nothing were kept.
+        }
+        if (
+            last?.account === account &&
+            typeof last.at === "number" &&
+            Math.abs(Date.now() - last.at) < REENTER_AGAIN_MS
+        )
+            return false;
+        window.localStorage.setItem(
+            REENTERED_KEY,
+            JSON.stringify({ account, at: Date.now() }),
+        );
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+/** What the supervisor says now, not what this page was told a while ago. */
+const currentUserNow = async (): Promise<string | null | undefined> => {
+    try {
+        return await fetchCurrentUser();
+    } catch {
+        return undefined;
+    }
+};
+
+/**
+ * Sees to it that the account this page shows is the one the node takes
+ * its requests for. The two are set together when the app is entered, and
+ * come apart when the host's cookie is lost or its token is no longer
+ * good: the page would then show an account while the node answers it as
+ * nobody.
+ *
+ *  - The supervisor names somebody else by now: this page is behind
+ *    (another tab switched), and loads again.
+ *  - The node says nobody, twice, a moment apart, while the supervisor
+ *    still names the account shown: the visitor is sent to the sign-in
+ *    app to be entered as that account again, once in a while at most.
+ *    (Twice, because signing out clears the cookie a moment before the
+ *    supervisor forgets the account, and this must not sign back in.)
+ *  - The node names another account: nothing is done here. Which of the
+ *    two is meant is not this page's to decide.
+ *
+ * `shown` is the account on the page, `null` for nobody (nothing to
+ * check), `undefined` while that is not known yet.
+ */
+const useHostAgrees = (shown: string | null | undefined) => {
+    useEffect(() => {
+        if (!shown) return;
+        let stopped = false;
+        let asked = 0;
+        const disagrees = async (): Promise<
+            "behind" | "nobody" | undefined
+        > => {
+            const host = await hostAccount();
+            if (host === undefined || host === shown) return undefined;
+            const now = await currentUserNow();
+            if (now === undefined) return undefined;
+            if (now !== shown) return "behind";
+            return host === null ? "nobody" : undefined;
+        };
+        const check = async () => {
+            if (stopped || Date.now() - asked < ASK_AGAIN_MS) return;
+            asked = Date.now();
+            let found = await disagrees();
+            if (found === "nobody") {
+                await new Promise((done) => setTimeout(done, SETTLE_MS));
+                found = await disagrees();
+            }
+            if (stopped || !found) return;
+            if (found === "behind") return window.location.reload();
+            if (mayReenter(shown))
+                window.location.assign(switchToAccountUrl(shown));
+        };
+        const seen = () => {
+            if (document.visibilityState === "visible") void check();
+        };
+        seen();
+        document.addEventListener("visibilitychange", seen);
+        return () => {
+            stopped = true;
+            document.removeEventListener("visibilitychange", seen);
+        };
+    }, [shown]);
 };
 
 /**
