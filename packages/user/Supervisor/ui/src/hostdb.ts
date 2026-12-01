@@ -50,15 +50,15 @@ async function postBatch(body: string): Promise<void> {
 const HOSTDB_COOKIE_LOCK = "hostdb-device";
 
 // Holds one exclusive lock across supervisor tabs until a credentialed
-//   PUT /kv/device finishes. That request is the only one that mints the device.
+//   POST /kv/device finishes. That request is the only one that mints the device.
 export async function loadHostDbCookies(): Promise<void> {
     await navigator.locks.request(HOSTDB_COOKIE_LOCK, async () => {
         const url = siblingUrl(null, "hostdb", "/kv/device");
         const res = await fetch(url, {
-            method: "PUT",
+            method: "POST",
             credentials: "include",
         });
-        if (res.status !== 204) {
+        if (!res.ok) {
             throw new Error(`HTTP ${res.status}`);
         }
     });

@@ -33,12 +33,12 @@ mod service {
     ///
     /// | Cookie | Description |
     /// |--------|-------------|
-    /// | `__Host-HOSTDB-DEVICE` | 32-byte device id (hex); minted by `PUT /kv/device` when absent; scopes all keys |
-    /// | `__Host-HOSTDB-SESSION` | `u32` session id; minted when absent on `PUT /kv/device` or session-scoped routes; scopes session keys |
+    /// | `__Host-HOSTDB-DEVICE` | 32-byte device id (hex); minted by `POST /kv/device` when absent; scopes all keys |
+    /// | `__Host-HOSTDB-SESSION` | `u32` session id; minted when absent on `POST /kv/device` or session-scoped routes; scopes session keys |
     ///
     /// - An invalid device or session cookie yields `400` and no `Set-Cookie` on routes that use that cookie.
     /// - Any other read or write with no device cookie is `401` and sends no `Set-Cookie`.
-    /// - A missing session cookie is minted only for `PUT /kv/device`, `GET /kv/session/...`, or batch ops with `"duration":"session"`.
+    /// - A missing session cookie is minted only for `POST /kv/device`, `GET /kv/session/...`, or batch ops with `"duration":"session"`.
     /// - Accepted ids (valid cookie or freshly minted) are sent back in `Set-Cookie`.
     ///
     /// # Routes
@@ -47,11 +47,11 @@ mod service {
     ///
     /// | | |
     /// |---|---|
-    /// | `PUT /kv/device` | `204`. Mints the device when absent, refreshes it when present, and sets the session cookie |
+    /// | `POST /kv/device` | `204`. Mints the device when absent, refreshes it when present, and sets the session cookie |
     /// | `GET /kv/persistent/<key>` | `200` or `404`; `400` when `<key>` is invalid |
     /// | `GET /kv/session/<key>` | `200` or `404`; `400` when `<key>` is invalid, scoped to the session cookie |
     /// | `POST /kv/batch` | JSON batch (`Content-Type: application/json`); `204` on success. Session cookie required when any op has `"duration":"session"` |
-    /// | `OPTIONS` on the paths above | CORS preflight; `204`. Allows `GET`, `POST`, `PUT`, and the requested headers |
+    /// | `OPTIONS` on the paths above | CORS preflight; `204`. Allows `GET`, `POST`, and the requested headers |
     /// | anything else | `404` |
     ///
     /// # Batch body
@@ -94,7 +94,7 @@ mod service {
             route => {
                 let kv = DeviceKv::new(req.device());
                 match route {
-                    Route::PutDevice => {
+                    Route::PostDevice => {
                         let session = kv.session_id(req.session_cookie());
                         reply.set_session(session);
                         Ok(reply.finish_with_status(NoContent))

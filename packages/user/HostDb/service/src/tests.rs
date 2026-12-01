@@ -397,19 +397,19 @@ mod tests {
         let session_header = set_cookie_header(&minted_session, SESSION_COOKIE);
         assert_cookie_attrs(session_header);
 
-        // Preflight allows GET, POST, PUT, and the requested headers.
+        // Preflight allows GET, POST, and the requested headers.
         let preflight = options(&chain, "/kv/batch", &preflight_headers)?;
         assert_status(&preflight, HttpStatus::NoContent);
         assert_cors(&preflight);
         let methods = header(&preflight, "access-control-allow-methods");
         let allow_headers = header(&preflight, "access-control-allow-headers");
-        assert_eq!(methods, Some("GET, POST, PUT"));
+        assert_eq!(methods, Some("GET, POST"));
         assert_eq!(allow_headers, Some("content-type"));
         let get_preflight = options(&chain, &target, &preflight_headers)?;
         assert_status(&get_preflight, HttpStatus::NoContent);
         assert_cors(&get_preflight);
         let get_methods = header(&get_preflight, "access-control-allow-methods");
-        assert_eq!(get_methods, Some("GET, POST, PUT"));
+        assert_eq!(get_methods, Some("GET, POST"));
 
         // An unknown path is not found.
         let not_storage = options(&chain, "/nope", &[])?;

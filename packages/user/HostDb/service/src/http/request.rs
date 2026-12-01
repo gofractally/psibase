@@ -14,7 +14,7 @@ const KV_SESSION_PREFIX: &str = "/kv/session/";
 /// Parsed HTTP method, path, and batch body when applicable.
 pub(crate) enum Route {
     CorsPreflight,
-    PutDevice,
+    PostDevice,
     GetPersistent(Vec<u8>),
     GetSession(Vec<u8>),
     PostBatch(Vec<BatchOp>),
@@ -50,7 +50,7 @@ enum DeviceState {
 
 enum Attempt {
     CorsPreflight,
-    PutDevice,
+    PostDevice,
     Storage(Route),
     InvalidStorage(HttpStatus),
     NotFound,
@@ -70,7 +70,7 @@ impl HostDbRequest {
     /// `root` is the request host's root. `Origin` must be the supervisor
     /// service origin on that root; otherwise `403` with no CORS headers.
     /// An accepted reply allows that origin with credentials. A presented
-    /// device cookie is re-set. `PUT /kv/device` mints one when it is absent.
+    /// device cookie is re-set. `POST /kv/device` mints one when it is absent.
     /// Any other storage read or write without a device cookie is `401` and
     /// sends no `Set-Cookie`.
     pub(crate) fn accept(http: &HttpRequest, root: &str) -> Result<(Self, HostDbReply), HttpReply> {
@@ -91,7 +91,7 @@ impl HostDbRequest {
                 reply.set_preflight(http);
                 Ok((Self::new(device, None, Route::CorsPreflight), reply))
             }
-            Attempt::PutDevice => {
+            Attempt::PostDevice => {
                 if matches!(session_state, SessionState::Malformed) {
                     return Err(reply.set_status(BadRequest));
                 }
@@ -101,7 +101,7 @@ impl HostDbRequest {
                     Self::new(
                         Some(device),
                         usable_session(session_state),
-                        Route::PutDevice,
+                        Route::PostDevice,
                     ),
                     reply,
                 ))
@@ -240,8 +240,8 @@ fn read_attempt(http: &HttpRequest) -> Attempt {
     if method == "OPTIONS" && is_preflight_path(path) {
         return Attempt::CorsPreflight;
     }
-    if method == "PUT" && path == KV_DEVICE_PATH {
-        return Attempt::PutDevice;
+    if method == "POST" && path == KV_DEVICE_PATH {
+        return Attempt::PostDevice;
     }
     if method == "GET" {
         if let Some(key_hex) = path.strip_prefix(KV_PERSISTENT_PREFIX) {
