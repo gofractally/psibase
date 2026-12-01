@@ -117,14 +117,13 @@ fn body_parts(body: &[u8]) -> Option<(u64, u64, &[u8])> {
 }
 
 /// The head a `BlockEvent` describes: `{blockNum u32, time i64, producer
-/// u64, commitNum u32, blockId [32], previous [32]}`, behind the 2-byte
-/// header of an extensible record.
+/// u64, commitNum u32, blockId [32], previous [32]}`, 88 bytes of fixed
+/// members behind the header of an extensible record (one byte here: the
+/// record is small).
 fn head_of(data: &[u8]) -> Option<Head> {
-    let fields = if data.len() >= 90 && u16::from_le_bytes([data[0], data[1]]) as usize >= 88 {
-        &data[2..]
-    } else {
-        data
-    };
+    const FIXED: usize = 88;
+    let header = data.len().checked_sub(FIXED).filter(|h| *h <= 4)?;
+    let fields = &data[header..];
     let block = u32::from_le_bytes(fields.get(0..4)?.try_into().ok()?);
     let id = fields.get(24..56)?;
     Some(Head {
@@ -373,8 +372,7 @@ mod tests {
 
     #[test]
     fn the_head_is_read_from_a_block_event() {
-        let mut data = Vec::new();
-        data.extend(88u16.to_le_bytes());
+        let mut data = vec![88u8];
         data.extend(300u32.to_le_bytes());
         data.extend(0i64.to_le_bytes());
         data.extend(0u64.to_le_bytes());

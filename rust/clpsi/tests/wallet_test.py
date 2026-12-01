@@ -178,6 +178,12 @@ class Session:
             raise AssertionError('waiting for %s: %s' % (event, reply['error']))
         return reply['args']
 
+    def drain(self):
+        """Forgets the events emitted so far."""
+        reply = self.line('events')
+        while 'ok' not in reply:
+            reply = json.loads(self.process.stdout.readline())
+
     def close(self):
         self.process.stdin.close()
         self.process.wait(10)
@@ -257,7 +263,7 @@ def m2_reads(alice, bob):
     check(a.call('find_token', {'name': 'PSI'})['id'] == 1, 'token by symbol')
     check(a.call('find_token', {'name': 'nosuchsym'}) is None, 'no such token')
     check(a.call('owned_tokens', PAGE)['edges'] == [], 'alice owns no token')
-    a.line('events')
+    a.drain()
 
     block = a.call('summary')['block']
     give('alice', 250000)
@@ -266,12 +272,13 @@ def m2_reads(alice, bob):
     check(balance_of(a) == '125.0000', 'and the next read says so')
     a.wait('synced')
     check(a.call('summary')['block'] > block, 'the block moved on')
+    at = a.call('summary')['block']
     history = a.call('history', {'token': 0, 'page': {'first': 5}})
     newest = history['edges'][0]['node']
     check(newest['amount'] == '25.0000' and newest['effect'] == 'incoming' and newest['from_holder'] == 'prod',
           'history, newest first: +25.0000 from prod')
-    check(history['block'] >= a.call('summary')['block'] - 1 and history['block'] > 0,
-          'the history page says which block it was read at (%d)' % history['block'])
+    check(history['block'] >= at,
+          'the history page was read at a block (%d) no older than the wallet\'s (%d)' % (history['block'], at))
     older = a.call('history', {'token': 0, 'page': {'first': 1}})
     check(older['pageInfo']['hasNextPage'], 'history is paged')
     rest = a.call('history', {'token': 0, 'page': {'first': 5, 'after': older['pageInfo']['endCursor']}})
@@ -356,11 +363,11 @@ def m4_terminal(alice, bob):
     screen = alice.headless('until:118.0000 until:125.0000')
     check('125.0000' in screen, 'the balance changes on screen when somebody pays alice')
 
-    screen = alice.headless('until:PSI 3 until:WHEN until:treasury dump 2 until:WAITS dump 4 dump Enter')
+    screen = alice.headless('until:PSI dump 3 until:WHEN until:+7.0000 dump 2 until:Nothing_waits dump 4 until:STATUS dump')
     parts = screen.split('----\n')
-    check('from the treasury' in parts[0] and '+7.0000' in parts[0], 'Activity: the payment, newest first')
-    check('Nothing waits' in parts[1], 'Waiting: nothing')
-    check('You have asked for nothing' in parts[2], 'Requests: nothing in this session')
+    check('from the treasury' in parts[1] and '+7.0000' in parts[1], 'Activity: the payment, newest first')
+    check('Nothing waits' in parts[2], 'Waiting: nothing')
+    check('You have asked for nothing' in parts[3], 'Requests: nothing in this session')
 
     screen = alice.headless('until:PSI Enter until:decimals dump Esc')
     check('Token PSI' in screen and 'decimals      4' in screen, 'a token\'s details')

@@ -167,7 +167,18 @@ impl Node {
             .header("Content-Type", "application/octet-stream")
             .header("Accept", "application/octet-stream")
             .body(signed);
-        psibase::as_json(self.authorized(request)).await
+        let reply = self.authorized(request).send().await?;
+        let status = reply.status();
+        if !status.is_success() {
+            bail!("the node refused the transaction ({status}): {}", reply.text().await.unwrap_or_default());
+        }
+        let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
+        let body = reply.bytes().await?;
+        if json {
+            Ok(serde_json::from_slice(&body)?)
+        } else {
+            psio::from_pssz::<TransactionTrace>(&body).map_err(|e| anyhow!("the transaction's trace: {e}"))
+        }
     }
 
     /// Opens the event socket (service `x-events`, path `/subscribe`).
