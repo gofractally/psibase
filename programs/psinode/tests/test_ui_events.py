@@ -366,7 +366,8 @@ class TestUiEvents(unittest.TestCase):
                     await recv(ws)
 
         # So is a query that is not a small request
-        for big in (Query(9, account_to_number(EMITTER), target='/' + 'a' * 2048, method='GET'),
+        for big in (Query(9, account_to_number(EMITTER), target='/proxy/tokens/graphql', method='GET'),
+                    Query(9, account_to_number(EMITTER), target='/' + 'a' * 2048, method='GET'),
                     Query(9, account_to_number(EMITTER), body='a' * (64 * 1024 + 1))):
             async with websockets.unix_connect(a.socketpath, url) as ws:
                 await ws.send(request(query=big))

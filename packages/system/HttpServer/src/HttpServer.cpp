@@ -779,6 +779,8 @@ namespace SystemService
       bool requireIdentity = req.getHeader(XHttp::gateHeader).has_value();
       std::erase_if(req.headers,
                     [](const auto& header) { return header.matches(XHttp::gateHeader); });
+      // A query from the socket came through no app: it cannot say it did
+      http_detail::stripViaHeader(req);
 
       // Who is asking: the token the query was sent with, or nobody. (A
       // page's cookie is never here: the socket's owner attaches a token.)
