@@ -296,13 +296,19 @@ await step("a SegWit payment is signed by the vault without a prompt, and the br
 });
 
 await step("a Taproot payment is signed by the vault with the tweaked key, and the broadcast transaction's signature is valid", async () => {
-    await page.goto(`${WALLET}/`);
-    await page.getByRole("button", { name: "Taproot" }).first().click().catch(() => page.getByText("Taproot", { exact: true }).first().click());
-    const taproot = await receiveAddress();
+    // The kind of address is chosen where an address is shown.
+    await page.goto(`${WALLET}/receive`);
+    await page.getByTestId("receive-address").waitFor({ timeout: T });
+    await page.getByText("Taproot", { exact: true }).first().click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="receive-address"]')?.textContent?.startsWith("tb1p"), null, { timeout: T });
+    const taproot = (await page.getByTestId("receive-address").innerText()).replace(/\s+/g, "");
     check(/^tb1p[0-9a-z]{58}$/.test(taproot), `the address is ${taproot}`);
-    const tcoin = fund(taproot, 120000);
+    // A larger coin than the SegWit one, so that it is the one spent.
+    const tcoin = fund(taproot, 300000);
     await page.goto(`${WALLET}/`);
-    await page.getByTestId("balance").getByText("0.0012").waitFor({ timeout: T });
+    // One balance: the SegWit coin (which this script's network still
+    // shows unspent) and the Taproot one together.
+    await page.getByTestId("balance").getByText("0.0045").waitFor({ timeout: T });
     const tx = await pay("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "0.0004");
     check(prompts() === 0, `signing asked for the passkey ${prompts()} times`);
     const witness = tx.getInput(0).finalScriptWitness;
@@ -345,15 +351,16 @@ await step("an existing wallet is brought in by typing its phrase on the vault's
     // address for these words; then BIP84's.
     const taproot = await receiveAddress();
     check(taproot === "tb1p8wpt9v4frpf3tkn0srd97pksgsxc5hs52lafxwru9kgeephvs7rqlqt9zj", `the imported wallet's first Taproot address is ${taproot}`);
-    await page.goto(`${WALLET}/`);
-    await page.getByRole("button", { name: "Native SegWit" }).first().click().catch(() => page.getByText("Native SegWit", { exact: true }).first().click());
-    const address = await receiveAddress();
+    await page.getByText("Standard", { exact: true }).first().click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="receive-address"]')?.textContent?.startsWith("tb1q"), null, { timeout: T });
+    const address = (await page.getByTestId("receive-address").innerText()).replace(/\s+/g, "");
     check(address === "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl", `the imported wallet's first SegWit address is ${address}`);
     // The account's own wallet is still there, with the address it had.
     await page.goto(`${WALLET}/settings`);
     await page.getByText("This vault's wallet").first().click();
     await page.waitForFunction(() => localStorage.getItem("btcwallet.wallet") === "bitcoin", null, { timeout: T });
-    check((await receiveAddress()) !== address, "the account's own wallet shows the imported one's address");
+    const own = await receiveAddress();
+    check(own !== address && !/\s/.test(await page.getByTestId("receive-address").innerText()), "the account's own wallet shows the imported one's address, or an address with spaces in it");
     return address;
 });
 

@@ -16,16 +16,16 @@ export const ACCOUNT_TYPES: Record<
     { label: string; purpose: number; scriptType: "p2wpkh" | "p2tr"; hint: string }
 > = {
     segwit: {
-        label: "Native SegWit",
+        label: "Standard",
         purpose: 84,
         scriptType: "p2wpkh",
-        hint: "Addresses start with bc1q. Accepted everywhere.",
+        hint: "Addresses start with bc1q (SegWit). Every wallet and exchange can pay to them.",
     },
     taproot: {
         label: "Taproot",
         purpose: 86,
         scriptType: "p2tr",
-        hint: "Addresses start with bc1p. Newer, slightly cheaper to spend.",
+        hint: "Addresses start with bc1p. Newer and slightly cheaper to spend from; a few older services cannot pay to them yet.",
     },
 };
 

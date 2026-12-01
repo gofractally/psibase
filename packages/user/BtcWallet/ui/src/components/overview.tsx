@@ -2,7 +2,6 @@ import { ArrowDownLeft, ArrowUpRight, Clock, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { useWallet } from "@/hooks/use-wallet";
-import { ACCOUNT_TYPES, type AccountType } from "@/lib/bitcoin/accounts";
 import { formatBtc, formatSats } from "@/lib/bitcoin/format";
 import { amountText, unitLabel } from "@/lib/words";
 
@@ -10,11 +9,7 @@ import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
-import { NetworkBadge, PrimaryButton, SecondaryButton, Segmented } from "./ui";
-
-const ACCOUNT_OPTIONS = (Object.keys(ACCOUNT_TYPES) as AccountType[]).map(
-    (value) => ({ value, label: ACCOUNT_TYPES[value].label }),
-);
+import { NetworkBadge, PrimaryButton, SecondaryButton } from "./ui";
 
 /**
  * The top of the wallet: which account, how much is in it, and the two
@@ -24,8 +19,6 @@ const ACCOUNT_OPTIONS = (Object.keys(ACCOUNT_TYPES) as AccountType[]).map(
 export const Overview = () => {
     const {
         network,
-        accountType,
-        setAccountType,
         unit,
         toggleUnit,
         scan,
@@ -38,13 +31,7 @@ export const Overview = () => {
 
     return (
         <div className="space-y-6">
-            <div className="flex items-center justify-between gap-2">
-                <Segmented
-                    label="Account type"
-                    value={accountType}
-                    onChange={setAccountType}
-                    options={ACCOUNT_OPTIONS}
-                />
+            <div className="flex items-center justify-end gap-2">
                 <Button
                     variant="ghost"
                     size="icon-lg"

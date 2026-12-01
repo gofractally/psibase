@@ -4,7 +4,7 @@
 // screens show: balance, coins to spend, history, and the next fresh address.
 import { hex } from "@scure/base";
 
-import type { Account, Chain, WalletAddress } from "./accounts";
+import type { Account, AccountType, Chain, WalletAddress } from "./accounts";
 import { CONFIRMED_PAGE, type ChainSource, type EsploraTx } from "./esplora";
 
 export const GAP_LIMIT = 20;
@@ -73,6 +73,11 @@ export interface ScanResult {
     /** The first receive index never used: the address to hand out next. */
     nextReceiveIndex: number;
     nextChangeIndex: number;
+    /**
+     * The same two, for each kind of address that was scanned. The two
+     * above are the first account's.
+     */
+    next: Partial<Record<AccountType, { receive: number; change: number }>>;
     utxos: WalletUtxo[];
     balance: Balance;
     /** Newest first, pending before confirmed. */
@@ -247,8 +252,19 @@ export const balanceOf = (utxos: WalletUtxo[]): Balance => {
     return { confirmed, pending, total: confirmed + pending };
 };
 
-export const scanAccount = async (
+export const scanAccount = (
     account: Account,
+    source: ChainSource,
+    opts: ScanOptions = {},
+): Promise<ScanResult> => scanAccounts([account], source, opts);
+
+/**
+ * One wallet's coins and history across several accounts of the same
+ * hierarchy (its SegWit and its Taproot addresses): one balance, one
+ * history, in which a payment between the two is the wallet's own.
+ */
+export const scanAccounts = async (
+    accounts: Account[],
     source: ChainSource,
     opts: ScanOptions = {},
 ): Promise<ScanResult> => {
@@ -281,7 +297,7 @@ export const scanAccount = async (
     };
 
     const memory = opts.recentlyEmpty;
-    const scanChain = async (chain: Chain) => {
+    const scanChain = async (account: Account, chain: Chain) => {
         const found: { address: WalletAddress; txs: EsploraTx[] }[] = [];
         let next = 0;
         let lastUsed = -1;
@@ -314,11 +330,22 @@ export const scanAccount = async (
         return { found, nextIndex: lastUsed + 1 };
     };
 
-    const [tipHeight, receive] = await Promise.all([source.tipHeight(), scanChain(0)]);
-    // Change comes only from spending, and there is nothing to spend on an
-    // account that never received: its change addresses are not asked about.
-    const change = receive.found.length ? await scanChain(1) : { found: [], nextIndex: 0 };
-    const found = [...receive.found, ...change.found];
+    const tip = source.tipHeight();
+    const per: { type: AccountType; receive: number; change: number }[] = [];
+    const found: { address: WalletAddress; txs: EsploraTx[] }[] = [];
+    // One account after the other: a public server refuses a burst.
+    for (const account of accounts) {
+        const receive = await scanChain(account, 0);
+        // Change comes only from spending, and there is nothing to spend
+        // on an account that never received: its change addresses are not
+        // asked about.
+        const change = receive.found.length
+            ? await scanChain(account, 1)
+            : { found: [], nextIndex: 0 };
+        found.push(...receive.found, ...change.found);
+        per.push({ type: account.type, receive: receive.nextIndex, change: change.nextIndex });
+    }
+    const tipHeight = await tip;
 
     const utxoLists = await mapLimit(found, concurrency, async ({ address }) =>
         (await source.utxos(address.address)).map(
@@ -342,8 +369,9 @@ export const scanAccount = async (
             address,
             txCount: list.length,
         })),
-        nextReceiveIndex: receive.nextIndex,
-        nextChangeIndex: change.nextIndex,
+        nextReceiveIndex: per[0]?.receive ?? 0,
+        nextChangeIndex: per[0]?.change ?? 0,
+        next: Object.fromEntries(per.map((p) => [p.type, { receive: p.receive, change: p.change }])),
         utxos,
         balance: balanceOf(utxos),
         history: [...txs.values()]

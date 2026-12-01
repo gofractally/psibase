@@ -30,7 +30,7 @@ import {
     type LocalPending,
     type ScanResult,
     recentlyEmpty,
-    scanAccount,
+    scanAccounts,
     withLocalPending,
 } from "@/lib/bitcoin/scan";
 import type { KeysStatus, WalletKeys } from "@/lib/keys";
@@ -139,30 +139,50 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
     const status = statusQuery.data;
     const usable = Boolean(status?.account && status.exists && status.unlocked);
 
+    // The wallet is both kinds of address at once: one balance, one
+    // history. `accountType` is only which kind is handed out to be paid
+    // to, and where change goes.
     const xpubQuery = useQuery({
-        queryKey: ["btc", "xpub", status?.account, network.coinType, accountType],
-        queryFn: () => keys.xpub(accountPath(accountType, network)),
+        queryKey: ["btc", "xpubs", status?.account, network.coinType],
+        queryFn: async () => ({
+            segwit: await keys.xpub(accountPath("segwit", network)),
+            taproot: await keys.xpub(accountPath("taproot", network)),
+        }),
         enabled: usable,
         staleTime: Infinity,
         retry: 1,
     });
-    const xpub = xpubQuery.data;
-    const account = useMemo(
-        () => (xpub ? accountFromXpub(accountType, network, xpub) : undefined),
-        [xpub, accountType, network],
+    const xpubs = xpubQuery.data;
+    const accounts = useMemo(
+        () =>
+            xpubs
+                ? {
+                      segwit: accountFromXpub("segwit", network, xpubs.segwit),
+                      taproot: accountFromXpub("taproot", network, xpubs.taproot),
+                  }
+                : undefined,
+        [xpubs, network],
     );
+    const account = accounts?.[accountType];
+    const xpub = xpubs ? `${xpubs.segwit}:${xpubs.taproot}` : undefined;
 
     const source = useMemo(() => new Esplora(endpoints), [endpoints]);
 
     // Unused addresses far ahead are remembered for a while, per account.
     const emptyMemory = useMemo(
-        () => (account ? recentlyEmpty(`btcwallet.unused.${account.address(0, 0).address}`) : undefined),
-        [account],
+        () =>
+            accounts
+                ? recentlyEmpty(`btcwallet.unused.${accounts.segwit.address(0, 0).address}`)
+                : undefined,
+        [accounts],
     );
     const scanQuery = useQuery({
-        queryKey: ["btc", "scan", networkId, accountType, xpub, endpoints],
-        queryFn: () => scanAccount(account!, source, { recentlyEmpty: emptyMemory }),
-        enabled: account !== undefined,
+        queryKey: ["btc", "scan", networkId, xpub, endpoints],
+        queryFn: () =>
+            scanAccounts([accounts!.segwit, accounts!.taproot], source, {
+                recentlyEmpty: emptyMemory,
+            }),
+        enabled: accounts !== undefined,
         staleTime: 20_000,
         refetchInterval: 60_000,
         retry: 1,
@@ -184,7 +204,7 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
     // Kept per account, in memory: after a reload the server knows the
     // transaction and the scan reports it.
     const [pending, setPending] = useState<Record<string, LocalPending[]>>({});
-    const pendingKey = `${networkId}:${accountType}:${xpub ?? ""}`;
+    const pendingKey = `${networkId}:${xpub ?? ""}`;
     const { refetch } = scanQuery;
     const addPending = useCallback(
         (p: LocalPending) => {
@@ -197,13 +217,15 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
         },
         [pendingKey, refetch],
     );
-    const scan = useMemo(
-        () =>
-            scanQuery.data
-                ? withLocalPending(scanQuery.data, pending[pendingKey] ?? [])
-                : undefined,
-        [scanQuery.data, pending, pendingKey],
-    );
+    const scan = useMemo(() => {
+        if (!scanQuery.data) return undefined;
+        const all = withLocalPending(scanQuery.data, pending[pendingKey] ?? []);
+        // The next fresh addresses are those of the kind in use.
+        const next = all.next[accountType];
+        return next
+            ? { ...all, nextReceiveIndex: next.receive, nextChangeIndex: next.change }
+            : all;
+    }, [scanQuery.data, pending, pendingKey, accountType]);
 
     const refresh = useCallback(() => {
         void refetch();

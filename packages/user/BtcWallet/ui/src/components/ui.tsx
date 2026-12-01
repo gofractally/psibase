@@ -303,26 +303,14 @@ export const Section = ({
     </section>
 );
 
-/** An address in full, set in groups of four so it can be checked by eye. */
+/**
+ * An address in full, as one unbroken string: what is selected and copied
+ * is exactly the address, with no spaces or line breaks in it.
+ */
 export const AddressText = ({
     address,
     className,
 }: {
     address: string;
     className?: string;
-}) => (
-    <span
-        className={cn("inline-flex flex-wrap gap-x-2 gap-y-0.5 font-mono", className)}
-        aria-label={address}
-    >
-        {(address.match(/.{1,4}/g) ?? []).map((group, i) => (
-            <span
-                key={i}
-                aria-hidden
-                className={i % 2 ? "text-muted-foreground" : undefined}
-            >
-                {group}
-            </span>
-        ))}
-    </span>
-);
+}) => <span className={cn("break-all font-mono", className)}>{address}</span>;

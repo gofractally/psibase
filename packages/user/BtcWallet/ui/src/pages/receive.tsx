@@ -8,10 +8,11 @@ import {
     NetworkBadge,
     Notice,
     Screen,
+    Segmented,
 } from "@/components/ui";
 
 import { useWallet } from "@/hooks/use-wallet";
-import { ACCOUNT_TYPES, formatPath } from "@/lib/bitcoin/accounts";
+import { ACCOUNT_TYPES, type AccountType, formatPath } from "@/lib/bitcoin/accounts";
 import { buildBip21 } from "@/lib/bitcoin/address";
 import { AmountError, parseBtc, parseSats } from "@/lib/bitcoin/format";
 import { GAP_LIMIT } from "@/lib/bitcoin/scan";
@@ -23,8 +24,14 @@ import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
+const ADDRESS_KINDS = (Object.keys(ACCOUNT_TYPES) as AccountType[]).map((value) => ({
+    value,
+    label: ACCOUNT_TYPES[value].label,
+}));
+
 export const Receive = () => {
-    const { network, account, accountType, scan, scanError, unit } = useWallet();
+    const { network, account, accountType, setAccountType, scan, scanError, unit } =
+        useWallet();
     const [amountText, setAmountText] = useState("");
     const [label, setLabel] = useState("");
     // Bumped by "New address" so the stored index is read again.
@@ -102,12 +109,26 @@ export const Receive = () => {
                                 className="justify-center"
                             />
                         </p>
-                        <p className="text-muted-foreground mt-2 text-center text-xs">
-                            {ACCOUNT_TYPES[accountType].label} ·{" "}
-                            <span className="font-mono">
-                                {formatPath(address.path)}
-                            </span>
-                        </p>
+                        <div className="mt-4 flex flex-col items-center gap-2">
+                            <Segmented
+                                label="Kind of address"
+                                value={accountType}
+                                onChange={setAccountType}
+                                options={ADDRESS_KINDS}
+                            />
+                            <p className="text-muted-foreground max-w-sm text-center text-xs">
+                                {network.isTest
+                                    ? ACCOUNT_TYPES[accountType].hint.replace(/bc1/g, "tb1")
+                                    : ACCOUNT_TYPES[accountType].hint}{" "}
+                                Both kinds are this one wallet and share its
+                                balance.
+                            </p>
+                            <p className="text-muted-foreground text-center text-[11px]">
+                                <span className="font-mono">
+                                    {formatPath(address.path)}
+                                </span>
+                            </p>
+                        </div>
                         <div className="mt-5 flex flex-wrap justify-center gap-2">
                             <CopyButton
                                 text={address.address}

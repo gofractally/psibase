@@ -191,10 +191,10 @@ export const SettingsPage = () => {
                 </div>
             </Section>
 
-            <Section title="Default account type">
+            <Section title="Kind of address you receive with">
                 <div
                     role="radiogroup"
-                    aria-label="Default account type"
+                    aria-label="Kind of address"
                     className="space-y-2"
                 >
                     {(Object.keys(ACCOUNT_TYPES) as AccountType[]).map((type) => {
@@ -225,8 +225,9 @@ export const SettingsPage = () => {
                     })}
                 </div>
                 <p className="text-muted-foreground mt-2 text-sm">
-                    Each type is a separate account with its own balance. The
-                    wallet opens the one chosen here.
+                    Both kinds are this one wallet: they share its balance,
+                    and a payment can spend from either. This only chooses
+                    which kind Receive shows first and where change goes.
                 </p>
             </Section>
 

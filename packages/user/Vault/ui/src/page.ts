@@ -129,7 +129,7 @@ const render = async () => {
         say("act", "Show the phrase");
     } else if (panel === "phrase") {
         $("title").textContent = "Recovery phrase";
-        say("lede", `The 24 words of ${asked?.service ?? "the app"}'s keys "${asked?.seed ?? ""}", in order. They restore those keys in any wallet that takes a 24-word phrase.`);
+        say("lede", `The 24 words of ${asked?.service ?? "the app"}'s keys "${asked?.seed ?? ""}", in order. They restore those keys anywhere a standard 24-word phrase is accepted.`);
         say("act", "");
     } else {
         $("title").textContent = "Vault";
