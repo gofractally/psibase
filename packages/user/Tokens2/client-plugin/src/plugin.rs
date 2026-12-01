@@ -3,7 +3,7 @@
 
 use crate::api::{self, ApiHandler, Receipt};
 use crate::logic;
-use crate::state::{self, Balance, Held, Request, Token, Waiting};
+use crate::state::{self, Balance, HeldRow, RequestRow, Token, Waiting};
 use psibase::services::tokens::Quantity;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
@@ -162,7 +162,7 @@ impl ApiHandler for Tokens2 {
     async fn held_for_me(&self, page: Page) -> Result<Connection<api::Held>> {
         state::ready().await;
         let block = state::block();
-        let rows = Table::<Held>::new().range(page).await?;
+        let rows = Table::<HeldRow>::new().range(page).await?;
         let tokens = tokens_of(rows.nodes().map(|h| h.token_id)).await?;
         Ok(rows
             .map(|h| api::Held {
@@ -281,7 +281,7 @@ impl ApiHandler for Tokens2 {
     }
 
     async fn requests(&self, page: Page) -> Result<Connection<api::Request>> {
-        Ok(Table::<Request>::new().range(page).await?.map(|row| row.request))
+        Ok(Table::<RequestRow>::new().range(page).await?.map(|row| row.request))
     }
 
     // ---- commands ----

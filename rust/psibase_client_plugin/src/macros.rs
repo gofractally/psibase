@@ -119,13 +119,20 @@ macro_rules! export {
         pub fn __schema() -> ::std::vec::Vec<u8> {
             let mut builder = ::psio::pssz::schema_ir::SchemaBuilder::new();
             $(
-                builder.insert_interface::<$interface>().expect("schema");
-                builder.insert_argument_lists::<$interface>().expect("schema");
+                if let Err(e) = builder.insert_interface::<$interface>() {
+                    panic!("schema: {e}");
+                }
+                if let Err(e) = builder.insert_argument_lists::<$interface>() {
+                    panic!("schema: {e}");
+                }
             )*
             $(
-                builder
-                    .insert_named::<$table>(::std::concat!("table.", ::std::stringify!($table)))
-                    .expect("schema");
+                if let Err(e) = builder.insert_named::<$table>(::std::format!(
+                    "table.{}",
+                    <$table as $crate::table::Row>::NAME
+                )) {
+                    panic!("schema: table {}: {e}", <$table as $crate::table::Row>::NAME);
+                }
             )*
             ::psio::to_pssz(&builder.finish())
         }

@@ -200,14 +200,21 @@ impl Batch {
 #[macro_export]
 macro_rules! table {
     ($row:ty, transient, $key:ty, |$r:ident| $expr:expr) => {
-        $crate::table!(@impl $row, false, $key, $r, $expr);
+        $crate::table!(@impl $row, stringify!($row), false, $key, $r, $expr);
     };
     ($row:ty, persistent, $key:ty, |$r:ident| $expr:expr) => {
-        $crate::table!(@impl $row, true, $key, $r, $expr);
+        $crate::table!(@impl $row, stringify!($row), true, $key, $r, $expr);
     };
-    (@impl $row:ty, $persistent:expr, $key:ty, $r:ident, $expr:expr) => {
+    // The table's name, where it is not the row type's.
+    ($row:ty as $name:literal, transient, $key:ty, |$r:ident| $expr:expr) => {
+        $crate::table!(@impl $row, $name, false, $key, $r, $expr);
+    };
+    ($row:ty as $name:literal, persistent, $key:ty, |$r:ident| $expr:expr) => {
+        $crate::table!(@impl $row, $name, true, $key, $r, $expr);
+    };
+    (@impl $row:ty, $name:expr, $persistent:expr, $key:ty, $r:ident, $expr:expr) => {
         impl $crate::table::Row for $row {
-            const NAME: &'static str = stringify!($row);
+            const NAME: &'static str = $name;
             const PERSISTENT: bool = $persistent;
             type Key = $key;
             fn key(&self) -> $key {

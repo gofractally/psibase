@@ -134,8 +134,33 @@ impl Code {
     /// Compiles `wasm` and refuses it if it is not a client plugin or view:
     /// an import outside `psi` (and the standard library's few), or a
     /// missing export.
-    pub fn load(engine: &Engine, name: &str, wasm: &[u8]) -> Result<Code> {
-        let module = Module::new(engine, wasm).with_context(|| format!("{name}: not a wasm module"))?;
+    ///
+    /// The compiled code is kept beside the cache of modules, by the hash of
+    /// the wasm, so that the next start does not compile again. (The file
+    /// is clpsi's own, private to the user; wasmtime refuses one made by
+    /// another version of itself, and then the module is compiled.)
+    pub fn load(engine: &Engine, name: &str, wasm: &[u8], cache: Option<&std::path::Path>) -> Result<Code> {
+        use sha2::Digest;
+        let compiled = cache.map(|dir| {
+            let hash: String = sha2::Sha256::digest(wasm).iter().map(|b| format!("{b:02x}")).collect();
+            dir.join(format!("{hash}.cwasm"))
+        });
+        let cached = compiled
+            .as_ref()
+            .filter(|path| path.exists())
+            // Safety: the file was written by this program, below, into a
+            // directory only the user can write.
+            .and_then(|path| unsafe { Module::deserialize_file(engine, path) }.ok());
+        let module = match cached {
+            Some(module) => module,
+            None => {
+                let module = Module::new(engine, wasm).with_context(|| format!("{name}: not a wasm module"))?;
+                if let (Some(path), Ok(bytes)) = (&compiled, module.serialize()) {
+                    let _ = crate::config::write_private(path, &bytes);
+                }
+                module
+            }
+        };
         for import in module.imports() {
             let allowed = match import.module() {
                 "psi" => matches!(import.name(), "send" | "log" | "now_ms"),
@@ -191,7 +216,10 @@ pub struct Running {
 impl Running {
     /// The module's schema: its methods, events and tables.
     pub fn schema(&mut self) -> Result<Schema> {
-        let len = self.schema.call(&mut self.store, 0)?;
+        let len = self.schema.call(&mut self.store, 0);
+        // A module that fails here has said why.
+        self.flush_log();
+        let len = len?;
         let ptr = self.alloc.call(&mut self.store, len)?;
         self.schema.call(&mut self.store, ptr)?;
         let data = self.memory.data(&self.store);

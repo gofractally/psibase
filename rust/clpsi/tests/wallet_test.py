@@ -17,7 +17,7 @@ Usage:
   wallet_test.py [--keep] [--tcp]
 
 Environment (defaults in brackets):
-  CLPSI        the clpsi binary        [~/psibase-clpsi-target/rust/debug/clpsi]
+  CLPSI        the clpsi binary        [~/psibase-clpsi-target/rust/release/clpsi]
   CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [~/psibase-clpsi-node]
   CLPSI_DEV    a directory with client-plugin.wasm and cli.view.wasm of tokens2   [/tmp/clpsi-dev/tokens2]
   CLPSI_ECHO   a directory with the echo test plugin's client-plugin.wasm        [/tmp/clpsi-dev/echo]
@@ -40,7 +40,7 @@ import time
 HOME = os.path.expanduser('~')
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
-CLPSI = os.environ.get('CLPSI', HOME + '/psibase-clpsi-target/rust/debug/clpsi')
+CLPSI = os.environ.get('CLPSI', HOME + '/psibase-clpsi-target/rust/release/clpsi')
 NODE = os.environ.get('CLPSI_NODE', HOME + '/psibase-clpsi-node')
 DEV = os.environ.get('CLPSI_DEV', '/tmp/clpsi-dev/tokens2')
 ECHO = os.environ.get('CLPSI_ECHO', '/tmp/clpsi-dev/echo')
@@ -62,7 +62,10 @@ def check(condition, what):
 
 
 def psibase(*args, stdin=None):
-    return subprocess.run([PSIBASE, *args, *API], input=stdin, capture_output=True, text=True, check=True).stdout
+    result = subprocess.run([PSIBASE, *args, *API], input=stdin, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError('psibase %s: %s' % (' '.join(args), result.stderr.strip()[-600:]))
+    return result.stdout
 
 
 def push(actions):
@@ -123,7 +126,7 @@ class User:
         public = self.clpsi('key', 'generate', self.name)
         check('BEGIN PUBLIC KEY' in public, '%s: a key is made in the vault' % self.name)
         path = self.home + '/%s.pub' % self.name
-        open(path, 'w').write(public)
+        open(path, 'w').write(public.strip() + '\n')
         psibase('create', '-k', path, self.name)
         push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': self.name}}])
         out = self.clpsi('login', self.name)
@@ -214,7 +217,7 @@ def give(account, units):
 def m1_runtime(alice):
     print('M1: the runtime')
     described = alice.clpsi('describe', 'echo')
-    check('echo(text: string) -> string' in described.replace('String', 'string'), 'describe lists a method with its types')
+    check('echo(text: string) -> string' in described.replace('utf8', 'string'), 'describe lists a method with its types')
     check('echoed(' in described and 'Counter' in described, 'describe lists events and tables')
     check(alice.call('echo', 'echo', {'text': 'hello'}) == 'hello', 'a request is answered')
     check(alice.call('echo', 'echo', ['positional']) == 'positional', 'arguments may be an array')
@@ -405,8 +408,8 @@ def served(alice):
     summary = alice.call('tokens2', 'summary')
     check(summary['user'] == 'alice' and summary['status'] == 'live',
           'the client plugin is fetched from tokens2\'s site (signed in: the identity gate lets it through)')
-    cached = os.listdir(alice.home + '/cache')
-    check(len(cached) == 1 and cached[0].endswith('.wasm'), 'and kept by its hash: ' + cached[0][:16] + '…')
+    cached = [name for name in os.listdir(alice.home + '/cache') if name.endswith('.wasm')]
+    check(len(cached) == 1, 'and kept by its hash: ' + cached[0][:16] + '…')
     check('PSI' in alice.headless('until:PSI'), 'the view too')
     nobody = User('nobody')
     nobody.dev = []

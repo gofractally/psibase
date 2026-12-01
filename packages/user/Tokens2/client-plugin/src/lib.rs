@@ -33,7 +33,7 @@ impl From<errors::ErrorType> for psibase_client_plugin::Error {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [state::Token, state::Balance, state::Waiting, state::Held, state::Sync, state::Request, state::Watched],
+    tables: [state::Token, state::Balance, state::Waiting, state::HeldRow, state::Sync, state::RequestRow, state::Watched],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&plugin::Tokens2, &m.method, &m.body).await
     },
