@@ -53,6 +53,26 @@
 
 namespace psibase
 {
+   /// Limits of the socket side, set when the node starts (psinode's
+   /// --max-websockets and --socket-lag-budget) and read as it runs.
+   struct EventLimits
+   {
+      /// The most WebSocket connections the node holds at once; one more
+      /// is refused (503). 4096 by default: each can have up to half a
+      /// megabyte of entries waiting (maxUiPendingEntries), and each is a
+      /// file descriptor.
+      std::atomic<std::uint32_t> maxSockets{4096};
+      /// How far the socket thread may be behind the chain thread (the
+      /// time from when a transaction's events were told to it to when it
+      /// delivers them) before the node sheds load. 50 ms by default: a
+      /// twentieth of a block interval, far inside the 5 seconds for which
+      /// stream memory is good.
+      std::atomic<std::uint32_t> lagBudgetMs{50};
+      /// The WebSocket connections there are now
+      std::atomic<std::uint32_t> sockets{0};
+   };
+   EventLimits& eventLimits();
+
    /// A clock that is read without a system call: std::chrono::steady_clock,
    /// which on macOS is mach_absolute_time (the commpage) and on Linux
    /// clock_gettime through the vDSO. Milliseconds since the process
@@ -229,6 +249,8 @@ namespace psibase
       /// Events were lost. `unsubscribed`: and no more follow; the sink
       /// (a connection) closes.
       virtual void uiReset(BlockNum after, bool unsubscribed) = 0;
+      /// How much the sink was given and has not sent yet (entries)
+      virtual std::size_t uiBacklog() const { return 0; }
    };
 
    /// Records of one block lying one after another in stream memory: what
@@ -244,6 +266,8 @@ namespace psibase
       Checksum256   previous = {};
       std::uint64_t pos      = 0;  // of its first record
       std::uint64_t expires  = 0;
+      // When the chain thread told the dispatch thread of it (eventClockMs)
+      std::uint64_t told = 0;
       // Where record i begins, from pos; one more entry: where they end
       std::vector<std::uint32_t> offsets;
       // Whether record i is a well-formed event (one that is not is sent
@@ -369,6 +393,9 @@ namespace psibase
       std::uint64_t lifetimeMs = 5000;
       /// Tells every subscriber that events were lost
       void reset(BlockNum after);
+      /// Overload: ends the hundredth of the sinks (at least one) that
+      /// have the most waiting, as too slow. Returns how many.
+      std::size_t shed(BlockNum block);
       /// The sinks that were given part of block `trackBlock` (0: none is
       /// tracked): the ones to tell if the block is given up
       BlockNum                                                           trackBlock = 0;
@@ -429,7 +456,9 @@ namespace psibase
       std::vector<Match>         matches;
       std::vector<std::uint32_t> touched;
       std::vector<UiStreamRun>   runs;
-      EventStream                stream_;
+      // Who is served first changes from part to part
+      std::uint32_t rotation = 0;
+      EventStream   stream_;
       // Gives subscriber `index` its runs for the records `events` (in
       // ascending order) of `block`
       bool give(std::uint32_t index, const StreamedBlock& block,
@@ -458,6 +487,13 @@ namespace psibase
       /// No more are kept. Nothing is posted after this returns.
       void stop();
       bool enabled() const { return enabled_.load(std::memory_order_relaxed); }
+      /// The socket thread is further behind the chain thread than the
+      /// budget (EventLimits::lagBudgetMs). While it is, each part it
+      /// delivers late ends the hundredth of the connections with the most
+      /// waiting, and no new connection is admitted. It ends with the
+      /// first part delivered within the budget.
+      bool          overloaded() const { return overloaded_.load(std::memory_order_relaxed); }
+      std::uint64_t shedCount() const { return shed_.load(std::memory_order_relaxed); }
 
       // ---- chain thread ----
 
@@ -498,7 +534,9 @@ namespace psibase
 
      private:
 
-      std::atomic<bool> enabled_{false};
+      std::atomic<bool>          enabled_{false};
+      std::atomic<bool>          overloaded_{false};
+      std::atomic<std::uint64_t> shed_{0};
       std::mutex        mutex;  // post_; held while posting
       Post              post_;
       // Dispatch thread only

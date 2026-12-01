@@ -27,6 +27,12 @@ namespace psibase
       }
    }  // namespace
 
+   EventLimits& eventLimits()
+   {
+      static EventLimits limits;
+      return limits;
+   }
+
    std::uint64_t eventClockMs()
    {
       static const auto start = std::chrono::steady_clock::now();
@@ -608,7 +614,11 @@ namespace psibase
       }
       // `touched` is copied: a sink that cannot take its events is
       // unsubscribed, which changes the subscriptions
+      // Not always the same connections first: where the round starts
+      // moves on with every part
       auto served = touched;
+      if (!served.empty())
+         std::rotate(served.begin(), served.begin() + rotation++ % served.size(), served.end());
       for (auto index : served)
       {
          auto& sub = subs[index];
@@ -658,6 +668,27 @@ namespace psibase
       auto                                    body = writable.template get<1>().get();
       return body.template get<0>().set(caller) &&
              body.template get<1>().set(type | eventKindBit(kind));
+   }
+
+   std::size_t UiEventDispatcher::shed(BlockNum block)
+   {
+      std::vector<std::pair<std::size_t, std::shared_ptr<UiEventSink>>> all;
+      for (const auto& [key, indexes] : bySink)
+         if (auto sink = subs[indexes.front()].sink.lock())
+            all.push_back({sink->uiBacklog(), std::move(sink)});
+      if (all.empty())
+         return 0;
+      const auto n = std::max<std::size_t>(1, all.size() / 100);
+      std::partial_sort(all.begin(), all.begin() + n, all.end(),
+                        [](const auto& a, const auto& b) { return a.first > b.first; });
+      for (std::size_t i = 0; i < n; ++i)
+      {
+         auto& sink = all[i].second;
+         unsubscribe(sink.get());
+         given.erase(sink.get());
+         sink->uiReset(block, true);
+      }
+      return n;
    }
 
    void UiEventDispatcher::reset(BlockNum after)
@@ -767,7 +798,10 @@ namespace psibase
       if (!block.streamToken)
          block.streamToken = tokens.fetch_add(1, std::memory_order_relaxed) + 1;
       // Memory behind what has expired goes back to the system
-      dispatcher.stream().release(eventClockMs(), lifetimeMs_);
+      const auto now = eventClockMs();
+      dispatcher.stream().release(now, lifetimeMs_);
+      for (auto& part : parts)
+         part.told = now;
       return parts;
    }
 
@@ -870,8 +904,26 @@ namespace psibase
    void UiEventHub::deliverNow(StreamedBlock&& p)
    {
       p.first = cur.delivered == 0;
+      // How far behind the chain thread this thread is. (A block that was
+      // held back for a fork switch is late by design.)
+      if (p.told && !cur.deferred)
+      {
+         const auto now = eventClockMs();
+         if (now > p.told + eventLimits().lagBudgetMs.load(std::memory_order_relaxed))
+         {
+            // Over the budget: the connections with the most waiting go,
+            // and nobody new comes in, until a part is on time again
+            overloaded_.store(true, std::memory_order_relaxed);
+            shed_.fetch_add(dispatcher.shed(p.blockNum), std::memory_order_relaxed);
+         }
+         else
+            overloaded_.store(false, std::memory_order_relaxed);
+      }
       if (!dispatcher.deliver(p))
       {
+         // It expired or was written over before this thread came to it:
+         // nobody is served the rest of the block, and everyone reads
+         // again when it is finished
          cur.lost = true;
          return;
       }

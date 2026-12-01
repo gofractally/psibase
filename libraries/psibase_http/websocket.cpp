@@ -29,6 +29,7 @@ namespace
 WebSocket::WebSocket(server_state& server, SocketInfo&& info)
     : channel("http"), server(server), savedInfo(toWebSocketInfo(std::move(info)))
 {
+   eventLimits().sockets.fetch_add(1, std::memory_order_relaxed);
    logger.add_attribute("Channel", channel);
    if (savedInfo.endpoint)
    {

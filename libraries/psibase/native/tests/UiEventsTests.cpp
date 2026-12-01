@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <thread>
 
 using namespace psibase;
 
@@ -1819,5 +1820,99 @@ TEST_CASE("hub: a part written over before it was delivered", "[uievents][stream
    run();
    REQUIRE(sink->received.size() == 1);
    CHECK(sink->received[0].block == 2);
+   hub->stop();
+}
+
+TEST_CASE("hub: behind its budget, the connections with the most waiting go", "[uievents][overload]")
+{
+   struct Waiting : TestSink
+   {
+      std::size_t backlog = 0;
+      std::size_t uiBacklog() const override { return backlog; }
+      static inline std::vector<const Waiting*> order;
+      bool uiEvents(const UiStreamEvents& events) override
+      {
+         order.push_back(this);
+         return TestSink::uiEvents(events);
+      }
+   };
+   auto                               hub = std::make_shared<UiEventHub>();
+   std::vector<std::function<void()>> queue;
+   auto                               run = [&]
+   {
+      while (!queue.empty())
+      {
+         auto f = std::move(queue.front());
+         queue.erase(queue.begin());
+         f();
+      }
+   };
+   hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
+   auto&      limits = eventLimits();
+   const auto budget = limits.lagBudgetMs.load();
+   limits.lagBudgetMs = 20;
+
+   std::vector<std::shared_ptr<Waiting>> sinks;
+   for (std::size_t i = 0; i < 300; ++i)
+   {
+      auto sink     = std::make_shared<Waiting>();
+      sink->backlog = i;
+      hub->subscribe(sink, UiSubscription{{{account("tokens"), ~0ull}}});
+      sinks.push_back(std::move(sink));
+   }
+   run();
+
+   auto block      = hub->open();
+   block->blockNum = 1;
+   auto emit       = [&](std::string_view data)
+   {
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+      hub->stream(*block);
+   };
+   // On time: everyone is served and nobody goes
+   Waiting::order.clear();
+   emit("on time");
+   run();
+   CHECK(!hub->overloaded());
+   CHECK(hub->shedCount() == 0);
+   REQUIRE(Waiting::order.size() == 300);
+   const auto firstServed = Waiting::order.front();
+
+   // The socket thread comes to a part 60 ms after it was told of it:
+   // over the budget. The hundredth with the most waiting (3 of 300) are
+   // ended as too slow; the others are served; nobody new is admitted.
+   Waiting::order.clear();
+   emit("late");
+   std::this_thread::sleep_for(std::chrono::milliseconds{60});
+   run();
+   CHECK(hub->overloaded());
+   CHECK(hub->shedCount() == 3);
+   for (std::size_t i = 0; i < 300; ++i)
+   {
+      INFO(i);
+      if (i >= 297)
+      {
+         CHECK(sinks[i]->resets == std::vector<std::pair<BlockNum, bool>>{{1, true}});
+         CHECK(sinks[i]->received.size() == 1);
+      }
+      else
+      {
+         CHECK(sinks[i]->resets.empty());
+         CHECK(sinks[i]->received.size() == 2);
+      }
+   }
+   // The round does not start with the same connection every time
+   REQUIRE(Waiting::order.size() == 297);
+   CHECK(Waiting::order.front() != firstServed);
+
+   // On time again: it is over
+   emit("recovered");
+   run();
+   CHECK(!hub->overloaded());
+   CHECK(hub->shedCount() == 3);
+   CHECK(sinks[0]->received.size() == 3);
+   CHECK(sinks[299]->received.size() == 1);
+
+   limits.lagBudgetMs = budget;
    hub->stop();
 }

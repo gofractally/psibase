@@ -13,6 +13,7 @@
 #include <psibase/fileUtil.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/http.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/log.hpp>
 #include <psibase/node.hpp>
 #include <psibase/prefix.hpp>
@@ -2379,6 +2380,16 @@ int main(int argc, char* argv[])
    opt("ui-events", po::value(&ui_events)->default_value(true, "on"),
        "Keep the UI events that services emit and deliver them to the WebSockets that subscribe. "
        "Off, a node keeps none and nobody can subscribe");
+   opt("max-websockets",
+       po::value<std::uint32_t>()->default_value(4096)->value_name("num")->notifier(
+           [](std::uint32_t n) { psibase::eventLimits().maxSockets = n; }),
+       "The most WebSocket connections the node holds at once. One more is refused with 503");
+   opt("socket-lag-budget",
+       po::value<std::uint32_t>()->default_value(50)->value_name("ms")->notifier(
+           [](std::uint32_t ms) { psibase::eventLimits().lagBudgetMs = ms; }),
+       "How far the thread that serves event subscriptions may fall behind the chain before the "
+       "node sheds load: each late delivery then closes the hundredth of the subscribed "
+       "connections with the most waiting, and no new WebSocket is admitted until it has caught up");
    // Traces (gofractally/psibase#2311). Read when the node starts.
    opt("transaction-traces", po::value(&transaction_traces)->default_value(true, "on"),
        "Keep a trace of every transaction: each action and nested call with its arguments, what "

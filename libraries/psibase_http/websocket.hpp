@@ -93,6 +93,11 @@ namespace psibase::http
       static constexpr std::size_t maxUiPendingEntries = 16384;
 
       explicit WebSocket(server_state& server, SocketInfo&& info);
+      ~WebSocket() { eventLimits().sockets.fetch_sub(1, std::memory_order_relaxed); }
+      std::size_t uiBacklog() const override
+      {
+         return uiPendingEntries.load(std::memory_order_relaxed);
+      }
       template <typename I>
       static void setImpl(CloseLock&                   cl,
                           std::shared_ptr<WebSocket>&& self,

@@ -283,6 +283,35 @@ class TestUiEvents(unittest.TestCase):
             await anon.quiet()
 
     @testutil.psinode_test
+    async def test_socket_limit(self, cluster):
+        # The node holds only so many WebSockets (--max-websockets): one
+        # more is refused, and is admitted again when another has gone
+        (a,) = cluster.complete(*testutil.generate_names(1), extra_args=['--max-websockets=3'])
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        url = websocket_url(a, '/subscribe', service='x-events')
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        held = [await connect() for _ in range(3)]
+        for ws in held:
+            await Listener(ws).subscribe([{'service': 'transact'}])
+        with self.assertRaises(websockets.exceptions.InvalidStatus) as refused:
+            await connect()
+        self.assertEqual(refused.exception.response.status_code, 503)
+        await held.pop().close()
+        for _ in range(50):
+            try:
+                held.append(await connect())
+                break
+            except websockets.exceptions.InvalidStatus:
+                await asyncio.sleep(0.1)
+        self.assertEqual(len(held), 3)
+        await Listener(held[-1]).subscribe([{'service': 'transact'}])
+        for ws in held:
+            await ws.close()
+
+    @testutil.psinode_test
     async def test_block_in_parts(self, cluster):
         # A transaction's events are sent when the transaction has
         # succeeded. The block's own event is the last of its block, sent

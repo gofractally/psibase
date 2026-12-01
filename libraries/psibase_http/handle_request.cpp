@@ -1,5 +1,7 @@
 #include "http_session_base.hpp"
 #include "websocket.hpp"
+
+#include <psibase/UiEvents.hpp>
 #include "websocket_log_session.hpp"
 
 #include <boost/asio/dispatch.hpp>
@@ -468,6 +470,23 @@ namespace psibase::http
          if (replySent.exchange(true))
             return;
          auto result = psio::from_pssz<HttpReply>(data);
+         if (result.status == HttpStatus::switchingProtocols && isWebsocketUpgrade(req, result))
+         {
+            // The node holds only so many WebSockets, and takes no new one
+            // while its socket thread is behind (gofractally/psibase#2311)
+            auto&      limits = psibase::eventLimits();
+            auto       hub    = session->server.sharedState->uiEvents();
+            const bool full   = limits.sockets.load(std::memory_order_relaxed) >=
+                                limits.maxSockets.load(std::memory_order_relaxed);
+            if (full || (hub && hub->overloaded()))
+            {
+               static constexpr std::string_view why = "The node has no room for another WebSocket";
+               result             = HttpReply{};
+               result.status      = HttpStatus::serviceUnavailable;
+               result.contentType = "text/plain";
+               result.body.assign(why.begin(), why.end());
+            }
+         }
          if (result.status == HttpStatus::switchingProtocols)
          {
             if (isWebsocketUpgrade(req, result))
