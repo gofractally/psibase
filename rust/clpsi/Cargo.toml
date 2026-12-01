@@ -18,7 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 # Client plugins and views are plain wasm modules: no component model, no WASI.
-wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation"] }
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "gzip"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }

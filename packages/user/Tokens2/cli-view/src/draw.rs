@@ -114,10 +114,10 @@ fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
         Constraint::Length(10),
         Constraint::Length(20),
         Constraint::Length(18),
-        Constraint::Length(18),
+        Constraint::Length(20),
         Constraint::Min(8),
     ];
-    let header = ["TOKEN", "         SPENDABLE", "     HELD FOR YOU", "  YOU HOLD FOR OTHERS", "DEPOSITS"];
+    let header = ["TOKEN", "           SPENDABLE", "      HELD FOR YOU", " YOU HOLD FOR OTHERS", "DEPOSITS"];
     list(frame, area, &w.balances, "You hold no tokens yet.", table(&header, rows, &widths));
 }
 
