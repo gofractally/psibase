@@ -82,7 +82,7 @@ impl UserSettings {
         Quantity::new(fuel::balance(token, fuel::fuel(account, &sub_account)))
     }
 
-    fn get_min_buffer_capacity() -> u64 {
+    pub fn get_min_buffer_capacity() -> u64 {
         // Ensures that the large tx could still be submitted when at the refill threshold
         let large_tx_cost = simple_action_cost() * LARGE_TX_MULTIPLIER as u64;
         large_tx_cost * 100 / (DEFAULT_AUTO_FILL_THRESHOLD_PERCENT as u64)

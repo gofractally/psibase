@@ -66,6 +66,17 @@ interface types {
         fee-receiver: option<string>,
         enabled: bool,
     }
+
+    /// The fuel an account pays for an account it creates.
+    record fuel-quote {
+        /// A decimal amount of the billing token ("24.4150").
+        amount: string,
+        /// The billing token's symbol as the symbol service has it ("psi");
+        /// empty if it has none.
+        symbol: string,
+        /// Whether the signed-in user's balance covers it now.
+        affordable: bool,
+    }
 }
 
 interface admin {
@@ -122,6 +133,7 @@ interface admin {
 
 interface billing {
     use host:types/types.{error};
+    use types.{fuel-quote};
 
     /// Fills the user's gas tank to its full capacity, allowing them to continue to transact
     /// on the server.
@@ -144,6 +156,20 @@ interface billing {
     ///
     /// It is a transfer from the caller's balance into the user's fuel.
     donate-gas: func(user: string, amount: string) -> result<_, error>;
+
+    /// What the signed-in user pays to fuel an account they create
+    /// (`fuel-new-account`), and whether they have it; none while billing
+    /// is off. For the page on which an account is created, to say before
+    /// it is made.
+    new-account-fuel: func() -> result<option<fuel-quote>, error>;
+
+    /// Gives an account the signed-in user is creating enough fuel to act: a
+    /// transfer of `new-account-fuel` from the user's balance into the
+    /// account's fuel, added to the transaction that creates it. Does
+    /// nothing while billing is off. Fails, and with it the creation, when
+    /// the user's balance does not cover it: an account with no fuel can
+    /// send nothing, not even the transaction that would give it some.
+    fuel-new-account: func(account: string) -> result<_, error>;
 }
 
 interface authorized {

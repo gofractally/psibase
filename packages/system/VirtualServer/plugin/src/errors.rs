@@ -11,4 +11,6 @@ pub enum ErrorType {
     Overflow,
     #[error("Query error: {0}")]
     QueryError(String),
+    #[error("Not enough of the billing token to fuel a new account: {0} needed")]
+    CannotFuelNewAccount(String),
 }

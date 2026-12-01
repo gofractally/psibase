@@ -6,7 +6,7 @@ mod query;
 use errors::ErrorType;
 
 use bindings::exports::virtual_server::plugin as Exports;
-use Exports::types::{CpuPricingParams, NetPricingParams, NetworkVariables, ServerSpecs};
+use Exports::types::{CpuPricingParams, NetPricingParams, NetworkVariables, FuelQuote, ServerSpecs};
 use Exports::{
     admin::Guest as Admin, authorized::Guest as Authorized, billing::Guest as Billing,
     transact::Guest as TransactInterface,
@@ -213,6 +213,50 @@ impl Billing for VirtualServerPlugin {
         refill_to_capacity(Some(capacity), true, None)
     }
 
+    fn new_account_fuel() -> Result<Option<FuelQuote>, Error> {
+        // It says whether the user's balance reaches an amount: for the pages
+        // that create accounts, not for any app.
+        let mut callers = Self::ACCOUNT_CREATORS.to_vec();
+        let receiver = host::client::get_receiver();
+        callers.push(&receiver);
+        assert_caller(&callers, "new_account_fuel");
+
+        let Some(amount) = query::new_account_fuel()? else {
+            return Ok(None);
+        };
+        let symbol = TokensPlugin::queries::token(get_token()?)?
+            .map(|token| token.symbol)
+            .unwrap_or_default();
+        Ok(Some(FuelQuote {
+            amount: amount.to_string(),
+            symbol,
+            affordable: query::refill_funds()? >= amount.quantity.value,
+        }))
+    }
+
+    fn fuel_new_account(account: String) -> Result<(), Error> {
+        let mut callers = Self::ACCOUNT_CREATORS.to_vec();
+        let receiver = host::client::get_receiver();
+        callers.push(&receiver);
+        assert_caller(&callers, "fuel_new_account");
+
+        let Some(amount) = query::new_account_fuel()? else {
+            return Ok(());
+        };
+        if query::refill_funds()? < amount.quantity.value {
+            return Err(ErrorType::CannotFuelNewAccount(amount.to_string()).into());
+        }
+        let token_id = get_token()?;
+        TokensPlugin::transfer::deposit_for(
+            token_id,
+            &receiver,
+            &account,
+            KIND_FUEL,
+            &amount.to_string(),
+            &format!("Fuel for the new account {}", account),
+        )
+    }
+
     fn donate_gas(user: String, amount: String) -> Result<(), Error> {
         assert_caller(
             &["homepage", &host::client::get_receiver()],
@@ -231,6 +275,12 @@ impl Billing for VirtualServerPlugin {
             &format!("Subsidizing resources for {}", user),
         )
     }
+}
+
+impl VirtualServerPlugin {
+    // The pages on which an account creates another: the sign-in page calls
+    // auth-sig's plugin, which calls this.
+    const ACCOUNT_CREATORS: [&'static str; 4] = ["auth-sig", "accounts", "supervisor", "homepage"];
 }
 
 impl TransactInterface for VirtualServerPlugin {

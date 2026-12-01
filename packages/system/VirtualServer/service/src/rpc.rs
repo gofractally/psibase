@@ -231,6 +231,19 @@ impl Query {
         Decimal::new(refund, BillingConfig::precision())
     }
 
+    /// What an account pays to give an account it creates enough fuel to act:
+    /// the smallest resource buffer, a fifth of a standard one, which is also
+    /// the level under which a buffer is refilled. None while billing is off:
+    /// then a new account needs no fuel.
+    async fn new_account_fuel(&self) -> Option<Decimal> {
+        let config = BillingConfig::get().filter(|c| c.enabled)?;
+        let _ = config;
+        Some(Decimal::new(
+            Quantity::from(UserSettings::get_min_buffer_capacity()),
+            BillingConfig::precision(),
+        ))
+    }
+
     /// Returns information related to the account's resource buffer.
     /// The specified account must have authorized the query.
     async fn user_resources(&self, account: AccountNumber) -> async_graphql::Result<UserResources> {

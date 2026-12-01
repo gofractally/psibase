@@ -109,6 +109,29 @@ pub fn get_billing_config() -> Result<BillingConfig, Error> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewAccountFuelResponse {
+    data: NewAccountFuelData,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewAccountFuelData {
+    new_account_fuel: Option<Decimal>,
+}
+
+/// What the signed-in user pays to fuel an account they create, in the
+/// billing token's units; none while billing is off.
+pub fn new_account_fuel() -> Result<Option<Decimal>, Error> {
+    let response_str = server::post_graphql_get_json("query { newAccountFuel }")?;
+    let response: NewAccountFuelResponse =
+        serde_json::from_str(&response_str).map_err(|e| -> Error {
+            ErrorType::QueryError(format!("Failed to parse GraphQL response: {}", e)).into()
+        })?;
+    Ok(response.data.new_account_fuel)
+}
+
 pub fn billing_enabled() -> Result<bool, Error> {
     Ok(get_billing_config()?.enabled)
 }
