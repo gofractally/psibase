@@ -409,6 +409,11 @@ export const adoptFor = async (app: string, account: string, activePem: string) 
 
 export const loginFor = (app: string, account: string) =>
     callPlugin(accountsAdmin("loginFor", app, account));
+/** The accounts `app` has been entered as on this browser. */
+export const connectedAccounts = async (app: string): Promise<string[]> => {
+    const list = await callPlugin(accountsAdmin("getConnectedAccounts", app));
+    return Array.isArray(list) ? list.filter((a): a is string => typeof a === "string") : [];
+};
 export const logoutFor = (app: string) =>
     callPlugin(accountsAdmin("logoutFor", app));
 export const forgetAccount = (account: string) =>

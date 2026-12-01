@@ -18,8 +18,8 @@ import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useLogout } from "@shared/hooks/use-logout";
 import { useProfile } from "@shared/hooks/use-profile";
 import {
+    switchAccount,
     useConnectedAccounts,
-    useSwitchAccount,
 } from "@shared/hooks/use-switch-account";
 import {
     DropdownMenuGroup,
@@ -61,8 +61,9 @@ interface Props {
  *   Switch account · Log out            or, signed out:  Sign in
  *
  * "Switch account" lists the other accounts this app has been entered as
- * on this browser, to switch to in place, and "Another account", which
- * goes to the sign-in app; with no other account it goes there directly.
+ * on this browser, each one click away (by way of the sign-in app, which
+ * does not ask again for those), and "Another account", which is the
+ * sign-in app's chooser; with no other account it goes there directly.
  *
  * Render it inside a DropdownMenuContent. `AccountMenu` (top bar) and
  * `UserSidebarNavFooter` (sidebar) are the two triggers that do.
@@ -80,7 +81,6 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
     // The other accounts this app may be switched to without leaving it.
     const { data: connected } = useConnectedAccounts(!!user);
     const others = (connected ?? []).filter((account) => account !== user);
-    const { mutate: switchTo, isPending: switching } = useSwitchAccount();
 
     const returnPath = () =>
         `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -166,21 +166,7 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                                 {others.map((account) => (
                                     <DropdownMenuItem
                                         key={account}
-                                        disabled={switching}
-                                        onClick={() =>
-                                            switchTo(account, {
-                                                // Not an account this app
-                                                // can be switched to here
-                                                // after all: the sign-in
-                                                // app sorts it out.
-                                                onError: (error) => {
-                                                    toast.error(error.message);
-                                                    window.location.assign(
-                                                        switchAccountUrl(),
-                                                    );
-                                                },
-                                            })
-                                        }
+                                        onClick={() => switchAccount(account)}
                                     >
                                         <Avatar
                                             account={account}

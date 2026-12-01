@@ -1,6 +1,7 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
+import { switchToAccountUrl } from "../components/account-menu/links";
 import { supervisor } from "../lib/supervisor";
 import { useCurrentUser } from "./use-current-user";
 
@@ -66,22 +67,25 @@ export const useConnectedAccounts = (enabled = true) =>
     });
 
 /**
- * Switches this app to another of the accounts made available to it. The
- * page loads again as that account, and so does every other tab of the
- * app (useOneAccountInEveryTab).
+ * Switches this app to another of the accounts made available to it, by
+ * way of the sign-in app (see `switchToAccountUrl`). The page comes back
+ * as that account, and every other tab of the app follows
+ * (useOneAccountInEveryTab).
  */
-export const useSwitchAccount = () =>
-    useMutation({
-        mutationFn: async (account: string) => {
-            await supervisor.functionCall({
-                service: "host",
-                plugin: "accounts",
-                intf: "activeApp",
-                method: "login",
-                params: [account],
-            });
-            window.location.reload();
-            // The page is leaving; nothing runs after this.
-            await new Promise<void>(() => {});
-        },
-    });
+export const switchAccount = (account: string) => {
+    // A switch needs a click (the owner's rule, 2026-11-30: "a switch
+    // requires a click... still gameable, but better than nothing"). This
+    // is the gameable kind: the page's own library refuses to switch
+    // unless the browser says the user has just acted on this page. An
+    // app that wants to cheat can go to the sign-in app's address itself;
+    // nothing on that side can tell a click from a script, since the
+    // sign-in app is reached by a navigation. A browser that does not
+    // report activation is taken at its word.
+    const activation = (
+        navigator as Navigator & { userActivation?: { isActive: boolean } }
+    ).userActivation;
+    if (activation && !activation.isActive) {
+        throw new Error("An account is switched by its user, with a click.");
+    }
+    window.location.assign(switchToAccountUrl(account));
+};

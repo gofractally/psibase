@@ -136,8 +136,11 @@ impl Admin for HostAccounts {
     }
 
     fn get_connected_accounts(app: String) -> Vec<String> {
+        // The supervisor too: its sign-in page switches an app to one of
+        // the accounts the app has already been entered as without asking
+        // again, and has to know which those are.
         check_caller(
-            &["accounts", HOST_APP],
+            &["accounts", HOST_APP, "supervisor"],
             "get-connected-accounts@host:accounts/admin",
         );
         AppsTable::new(&app).get_connected_accounts()

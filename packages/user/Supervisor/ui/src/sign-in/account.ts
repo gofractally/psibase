@@ -28,6 +28,7 @@ import {
     type ChainRecord,
     adoptFor,
     claimByName,
+    connectedAccounts,
     fetchRecord,
     keysFor,
     callPlugin,
@@ -1146,9 +1147,25 @@ export const runAccountStep = async (ctx: PageContext) => {
         const state = params.get("state");
         const providerError = params.get("provider_error");
         if (state) await finishProvider(state);
+        // "switch": the app's own menu asks for one of the accounts the app
+        // has been entered as before (the list it showed is that record).
+        // It is entered as it without the chooser. For any other name the
+        // chooser is shown: an app is never made an account the visitor
+        // has not chosen for it. Said once: a reload shows the chooser.
+        const switchTo = params.get("switch");
+        if (switchTo) {
+            const kept = new URLSearchParams(window.location.search);
+            kept.delete("switch");
+            window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
+        }
+        const mayEnterAs = async (name: string) =>
+            heldAccounts().includes(name) &&
+            (await connectedAccounts(ctx.app).catch(() => [] as string[])).includes(name);
         if (intent === "recover" && subject) {
             // Sent here for one account: no need to ask its name again.
             await recover(subject, !!state);
+        } else if (switchTo && !intent && (await mayEnterAs(switchTo))) {
+            await enter(switchTo);
         } else {
             await refresh();
         }
