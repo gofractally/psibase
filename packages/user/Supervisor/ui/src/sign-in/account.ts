@@ -27,6 +27,7 @@ import {
     type ChainRecord,
     adoptFor,
     adoptFromVault,
+    claimByName,
     connectedAccounts,
     fetchRecord,
     keysFor,
@@ -261,6 +262,24 @@ export const runAccountStep = async (ctx: PageContext) => {
             await ctx.enterApp(name);
         } catch (e) {
             console.error(e);
+            // The vault holds no key for the account in this browser, or
+            // its vault is locked: the account's passkey puts that right
+            // (the vault derives the key again and keeps it), so it is
+            // asked for and the app is entered.
+            if (/No key for this account|vault is locked/.test(e instanceof Error ? e.message : String(e))) {
+                let unlocked: Unlocked | undefined;
+                try {
+                    unlocked = await ctx.unlock("Signing you in", `Confirm with the passkey for ${name}.`, name);
+                    if ((await claimByName(net, unlocked, name)) === "held") {
+                        await ctx.enterApp(name);
+                        return;
+                    }
+                } catch (again) {
+                    console.error(again);
+                } finally {
+                    unlocked?.wipe();
+                }
+            }
             showChooser();
             // Say what is known, not a guess.
             const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token).catch(

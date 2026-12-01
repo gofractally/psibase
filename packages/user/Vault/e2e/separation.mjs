@@ -600,7 +600,7 @@ await step("a key a caller hands to the key store is kept by the vault and signs
     return "kept, signed with, refused to an app, deleted";
 });
 
-await step(`the key is nowhere but the vault: with the vault's copy of ${A}'s active key removed, nothing on Supervisor's origin can sign as ${A}`, async () => {
+await step(`the key is nowhere but the vault: with the vault's copy of ${A}'s active key removed, nothing on Supervisor's origin can sign as ${A}, until its passkey is used again`, async () => {
     const p = await context.newPage();
     await p.goto(`${VAULT}/frame.html`);
     const removed = await p.evaluate(async () => {
@@ -625,11 +625,18 @@ await step(`the key is nowhere but the vault: with the vault's copy of ${A}'s ac
     check(removed >= 1, "the vault kept no key to remove");
     log.length = 0;
     await continueAs("chainmail", A);
-    await page.waitForSelector("#acct-notice:not([hidden])", { timeout: T });
-    const said = (await page.locator("#acct-notice").innerText()).trim();
-    check(new URL(page.url()).origin === SUPERVISOR, `the visitor was sent on to ${page.url()}`);
-    check((await sessionSub(`chainmail.${root}`)) === undefined, `the app was entered as ${await sessionSub(`chainmail.${root}`)}`);
-    check(log.some((l) => l.includes("No key for this account is kept in this browser")), "the login failed for another reason");
+    // Nothing could sign, which the page finds out; the account's passkey
+    // is then asked for on the vault's host, the vault derives the key
+    // again, and the app is entered.
+    await page.waitForFunction(() => location.host.startsWith("chainmail."), null, { timeout: 60000 });
+    check(log.some((l) => l.includes("No key for this account is kept in this browser")), "the login did not fail for want of the key first");
+    check(prompts(`vault.${root}`) === 1 && prompts() === 1, `the passkey was asked for ${prompts()} times, ${prompts(`vault.${root}`)} of them at the vault`);
+    const end = Date.now() + T;
+    while ((await sessionSub(`chainmail.${root}`)) !== A) {
+        check(Date.now() < end, `the app was entered as ${await sessionSub(`chainmail.${root}`)}`);
+        await page.waitForTimeout(200);
+    }
+    const said = `entered as ${A} after its passkey`;
     // ${B}'s passkey leaves the device: what follows has a vault restored
     // for ${A} on a browser that has lost it, where the device offers every
     // passkey it has and the one for ${A} is the one to pick.

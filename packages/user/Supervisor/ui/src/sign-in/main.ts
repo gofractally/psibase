@@ -666,6 +666,28 @@ const enterApp = async (
     await submitSession(session, true);
 };
 
+/**
+ * An account could not be signed in to an app because the vault holds no
+ * key for it in this browser, or its vault is locked. The account's
+ * passkey puts that right (the vault derives the key again and keeps it),
+ * so it is asked for, as when the name is typed on the first screen. Once:
+ * true if that was done; if it did not help the last time, the failure is
+ * the caller's to say.
+ */
+const keyAgain = async (e: unknown, account: string): Promise<boolean> => {
+    const message = e instanceof Error ? e.message : String(e);
+    const mark = `psibase.sign-in.key-again.${account}`;
+    if (!/No key for this account|vault is locked/.test(message) || window.sessionStorage.getItem(mark)) {
+        window.sessionStorage.removeItem(mark);
+        return false;
+    }
+    window.sessionStorage.setItem(mark, String(Date.now()));
+    renderWelcome();
+    $<HTMLInputElement>("start-name").value = account;
+    await signIn();
+    return true;
+};
+
 const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     // An app is entered as the account chosen for it. A visitor who has not
     // chosen for this app is asked, so an app never learns of an account
@@ -685,11 +707,17 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     }
     try {
         await enterApp(session, account);
+        window.sessionStorage.removeItem(`psibase.sign-in.key-again.${account}`);
     } catch (e) {
         // The account could not be signed in (paused, frozen, its key was
         // replaced elsewhere, or the network refused). Say so and let the
         // visitor choose.
         console.warn(e);
+        // The vault holds no key for the account in this browser, or its
+        // vault is locked: the account's passkey puts that right, so it is
+        // asked for, as when the name is typed on the first screen. Once:
+        // if that did not help, the failure is said.
+        if (await keyAgain(e, account)) return;
         go("account", { failed: account });
     }
 };
@@ -1526,6 +1554,7 @@ const start = async () => {
                         return;
                     } catch (e) {
                         console.warn(e);
+                        if (await keyAgain(e, account)) return;
                     }
                 }
                 showRefused(account);

@@ -248,5 +248,36 @@ await step("an app that sends the visitor straight back does not cost them the s
     return said.replace(/\s+/g, " ").slice(0, 120);
 });
 
+await step("signed in on a browser whose vault has no key for the account: the passkey is asked for and the app is entered, not refused", async () => {
+    // As on a browser that was signed in before the vault kept the
+    // account's key, or whose vault lost it.
+    const p = await context.newPage();
+    await p.goto(`${S}://vault.${root}/frame.html`);
+    const removed = await p.evaluate(
+        () =>
+            new Promise((resolve, reject) => {
+                const open = indexedDB.open("psibase-vault");
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const store = open.result.transaction("vaults", "readwrite").objectStore("vaults");
+                    const keys = store.getAllKeys();
+                    keys.onsuccess = () => {
+                        let gone = 0;
+                        for (const id of keys.result) if (String(id).startsWith("key:")) (store.delete(id), ++gone);
+                        store.transaction.oncomplete = () => resolve(gone);
+                    };
+                };
+            }),
+    );
+    await p.close();
+    check(removed >= 1, "the vault kept no key to remove");
+    log.length = 0;
+    await page.goto(`${SIGN_IN}?app=${wallet}&path=/`);
+    await lands(wallet, "signing in with no key in the vault");
+    check(prompts() === 1, `the passkey was asked for ${prompts()} times`);
+    check((await sessionSub(wallet)) === A, `the wallet's session is ${await sessionSub(wallet)}`);
+    return `${removed} key(s) removed; one passkey prompt; in as ${A}`;
+});
+
 console.log(`\n${passed} passed, 0 failed`);
 await browser.close();
