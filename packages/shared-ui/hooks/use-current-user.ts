@@ -11,18 +11,21 @@ import { supervisor } from "../lib/supervisor";
 
 export type GetCurrentUserRes = string | null;
 
+/** Asks the supervisor which account this app is entered as, now. */
+export const fetchCurrentUser = async (): Promise<GetCurrentUserRes> => {
+    const res = await supervisor.functionCall({
+        method: "getCurrentUser",
+        params: [],
+        service: "host",
+        plugin: "accounts",
+        intf: "api",
+    });
+    return res ? zAccount.parse(res) : null;
+};
+
 export const queryCurrentUser = queryOptions({
     queryKey: QueryKey.currentUser(),
-    queryFn: async (): Promise<GetCurrentUserRes> => {
-        const res = await supervisor.functionCall({
-            method: "getCurrentUser",
-            params: [],
-            service: "host",
-            plugin: "accounts",
-            intf: "api",
-        });
-        return res ? zAccount.parse(res) : null;
-    },
+    queryFn: fetchCurrentUser,
     staleTime: 60000,
 });
 

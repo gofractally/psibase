@@ -777,6 +777,65 @@ await step("s4", "asked again with wider limits, the wallet says what the app al
     return `wider: ${wider.ok.each} a payment, ${wider.ok.left} left of ${wider.ok.total}; then "${after.error.slice(0, 60)}"`;
 });
 
+// The node knows an app's requests by its host's session cookie, which
+// the page cannot see. A page that is open when the cookie goes shows an
+// account the node takes for nobody; it finds out by asking the node, and
+// asks to be entered again (shared-ui, use-switch-account.ts). A page
+// that is loaded without the cookie never gets that far on this chain:
+// the node's gate sends it to the sign-in app itself.
+await step("w1", "the wallet's session cookie is lost while its page is open: the page, which shows B while the node takes it for nobody, has itself entered as B again; lost again at once, it is not sent round a second time", b, async () => {
+    const walletHost = new URL(WALLET).host;
+    // A cookie's domain is the host's name, without the port.
+    const cookieDomain = new URL(WALLET).hostname;
+    const session = async () => (await bWallet.context().cookies(`https://${walletHost}/`)).find((c) => c.name === "__Host-SESSION")?.value;
+    const whoami = () => bWallet.evaluate(() => fetch("/common/whoami", { cache: "no-store" }).then((r) => r.json()));
+    // The page asks when it is opened and when its tab is looked at again,
+    // and not more often than every half minute.
+    const ASK_AGAIN_MS = 31000;
+    const lookAgain = () => bWallet.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const visits = [];
+    const seen = (frame) => {
+        if (frame === bWallet.mainFrame()) visits.push(new URL(frame.url()).host);
+    };
+    try {
+        await bWallet.goto(`${WALLET}/`);
+        await see(bWallet, "Your tokens", 60000);
+        check(await session(), "the wallet has no session cookie to lose");
+        check((await whoami()).account === B, `the node takes the wallet for ${show(await whoami())}`);
+        bWallet.on("framenavigated", seen);
+        await bWallet.waitForTimeout(ASK_AGAIN_MS);
+        check(visits.length === 0, `with its cookie in place the page went to ${visits.join(" > ")}`);
+        await bWallet.context().clearCookies({ name: "__Host-SESSION", domain: cookieDomain });
+        check(!(await session()), "the cookie was not removed");
+        check((await whoami()).account === null, `without the cookie the node takes the wallet for ${show(await whoami())}`);
+        await lookAgain();
+        const end = Date.now() + 60000;
+        while (!(await session()) || new URL(bWallet.url()).host !== walletHost) {
+            check(Date.now() < end, `not entered again; the tab went through ${visits.join(" > ") || "nothing"} and is at ${bWallet.url()}`);
+            await bWallet.waitForTimeout(300);
+        }
+        await see(bWallet, "Your tokens", 60000);
+        await bWallet.getByText(B, { exact: true }).first().waitFor({ timeout: T });
+        const who = await whoami();
+        check(who.account === B, `after entering again the node takes the wallet for ${show(who)}`);
+        check(visits.filter((host) => host === SUPERVISOR_HOST).length >= 1, `the tab never went to the sign-in app: ${visits.join(" > ")}`);
+        // Lost again at once: the page does not send itself round again.
+        visits.length = 0;
+        await bWallet.waitForTimeout(ASK_AGAIN_MS);
+        await bWallet.context().clearCookies({ name: "__Host-SESSION", domain: cookieDomain });
+        await lookAgain();
+        await bWallet.waitForTimeout(6000);
+        check(visits.length === 0, `sent round a second time: ${visits.join(" > ")}`);
+        check(!(await session()), "the cookie came back by itself");
+        return `entered again by way of ${SUPERVISOR_HOST}; whoami says ${who.account}; not sent a second time`;
+    } finally {
+        bWallet.off("framenavigated", seen);
+        // Leave the wallet with a session, whatever happened above.
+        await bWallet.goto(`https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens2&path=/&switch=${B}`).catch(() => {});
+        await bWallet.waitForURL((u) => u.host === walletHost, { timeout: 20000 }).catch(() => {});
+    }
+});
+
 // Signed out. With the identity gate on the node itself sends a signed-out
 // visitor to sign in (step 0b); with it off the page is served and says so.
 const X_HTTP = `https://x-http.${root}/identity_gate`;
