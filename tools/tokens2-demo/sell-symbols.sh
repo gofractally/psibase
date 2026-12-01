@@ -21,7 +21,7 @@ PRICE=${1:-50000}
 CHAIN=${CHAIN:-/tmp/tokens2-chain-d}
 BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 TOKEN=$(cat "$CHAIN/psi-token")
-P() { "$BUILD/rust/release/psibase" "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
+P() { "$BUILD/rust/release/psibase" "$@" -a "http://${PSIBASE_HOST:-psibase.localhost}/" --proxy "unix:$CHAIN/socket"; }
 
 echo "symbols are sold for PSI (token #$TOKEN), as the boot set"
 for length in 3 4 5 6 7; do

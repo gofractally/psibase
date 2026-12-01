@@ -14,7 +14,7 @@ set -euo pipefail
 WHO=${1:?usage: fund.sh <account>}
 CHAIN=${CHAIN:-/tmp/tokens2-chain-d}
 BUILD=${BUILD:-$HOME/psibase-tokens2-build}
-P() { "$BUILD/rust/release/psibase" "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
+P() { "$BUILD/rust/release/psibase" "$@" -a "http://${PSIBASE_HOST:-psibase.localhost}/" --proxy "unix:$CHAIN/socket"; }
 P create -i "$WHO" 2>&1 | tail -1
 # Making an account that exists says nothing: a file in the chain's
 # directory records which this has funded.

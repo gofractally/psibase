@@ -18,7 +18,7 @@ BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 # (the boot does its regular work before billing starts), so it is given
 # enough for this from the treasury.
 CHAIN=$CHAIN BUILD=$BUILD "$(cd "$(dirname "$0")" && pwd)/fuel.sh" symbol 50000 > /dev/null
-"$BUILD/rust/release/psibase" push -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket" - <<JSON
+"$BUILD/rust/release/psibase" push -a "http://${PSIBASE_HOST:-psibase.localhost}/" --proxy "unix:$CHAIN/socket" - <<JSON
 [{"sender":"symbol","service":"symbol","method":"admin_create","data":{"symbol":"$SYMBOL","recipient":"$TO"}}]
 JSON
 echo "$TO holds the symbol $SYMBOL: Create & manage in the wallet lists it under Symbol"

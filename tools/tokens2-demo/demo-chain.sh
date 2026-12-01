@@ -33,7 +33,7 @@ bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -4
 cd "$BUILD"
 P() { ./rust/release/psibase "$@" -a "http://$HOST/" --proxy "unix:$CHAIN/socket"; }
 P install --package-source share/psibase/packages --local -y XIndex XEvents 2>&1 | tail -1
-P install --package-source share/psibase/packages -y Tokens2 Www 2>&1 | tail -1
+P install --package-source share/psibase/packages -y Tokens2 Www BtcWallet 2>&1 | tail -1
 
 # Sign-up: through the local stand-in for GitHub (demo/local-node/oauth-stub.py,
 # which checks nothing but gives each login one account) if it is listening,

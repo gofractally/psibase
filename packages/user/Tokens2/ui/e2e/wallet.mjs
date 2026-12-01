@@ -39,7 +39,7 @@ const HISTORY_N = Number(process.env.HISTORY_N ?? "24");
 const DESK = { width: 1280, height: 1000 };
 const PHONE = { width: 390, height: 844 };
 const VIEW = process.env.VIEW === "phone" ? PHONE : DESK;
-const root = `psibase.localhost:${port}`;
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 // The command line, for what no page does; `null` if it cannot be found.
 const cli = findCli(port);
 const APP = `https://tokens2.${root}`;
@@ -327,10 +327,10 @@ const signUp = async (p, name) => {
     const page = p.page;
     await page.goto(`${APP}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    await page.fill("#start-name", name);
-    await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: 60000 });
-    await page.click("#acct-providers button >> nth=0");
+    // A first account starts with the provider's button under "New
+    // here?"; the username it proposes is the login typed on its page.
+    await page.waitForSelector("#start-providers button", { timeout: 60000 });
+    await page.click("#start-providers button >> nth=0");
     // What follows depends on the provider: one that checks identity asks
     // for a login and then for the name; the development provider does
     // neither. Whatever is shown is answered until the wallet is reached.

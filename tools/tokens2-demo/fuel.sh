@@ -14,7 +14,7 @@ TO=${1:?usage: fuel.sh <account> [amount in ten-thousandths]}
 CHAIN=${CHAIN:-/tmp/tokens2-chain-d}
 BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 TOKEN=$(cat "$CHAIN/psi-token")
-"$BUILD/rust/release/psibase" push -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket" - > /dev/null <<JSON
+"$BUILD/rust/release/psibase" push -a "http://${PSIBASE_HOST:-psibase.localhost}/" --proxy "unix:$CHAIN/socket" - > /dev/null <<JSON
 [{"sender":"prod","service":"tokens2","method":"transfer","data":{"token_id":$TOKEN,
   "from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},
   "to":{"trustee":"vserver","beneficiary":"$TO","kind":2,"tag":""},

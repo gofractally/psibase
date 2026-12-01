@@ -28,7 +28,7 @@ export function findCli(port) {
     }
     if (!dir || !fs.existsSync(bin) || !fs.existsSync(`${dir}/socket`)) return null;
     const run = (args, input) =>
-        execFileSync(bin, [...args, "-a", "http://psibase.localhost/", "--proxy", `unix:${dir}/socket`], {
+        execFileSync(bin, [...args, "-a", `http://${process.env.PSIBASE_HOST ?? "psibase.localhost"}/`, "--proxy", `unix:${dir}/socket`], {
             input,
             encoding: "utf8",
             stdio: ["pipe", "pipe", "pipe"],

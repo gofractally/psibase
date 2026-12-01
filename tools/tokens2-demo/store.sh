@@ -17,7 +17,7 @@ STORE=${1:-storeapp}
 CHAIN=${CHAIN:-/tmp/tokens2-chain-d}
 BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 TOKEN=$(cat "$CHAIN/psi-token") || { echo "no PSI on the chain in $CHAIN: run demo-chain.sh first" >&2; exit 1; }
-P() { "$BUILD/rust/release/psibase" "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
+P() { "$BUILD/rust/release/psibase" "$@" -a "http://${PSIBASE_HOST:-psibase.localhost}/" --proxy "unix:$CHAIN/socket"; }
 
 # Billing is on: the store's own account needs fuel to put its page up.
 # The welcome also has it accept PSI, so what a visitor pays is the
@@ -38,4 +38,4 @@ if ! out=$(P upload -r -S "$STORE" "$HERE/storeapp" / 2>&1); then
 fi
 echo "$out" | tail -1
 PORT=$(lsof -nP -a -p "$(cat "$CHAIN/psinode.pid")" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {sub(/.*:/, "", $9); print $9; exit}')
-echo "the store: https://$STORE.psibase.localhost${PORT:+:$PORT}"
+echo "the store: https://$STORE.${PSIBASE_HOST:-psibase.localhost}${PORT:+:$PORT}"
