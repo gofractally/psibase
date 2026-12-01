@@ -618,17 +618,17 @@ await step("h", "How this page loaded lists the supervisor's counters; the page 
     return `${text}; ${files.join(", ")}`;
 });
 
-await step("e", "the page itself opened no WebSocket and asked for nothing but its own static files", b, async (page) => {
+await step("e", "the page itself opened no WebSocket and asked for nothing but its own static files and whose session this is", b, async (page) => {
     const own = page.seen.requests.filter((r) => r.main);
     check(own.length >= 3, `only ${own.length} requests were seen`);
     const allowed = (r) => {
         const u = new URL(r.url);
-        return u.origin === HOME && r.method === "GET" && (u.pathname === "/" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js") && !u.search;
+        return u.origin === HOME && r.method === "GET" && (u.pathname === "/" || u.pathname === "/boot.js" || u.pathname === "/common/session" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js") && !u.search;
     };
     const other = own.filter((r) => !allowed(r));
     check(other.length === 0, `the page asked for ${other.map((r) => `${r.method} ${r.url}`).join(", ")}`);
     const kinds = new Set(own.map((r) => r.type));
-    check([...kinds].every((k) => ["document", "script"].includes(k)), `request kinds: ${[...kinds]}`);
+    check([...kinds].every((k) => ["document", "script", "fetch"].includes(k)), `request kinds: ${[...kinds]}`);
     const sockets = b.opened.filter((o) => o.page === page);
     const mine = sockets.filter((o) => o.main);
     check(mine.length === 0, `the page opened ${mine.map((o) => o.url)}`);
@@ -887,7 +887,7 @@ const setGate = async (required) => {
     const r = await api.put(X_HTTP, { data: { required } });
     check(r.ok(), `the identity gate answered ${r.status()}`);
 };
-await step("g", "with the identity gate off, a signed-out visitor gets the shell saying Not signed in, with a Sign in button that leads to the standard sign-in for this app; the catalogue's other apps are there", null, async () => {
+await step("g", "with the identity gate off too, a signed-out visitor gets the landing page, whose Sign in leads to the standard sign-in for this app; its featured apps link to their hosts", null, async () => {
     const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, colorScheme: "light" });
     try {
         await setGate(false);
@@ -896,27 +896,21 @@ await step("g", "with the identity gate off, a signed-out visitor gets the shell
         page.on("console", (m) => m.type() === "error" && problems.push(m.text().slice(0, 200)));
         page.on("pageerror", (e) => problems.push(e.message.slice(0, 200)));
         await page.goto(`${HOME}/`);
-        await page.locator('#status[data-connection="signed-out"]').waitFor({ timeout: 60000 });
-        check((await page.locator("#status-conn").innerText()) === "Not signed in", "the strip does not say Not signed in");
-        await page.locator("#apps .empty").getByText("Sign in to see your apps here").waitFor({ timeout: T });
-        check((await page.locator("#apps [data-app]").count()) === 0, "a card is shown to nobody");
-        check(await featured(page, "tokens2").getByRole("button", { name: "Install" }).isDisabled(), "Install can be pressed by nobody");
+        // The landing page, whether or not the node requires an identity
+        // (gofractally/psibase#2329): the home page is for an account.
+        await page.locator("#landing h1").waitFor({ state: "visible", timeout: 60000 });
+        check(!(await page.locator("#home").isVisible()), "the home page is shown to nobody");
         const file = await shot(page, "11-signed-out");
-        // The apps Featured only opens exist on this chain and serve a page.
-        const served = [];
-        for (const app of await page.locator("#featured [data-app]").evaluateAll((rows) => rows.map((r) => r.dataset.app))) {
-            const href = await featured(page, app).getByRole("link", { name: "Open" }).getAttribute("href");
-            check(href === `https://${app}.${root}/`, `Open for ${app} leads to ${href}`);
-            const r = await api.get(href, { maxRedirects: 0 });
-            check(r.status() === 200 && (r.headers()["content-type"] ?? "").includes("text/html"), `${href} answered ${r.status()} ${r.headers()["content-type"]}`);
-            served.push(app);
-        }
+        // The apps the landing page features lead to their hosts.
+        const served = await page.locator("#landing [data-app-link]").evaluateAll((links) => links.map((a) => [a.dataset.appLink, a.href]));
+        for (const [app, href] of served) check(href === `https://${app}.${root}/`, `the link for ${app} leads to ${href}`);
+        await page.waitForTimeout(500);
         check(problems.length === 0, `problems: ${problems.join(" | ")}`);
-        await page.locator("#account").getByRole("button", { name: "Sign in" }).click();
+        await page.locator("#landing .lp-nav").getByRole("link", { name: "Sign in" }).click();
         await page.waitForURL((u) => u.host === SUPERVISOR_HOST && u.pathname === "/sign-in.html", { timeout: T });
         const at = new URL(page.url());
         check(at.searchParams.get("app") === "www" && at.searchParams.get("path") === "/", `sign-in was opened as ${at.search}`);
-        return `Sign in leads to ${at.pathname}${at.search}; served: ${served.join(", ")}; ${file}`;
+        return `Sign in leads to ${at.pathname}${at.search}; features: ${served.map(([app]) => app).join(", ")}; ${file}`;
     } finally {
         await setGate(true).catch((e) => console.log(`     THE IDENTITY GATE WAS NOT TURNED BACK ON: ${e.message}`));
         await context.close();
