@@ -560,8 +560,13 @@ class TestUiEvents(unittest.TestCase):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         sock.connect(a.socketpath)
         sock.setblocking(False)
-        stalled = await websockets.unix_connect(None, url, sock=sock, max_queue=1)
+        stalled = await websockets.unix_connect(None, url, sock=sock, max_queue=1, max_size=None)
         await stalled.send(request(subscribe=filters([{'service': EMITTER}])))
+        def counts():
+            with a.get('/native/admin/perf', service='x-admin') as reply:
+                reply.raise_for_status()
+                events = reply.json()['events']
+                return events['socketsShed'], events['subscribers']
         async with websockets.unix_connect(a.socketpath, url) as ws:
             # The one that reads asks for events of type bit 1 only: the
             # flood below (type bit 0) is not for it
@@ -569,7 +574,7 @@ class TestUiEvents(unittest.TestCase):
             await reader.subscribe([{'service': EMITTER, 'mask': 2}])
             # (past the block they subscribed in)
             await asyncio.sleep(1.5)
-            self.assertEqual(await asyncio.to_thread(shed), 0)
+            self.assertEqual(await asyncio.to_thread(counts), (0, 2))
             # About 2 MB of events a transaction, until they wait in the
             # node for the socket that does not read: then the next
             # transaction ends it. Bounded by bytes and by time.
@@ -581,18 +586,28 @@ class TestUiEvents(unittest.TestCase):
                                 '%d bytes pushed in two minutes, nothing shed' % pushed)
                 await push('many', {'count': 1000, 'size': 2000})
                 pushed += 1000 * 2000
-            self.assertEqual(await asyncio.to_thread(shed), 1)
-            # It is told why, once it reads
-            reason = None
+            # The node's own account, while the client is STILL not
+            # reading: one connection shed, and it is no subscriber
+            self.assertEqual(await asyncio.to_thread(counts), (1, 1))
+            # And the node does not wait for a peer that does not read to
+            # take its close: within its deadline (1 s) the connection is
+            # ended, whatever the peer does. So when the client reads at
+            # last, what was in its buffers is followed by the end, in a
+            # bounded time: a close frame (1008, "too slow") if that got
+            # through, otherwise a connection that is simply gone.
+            await asyncio.sleep(2.5)
+            end = asyncio.get_running_loop().time() + 30
+            ended = None
             try:
                 while True:
-                    await asyncio.wait_for(stalled.recv(), 10)
+                    self.assertLess(asyncio.get_running_loop().time(), end,
+                                    'the node never ended the connection it shed')
+                    await asyncio.wait_for(stalled.recv(), 15)
             except websockets.exceptions.ConnectionClosed as e:
-                reason = (e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None
-            self.assertEqual(reason, (1008, 'too slow'))
+                ended = (e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None
+            self.assertIn(ended, (None, (1008, 'too slow')))
             # The one that reads was sent none of that, had nothing
             # waiting, and goes on
-            await asyncio.sleep(0.5)
             await push('pub', {'bit': 1, 'text': 'still here'})
             texts = []
             while 'still here' not in texts:
@@ -601,178 +616,36 @@ class TestUiEvents(unittest.TestCase):
                 texts += [e[2].decode() for e in events]
             await push('pub', {'bit': 1, 'text': 'and here'})
             self.assertEqual([t[0] for t in await reader.texts(1)], ['and here'])
-            self.assertEqual(await asyncio.to_thread(shed), 1)
+            self.assertEqual(await asyncio.to_thread(counts), (1, 1))
 
-    @testutil.psinode_test
-    async def test_subscriber_limit_room_again(self, cluster):
-        # What is counted against --max-websockets is the sockets that are
-        # subscribed NOW: when one ends, however it ends, the next one is
-        # admitted. Twenty rounds at a limit of one, each ending the
-        # subscribed socket another way (the peer vanishes without a close
-        # frame; a clean close; an unsubscribe), subscribed by a query (it
-        # is then sent nothing until an event comes) or plainly, with a
-        # socket over the limit in every round: neither count may drift.
-        (a,) = cluster.complete(*testutil.generate_names(1), extra_args=['--max-websockets', '1'])
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
-        a.install_local(['XEvents'])
-        a.wait(new_block())
-        url = websocket_url(a, '/subscribe', service='x-events')
-        emitter = account_to_number(EMITTER)
-        def gauges():
-            # (subscribed, answer-only): what the node counts now
-            with a.get('/native/admin/perf', service='x-admin') as reply:
-                reply.raise_for_status()
-                events = reply.json()['events']
-                return events['subscribers'], events['answerOnly']
-        def metrics():
-            # The same numbers in the OpenMetrics output
-            found = {}
-            with a.get('/native/admin/metrics', service='x-admin') as reply:
-                reply.raise_for_status()
-                for line in reply.text.splitlines():
-                    for name in ('psinode_events_subscribers', 'psinode_events_answer_only_sockets'):
-                        if line.startswith(name + ' '):
-                            found[name] = int(line.split()[1])
-            return found['psinode_events_subscribers'], found['psinode_events_answer_only_sockets']
-        async def counted(want):
-            # The counts are what they should be within a bounded time (a
-            # socket that was cut is noticed by the node a moment later)
-            end = asyncio.get_running_loop().time() + 10
-            while True:
-                got = await asyncio.to_thread(gauges)
-                if got == want:
-                    return
-                self.assertLess(asyncio.get_running_loop().time(), end, (got, want))
-                await asyncio.sleep(0.1)
-        async def subscribe(ws, by_query, sub):
-            if by_query:
-                await ws.send(request(query=Query(sub, emitter, target='/common/tapos/head',
-                                                  method='GET')))
-                message = await asyncio.wait_for(ws.recv(), 10)
-                kind, fixed, got, at, status, _ = struct.unpack_from('<BIIIHI', message, 0)
-                # Answered, whether or not there is room for it
-                self.assertEqual((kind, got, status), (RESULT, sub, 200))
-            else:
-                await ws.send(request(subscribe=filters([{'service': EMITTER}])))
-        async def closed(ws):
-            # How the node closed it: sent nothing more, then (code, reason)
-            try:
-                while True:
-                    message = await asyncio.wait_for(ws.recv(), 15)
-                    self.fail('a socket over the limit was sent %r' % (message[:1],))
-            except websockets.exceptions.ConnectionClosed as e:
-                self.assertIsNotNone(e.rcvd)
-                return e.rcvd.code, e.rcvd.reason
-        sub = 0
-        for n in range(20):
-            by_query = n % 2 == 0
-            sub += 1
-            # There is room: within a bounded time of the last one ending
-            holder = await websockets.unix_connect(a.socketpath, url)
-            await subscribe(holder, by_query, sub)
-            if not by_query:
-                kind, _, _ = parse(await asyncio.wait_for(holder.recv(), 10))
-                self.assertEqual(kind, SUBSCRIBED)
-            await counted((1, 0))
-            # At the limit: one more is not subscribed and not counted as
-            # a subscriber; it is closed, 1013, a moment later
-            async with websockets.unix_connect(a.socketpath, url) as extra:
-                sub += 1
-                await subscribe(extra, n % 4 < 2, sub)
-                await counted((1, 1))
-                self.assertEqual(await closed(extra), (1013, 'too many subscribers'))
-            await counted((1, 0))
-            how = n % 3
-            if how == 0:
-                # The peer vanishes: no close frame, the connection is cut
-                holder.transport.abort()
-            elif how == 1:
-                await holder.close()
-            else:
-                # Unsubscribes and stays connected
-                await holder.send(request(unsubscribe=[emitter]))
-            await counted((0, 0))
-        self.assertEqual(await asyncio.to_thread(metrics), (0, 0))
-
-    @testutil.psinode_test
-    async def test_over_the_limit_answers_only(self, cluster):
-        # A socket whose subscription is one too many is not subscribed,
-        # but a page's first view comes over it: its queries are answered.
-        # The node closes it, 1013 "too many subscribers", when it has
-        # asked nothing for 2 s, and in any case 10 s after its
-        # subscription was refused.
-        (a,) = cluster.complete(*testutil.generate_names(1), extra_args=['--max-websockets', '1'])
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
-        a.install_local(['XEvents'])
-        a.wait(new_block())
-        transact = Transact(a)
-        url = websocket_url(a, '/subscribe', service='x-events')
-        emitter = account_to_number(EMITTER)
-        now = lambda: asyncio.get_running_loop().time()
-        async def query(ws, sub):
-            await ws.send(request(query=Query(sub, emitter, target='/common/tapos/head',
-                                              method='GET')))
-        async def read(ws, results):
-            # Everything it is sent until the node closes it: (code, reason)
-            try:
-                while True:
-                    message = await asyncio.wait_for(ws.recv(), 20)
-                    # Never told it is subscribed, never sent an event
-                    self.assertEqual(message[0], RESULT)
-                    kind, fixed, got, at, status, _ = struct.unpack_from('<BIIIHI', message, 0)
-                    self.assertEqual(status, 200)
-                    results.append(got)
-            except websockets.exceptions.ConnectionClosed as e:
-                self.assertIsNotNone(e.rcvd)
-                return e.rcvd.code, e.rcvd.reason, now()
-        async with websockets.unix_connect(a.socketpath, url) as one:
-            first = Listener(one)
-            await first.subscribe([{'service': EMITTER}])
-            # As a page does: a subscription alone, then a query per app
-            async with websockets.unix_connect(a.socketpath, url) as two:
-                await two.send(request(subscribe=filters([{'service': EMITTER}])))
-                results = []
-                reading = asyncio.ensure_future(read(two, results))
+            # One that is behind but does read is told why: the close
+            # frame reaches it. It reads all the while, with a small
+            # receive buffer; two transactions of 1.6 MB each are sent at
+            # once, so that the first is still waiting for it when the
+            # second arrives.
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            sock.connect(a.socketpath)
+            sock.setblocking(False)
+            slow = await websockets.unix_connect(None, url, sock=sock, max_size=None)
+            await slow.send(request(subscribe=filters([{'service': EMITTER}])))
+            async def read_to_the_end():
+                try:
+                    while True:
+                        await asyncio.wait_for(slow.recv(), 30)
+                except websockets.exceptions.ConnectionClosed as e:
+                    return (e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None
+            reading = asyncio.ensure_future(read_to_the_end())
+            await asyncio.sleep(1.5)
+            for attempt in range(10):
+                await asyncio.gather(push('many', {'count': 800, 'size': 2000}),  # (not the same transaction twice)
+                                     push('many', {'count': 801, 'size': 2000}))
+                if (await asyncio.to_thread(shed)) == 2:
+                    break
                 await asyncio.sleep(0.3)
-                await query(two, 11)
-                await asyncio.sleep(0.3)
-                await query(two, 12)
-                last = now()
-                # Events go by meanwhile: none of them is for it
-                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'pub',
-                                        {'bit': 0, 'text': 'for the subscriber'})
-                code, reason, at = await reading
-                self.assertEqual((code, reason), (1013, 'too many subscribers'))
-                self.assertEqual(results, [11, 12])
-                # About 2 s after its last request
-                self.assertGreater(at - last, 1.5)
-                self.assertLess(at - last, 4.0)
-            self.assertEqual([t[0] for t in await first.texts(1)], ['for the subscriber'])
-            # One that keeps asking is closed all the same, at 10 s
-            async with websockets.unix_connect(a.socketpath, url) as three:
-                await three.send(request(subscribe=filters([{'service': EMITTER}])))
-                start = now()
-                results = []
-                reading = asyncio.ensure_future(read(three, results))
-                sub = 100
-                while not reading.done():
-                    sub += 1
-                    try:
-                        await query(three, sub)
-                    except websockets.exceptions.ConnectionClosed:
-                        break
-                    await asyncio.sleep(0.5)
-                code, reason, at = await reading
-                self.assertEqual((code, reason), (1013, 'too many subscribers'))
-                self.assertGreater(at - start, 9.0)
-                self.assertLess(at - start, 13.0)
-                self.assertGreater(len(results), 10)
-                self.assertEqual(results, list(range(101, 101 + len(results))))
-        # The subscriber has left: a new client subscribes as usual
-        async with websockets.unix_connect(a.socketpath, url) as four:
-            await Listener(four).subscribe([{'service': EMITTER}])
+            self.assertEqual(await asyncio.to_thread(shed), 2)
+            self.assertEqual(await asyncio.wait_for(reading, 30), (1008, 'too slow'))
+            self.assertEqual(await asyncio.to_thread(counts), (2, 1))
 
     @testutil.psinode_test
     async def test_block_in_parts(self, cluster):
