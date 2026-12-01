@@ -5,8 +5,9 @@
 #
 #   store.sh [account, default storeapp]
 #
-# Makes the account, serves storeapp/ as its site, and has it accept PSI
-# as it arrives, so that what a visitor pays is the store's at once.
+# Makes the account, funds it as a sign-up is (fuel, and it accepts PSI as
+# it arrives, so that what a visitor pays is the store's at once), and
+# serves storeapp/ as its site.
 # Run it again to put a changed page up.
 #   CHAIN  the chain's directory (default /tmp/tokens2-chain-d)
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
@@ -18,12 +19,18 @@ BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 TOKEN=$(cat "$CHAIN/psi-token") || { echo "no PSI on the chain in $CHAIN: run demo-chain.sh first" >&2; exit 1; }
 P() { "$BUILD/rust/release/psibase" "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
 
-# The account may be there from an earlier run.
+# Billing is on: the store's own account needs fuel to put its page up.
+# The welcome also has it accept PSI, so what a visitor pays is the
+# store's at once. Once: a welcome is paid each time it is asked for, and
+# making an account that exists says nothing, so a file in the chain's
+# directory records that this one was funded.
 P create -i "$STORE" 2>&1 | tail -1
-P upload -r -S "$STORE" "$HERE/storeapp" / 2>&1 | tail -1
-# 1 is "accept": what is sent to the store lands in its balance.
-P push - > /dev/null <<JSON || { echo "$STORE could not be made to accept PSI" >&2; exit 1; }
-[{"sender":"$STORE","service":"tokens2","method":"setState","data":{"token_id":$TOKEN,"state":1}}]
+if [ ! -f "$CHAIN/funded-$STORE" ]; then
+    P push - > /dev/null <<JSON || { echo "$STORE could not be funded: was demo-chain.sh run on this chain?" >&2; exit 1; }
+[{"sender":"prod","service":"genesis","method":"welcome","data":{"account":"$STORE"}}]
 JSON
+    touch "$CHAIN/funded-$STORE"
+fi
+P upload -r -S "$STORE" "$HERE/storeapp" / 2>&1 | tail -1
 PORT=$(lsof -nP -a -p "$(cat "$CHAIN/psinode.pid")" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {sub(/.*:/, "", $9); print $9; exit}')
 echo "the store: https://$STORE.psibase.localhost${PORT:+:$PORT}"

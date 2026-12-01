@@ -5,10 +5,11 @@
 #
 # Boots a development chain (tools/page-load/boot-chain.sh), installs the
 # node's history indexer (first, so that what the packages after it emit is
-# indexed), the event socket, the wallet and the home page, points sign-up at the local
-# stand-in for GitHub if it is running, and makes one token with a symbol,
-# PSI, held by the account `psibank`, which the command line acts as.
-# `give.sh <account>` sends an account some of it.
+# indexed), the event socket, the wallet and the home page, and points
+# sign-up at the local stand-in for GitHub if it is running. The boot itself
+# makes the network's token, PSI, switches billing on, funds whoever signs
+# up (100.0000 PSI and fuel) and points the network's bare name at the home
+# page. `give.sh <account>` sends an account more PSI from the treasury.
 #
 # It wipes <chain-dir> and whatever listens on <port>, and nothing else.
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
@@ -28,11 +29,6 @@ cd "$BUILD"
 P() { ./rust/release/psibase "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
 P install --package-source share/psibase/packages --local -y XIndex XEvents 2>&1 | tail -1
 P install --package-source share/psibase/packages -y Tokens2 Www 2>&1 | tail -1
-# The network's bare name arrives at the landing page: it is sent to
-# `homepage`, which is pointed at `www` here (gofractally/psibase#2329).
-# The older home app stays where it was, at the host named after the network.
-echo '[{"sender":"homepage","service":"http","method":"setRedirect","data":{"destination":"www"}}]' | P push - > /dev/null \
-    || echo "the network's bare name could not be pointed at www" >&2
 
 # Sign-up: through the local stand-in for GitHub (demo/local-node/oauth-stub.py,
 # which checks nothing but gives each login one account) if it is listening,
@@ -66,20 +62,22 @@ def walk(x):
         for v in x: walk(v)
 walk(json.load(sys.stdin))' "$@"
 }
-P create -i psibank 2>&1 | tail -1
-TOKEN=$(echo '[{"sender":"psibank","service":"tokens2","method":"create","data":{"precision":2,"max_issued":{"value":100000000000}}}]' | P push --trace json - | returned psibank create)
-NFT=$(echo '[{"sender":"symbol","service":"symbol","method":"admin_create","data":{"symbol":"psi","recipient":"psibank"}},{"sender":"psibank","service":"symbol","method":"getSymbol","data":{"symbol":"psi"}}]' | P push --trace json - | returned psibank getSymbol ownerNft)
-[ -n "$TOKEN" ] && [ -n "$NFT" ] || { echo "the token or its symbol could not be made" >&2; exit 1; }
-# psibank accepts the symbol's NFT, offers it to the symbol service, which
-# holds it while the symbol is on the token, and mints a million.
-P push - > /dev/null <<JSON || { echo "the symbol could not be put on the token" >&2; exit 1; }
-[{"sender":"psibank","service":"nft","method":"debit","data":{"nftId":$NFT,"memo":""}},
- {"sender":"psibank","service":"nft","method":"credit","data":{"nft_id":$NFT,"debitor":"symbol","memo":"symbol for a token"}},
- {"sender":"psibank","service":"symbol","method":"assign","data":{"token_id":$TOKEN,"symbol":"psi"}},
- {"sender":"psibank","service":"tokens2","method":"mint","data":{"token_id":$TOKEN,"amount":{"value":100000000},"memo":""}}]
-JSON
+# The network's token, PSI, is made by the boot (the Genesis package): it
+# exists, billing in it is on, and somebody who signs up starts with 100.00
+# of it and fuel. The first producer, `prod`, holds the treasury, which is
+# what give.sh pays from. Nothing here makes a token.
+TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push --trace json - | returned prod get_token)
+[ -n "$TOKEN" ] && [ "$TOKEN" != "None" ] || { echo "the boot made no network token: is the Genesis package in this build?" >&2; exit 1; }
+# `prod` may have accounts that the command line makes funded as a page
+# sign-up is (fund.sh, store.sh): 100.0000 PSI, accepted, and fuel.
+echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | P push - > /dev/null \
+    || echo "prod could not be named a sponsor: accounts made by the command line will have no fuel" >&2
 echo "$TOKEN" > "$CHAIN/psi-token"
-echo "token #$TOKEN is PSI; psibank holds 1,000,000.00"
+# The symbol service acts as its own account when it puts symbols on sale
+# or hands one out (sell-symbols.sh, symbol.sh), and that costs fuel as
+# anybody's transaction does.
+CHAIN=$CHAIN BUILD=$BUILD "$HERE/fuel.sh" symbol > /dev/null || echo "the symbol service has no fuel: sell-symbols.sh and symbol.sh will be refused" >&2
+echo "token #$TOKEN is PSI; prod holds the treasury"
 echo "open:  https://psibase.localhost:$PORT"
-echo "then:  $HERE/give.sh <your account>     (sends it 100.00 PSI)"
+echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 PSI)"
 echo "and:   CHAIN=$CHAIN $HERE/store.sh     (a small store that is paid through the wallet)"

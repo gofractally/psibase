@@ -1,32 +1,25 @@
 #!/bin/bash
 # Makes symbols buyable in the wallet on the demo chain (see demo-chain.sh).
 #
-#   sell-symbols.sh [price in hundredths of PSI, default 500 = 5.00]
+#   sell-symbols.sh [price in ten-thousandths of PSI, default 50000 = 5.0000]
 #
-# Two things, both the symbol service's own, done as its account:
-#
-# 1. It names PSI as the token symbols are sold for. The token service has
-#    no token of the network's; each service says which token it takes.
-#    Running the script again is fine. Naming ANOTHER token is refused
-#    once anything is on sale: the prices are amounts of this one.
-# 2. It puts symbols of 3 to 7 letters on sale at the given price each (it
-#    moves with demand from there).
+# The boot names PSI as the token the symbol service sells for. This puts
+# symbols of 3 to 7 letters on sale at the given price each (it moves with
+# demand from there), as the symbol service's own account. Running it again
+# is fine: a length that is on sale stays as it is.
 #
 # After it, Issue in the wallet sells a symbol for a token you own: the
-# price is taken from your PSI (give.sh sends you some).
+# price is taken from your PSI.
 #   CHAIN  the chain's directory (default /tmp/tokens2-chain-d)
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
 set -euo pipefail
-PRICE=${1:-500}
+PRICE=${1:-50000}
 CHAIN=${CHAIN:-/tmp/tokens2-chain-d}
 BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 TOKEN=$(cat "$CHAIN/psi-token")
 P() { "$BUILD/rust/release/psibase" "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
 
-P push - > /dev/null <<JSON
-[{"sender":"symbol","service":"symbol","method":"setSaleToken","data":{"token_id":$TOKEN}}]
-JSON
-echo "symbols are sold for PSI (token #$TOKEN)"
+echo "symbols are sold for PSI (token #$TOKEN), as the boot set"
 for length in 3 4 5 6 7; do
     if P push - > /dev/null 2>&1 <<JSON
 [{"sender":"symbol","service":"symbol","method":"sellLength","data":{"length":$length,"initial_price":{"value":$PRICE},"target":24,"floor_price":{"value":$PRICE}}}]

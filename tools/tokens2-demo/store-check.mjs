@@ -1,27 +1,23 @@
 // Walks the demo store (store.sh) in a browser, as a new visitor: signs up
-// at the store, is given PSI, pays an invoice at the wallet, lets the
-// store take payments, buys without the wallet's page, and is refused
-// what is over the limit.
+// at the store (which gives the visitor the 100.0000 PSI every sign-up
+// starts with), pays an invoice at the wallet, lets the store take
+// payments, buys without the wallet's page, and is refused what is over
+// the limit.
 //
 //   node store-check.mjs [port] [store account]
 //
-//   CHAIN            the chain's directory, for give.sh (default /tmp/tokens2-chain-d)
 //   PLAYWRIGHT_CORE  a directory whose node_modules has playwright-core
 //   CHROME           the browser to drive
 //   SHOTS            where screenshots go (default /tmp/store-shots)
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 const port = process.argv[2] ?? "8593";
 const STORE = process.argv[3] ?? "storeapp";
-const chain = process.env.CHAIN ?? "/tmp/tokens2-chain-d";
 const shots = process.env.SHOTS ?? "/tmp/store-shots";
 fs.mkdirSync(shots, { recursive: true });
 const name = `shop${Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("")}`;
@@ -126,28 +122,27 @@ try {
         return await shot("store");
     });
 
-    await step("given 100.00 PSI, the visitor accepts it at the wallet", async () => {
-        execFileSync(path.join(here, "give.sh"), [name, "10000"], { env: { ...process.env, CHAIN: chain }, stdio: "pipe" });
+    await step("the visitor's wallet has the 100.0000 PSI a sign-up starts with, and nothing waits to be accepted", async () => {
         await page.goto(`${WALLET}/`);
         await through(`tokens2.${root}`);
-        await main().locator('[data-testid="banner"]').click({ timeout: T });
-        const waiting = main().locator('[data-testid="waiting-for-you"]');
-        await waiting.getByRole("button", { name: /accept/i }).first().click({ timeout: T });
-        await main().locator('[data-testid="token-balance"]', { hasText: "100.00" }).waitFor({ timeout: T });
+        const row = main().locator('[data-testid="token-row"]', { hasText: "PSI" });
+        await row.getByText("100.0000", { exact: true }).waitFor({ timeout: T });
+        if (await main().locator('[data-testid="banner"]').count()) throw new Error("something waits to be accepted");
+        if ((await balance()) !== "100.0000") throw new Error(`the visitor has ${await balance()} PSI`);
     });
 
     await step("Pay at the wallet: the wallet shows the store, 1.25 PSI and the order; paid, the visitor is back at the store, which says so", async () => {
         await page.goto(`${SITE}/`);
         await page.locator("#buy-invoice:not([disabled])").click({ timeout: T });
         await page.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/invoice", { timeout: T });
-        await main().locator('[data-testid="invoice-amount"]', { hasText: "1.25 PSI" }).waitFor({ timeout: T });
+        await main().locator('[data-testid="invoice-amount"]', { hasText: "1.2500 PSI" }).waitFor({ timeout: T });
         await main().locator('[data-testid="invoice"]').getByText(STORE, { exact: true }).waitFor({ timeout: T });
         await main().locator('[data-testid="invoice-memo"]', { hasText: "Coffee, order" }).waitFor({ timeout: T });
         const file = await shot("invoice");
         await main().getByRole("button", { name: /^Pay 1\.25/ }).click();
         await page.waitForURL((u) => u.host === `${STORE}.${root}`, { timeout: T });
         await storeSays("Your wallet says you paid for order");
-        if ((await balance()) !== "98.75") throw new Error(`the visitor has ${await balance()} PSI`);
+        if ((await balance()) !== "98.7500") throw new Error(`the visitor has ${await balance()} PSI`);
         return file;
     });
 
@@ -155,13 +150,13 @@ try {
         if (await page.locator("#buy-now").isVisible()) throw new Error("Buy now is offered with no permission");
         await page.locator("#ask").click({ timeout: T });
         await page.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/permission-request", { timeout: T });
-        await main().locator('[data-testid="permission-each"]', { hasText: "2.00 PSI" }).waitFor({ timeout: T });
-        await main().locator('[data-testid="permission-total"]', { hasText: "10.00 PSI" }).waitFor({ timeout: T });
+        await main().locator('[data-testid="permission-each"]', { hasText: "2.0000 PSI" }).waitFor({ timeout: T });
+        await main().locator('[data-testid="permission-total"]', { hasText: "10.0000 PSI" }).waitFor({ timeout: T });
         const file = await shot("permission-request");
         await main().getByRole("button", { name: "Allow", exact: true }).click();
         await page.waitForURL((u) => u.host === `${STORE}.${root}`, { timeout: T });
         await storeSays("You let this store take payments");
-        await page.locator("#standing", { hasText: "10.00 is left for now" }).waitFor({ timeout: T });
+        await page.locator("#standing", { hasText: "10.0000 is left for now" }).waitFor({ timeout: T });
         return file;
     });
 
@@ -171,15 +166,15 @@ try {
         page.on("framenavigated", seen);
         await page.locator("#buy-now").click();
         await storeSays("Paid 1.25 PSI for a coffee");
-        await page.locator("#standing", { hasText: "It has taken 1.25, and 8.75 is left for now" }).waitFor({ timeout: T });
+        await page.locator("#standing", { hasText: "It has taken 1.2500, and 8.7500 is left for now" }).waitFor({ timeout: T });
         await page.locator("#buy-large").click();
-        await storeSays("One payment may be at most 2.00");
-        await page.locator("#standing", { hasText: "It has taken 1.25, and 8.75 is left for now" }).waitFor({ timeout: T });
+        await storeSays("One payment may be at most 2.0000");
+        await page.locator("#standing", { hasText: "It has taken 1.2500, and 8.7500 is left for now" }).waitFor({ timeout: T });
         page.off("framenavigated", seen);
         if (visits.length) throw new Error(`the tab went to ${visits.join(" > ")}`);
         const end = Date.now() + T;
-        while ((await balance()) !== "97.50") {
-            if (Date.now() > end) throw new Error(`the visitor has ${await balance()} PSI, not 97.50`);
+        while ((await balance()) !== "97.5000") {
+            if (Date.now() > end) throw new Error(`the visitor has ${await balance()} PSI, not 97.5000`);
             await page.waitForTimeout(500);
         }
         return await shot("bought");
@@ -188,7 +183,7 @@ try {
     await step("the wallet's Settings lists the store with what it took, and takes the permission back; the store is back to asking each time", async () => {
         await page.goto(`${WALLET}/settings`);
         const row = main().locator('[data-testid="standing-row"]', { hasText: STORE });
-        await row.locator('[data-testid="standing-taken"]', { hasText: "Taken: 1.25 PSI" }).waitFor({ timeout: T });
+        await row.locator('[data-testid="standing-taken"]', { hasText: "Taken: 1.2500 PSI" }).waitFor({ timeout: T });
         const file = await shot("settings");
         await row.getByRole("button", { name: "Take back" }).click();
         await row.waitFor({ state: "detached", timeout: T });

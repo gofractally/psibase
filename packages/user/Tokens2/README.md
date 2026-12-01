@@ -199,7 +199,7 @@ A token is known by its number, and by a symbol if the `symbol` service has put 
 
 - A token's owner buys a symbol where the token is, on Issue: type a name, see whether it is free and what it costs, and buy it onto the token. The price is in the token the symbol service has named for its sales (`symbol.setSaleToken`). That token cannot be changed while any length of symbol is on sale, since their prices are amounts of it; with none on sale another may be named, and the service then stops taking payment in the earlier one (what buyers had paid in stays theirs to take back). Nothing is pulled from a balance: the wallet pays the price in to the symbol service (a deposit into what `symbol` holds for the buyer, `transfer.deposit` in the plugin), and then asks the symbol service to take the price from there and put the symbol on the token (`symbol.buyFor`). What is not spent stays the buyer's, shown as held for them, to withdraw. The two steps are two transactions; if the second does not happen, what was paid in counts toward the next try.
 
-Not built: a symbol app of its own, and buying a symbol without a token to put it on (that still goes through `symbol.create`, which bills in the old `tokens` service). A chain needs its network token named and symbol lengths put on sale before anything can be bought: the boot recipe's job; on a development chain, `tools/tokens2-demo/sell-symbols.sh`.
+Not built: a symbol app of its own, and buying a symbol without a token to put it on (that still goes through `symbol.create`, which bills in the old `tokens` service). The boot names the network's token as the one symbols are sold for (the Genesis package); symbol lengths must still be put on sale before anything can be bought: on a development chain, `tools/tokens2-demo/sell-symbols.sh`.
 
 ## Icons
 
@@ -236,7 +236,7 @@ A standing permission, in full (`plugin/src/standing.rs`, the plugin's `standing
 
 Not built: a permission that follows the user to another browser. It would need a place to keep it that the user's devices share and nobody else reads.
 
-To try both ways as a visitor: `tools/tokens2-demo/demo-chain.sh` makes a local chain with a token, PSI, and `tools/tokens2-demo/store.sh` puts a small store on it (`storeapp/`, about 150 lines an app can be read from: one link to `/invoice`, one to `/permission-request`, one call of `standing.pay`). `store-check.mjs` walks it in a browser.
+To try both ways as a visitor: `tools/tokens2-demo/demo-chain.sh` makes a local chain (its boot makes the network's token, PSI, bills in it, and starts whoever signs up with 100.0000 of it and fuel), and `tools/tokens2-demo/store.sh` puts a small store on it (`storeapp/`, about 150 lines an app can be read from: one link to `/invoice`, one to `/permission-request`, one call of `standing.pay`). `store-check.mjs` walks it in a browser.
 
 ## Testing
 
