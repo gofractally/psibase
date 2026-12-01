@@ -26,7 +26,8 @@ const rand = () =>
 const port = process.argv[2] ?? "8443";
 const A = process.argv[3] ?? `ha${rand()}1`;
 const wallet = process.env.WALLET ?? "tokens2";
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test network has its own (PSIBASE_HOST).
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
 const shots = process.env.SHOTS ?? "/tmp/home-signed-in-shots";
 fs.mkdirSync(shots, { recursive: true });

@@ -25,9 +25,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
 CHAIN=${1:-/tmp/vault-chain}
 BUILD=${BUILD:-$HOME/psibase-vault-build/node}
+HOST=${PSIBASE_HOST:-psibase.localhost}
 TARGET=${TARGET:-$HOME/psibase-vault-build/plugins}
 export PATH=/opt/homebrew/opt/node@22/bin:$PATH
-P() { "$BUILD/rust/release/psibase" "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
+P() { "$BUILD/rust/release/psibase" "$@" -a "http://$HOST/" --proxy "unix:$CHAIN/socket"; }
 site() { # <account> <directory>: the account exists and holds the directory's files
     P create -i "$1" > /dev/null 2>&1 || true
     P upload -r -S "$1" "$2" / 2>&1 | grep -c "<===" | sed "s|^|$1: files uploaded: |"
@@ -67,6 +68,6 @@ fi
 
 # The node's port, from what it is listening on.
 PORT=$(lsof -nP -a -p "$(cat "$CHAIN/psinode.pid" 2>/dev/null)" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {sub(/.*:/, "", $9); print $9; exit}' || true)
-echo "demo:   https://vaultdemo.psibase.localhost:${PORT:-<port>}/"
-[ -d "$SRC/packages/user/BtcWallet/ui/dist" ] && echo "wallet: https://btcwallet.psibase.localhost:${PORT:-<port>}/"
+echo "demo:   https://vaultdemo.$HOST:${PORT:-<port>}/"
+[ -d "$SRC/packages/user/BtcWallet/ui/dist" ] && echo "wallet: https://btcwallet.$HOST:${PORT:-<port>}/"
 exit 0

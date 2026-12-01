@@ -35,7 +35,8 @@ const rand = () =>
     Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 const port = process.argv[2] ?? "8443";
 const A = process.argv[3] ?? `va${rand()}1`;
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test network has its own (PSIBASE_HOST).
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const DEMO = `${S}://vaultdemo.${root}`;
 const DEMO2 = `${S}://vaultdemo2.${root}`;
 const VAULT = `${S}://vault.${root}`;

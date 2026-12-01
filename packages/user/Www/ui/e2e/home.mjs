@@ -30,7 +30,8 @@ const rand = () =>
 const port = process.argv[2] ?? "8573";
 const A = process.argv[3] ?? `hma${rand()}`;
 const B = process.argv[4] ?? `hmb${rand()}`;
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test network has its own (PSIBASE_HOST).
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const HOME = `https://www.${root}`;
 const WALLET = `https://tokens2.${root}`;
 const SUPERVISOR_HOST = `supervisor.${root}`;

@@ -54,7 +54,8 @@ const C = process.argv[5] ?? `fc${rand()}1`;
 // is entered as whoever is signed in, without asking).
 const app = process.env.APP ?? "exchange";
 const wallet = process.env.WALLET ?? "tokens2";
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test network has its own (PSIBASE_HOST).
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
 const shots = process.env.SHOTS ?? "/tmp/sign-in-flow-shots";
 fs.mkdirSync(shots, { recursive: true });

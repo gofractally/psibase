@@ -29,7 +29,8 @@ const rand = () =>
     Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 const port = process.argv[2] ?? "8443";
 const A = process.argv[3] ?? `la${rand()}1`;
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test network has its own (PSIBASE_HOST).
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const WWW = `${S}://www.${root}`;
 const shots = process.env.SHOTS ?? "/tmp/landing-shots";
 fs.mkdirSync(shots, { recursive: true });

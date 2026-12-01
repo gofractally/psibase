@@ -3,7 +3,8 @@
 #
 #   boot-chain.sh <build-dir> [port] [chain-dir]
 #
-# Starts psinode from <build-dir> on https://psibase.localhost:<port> (default
+# Starts psinode from <build-dir> on https://$PSIBASE_HOST:<port> (default host
+# psibase.localhost; port
 # 8553) in <chain-dir> (default: a new directory under /tmp), boots DevDefault,
 # installs the sign-up service with its development provider (no identity
 # check, so no stand-in OAuth server is needed), creates the sponsor account
@@ -23,9 +24,28 @@ set -euo pipefail
 BUILD=${1:?usage: boot-chain.sh <build-dir> [port] [chain-dir]}
 PORT=${2:-8553}
 DIR=${3:-$(mktemp -d /tmp/pl-chain.XXXXXX)}
-CERT=${PSIBASE_TLS_CERT:-$HOME/.psibase-dev-ca/psibase.localhost.pem}
-KEY=${PSIBASE_TLS_KEY:-$HOME/.psibase-dev-ca/psibase.localhost.key}
-HOST=psibase.localhost
+# The network's host name. Each test network gets one of its own
+# (PSIBASE_HOST=mynet.localhost), so that what a browser keeps for one
+# network (passkeys, cookies, storage) is never offered to another; any
+# name under .localhost resolves to this machine.
+HOST=${PSIBASE_HOST:-psibase.localhost}
+CA=$HOME/.psibase-dev-ca
+CERT=${PSIBASE_TLS_CERT:-$CA/$HOST.pem}
+KEY=${PSIBASE_TLS_KEY:-$CA/$HOST.key}
+if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
+    # A certificate for this host and its subdomains, from the developer CA
+    # the system already trusts.
+    [ -f "$CA/ca.key" ] && [ -f "$CA/ca.pem" ] || { echo "no certificate for $HOST and no developer CA in $CA to make one" >&2; exit 1; }
+    CNF=$(mktemp)
+    printf '[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = %s\n[v3_leaf]\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:%s, DNS:*.%s\nauthorityKeyIdentifier = keyid\n' "$HOST" "$HOST" "$HOST" > "$CNF"
+    openssl ecparam -name prime256v1 -genkey -noout -out "$KEY" 2>/dev/null
+    openssl req -new -key "$KEY" -config "$CNF" 2>/dev/null |
+        openssl x509 -req -CA "$CA/ca.pem" -CAkey "$CA/ca.key" -CAcreateserial -days 825 \
+            -extfile "$CNF" -extensions v3_leaf -out "$CERT" 2>/dev/null
+    rm -f "$CNF"
+    [ -s "$CERT" ] || { echo "could not make a certificate for $HOST" >&2; exit 1; }
+    echo "made a certificate for $HOST and *.$HOST"
+fi
 mkdir -p "$DIR"
 cd "$BUILD"
 [ -x ./psinode ] && [ -x ./rust/release/psibase ] || { echo "no psinode / psibase in $BUILD" >&2; exit 1; }

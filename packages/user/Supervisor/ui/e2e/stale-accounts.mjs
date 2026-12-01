@@ -14,7 +14,8 @@ const A3 = A.slice(0, -1) + "y";
 // The app the visitor is on their way to. It has to have a page on the
 // chain under test: set APP where "exchange" is not installed.
 const app = process.env.APP ?? "exchange";
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test network has its own (PSIBASE_HOST).
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const shots = process.env.SHOTS ?? "/tmp/pw-signin/shots";
 const exe = path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
     "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
