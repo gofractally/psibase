@@ -226,10 +226,18 @@ export const runAccountStep = async (ctx: PageContext) => {
             return undefined;
         }
     };
-    // One after another: each is asked as the account itself.
+    // One after another: each is asked as the account itself, which makes
+    // it the supervisor app's account for that moment (and has the node
+    // retire the login token of the one before). The account this browser
+    // is signed in as is asked last, so that the app is left on it.
     const fuelsFor = async (accounts: string[]) => {
         const found = new Map<string, Fuel | undefined>();
-        for (const account of accounts) found.set(account, await fuelFor(account));
+        const current = loadDevice().current;
+        const order = [
+            ...accounts.filter((account) => account !== current),
+            ...accounts.filter((account) => account === current),
+        ];
+        for (const account of order) found.set(account, await fuelFor(account));
         return found;
     };
     /** "pays 24.4150 PSI for its fuel", or "pays for it" where nothing is charged. */
