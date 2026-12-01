@@ -790,15 +790,21 @@ describe("each installed app", () => {
             await run();
             expect(states(t.feeds().at(-1))).toEqual({ tokens2: "ready" });
         };
-        /** After `cause`: not ready, then asked again under the next number. */
+        /**
+         * After `cause`: not ready, then asked again under the next
+         * number, after a wait, or at once (`wait` 0) where nothing went
+         * wrong and the node only took back what it had sent.
+         */
         const asksAgain = async (cause: () => void, wait = 1000) => {
             const sent = socket.sent.length;
             cause();
             await run();
             expect(states(t.feeds().at(-1))).toEqual({ tokens2: "querying" });
-            // Not at once: after a wait.
-            expect(socket.sent).toHaveLength(sent);
-            await run(wait);
+            if (wait) {
+                // Not at once: after a wait.
+                expect(socket.sent).toHaveLength(sent);
+                await run(wait);
+            }
             expect(socket.read(sent)).toMatchObject([
                 { token: "SECRET-alice-tokens2", query: { sub: sub + 1, service: TOKENS2 } },
             ]);
@@ -813,7 +819,14 @@ describe("each installed app", () => {
         await ready();
         await asksAgain(() => say(socket, gap(sub, 30)));
         await ready();
+        // A reset: asked again at once.
+        await asksAgain(() => say(socket, reset(41)), 0);
+        // A second reset before that query was answered: after a wait,
+        // like a failure, so that resets cannot spin.
         await asksAgain(() => say(socket, reset(41)));
+        await ready();
+        // Ready since, so the next reset is again answered at once.
+        await asksAgain(() => say(socket, reset(42)), 0);
         await ready();
         // An event that does not fit the view: the plugin says restart.
         await asksAgain(() => say(socket, events(41, sub, body(TOKENS2, UI | 2n, 0xff))));

@@ -51,7 +51,7 @@ const events = (block: number): LiveMessage => ({
 });
 
 /** A session whose plugin calls the test answers one at a time. */
-const harness = () => {
+const harness = (withReset = false) => {
     const calls: {
         kind: "open" | "apply";
         block?: number;
@@ -61,6 +61,7 @@ const harness = () => {
     }[] = [];
     const wallets: W[] = [];
     let failures = 0;
+    let resets = 0;
     const session = new LiveSession<W>({
         open: (answer, block) => {
             const done = deferred<View>();
@@ -74,8 +75,15 @@ const harness = () => {
         },
         onWallet: (w) => wallets.push(w),
         onFail: () => failures++,
+        ...(withReset ? { onReset: () => resets++ } : {}),
     });
-    return { session, calls, wallets, failures: () => failures };
+    return {
+        session,
+        calls,
+        wallets,
+        failures: () => failures,
+        resets: () => resets,
+    };
 };
 
 describe("LiveSession", () => {
@@ -216,6 +224,25 @@ describe("LiveSession", () => {
         await tick();
         expect(h.failures()).toBe(1);
         expect(h.calls).toHaveLength(1);
+    });
+
+    it("reports a reset apart from a failure when the caller wants to know, and then does nothing", async () => {
+        const h = harness(true);
+        h.session.receive(result(3));
+        h.calls[0].done.resolve(view(3, []));
+        await tick();
+        h.session.receive({ type: "reset", block: 3 });
+        h.session.receive(events(4));
+        h.session.receive({ type: "reset", block: 3 });
+        await tick();
+        expect(h.resets()).toBe(1);
+        expect(h.failures()).toBe(0);
+        expect(h.calls).toHaveLength(1);
+        // A gap is still a failure.
+        const g = harness(true);
+        g.session.receive({ type: "gap", block: 3 });
+        expect(g.failures()).toBe(1);
+        expect(g.resets()).toBe(0);
     });
 
     it("fails when the plugin asks to restart, without showing that wallet", async () => {

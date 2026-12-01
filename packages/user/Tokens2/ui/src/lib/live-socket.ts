@@ -37,6 +37,14 @@ export type LiveSessionDeps<W> = {
     onWallet: (wallet: W) => void;
     /** The view cannot be kept current; the caller starts again. */
     onFail: () => void;
+    /**
+     * The node took back what it had sent (the chain switched forks, or
+     * this was the first subscription on a node that had been writing no
+     * events and it fell inside a block): the view is right up to a block,
+     * and the caller asks again at once. Without it a reset is a failure
+     * like any other.
+     */
+    onReset?: () => void;
 };
 
 /**
@@ -54,7 +62,8 @@ export type LiveSessionDeps<W> = {
  *
  * It ends itself on a reset, on a gap, on an answer that is not a 200, on
  * `restart`, on a failed call; the caller ends it (`stop`) when the
- * socket closes. After either, it does nothing.
+ * socket closes. After either, it does nothing. A reset is reported apart
+ * from the rest (`onReset`), since nothing went wrong.
  */
 export class LiveSession<W extends { block: number }> {
     private state: Uint8Array | null = null;
@@ -92,6 +101,11 @@ export class LiveSession<W extends { block: number }> {
                 void this.drain();
                 return;
             case "reset":
+                if (this.deps.onReset) {
+                    this.stop();
+                    this.deps.onReset();
+                } else this.fail();
+                return;
             case "gap":
                 this.fail();
                 return;

@@ -62,6 +62,7 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
 
         let disposed = false;
         let attempt = 0;
+        let askedAgain = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let endCurrent: (() => void) | undefined;
 
@@ -141,9 +142,22 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                 onWallet: (wallet) => {
                     if (ended || disposed) return;
                     attempt = 0;
+                    askedAgain = false;
                     show(wallet);
                 },
                 onFail: () => fail(),
+                // The node took back what it had sent. Nothing is wrong
+                // with the connection, so the wallet is asked for again at
+                // once and the page goes on saying it is live, showing
+                // what it has. Once: a second reset before a wallet came
+                // of the first is treated as a failure, with its wait.
+                onReset: () => {
+                    if (ended || disposed) return;
+                    if (askedAgain) return fail();
+                    askedAgain = true;
+                    end();
+                    connect();
+                },
             });
 
             const end = () => {
