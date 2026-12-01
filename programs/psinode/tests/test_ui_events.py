@@ -142,8 +142,17 @@ class TestUiEvents(unittest.TestCase):
         bob_token = transact.login('bob')
         url = websocket_url(a, '/subscribe', service='x-events')
         def connect(token=None):
-            headers = {'Authorization': 'Bearer ' + token} if token else {}
-            return websockets.unix_connect(a.socketpath, url, additional_headers=headers)
+            if not token:
+                return websockets.unix_connect(a.socketpath, url)
+            headers = {'Authorization': 'Bearer ' + token}
+            # The argument is `additional_headers` in the websockets
+            # package's newer client and `extra_headers` in its older one
+            import inspect
+            from websockets import connect as ws_connect
+            name = ('additional_headers'
+                    if 'additional_headers' in inspect.signature(ws_connect).parameters
+                    else 'extra_headers')
+            return websockets.unix_connect(a.socketpath, url, **{name: headers})
         def push(method, data, sender='alice'):
             return asyncio.to_thread(transact.push_action, sender, EMITTER, method, data)
 
