@@ -145,6 +145,35 @@ class TestProxy(unittest.TestCase):
             reply.raise_for_status()
         self.assertEqual(whoami(as_cookie(second)), 'alice')
 
+    @testutil.psinode_test
+    def test_proxied_request_is_from_nobody(self, cluster):
+        # What a service answers only to the user themselves, it does not
+        # answer to another app's page asking through /proxy/, although the
+        # page's host is signed in as that user.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.wait(new_block())
+        token = Transact(a).login('alice')
+        query = '{ userBalance(user: "alice", tokenId: "1") { account } }'
+        def ask(api, path, service):
+            with api.post(path, service, headers={'Content-Type': 'application/graphql'}, data=query) as reply:
+                reply.raise_for_status()
+                return reply.json()
+        alice = a.new_api()
+        alice.session.headers['Cookie'] = '__Host-SESSION=' + token
+        # Asked of the token service's own host by alice: answered
+        own = ask(alice, '/graphql', 'tokens')
+        self.assertNotIn('errors', own, own)
+        self.assertEqual(own['data']['userBalance']['account'], 'alice')
+        # Asked through another app's host, signed in as alice: not answered
+        through = ask(alice, '/proxy/tokens/graphql', 'explorer')
+        self.assertIn('errors', through, through)
+        self.assertIn('permission denied', through['errors'][0]['message'])
+        # What it answers anyone, it answers there too
+        with alice.post('/proxy/tokens/graphql', 'explorer', headers={'Content-Type': 'application/graphql'}, data='{ __typename }') as reply:
+            reply.raise_for_status()
+            self.assertNotIn('errors', reply.json())
+
     def assertResponse(self, response, expected):
         response.raise_for_status()
         self.assertEqual(response.text, expected)

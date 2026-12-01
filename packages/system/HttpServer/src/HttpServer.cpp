@@ -719,11 +719,18 @@ namespace SystemService
       // `/proxy/<other>/<path>`: another service, asked through this app's
       // own host (gofractally/psibase#2328, 4.3). The request has passed
       // everything above as a request to this app, so it carries this
-      // app's session and is this app's user's. It is handed to <other> as
-      // a request to <other>'s host for <path>, with that user and with
-      // the app it came through (viaHeader); <other> decides what that app
-      // may have. What the request is, is not looked at: a service
-      // answering a request cannot change chain state.
+      // app's session, and its use is this app's user's. It is handed to
+      // <other> as a request to <other>'s host for <path>, from NOBODY,
+      // with the app it came through (viaHeader).
+      //
+      // From nobody, because the one asking is this app's page, not the
+      // user: services answer a user's private queries to "the user
+      // themselves" (the caller's account equals the account asked about),
+      // and given the user here every app could read its user's data at
+      // every other service without the user being asked. That question
+      // is what the other service's plugin is for. So <other> answers
+      // what it answers anyone. What the request is, is not looked at: a
+      // service answering a request cannot change chain state.
       bool                       proxied     = false;
       constexpr std::string_view proxyPrefix = "/proxy/";
       if (std::string_view{req.target}.starts_with(proxyPrefix))
@@ -778,7 +785,8 @@ namespace SystemService
          owned.put({.socket  = sock,
                     .owner   = server,
                     .proxied = proxied ? std::optional{true} : std::nullopt});
-         return recurse().to<ServerInterface>(server).serveSys(req, std::optional{sock}, user);
+         return recurse().to<ServerInterface>(server).serveSys(
+             req, std::optional{sock}, proxied ? std::optional<AccountNumber>{} : user);
       };
 
       if (registered)
