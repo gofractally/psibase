@@ -104,6 +104,9 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    // A query is a small request. One that is not is refused the same way.
    if (request.query &&
        (request.query->target.size() > maxQueryTarget ||
+        // The socket names the service asked; it is not a page asking
+        // through an app's host (gofractally/psibase#2328)
+        request.query->target.starts_with("/proxy/") ||
         (request.query->body && request.query->body->size() > maxQueryBody) ||
         (request.query->method && request.query->method->size() > 16) ||
         (request.query->contentType && request.query->contentType->size() > 128)))
