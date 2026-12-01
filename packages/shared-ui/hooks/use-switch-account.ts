@@ -114,19 +114,22 @@ const currentUserNow = async (): Promise<string | null | undefined> => {
 /**
  * Sees to it that the account this page shows is the one the node takes
  * its requests for. The two are set together when the app is entered, and
- * come apart when the host's cookie is lost or its token is no longer
- * good: the page would then show an account while the node answers it as
- * nobody.
+ * come apart when the host's cookie is lost, its token is no longer good,
+ * or the cookie is another account's: the page would then show an account
+ * while the node answers it as nobody, or bills somebody else for what it
+ * asks, and nothing on the page would say so.
  *
  *  - The supervisor names somebody else by now: this page is behind
  *    (another tab switched), and loads again.
- *  - The node says nobody, twice, a moment apart, while the supervisor
- *    still names the account shown: the visitor is sent to the sign-in
- *    app to be entered as that account again, once in a while at most.
- *    (Twice, because signing out clears the cookie a moment before the
- *    supervisor forgets the account, and this must not sign back in.)
- *  - The node names another account: nothing is done here. Which of the
- *    two is meant is not this page's to decide.
+ *  - The node says nobody, or names another account, twice, a moment
+ *    apart, while the supervisor still names the account shown: the
+ *    visitor is sent to the sign-in app to be entered as that account
+ *    again, once in a while at most. What the supervisor holds is the
+ *    user's last choice for this app, so the cookie is set to it and not
+ *    the other way round. (Twice, because entering an app and signing
+ *    out of it change the cookie a moment before the supervisor's
+ *    record: a look in between must neither undo a switch nor sign back
+ *    in.)
  *
  * `shown` is the account on the page, `null` for nobody (nothing to
  * check), `undefined` while that is not known yet.
@@ -136,21 +139,18 @@ const useHostAgrees = (shown: string | null | undefined) => {
         if (!shown) return;
         let stopped = false;
         let asked = 0;
-        const disagrees = async (): Promise<
-            "behind" | "nobody" | undefined
-        > => {
+        const disagrees = async (): Promise<"behind" | "apart" | undefined> => {
             const host = await hostAccount();
             if (host === undefined || host === shown) return undefined;
             const now = await currentUserNow();
             if (now === undefined) return undefined;
-            if (now !== shown) return "behind";
-            return host === null ? "nobody" : undefined;
+            return now !== shown ? "behind" : "apart";
         };
         const check = async () => {
             if (stopped || Date.now() - asked < ASK_AGAIN_MS) return;
             asked = Date.now();
             let found = await disagrees();
-            if (found === "nobody") {
+            if (found === "apart") {
                 await new Promise((done) => setTimeout(done, SETTLE_MS));
                 found = await disagrees();
             }

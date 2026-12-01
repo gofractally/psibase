@@ -836,6 +836,48 @@ await step("w1", "the wallet's session cookie is lost while its page is open: th
     }
 });
 
+// The cookie is another account's: every request the page made to its own
+// host would be taken for that account while the page shows B, and nothing
+// on the page would say so. A's cookie stands for it (a session is good
+// in any browser that presents it).
+await step("w2", "the wallet's cookie names another account while its page shows B: the page has itself entered as B again, and the node takes it for B", b, async () => {
+    const walletHost = new URL(WALLET).host;
+    const whoami = () => bWallet.evaluate(() => fetch("/common/whoami", { cache: "no-store" }).then((r) => r.json()));
+    const others = (await a.context.cookies(`https://${walletHost}/`)).find((c) => c.name === "__Host-SESSION");
+    check(others?.value, "A has no session at the wallet to stand for another account's");
+    const visits = [];
+    const seen = (frame) => {
+        if (frame === bWallet.mainFrame()) visits.push(new URL(frame.url()).host);
+    };
+    try {
+        await bWallet.goto(`${WALLET}/`);
+        await see(bWallet, "Your tokens", 60000);
+        check((await whoami()).account === B, `the node takes the wallet for ${show(await whoami())}`);
+        // As if the ten minutes since the page last had itself entered
+        // again (step w1) had passed.
+        await bWallet.evaluate(() => window.localStorage.removeItem("psibase.account-reentered.v1"));
+        bWallet.on("framenavigated", seen);
+        await bWallet.waitForTimeout(31000);
+        await bWallet.context().addCookies([others]);
+        check((await whoami()).account === A, `with A's cookie the node takes the wallet for ${show(await whoami())}`);
+        await bWallet.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        const end = Date.now() + 60000;
+        for (;;) {
+            const at = new URL(bWallet.url()).host;
+            if (at === walletHost && visits.includes(SUPERVISOR_HOST) && (await whoami().catch(() => ({}))).account === B) break;
+            check(Date.now() < end, `not entered as ${B} again; the tab went through ${visits.join(" > ") || "nothing"} and is at ${bWallet.url()}`);
+            await bWallet.waitForTimeout(300);
+        }
+        await see(bWallet, "Your tokens", 60000);
+        await bWallet.getByText(B, { exact: true }).first().waitFor({ timeout: T });
+        return `whoami said ${A}; entered again by way of ${SUPERVISOR_HOST}; whoami says ${B}`;
+    } finally {
+        bWallet.off("framenavigated", seen);
+        await bWallet.goto(`https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens2&path=/&switch=${B}`).catch(() => {});
+        await bWallet.waitForURL((u) => u.host === walletHost, { timeout: 20000 }).catch(() => {});
+    }
+});
+
 // Signed out. With the identity gate on the node itself sends a signed-out
 // visitor to sign in (step 0b); with it off the page is served and says so.
 const X_HTTP = `https://x-http.${root}/identity_gate`;
