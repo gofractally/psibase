@@ -2496,6 +2496,13 @@ int main(int argc, char* argv[])
    opt("service-threads", po::value(&service_threads)->default_value(1, "")->value_name("num"),
        "The number of threads that run async actions posted by services");
    // UI events (gofractally/psibase#2311). Read when the node starts.
+   opt("max-websockets",
+       po::value<std::uint32_t>()->default_value(4096)->value_name("num")->notifier(
+           [](std::uint32_t n) { psibase::eventLimits().maxSubscribers = n; }),
+       "The most WebSocket connections that are subscribed to events at once. One more is closed "
+       "with the reason \"too many subscribers\". (When the thread that serves them falls more "
+       "than 50 ms behind the chain, the hundredth of them with the most waiting is closed with "
+       "the reason \"too slow\")");
    opt("ui-events", po::value(&ui_events)->default_value(true, "on"),
        "Keep the UI events that services emit and deliver them to the WebSockets that subscribe. "
        "Off, a node keeps none and nobody can subscribe");
