@@ -47,6 +47,12 @@ namespace psibase
       // anonymous use is counted by. A request with a session is counted
       // once, under its account.
       host = 5,
+      // A browser that is not signed in, by the id the node gave it in a
+      // cookie (32 hex digits; gofractally/psibase#2328, 4.1). Counted in
+      // addition to the address and the host, which do not tell the people
+      // behind one address apart: it is what a visitor used before signing
+      // up, so that it can be charged to the account they then make.
+      visitor = 6,
       // Aggregates, one per kind above; the id is that kind's name.
       // `expired:<kind>` holds the counts of records dropped by retention,
       // `overflow:<kind>` those of records evicted, or never given a record,
@@ -76,6 +82,8 @@ namespace psibase
       static UsageIdentity account(AccountNumber account);
       // The app host that callers with no session are counted against.
       static UsageIdentity host(AccountNumber account);
+      // A browser that is not signed in; `id` is 32 lowercase hex digits.
+      static UsageIdentity visitor(std::string_view id);
       // IPv4 exact (an IPv4-mapped IPv6 address counts as IPv4); IPv6 by /64,
       // zone dropped.
       static UsageIdentity address(const IPAddress& address);

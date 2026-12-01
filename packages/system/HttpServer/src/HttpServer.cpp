@@ -556,6 +556,28 @@ namespace SystemService
       auto root        = to<XHttp>().rootHost(req.host);
       auto service_opt = getTargetService(req, root);
 
+      // A browser that nobody is signed in on is given an id of its own
+      // (gofractally/psibase#2328, 4.1): a cookie for all of the network's
+      // hosts, which no page and no app is shown, carrying a random id
+      // this node signed. An address is shared by everyone behind one
+      // router; this is what tells one of them from another, so that what
+      // a visitor used before signing up can be charged to the account
+      // they make. It is set only on answers that are never cached (the
+      // way to the sign-in page, and "nobody" to whoami), and only when
+      // the browser sent none.
+      auto withAnonCookie = [&](std::vector<HttpHeader> hdrs)
+      {
+         if (session.identified() || !session.anon.empty() || root.empty())
+            return hdrs;
+         std::string domain{root};
+         domain     = domain.substr(0, domain.find(':'));
+         auto token = recurse().to<RTransact>().newAnonToken(std::string{root});
+         hdrs.push_back({"Set-Cookie",
+                         "__Secure-ANON=" + token + "; Domain=" + domain +
+                             "; Path=/; SameSite=Lax; Secure; HttpOnly; Max-Age=31536000"});
+         return hdrs;
+      };
+
       if (givenUp && service_opt && *service_opt == Transact::service)
          recurse().to<RTransact>().retireToken(std::move(*givenUp));
 
@@ -658,7 +680,7 @@ namespace SystemService
             sendReplyImpl(HttpServer::service, sock,
                           {.status      = HttpStatus::found,
                            .contentType = "text/html",
-                           .headers     = std::move(hdrs)});
+                           .headers     = withAnonCookie(std::move(hdrs))});
          }
          else
          {
@@ -690,7 +712,7 @@ namespace SystemService
                        {.status      = HttpStatus::ok,
                         .contentType = "application/json",
                         .body        = std::vector(body.begin(), body.end()),
-                        .headers     = std::move(hdrs)});
+                        .headers     = user ? std::move(hdrs) : withAnonCookie(std::move(hdrs))});
          return;
       }
 

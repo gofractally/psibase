@@ -170,6 +170,63 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(requests_of('host:explorer'), host_before + 4)
         self.assertEqual(requests_of('account:explorer'), 0)
 
+        # A browser nobody is signed in on is given an id by the node, in a
+        # cookie, where it is told it is nobody; what it then asks is
+        # counted against that visitor as well. An address does not tell
+        # two such browsers apart; the id does.
+        def new_visitor(address):
+            api = forwarded_api(a, address)
+            with api.get('/common/whoami', service='explorer') as reply:
+                reply.raise_for_status()
+                self.assertIsNone(reply.json()['account'])
+                cookie = reply.headers['Set-Cookie']
+            self.assertTrue(cookie.startswith('__Secure-ANON='))
+            for part in ['HttpOnly', 'Secure', 'SameSite=Lax', 'Path=/', 'Domain=']:
+                self.assertIn(part, cookie)
+            token = cookie.split(';')[0].split('=', 1)[1]
+            import base64
+            vid = json.loads(base64.urlsafe_b64decode(token.split('.')[1] + '=='))['anon']
+            self.assertRegex(vid, '^[0-9a-f]{32}$')
+            api.session.headers['Cookie'] = '__Secure-ANON=' + token
+            return api, vid, token
+        one, one_id, one_token = new_visitor('203.0.113.80')
+        two, two_id, _ = new_visitor('203.0.113.80')
+        self.assertNotEqual(one_id, two_id)
+        for i in range(3):
+            with one.get('/common/tapos/head', service='explorer') as reply:
+                reply.raise_for_status()
+                # It has an id: it is not given another
+                self.assertNotIn('Set-Cookie', reply.headers)
+        with one.get('/common/whoami', service='explorer') as reply:
+            self.assertNotIn('Set-Cookie', reply.headers)
+        with two.get('/common/tapos/head', service='explorer') as reply:
+            reply.raise_for_status()
+        wait_for(lambda: requests_of('visitor:' + one_id) >= 4)
+        self.assertEqual(requests_of('visitor:' + one_id), 4)
+        self.assertEqual(requests_of('visitor:' + two_id), 1)
+        # Both came from one address: 2 to be told who they are, and those 5
+        self.assertEqual(requests_of('ip:203.0.113.80'), 7)
+        # The id is not a session: it signs nobody in anywhere
+        impostor = forwarded_api(a, '203.0.113.81')
+        impostor.session.headers['Authorization'] = 'Bearer ' + one_token
+        with impostor.get('/common/whoami', service='explorer') as reply:
+            self.assertIsNone(reply.json()['account'])
+        impostor = forwarded_api(a, '203.0.113.81')
+        impostor.session.headers['Cookie'] = '__Host-SESSION=' + one_token
+        with impostor.get('/common/whoami', service='explorer') as reply:
+            self.assertIsNone(reply.json()['account'])
+        # Someone signed in is given no id and counted under no visitor
+        with direct.get('/common/whoami', service='explorer') as reply:
+            self.assertEqual(reply.json()['account'], 'alice')
+            self.assertNotIn('Set-Cookie', reply.headers)
+        # An id this node did not sign counts for nothing
+        forged = forwarded_api(a, '203.0.113.82')
+        forged.session.headers['Cookie'] = '__Secure-ANON=' + one_token[:-4] + 'AAAA'
+        with forged.get('/common/tapos/head', service='explorer') as reply:
+            reply.raise_for_status()
+        wait_for(lambda: requests_of('ip:203.0.113.82') >= 1)
+        self.assertEqual(requests_of('visitor:' + one_id), 4)
+
         # A user's usage is not readable by a page of another app: /me (and
         # the operator's endpoints) allow no web origin but the supervisor's,
         # through which the usage plugin is called.
@@ -212,7 +269,7 @@ class TestUsage(unittest.TestCase):
         self.assertTrue(r['settings']['enabled'])
         self.assertEqual(int(r['settings']['flushSeconds']), 1)
         kinds = {item['kind']: item for item in r['totals']}
-        self.assertEqual(sorted(kinds.keys()), ['account', 'host', 'ip', 'local', 'peer'])
+        self.assertEqual(sorted(kinds.keys()), ['account', 'host', 'ip', 'local', 'peer', 'visitor'])
         self.assertEqual(int(kinds['account']['total']['trxPushed']), 2)
         self.assertEqual(int(kinds['ip']['total']['trxPushed']), 1)
         self.assertGreaterEqual(int(kinds['local']['records']), 1)

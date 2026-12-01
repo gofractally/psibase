@@ -608,10 +608,15 @@ namespace psibase
       // the client's address and is counted against this host as well
       // (gofractally/psibase#2328, 4.1).
       AccountNumber host;
+      // For a request with no session: the id of the browser it came from,
+      // if it carried the node's cookie for a browser that is not signed
+      // in, and empty otherwise. The request is counted against this
+      // visitor as well.
+      std::string visitor;
 
       static const auto db = psibase::DbId::nativeSession;
       auto              key() const -> SocketIdentityKeyType;
-      PSIO_REFLECT(SocketIdentityRow, fd, account, host)
+      PSIO_REFLECT(SocketIdentityRow, fd, account, host, attr(visitor, utf8))
    };
    using SocketIdentityTable = Table<SocketIdentityRow, &SocketIdentityRow::fd>;
 

@@ -1303,8 +1303,12 @@ namespace
       // and the others left alone. A token made before ids has none and
       // cannot be retired.
       std::string jti;
+      // Set only in the token of a browser that is not signed in
+      // (`__Secure-ANON`): its id, 32 hex digits. Such a token has no
+      // subject and no guest, and is accepted nowhere as a session.
+      std::string anon;
    };
-   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8), attr(jti, utf8))
+   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8), attr(jti, utf8), attr(anon, utf8))
 
    // An id for a new token: the time it was made, to the microsecond. Two
    // tokens for one subject are never made in the same microsecond.
@@ -1506,6 +1510,7 @@ namespace
       std::optional<LoginTokenData> session;
       bool                          bearer = false;
       std::optional<LoginTokenData> visitor;
+      std::string                   anon;
    };
 
    // What a retired token is known by: whom it was for, and its own id.
@@ -1529,8 +1534,24 @@ namespace
       FoundSession      result;
       auto              rootHost = to<HttpServer>().rootHost(request.host);
 
+      // A token that names a browser and nobody else is not a session,
+      // whichever cookie or header it arrives in.
       auto isValidJwt = [&](const LoginTokenData& decoded)
-      { return decoded.aud == rootHost && checkExp(decoded.exp) && !isRetired(decoded); };
+      {
+         return decoded.anon.empty() && decoded.aud == rootHost && checkExp(decoded.exp) &&
+                !isRetired(decoded);
+      };
+
+      for (const auto& token : request.getCookie("__Secure-ANON"))
+      {
+         auto decoded = decodeJWT<LoginTokenData>(key, token);
+         if (decoded && decoded->anon.size() == 32 && decoded->sub == AccountNumber{} &&
+             decoded->gst.empty() && decoded->aud == rootHost && checkExp(decoded->exp))
+         {
+            result.anon = std::move(decoded->anon);
+            break;
+         }
+      }
 
       for (const auto& token : request.getCookie("__Secure-VISITOR"))
       {
@@ -1603,7 +1624,30 @@ SessionInfo RTransact::getSession(HttpRequest request)
    }
    if (found.visitor)
       result.visitor = subjectOf(*found.visitor);
+   // Only for a browser nobody is signed in on
+   if (!result.identified())
+      result.anon = std::move(found.anon);
    return result;
+}
+
+std::string RTransact::newAnonToken(std::string rootHost)
+{
+   check(getSender() == HttpServer::service, "Wrong sender");
+   unsigned char raw[16];
+   raw::getRandom(reinterpret_cast<char*>(raw), sizeof(raw));
+   static constexpr char digits[] = "0123456789abcdef";
+   std::string           id;
+   for (auto byte : raw)
+   {
+      id += digits[byte >> 4];
+      id += digits[byte & 15];
+   }
+   auto exp = std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now() +
+                                                                 std::chrono::days(365));
+   return encodeJWT(getJWTKey(), LoginTokenData{.sub  = AccountNumber{},
+                                                .aud  = std::move(rootHost),
+                                                .exp  = exp.time_since_epoch().count(),
+                                                .anon = std::move(id)});
 }
 
 // Retires the login token a request presents as its bearer token

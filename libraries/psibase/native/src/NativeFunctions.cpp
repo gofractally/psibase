@@ -487,9 +487,16 @@ namespace psibase
          if (!meter || !meter->enabled())
             return;
          bool hasAccount = row.account != AccountNumber{};
-         auto identity =
-             hasAccount ? UsageIdentity::account(row.account) : UsageIdentity::host(row.host);
+         bool hasHost    = row.host != AccountNumber{};
+         check(hasAccount || hasHost || !row.visitor.empty(),
+               "SocketIdentityRow names nobody");
+         auto identity = hasAccount ? UsageIdentity::account(row.account)
+                         : hasHost  ? UsageIdentity::host(row.host)
+                                    : UsageIdentity::visitor(row.visitor);
          check(isValid(identity), "SocketIdentityRow does not name an account");
+         check(row.visitor.empty() ||
+                   (!hasAccount && isValid(UsageIdentity::visitor(row.visitor))),
+               "SocketIdentityRow does not name a visitor");
          auto socket = bc.systemContext.sockets->get(row.fd);
          if (!socket)
             return;
@@ -504,6 +511,9 @@ namespace psibase
             if (!previous || previous->combined())
                return;
             record = meter->together(previous, record);
+            if (hasHost && !row.visitor.empty())
+               record = meter->together(record,
+                                        meter->find(UsageIdentity::visitor(row.visitor)));
          }
          socket->setUsage(record);
          // Only the context that serves this socket's request changes with it
