@@ -1,0 +1,34 @@
+[package]
+name = "clpsi"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "The interactive terminal client for psibase: hosts apps' client plugins and terminal views"
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../psibase_client_plugin" }
+psio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+# Client plugins and views are plain wasm modules: no component model, no WASI.
+wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "std"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "gzip"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+tokio-rustls = "0.26"
+rustls-native-certs = "0.8"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+crossterm = "0.28"
+unicode-width = "0.2"
+ring = "0.17"
+rpassword = "7.2"
+sha2 = "0.10"
+chrono = "0.4"
+psibase-rust-workspace-hack.workspace = true

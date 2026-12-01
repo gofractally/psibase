@@ -1,0 +1,40 @@
+//! The token wallet's client plugin: `tokens2`'s `/client-plugin.wasm`.
+//!
+//! The app's whole client side, the same bytes under any client (a
+//! browser's supervisor, `clpsi`): the user's holdings as tables kept
+//! current by the service's events, the reads a view shows, and the
+//! commands a user gives. A view draws and asks; it holds no logic.
+//!
+//! - [`state`]: the tables, and keeping them current. One query on the
+//!   node's event socket is answered at a block and followed by the
+//!   service's events; `logic` (the legacy plugin's, reused unchanged)
+//!   folds them into a `View`, and what changed is written to the tables
+//!   and told to the views.
+//! - [`plugin`]: the methods of the interface (`tokens2-client-api`).
+//!
+//! What needs no host is `logic.rs`, included by path from `../plugin/src`
+//! so that there is one copy of the query text, the parsing and the fold.
+
+#[path = "../../plugin/src/errors.rs"]
+pub mod errors;
+#[path = "../../plugin/src/logic.rs"]
+pub mod logic;
+
+pub mod plugin;
+pub mod state;
+
+pub use tokens2_client_api as api;
+
+impl From<errors::ErrorType> for psibase_client_plugin::Error {
+    fn from(error: errors::ErrorType) -> Self {
+        psibase_client_plugin::Error::new(error.to_string())
+    }
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::api::Tag, api::events::api::Tag],
+    tables: [state::Token, state::Balance, state::Waiting, state::Held, state::Sync, state::Request, state::Watched],
+    dispatch: |m: psibase_client_plugin::Incoming| async move {
+        api::api_dispatch(&plugin::Tokens2, &m.method, &m.body).await
+    },
+}

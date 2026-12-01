@@ -1,0 +1,622 @@
+//! What drives a broker in clpsi: the host's services (the network, the
+//! event socket, the vault, the device's storage, the user) behind the
+//! broker's host calls, and the loop that waits for whichever comes next.
+//!
+//! One driver is one session: one user on one network.
+
+use crate::apps::Apps;
+use crate::broker::{Broker, HostCall, Kind};
+use crate::config::{write_private, Home};
+use crate::events::{self, Connection, Head};
+use crate::node::Node;
+use crate::vault::{FileVault, Vault};
+use anyhow::{anyhow, Result};
+use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
+use psibase_client_plugin::envelope::{NEXT, OK};
+use psibase_client_plugin::host::{self, api::args};
+use psibase_client_plugin::store::Store;
+use psibase_client_plugin::term::{self, Frame};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// What comes back to the loop from outside it.
+pub enum Msg {
+    Socket(events::Event),
+    /// A host call's answer from the network.
+    Done { id: u64, result: Result<Vec<u8>> },
+    /// The tapos a transaction waited for.
+    Tapos { id: u64, result: Result<(u32, u8)> },
+}
+
+/// A question only clpsi asks: drawn by clpsi, answered to clpsi.
+#[derive(Debug, Clone)]
+pub struct Question {
+    /// The app on whose behalf it is asked.
+    pub app: String,
+    pub title: String,
+    pub lines: Vec<String>,
+    pub kind: QuestionKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum QuestionKind {
+    /// `host.ask`: the index of a choice goes back to the plugin.
+    Ask { call: u64, choices: Vec<String> },
+    /// A transaction to sign, or not.
+    Sign { call: u64 },
+    /// The vault's passphrase, for a transaction that waits.
+    Passphrase { call: u64 },
+}
+
+impl Question {
+    pub fn choices(&self) -> Vec<String> {
+        match &self.kind {
+            QuestionKind::Ask { choices, .. } => choices.clone(),
+            QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
+            QuestionKind::Passphrase { .. } => vec![],
+        }
+    }
+    pub fn is_secret(&self) -> bool {
+        matches!(self.kind, QuestionKind::Passphrase { .. })
+    }
+}
+
+pub enum Answer {
+    Choice(usize),
+    Text(String),
+    /// Esc: the question is refused.
+    Dismiss,
+}
+
+struct Sub {
+    call: u64,
+    /// The block its query was answered at, once it was.
+    answered: Option<u32>,
+}
+
+struct Tables {
+    store: Store,
+    path: PathBuf,
+}
+
+/// How a session answers questions when nobody is there to ask.
+#[derive(Debug, Clone, Default)]
+pub struct Unattended {
+    /// Sign what plugins submit without asking (`--yes`).
+    pub approve: bool,
+}
+
+pub struct Driver {
+    pub broker: Broker,
+    pub apps: Apps,
+    node: Node,
+    home: Home,
+    pub user: String,
+    pub chain: String,
+    key: Option<String>,
+    vault: FileVault,
+    tx: mpsc::UnboundedSender<Msg>,
+    rx: mpsc::UnboundedReceiver<Msg>,
+    socket: Option<mpsc::UnboundedSender<events::Command>>,
+    subs: HashMap<u32, Sub>,
+    next_sub: u32,
+    pub connection: Connection,
+    pub head: Option<Head>,
+    tables: HashMap<String, Tables>,
+    /// Transactions that wait for the user, the passphrase or the tapos.
+    waiting: HashMap<u64, (String, Vec<psibase::Action>)>,
+    pub questions: VecDeque<Question>,
+    question_since: Option<Instant>,
+    paused_ms: u64,
+    pub unattended: Option<Unattended>,
+    /// What views said to the screen.
+    pub frames: HashMap<String, Frame>,
+    pub hints: HashMap<String, String>,
+    pub quit: bool,
+    /// Whether the last transaction's tapos came from the socket (true) or
+    /// was fetched (false): for the curious, and for tests.
+    pub tapos_from_socket: Option<bool>,
+}
+
+impl Driver {
+    pub fn new(apps: Apps, node: Node, home: Home, user: &str, chain: &str, key: Option<String>) -> Driver {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut broker = Broker::new(user, chain);
+        let loader = apps.clone();
+        broker.set_loader(Box::new(move |service| {
+            Ok(Box::new(loader.plugin(service)?.start()?) as Box<dyn crate::broker::ModuleIo>)
+        }));
+        broker.set_now(now_ms());
+        Driver {
+            broker,
+            apps,
+            node,
+            vault: FileVault::new(&home),
+            home,
+            user: user.to_string(),
+            chain: chain.to_string(),
+            key,
+            tx,
+            rx,
+            socket: None,
+            subs: HashMap::new(),
+            next_sub: 0,
+            connection: Connection::Connecting,
+            head: None,
+            tables: HashMap::new(),
+            waiting: HashMap::new(),
+            questions: VecDeque::new(),
+            question_since: None,
+            paused_ms: 0,
+            unattended: None,
+            frames: HashMap::new(),
+            hints: HashMap::new(),
+            quit: false,
+            tapos_from_socket: None,
+        }
+    }
+
+    pub fn vault(&mut self) -> &mut FileVault {
+        &mut self.vault
+    }
+
+    // -----------------------------------------------------------------
+    // The loop
+
+    /// Carries messages until every module waits, serving the host calls
+    /// that come up.
+    pub fn settle(&mut self) {
+        loop {
+            self.broker.set_now(now_ms());
+            let calls = self.broker.pump();
+            if calls.is_empty() {
+                break;
+            }
+            for call in calls {
+                self.host_call(call);
+            }
+        }
+        for line in std::mem::take(&mut self.broker.log) {
+            crate::dev_log(&line);
+        }
+    }
+
+    /// Waits for the next thing from outside (the network, the socket, a
+    /// timeout), at most `limit`, and handles it. `false`: the time passed.
+    pub async fn step(&mut self, limit: Duration) -> bool {
+        self.settle();
+        let now = now_ms();
+        let until_deadline = self
+            .broker
+            .next_deadline()
+            .filter(|_| self.questions.is_empty())
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
+        let wait = until_deadline.map_or(limit, |d| d.min(limit));
+        let got = tokio::time::timeout(wait, self.rx.recv()).await;
+        let handled = match got {
+            Ok(Some(msg)) => {
+                self.handle(msg);
+                // Whatever else is already there.
+                while let Ok(msg) = self.rx.try_recv() {
+                    self.handle(msg);
+                }
+                true
+            }
+            _ => false,
+        };
+        // Time a person spends on a question is not a module's.
+        let paused = std::mem::take(&mut self.paused_ms);
+        if self.questions.is_empty() {
+            self.broker.expire(now_ms(), paused);
+        } else {
+            self.paused_ms = paused;
+        }
+        self.settle();
+        handled
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Done { id, result } => match result {
+                Ok(body) => self.broker.host_reply(id, OK, body),
+                Err(error) => self.broker.host_fail(id, &format!("{error:#}")),
+            },
+            Msg::Tapos { id, result } => match result {
+                Ok(tapos) => self.push(id, tapos),
+                Err(error) => {
+                    self.waiting.remove(&id);
+                    self.broker.host_fail(id, &format!("{error:#}"));
+                }
+            },
+            Msg::Socket(event) => self.socket_event(event),
+        }
+    }
+
+    fn socket_event(&mut self, event: events::Event) {
+        match event {
+            events::Event::State(state) => {
+                if state != Connection::Live {
+                    self.head = None;
+                }
+                self.connection = state;
+            }
+            events::Event::Head(head) => {
+                self.head = Some(head);
+                // The block moved on for everybody, also for those it held
+                // nothing for.
+                let calls: Vec<u64> = self
+                    .subs
+                    .values()
+                    .filter(|sub| sub.answered.map_or(false, |at| head.block > at))
+                    .map(|sub| sub.call)
+                    .collect();
+                let update = psio::to_pssz(&host::Update { block: head.block, answer: None, events: vec![] });
+                for call in calls {
+                    self.broker.host_reply(call, NEXT, update.clone());
+                }
+            }
+            events::Event::Answer { sub, block, status, body } => {
+                let Some(entry) = self.subs.get_mut(&sub) else { return };
+                let call = entry.call;
+                if status != 200 {
+                    self.subs.remove(&sub);
+                    if let Some(socket) = &self.socket {
+                        let _ = socket.send(events::Command::Unsubscribe { sub });
+                    }
+                    let text = String::from_utf8_lossy(&body).chars().take(200).collect::<String>();
+                    self.broker.host_fail(call, &format!("the query was refused ({status}): {text}"));
+                    return;
+                }
+                entry.answered = Some(block);
+                let update = host::Update {
+                    block,
+                    answer: Some(String::from_utf8_lossy(&body).into_owned()),
+                    events: vec![],
+                };
+                self.broker.host_reply(call, NEXT, psio::to_pssz(&update));
+            }
+            events::Event::Events { sub, block, bodies } => {
+                if let Some(entry) = self.subs.get(&sub).filter(|s| s.answered.is_some()) {
+                    let update = host::Update { block, answer: None, events: bodies };
+                    self.broker.host_reply(entry.call, NEXT, psio::to_pssz(&update));
+                }
+            }
+            events::Event::Ended { sub, reason } => {
+                if let Some(entry) = self.subs.remove(&sub) {
+                    self.broker.host_fail(entry.call, &reason);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // The host's services
+
+    fn host_call(&mut self, call: HostCall) {
+        if call.kind == Kind::View {
+            return self.screen_call(call);
+        }
+        let id = call.id;
+        if let Err(error) = self.plugin_call(call) {
+            self.broker.host_fail(id, &format!("{error:#}"));
+        }
+    }
+
+    /// A view's only calls to the host: what it shows.
+    fn screen_call(&mut self, call: HostCall) {
+        use term::screen::api::args as screen;
+        let result = match call.method.as_str() {
+            "frame" => psio::from_pssz::<screen::frame>(&call.body).map(|a| {
+                self.frames.insert(call.app.clone(), a.frame);
+            }),
+            "hint" => psio::from_pssz::<screen::hint>(&call.body).map(|a| {
+                self.hints.insert(call.app.clone(), a.text);
+            }),
+            "quit" => {
+                self.quit = true;
+                Ok(())
+            }
+            _ => {
+                if !call.notification {
+                    self.broker.host_fail(call.id, "a view asks the host for nothing but its screen");
+                }
+                return;
+            }
+        };
+        if let Err(error) = result {
+            crate::dev_log(&format!("{}: {}: {error}", call.from, call.method));
+        }
+        if !call.notification {
+            self.broker.host_reply(call.id, OK, vec![]);
+        }
+    }
+
+    fn plugin_call(&mut self, call: HostCall) -> Result<()> {
+        let bad = |e: psio::pssz::PsszError| anyhow!("{}: bad arguments: {e}", call.method);
+        let id = call.id;
+        match call.method.as_str() {
+            "query" => {
+                let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
+                let (node, tx, service) = (self.node.clone(), self.tx.clone(), call.app.clone());
+                tokio::spawn(async move {
+                    let result = node.graphql(&service, a.text).await.map(|text| psio::to_pssz(&text));
+                    let _ = tx.send(Msg::Done { id, result });
+                });
+            }
+            "subscribe" => {
+                let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
+                self.next_sub += 1;
+                let sub = self.next_sub;
+                self.subs.insert(sub, Sub { call: id, answered: None });
+                let command = events::Command::Subscribe { sub, service: call.app.clone(), query: a.query };
+                self.events_socket().send(command).map_err(|_| anyhow!("the event socket is gone"))?;
+            }
+            "submit" => {
+                let a: args::submit = psio::from_pssz(&call.body).map_err(bad)?;
+                self.submit(call, a.actions)?;
+            }
+            "ask" => {
+                let a: args::ask = psio::from_pssz(&call.body).map_err(bad)?;
+                if a.question.choices.is_empty() {
+                    return Err(anyhow!("a question has choices"));
+                }
+                if self.unattended.is_some() {
+                    return Err(anyhow!("nobody is here to be asked: {}", a.question.title));
+                }
+                self.ask(Question {
+                    app: call.app.clone(),
+                    title: a.question.title,
+                    lines: a.question.text.lines().map(str::to_string).collect(),
+                    kind: QuestionKind::Ask { call: id, choices: a.question.choices },
+                });
+            }
+            "sleep" => {
+                let a: args::sleep = psio::from_pssz(&call.body).map_err(bad)?;
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(a.ms.min(60_000) as u64)).await;
+                    let _ = tx.send(Msg::Done { id, result: Ok(vec![]) });
+                });
+            }
+            "table_get" => {
+                let a: args::table_get = psio::from_pssz(&call.body).map_err(bad)?;
+                let row = self.tables_of(&call.app).store.get(&a.table, &a.key);
+                self.broker.host_reply(id, OK, psio::to_pssz(&row));
+            }
+            "table_range" => {
+                let a: args::table_range = psio::from_pssz(&call.body).map_err(bad)?;
+                let page = self.tables_of(&call.app).store.range(&a.table, &a.page).map_err(|e| anyhow!("{e}"))?;
+                self.broker.host_reply(id, OK, psio::to_pssz(&page));
+            }
+            "table_apply" => {
+                let a: args::table_apply = psio::from_pssz(&call.body).map_err(bad)?;
+                let tables = self.tables_of(&call.app);
+                let applied = tables.store.apply(&a.writes);
+                if applied {
+                    write_private(&tables.path, &psio::to_pssz(&tables.store))?;
+                }
+                self.broker.host_reply(id, OK, psio::to_pssz(&applied));
+            }
+            other => return Err(anyhow!("the host has no service `{other}`")),
+        }
+        Ok(())
+    }
+
+    fn events_socket(&mut self) -> &mpsc::UnboundedSender<events::Command> {
+        if self.socket.is_none() {
+            let (commands, receiver) = mpsc::unbounded_channel();
+            let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                while let Some(event) = events_rx.recv().await {
+                    if tx.send(Msg::Socket(event)).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.socket = Some(commands);
+        }
+        self.socket.as_ref().unwrap()
+    }
+
+    /// A plugin's persistent tables: a file per user and service on this
+    /// device, read when first used.
+    fn tables_of(&mut self, service: &str) -> &mut Tables {
+        let (home, chain, user) = (&self.home, &self.chain, &self.user);
+        self.tables.entry(service.to_string()).or_insert_with(|| {
+            let path = home.tables(chain, user, service);
+            let store = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| psio::from_pssz::<Store>(&bytes).ok())
+                .unwrap_or_default();
+            Tables { store, path }
+        })
+    }
+
+    // -----------------------------------------------------------------
+    // Questions
+
+    fn ask(&mut self, question: Question) {
+        if self.questions.is_empty() {
+            self.question_since = Some(Instant::now());
+        }
+        self.questions.push_back(question);
+    }
+
+    /// The question that is open, if one is: input goes to it and nowhere else.
+    pub fn question(&self) -> Option<&Question> {
+        self.questions.front()
+    }
+
+    pub fn answer(&mut self, answer: Answer) {
+        let Some(question) = self.questions.pop_front() else { return };
+        if self.questions.is_empty() {
+            if let Some(since) = self.question_since.take() {
+                self.paused_ms += since.elapsed().as_millis() as u64;
+            }
+        }
+        match (question.kind, answer) {
+            (QuestionKind::Ask { call, .. }, Answer::Choice(index)) => {
+                self.broker.host_reply(call, OK, psio::to_pssz(&(index as u32)));
+            }
+            (QuestionKind::Ask { call, .. }, _) => self.broker.host_fail(call, "the question was not answered"),
+            (QuestionKind::Sign { call }, Answer::Choice(0)) => self.approved(call),
+            (QuestionKind::Sign { call }, _) => {
+                self.waiting.remove(&call);
+                self.broker.host_fail(call, "you did not approve the transaction");
+            }
+            (QuestionKind::Passphrase { call }, Answer::Text(passphrase)) => {
+                let key = self.key.clone().unwrap_or_default();
+                match self.vault.unlock(&key, &passphrase) {
+                    Ok(()) => self.approved(call),
+                    Err(error) => {
+                        // Asked again, saying why.
+                        self.ask(Question {
+                            app: question.app,
+                            title: question.title,
+                            lines: vec![format!("{error:#}. Try again, or Esc to give up.")],
+                            kind: QuestionKind::Passphrase { call },
+                        });
+                    }
+                }
+            }
+            (QuestionKind::Passphrase { call }, _) => {
+                self.waiting.remove(&call);
+                self.broker.host_fail(call, "the key stayed locked");
+            }
+        }
+        self.settle();
+    }
+
+    // -----------------------------------------------------------------
+    // Transactions
+    //
+    // PROTOTYPE: clpsi assembles, signs and pushes the transaction itself
+    // (with the psibase library). In the design this is the work of the
+    // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
+
+    fn submit(&mut self, call: HostCall, actions: Vec<host::Action>) -> Result<()> {
+        if self.user.is_empty() {
+            return Err(anyhow!("sign in first"));
+        }
+        if actions.is_empty() {
+            return Err(anyhow!("a transaction has actions"));
+        }
+        let sender = AccountNumber::from_exact(&self.user).map_err(|_| anyhow!("not an account: {}", self.user))?;
+        // A plugin adds actions of its own service only: it has no way to
+        // name another.
+        let service = AccountNumber::from_exact(&call.app).map_err(|_| anyhow!("not a service: {}", call.app))?;
+        let mut packed = Vec::new();
+        let mut lines = vec![format!("{} asks to send, as {}:", call.app, self.user)];
+        for action in actions {
+            let method = MethodNumber::from_str(&action.method).map_err(|_| anyhow!("not a method: {}", action.method))?;
+            lines.push(format!("  {}.{}  ({} bytes of arguments)", call.app, action.method, action.data.len()));
+            packed.push(psibase::Action { sender, service, method, rawData: action.data.into() });
+        }
+        if call.origin != call.app {
+            lines.push(format!("on behalf of the app {}", call.origin));
+        }
+        let id = call.id;
+        self.waiting.insert(id, (call.app.clone(), packed));
+        match &self.unattended {
+            Some(unattended) if unattended.approve => self.approved(id),
+            Some(_) => {
+                self.waiting.remove(&id);
+                return Err(anyhow!("a transaction needs your approval: run with --yes to give it"));
+            }
+            None => self.ask(Question {
+                app: call.app,
+                title: "Sign this transaction?".to_string(),
+                lines,
+                kind: QuestionKind::Sign { call: id },
+            }),
+        }
+        Ok(())
+    }
+
+    /// The user said yes: the key, then the tapos, then the push.
+    fn approved(&mut self, id: u64) {
+        let Some((app, _)) = self.waiting.get(&id) else { return };
+        let app = app.clone();
+        let Some(key) = self.key.clone() else {
+            self.waiting.remove(&id);
+            return self.broker.host_fail(id, "no key for this account: `clpsi key import`, then `clpsi login`");
+        };
+        if !self.vault.is_unlocked(&key) {
+            if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
+                if let Err(error) = self.vault.unlock(&key, &passphrase) {
+                    self.waiting.remove(&id);
+                    return self.broker.host_fail(id, &format!("{error:#}"));
+                }
+            } else if self.unattended.is_some() {
+                self.waiting.remove(&id);
+                return self.broker.host_fail(id, "the key is locked: set CLPSI_PASSPHRASE");
+            } else {
+                return self.ask(Question {
+                    app,
+                    title: "Passphrase of your key".to_string(),
+                    lines: vec![format!("The key `{key}` in clpsi's vault signs this transaction.")],
+                    kind: QuestionKind::Passphrase { call: id },
+                });
+            }
+        }
+        // The chain's head is on the socket with every block: a transaction
+        // then costs one request. Without a socket (nothing subscribed
+        // yet) it is fetched.
+        match self.head {
+            Some(head) => {
+                self.tapos_from_socket = Some(true);
+                self.push(id, (head.ref_block_suffix, head.ref_block_index));
+            }
+            None => {
+                self.tapos_from_socket = Some(false);
+                let (node, tx) = (self.node.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = node.tapos_head().await.map(|t| (t.ref_block_suffix, t.ref_block_index));
+                    let _ = tx.send(Msg::Tapos { id, result });
+                });
+            }
+        }
+    }
+
+    fn push(&mut self, id: u64, (suffix, index): (u32, u8)) {
+        let Some((_, actions)) = self.waiting.remove(&id) else { return };
+        let signed = (|| -> Result<(Vec<u8>, String)> {
+            let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(30))
+                .ok_or_else(|| anyhow!("the clock is out of range"))?;
+            let transaction = Transaction {
+                tapos: Tapos { expiration, refBlockSuffix: suffix, flags: 0, refBlockIndex: index },
+                actions,
+                claims: vec![],
+            };
+            let key = self.key.clone().unwrap_or_default();
+            let signed = self.vault.sign(&key, transaction)?;
+            let txid: String =
+                psibase::sha256(signed.transaction.bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            Ok((psio::to_pssz(&signed), txid))
+        })();
+        let (signed, txid) = match signed {
+            Ok(signed) => signed,
+            Err(error) => return self.broker.host_fail(id, &format!("{error:#}")),
+        };
+        let (node, tx) = (self.node.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let result = match node.push(signed).await {
+                Err(error) => Err(error),
+                Ok(trace) => match trace.error_text().filter(|e| !e.is_empty()) {
+                    Some(error) => Err(anyhow!("{error}")),
+                    None => Ok(psio::to_pssz(&host::Applied { id: txid })),
+                },
+            };
+            let _ = tx.send(Msg::Done { id, result });
+        });
+    }
+}

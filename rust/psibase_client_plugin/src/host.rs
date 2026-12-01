@@ -67,6 +67,9 @@ crate::interface! {
         fn submit(actions: Vec<Action>) -> Applied;
         /// Asks the user. The index of the choice taken.
         fn ask(question: Question) -> u32;
+        /// Replies after this long. For the pause before trying again what
+        /// just failed; nothing is polled with it.
+        fn sleep(ms: u32);
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
         fn table_apply(writes: Vec<Write>) -> bool;
@@ -91,6 +94,11 @@ pub fn subscribe(query: impl Into<String>) -> Stream<Update> {
 /// Asks the user; a person takes as long as they take.
 pub fn ask(question: Question) -> Call<u32> {
     api::Proxy(Remote::new(HOST).timeout(0)).ask(question)
+}
+
+/// A pause, before trying again what just failed.
+pub fn sleep(ms: u32) -> Call<()> {
+    proxy().sleep(ms)
 }
 
 /// One transaction. A plugin adds actions of its own service only.
