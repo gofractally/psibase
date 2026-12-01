@@ -52,7 +52,7 @@ export const NETWORKS: Record<NetworkId, Network> = {
         coinType: 1,
         unit: "tBTC",
         address: TEST_NETWORK,
-        esplora: ["https://mempool.space/testnet4/api"],
+        esplora: ["https://blockstream.info/testnet4/api", "https://mempool.space/testnet4/api"],
         explorer: "https://mempool.space/testnet4",
         faucet: "https://mempool.space/testnet4/faucet",
     },

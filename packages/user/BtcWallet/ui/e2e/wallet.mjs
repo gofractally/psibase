@@ -109,7 +109,8 @@ const elsewhere = new Set();
 const live = !!process.env.LIVE;
 if (!live) await context.route(/^https:\/\/(mempool\.space|blockstream\.info)\//, async (route) => {
     const url = new URL(route.request().url());
-    if (!url.href.startsWith("https://mempool.space/testnet4/api")) {
+    // Either of the wallet's testnet4 servers; no other network is asked.
+    if (!url.pathname.startsWith("/testnet4/api/")) {
         elsewhere.add(url.origin + url.pathname.split("/").slice(0, 3).join("/"));
         return route.abort();
     }
@@ -238,10 +239,11 @@ await step(`${A} signs up and opens the wallet: it asks for a vault, the vault i
 if (live) {
     await step("against the real servers: testnet4, mainnet and signet each give an empty wallet and an address of the right kind, with no error", async () => {
         const seen = [];
-        for (const [name, prefix] of [["Testnet4", "tb1q"], ["Mainnet", "bc1q"], ["Signet", "tb1q"]]) {
+        for (const [name, prefix] of [["Signet", "tb1q"], ["Bitcoin", "bc1q"], ["Testnet4", "tb1q"]]) {
             await page.goto(`${WALLET}/`);
-            await page.getByRole("combobox").first().click();
-            await page.getByRole("option", { name: new RegExp(name, "i") }).first().click();
+            await page.getByTestId("balance").waitFor({ timeout: T });
+            await page.getByRole("combobox", { name: "Network" }).click();
+            await page.locator('[role="option"]', { hasText: name }).first().click();
             await page.getByTestId("balance").waitFor({ timeout: T });
             await page.getByText("No activity yet").waitFor({ timeout: T });
             const address = await receiveAddress();
