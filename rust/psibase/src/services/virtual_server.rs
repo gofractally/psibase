@@ -238,6 +238,22 @@ mod service {
         unimplemented!()
     }
 
+    /// Pays the fees collected since the last payment into the escrow held for
+    /// the account they were collected for ([`super::fees_address`]): one
+    /// `tokens2` transfer per account owed. Anybody may call it; the fee
+    /// receiver calls it before withdrawing. Settling a transaction only adds
+    /// to what is owed.
+    #[action]
+    fn pay_fees() {
+        unimplemented!()
+    }
+
+    /// The fees collected for `receiver` and not yet paid into its escrow.
+    #[action]
+    fn get_fees_owed(receiver: AccountNumber) -> Quantity {
+        unimplemented!()
+    }
+
     /// Set the virtual server specs
     ///
     /// These are effectively the minimum specs that any node that participates

@@ -121,12 +121,12 @@ impl RateLimitPricing {
             halving_time_sec,
             billable_unit,
         };
-        RateLimitPricingTable::read_write().put(&row).unwrap();
+        crate::db::write::<RateLimitPricingTable, _>().put(&row).unwrap();
     }
 
     fn update<F: FnOnce(&mut RateLimitPricing)>(resource: ResourceType, f: F) {
         let id = resource.as_id();
-        let table = RateLimitPricingTable::read_write();
+        let table = crate::db::write::<RateLimitPricingTable, _>();
         let mut row = table
             .get_index_pk()
             .get(&id)
@@ -141,7 +141,7 @@ impl RateLimitPricing {
 
     pub fn get(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
-        RateLimitPricingTable::read().get_index_pk().get(&id)
+        crate::db::read::<RateLimitPricingTable, _>().get_index_pk().get(&id)
     }
 
     fn resource(&self) -> ResourceType {

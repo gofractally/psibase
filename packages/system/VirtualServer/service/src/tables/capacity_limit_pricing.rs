@@ -57,7 +57,6 @@ use crate::math_utils::PPM;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
-use crate::fuel;
 use psibase::services::tokens::{Decimal, Precision, Quantity};
 use psibase::*;
 
@@ -230,31 +229,6 @@ pub(crate) fn check_curve_params(max_reserve: u64, max_capacity: u64, curve_d: u
     }
 }
 
-use psibase::services::transact::Wrapper as Transact;
-
-/// What the first deposit into a relay's escrow allocates in `tokens2` when the
-/// escrow is listed in this service's own balance record, which is where it
-/// goes while that record has room: the record grows by one entry.
-pub(crate) const RELAY_OPEN_INLINE_BYTES: u64 = 23;
-
-/// Upper bound on the bytes of objective state allocated by a movement between
-/// this service's balance and a relay's escrow.
-///
-/// Only the first deposit allocates; the escrow is kept when empty, and this
-/// service's record keeps its size after it. A balance record lists at most 16
-/// escrows, and anybody can open one in another account's name, so the record
-/// can be full when the relay is first paid into: the relay's escrow is then a
-/// row of its own (key and value, with no memo and no data), which is the
-/// larger case and the bound.
-///
-/// Measured, not estimated: tests/chain.rs asserts both numbers against what
-/// `Transact` attributed to the system account
-/// (`settlement_pays_an_accepting_fee_receiver`,
-/// `settlement_opens_the_relay_in_a_full_record`). Requalify them when the
-/// rows of `tokens2` (its `RecordTable` and `EscrowTable`) or the serialization
-/// format change.
-pub(crate) const RELAY_OPEN_MAX_BYTES: u64 = 106;
-
 impl CapacityPricing {
     pub(crate) fn resource(&self) -> ResourceType {
         ResourceType::from_id(self.resource_id)
@@ -262,7 +236,7 @@ impl CapacityPricing {
 
     fn update<F: FnOnce(&mut CapacityPricing)>(resource: ResourceType, f: F) {
         let id = resource.as_id();
-        let table = CapacityPricingTable::read_write();
+        let table = crate::db::write::<CapacityPricingTable, _>();
         let mut pricing = table
             .get_index_pk()
             .get(&id)
@@ -311,7 +285,7 @@ impl CapacityPricing {
         check_curve_params(max_reserve, max_capacity, curve_d);
 
         let id = resource.as_id();
-        let table = CapacityPricingTable::read_write();
+        let table = crate::db::write::<CapacityPricingTable, _>();
         assert!(
             table.get_index_pk().get(&id).is_none(),
             "Capacity pricing already initialized for resource {}",
@@ -326,25 +300,23 @@ impl CapacityPricing {
                 max_capacity,
                 curve_d,
                 fee_ppm,
+                collateral: 0,
             })
             .unwrap();
     }
 
     pub fn get(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
-        CapacityPricingTable::read().get_index_pk().get(&id)
+        crate::db::read::<CapacityPricingTable, _>().get_index_pk().get(&id)
     }
 
     pub fn get_assert(resource: ResourceType) -> Self {
         Self::get(resource).expect("Capacity pricing not initialized")
     }
 
-    /// Live reserve-token balance held in the relay's escrow
+    /// The reserve tokens actually held against the curve
     fn actual_relay_balance(&self) -> u64 {
-        match BillingConfig::get() {
-            Some(config) => fuel::balance(config.token, fuel::relay(self.resource())),
-            None => 0,
-        }
+        self.collateral
     }
 
     /// Signed relay discrepancy: the required reserve minus the actual relay
@@ -463,30 +435,27 @@ impl CapacityPricing {
         );
     }
 
-    /// Moves `delta` billing tokens between vserver's own balance and the relay's
-    /// escrow (positive = into the relay, negative = out).
-    pub(crate) fn settle_relay(resource: ResourceType, delta: i128) {
-        let token = BillingConfig::get_assert().token;
-        if delta == 0 {
-            return;
+    /// Settles the relay for one transaction, and returns what is left for the
+    /// fee receiver.
+    ///
+    /// `relay_delta` is what the transaction's payers were charged for the
+    /// resource less what they were refunded and what was taken as fees
+    /// (positive = into the relay); `fee` is the fees taken. The relay's
+    /// collateral is a number in this row: the tokens rest in this service's own
+    /// balance, where the payers' charges arrive, so settling moves none. First
+    /// the delta is applied; then the drift (the required reserve less what is
+    /// then held) is settled out of `fee`: a shortfall takes what it can of the
+    /// fee, an excess is released and joins it.
+    ///
+    /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
+    pub(crate) fn settle(resource: ResourceType, relay_delta: i128, fee: u64) -> u64 {
+        let mut pricing = Self::get_assert(resource);
+        let held = pricing.collateral as i128 + relay_delta;
+        if held < 0 {
+            abort_message("relay collateral underflow");
         }
-
-        // [DB WRITE] The first deposit opens the relay's escrow, which allocates;
-        // nothing after it does (the escrow is kept when empty). It is attributed
-        // to the system account because user billing is over by now.
-        Transact::call().systemWrite(RELAY_OPEN_MAX_BYTES);
-        if delta > 0 {
-            fuel::transfer(token, fuel::own(), fuel::relay(resource), delta as u64);
-        } else {
-            fuel::transfer(token, fuel::relay(resource), fuel::own(), (-delta) as u64);
-        }
-        Transact::call().systemWrite(0);
-    }
-
-    /// Settles the relay drift using up to `available` tokens, returning the leftover.
-    pub(crate) fn settle_drift(resource: ResourceType, available: u64) -> u64 {
-        let drift = Self::get_assert(resource).relay_net();
-        let available = available as i128;
+        let drift = pricing.required_reserve() as i128 - held;
+        let available = fee as i128;
 
         let (relay_move, remaining): (i128, i128) = if drift > 0 {
             let covered = drift.min(available);
@@ -495,7 +464,13 @@ impl CapacityPricing {
             (drift, available - drift)
         };
 
-        Self::settle_relay(resource, relay_move);
+        let collateral = (held + relay_move) as u64;
+        if collateral != pricing.collateral {
+            pricing.collateral = collateral;
+            crate::db::write::<CapacityPricingTable, _>()
+                .put(&pricing)
+                .unwrap();
+        }
         remaining as u64
     }
 

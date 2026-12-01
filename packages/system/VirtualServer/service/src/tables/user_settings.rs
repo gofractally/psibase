@@ -33,7 +33,7 @@ fn simple_action_cost() -> u64 {
 
 impl UserSettings {
     pub fn get(user: AccountNumber) -> Self {
-        UserSettingsTable::read()
+        crate::db::read::<UserSettingsTable, _>()
             .get_index_pk()
             .get(&user)
             .unwrap_or_else(|| UserSettings {
@@ -61,9 +61,9 @@ impl UserSettings {
 
             self.buffer_capacity = config.capacity;
             self.auto_fill_threshold_percent = config.threshold_percent;
-            UserSettingsTable::read_write().put(self).unwrap();
+            crate::db::write::<UserSettingsTable, _>().put(self).unwrap();
         } else {
-            UserSettingsTable::read_write().remove(self);
+            crate::db::write::<UserSettingsTable, _>().remove(self);
         }
     }
 

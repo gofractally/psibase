@@ -7,7 +7,7 @@ use psibase::*;
 
 impl BillingConfig {
     pub fn initialize(fee_receiver: AccountNumber, token: TID) {
-        let table = BillingConfigTable::read_write();
+        let table = crate::db::write::<BillingConfigTable, _>();
         assert!(
             table.get_index_pk().get(&()).is_none(),
             "Billing already initialized",
@@ -23,22 +23,22 @@ impl BillingConfig {
     }
 
     pub fn get() -> Option<Self> {
-        BillingConfigTable::read().get_index_pk().get(&())
+        crate::db::read::<BillingConfigTable, _>().get_index_pk().get(&())
     }
 
     pub fn get_assert() -> Self {
-        BillingConfigTable::read()
+        crate::db::read::<BillingConfigTable, _>()
             .get_index_pk()
             .get(&())
             .expect("Billing not yet initialized")
     }
 
     pub fn is_initialized() -> bool {
-        BillingConfigTable::read().get_index_pk().get(&()).is_some()
+        crate::db::read::<BillingConfigTable, _>().get_index_pk().get(&()).is_some()
     }
 
     pub fn enable() {
-        let table = BillingConfigTable::read_write();
+        let table = crate::db::write::<BillingConfigTable, _>();
         let mut config = table
             .get_index_pk()
             .get(&())

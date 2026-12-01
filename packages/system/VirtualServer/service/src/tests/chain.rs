@@ -7,7 +7,7 @@ use psibase::{
         credentials,
         invite::{self, InvPayload},
         tokens::{Decimal, Quantity},
-        tokens2::{Address, KIND_FIRST_FREE},
+        tokens2::Address,
         virtual_server::{fees_address, fuel_address},
     },
     *,
@@ -387,41 +387,33 @@ fn system_writes_accumulate_shortfall(chain: psibase::Chain) -> Result<(), psiba
     Ok(())
 }
 
-// What settlement writes on the system account, measured: these are the bounds
-// given to `Transact::systemWrite`.
-//
-// Fees are paid into an escrow the resource service holds for the receiver.
-// The first settlement opens it, and the relay's; both are kept when empty,
-// so no settlement after that allocates anything. The receiver withdraws to
-// its own balance when it likes.
+// Settling a transaction moves tokens once, for its payer. The fees it
+// collects stay in the resource service's balance and are counted as owed to
+// the fee receiver; `pay_fees`, which anybody may send, pays them into the
+// escrow held for the receiver, who withdraws from it. Settlement allocates
+// nothing: what it writes are fixed-size fields of rows that exist.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn settlement_pays_fees_into_the_receivers_escrow(
+fn fees_are_owed_at_settlement_and_paid_on_request(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    use crate::billing::FEES_OPEN_INLINE_BYTES;
-    use crate::tables::capacity_limit_pricing::RELAY_OPEN_INLINE_BYTES;
-
     let token = initial_setup(&chain)?;
     let alice = account!("alice");
     let bob = account!("bob");
-    assert_eq!(fees_held(&chain, token, FEES), 0);
+    let owed = |receiver: AccountNumber| -> Result<u64, psibase::Error> {
+        Ok(Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+            .get_fees_owed(receiver)
+            .get()?
+            .value)
+    };
 
-    // The transaction that enables billing is the first to be settled: the
-    // relay's escrow opens, in the resource service's record, and the fee
-    // escrow, in the receiver's (which exists: it has accepted the token).
+    // The transaction that enables billing is the first to be settled, and
+    // allocates nothing on the system account.
     let enabling = setup_enable_billing(&chain, token)?;
-    assert_eq!(
-        enabling,
-        vec![RELAY_OPEN_INLINE_BYTES as i64, FEES_OPEN_INLINE_BYTES as i64]
-    );
-    let fees = fees_held(&chain, token, FEES);
-    assert!(fees > 0);
-    assert_eq!(own_balance(&chain, token, FEES), 0);
-
-    // After that settlement allocates nothing at all: not when it only pays
-    // fees, and not when it moves funds into the relay again.
+    assert_eq!(enabling, Vec::<i64>::new());
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, FEES, 1_000_0000).get()?;
+
+    // Nor does any other, whether it only pays fees or also writes rows.
     let transfer = send(&chain, token, alice, bob, 1);
     transfer.get()?;
     assert_eq!(system_writes(&transfer.trace), Vec::<i64>::new());
@@ -433,11 +425,25 @@ fn settlement_pays_fees_into_the_receivers_escrow(
     ));
     writes_disk.get()?;
     assert_eq!(system_writes(&writes_disk.trace), Vec::<i64>::new());
-    let collected = fees_held(&chain, token, FEES);
-    assert!(collected > fees);
 
-    // The receiver takes part of what was collected, then the rest (its own
-    // transaction's fees arrive in the escrow as it is settled). Nobody else can.
+    // The fees are owed, and nothing has been paid yet.
+    let collected = owed(FEES)?;
+    assert!(collected > 0);
+    assert_eq!(fees_held(&chain, token, FEES), 0);
+
+    // Anybody has them paid: one transfer, into the receiver's escrow. Alice's
+    // own transaction is settled after it, so its fees are owed again.
+    let paying = Wrapper::push_from(&chain, alice).pay_fees();
+    paying.get()?;
+    assert_eq!(system_writes(&paying.trace), Vec::<i64>::new());
+    let paid = fees_held(&chain, token, FEES);
+    assert!(paid > collected, "{paid} paid of {collected} owed before");
+    let owed_again = owed(FEES)?;
+    assert!(owed_again > 0 && owed_again < collected);
+    // With nothing owed, it does nothing.
+    assert_eq!(own_balance(&chain, token, FEES), 0);
+
+    // The receiver takes part of what was paid, then the rest. Nobody else can.
     let withdraw = |who: AccountNumber, amount: u64| {
         Tokens2::push_from(&chain, who).transfer(
             token,
@@ -450,135 +456,22 @@ fn settlement_pays_fees_into_the_receivers_escrow(
         )
     };
     assert_error(withdraw(alice, 1), "");
-    let part = withdraw(FEES, 1);
-    part.get()?;
-    assert_eq!(system_writes(&part.trace), Vec::<i64>::new());
+    withdraw(FEES, 1).get()?;
     assert_eq!(own_balance(&chain, token, FEES), 1);
-    withdraw(FEES, collected - 1).get()?;
-    assert_eq!(own_balance(&chain, token, FEES), collected);
+    withdraw(FEES, paid - 1).get()?;
+    assert_eq!(own_balance(&chain, token, FEES), paid);
 
-    // An emptied escrow is kept, so the next payment into it allocates nothing.
-    let after = send(&chain, token, alice, bob, 1);
-    after.get()?;
-    assert_eq!(system_writes(&after.trace), Vec::<i64>::new());
-
-    chain.finish_block();
-    assert!(check_disk_invariant("fees into the receiver's escrow", &chain));
-    Ok(())
-}
-
-// Nothing is asked of the fee receiver. One that has never had anything of
-// the token has no balance record: the first payment creates it, which is one
-// of the cases the fee allowance covers. One that rejects the token is paid
-// all the same: what its trustee puts in an escrow lands whatever its state.
-#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn settlement_pays_a_receiver_that_rejects_the_token(
-    chain: psibase::Chain,
-) -> Result<(), psibase::Error> {
-    use crate::billing::FEES_OPEN_NEW_RECORD_BYTES;
-    use crate::tables::capacity_limit_pricing::RELAY_OPEN_INLINE_BYTES;
-
-    let alice = account!("alice");
-    let bob = account!("bob");
-
-    // A receiver with no record of the token.
-    let token = initial_setup(&chain)?;
-    let stranger = account!("stranger");
-    chain.new_account(stranger)?;
-    let enabling = super::helpers::enable_billing_with_receiver(&chain, token, stranger)?;
-    println!("system writes, receiver with no record: {enabling:?}");
-    assert_eq!(
-        enabling,
-        vec![
-            RELAY_OPEN_INLINE_BYTES as i64,
-            FEES_OPEN_NEW_RECORD_BYTES as i64
-        ]
-    );
-    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
-    let next = send(&chain, token, alice, bob, 1);
-    next.get()?;
-    assert_eq!(system_writes(&next.trace), Vec::<i64>::new());
-    let fees = fees_held(&chain, token, stranger);
-    assert!(fees > 0);
-
-    // It turns the token away: transfers to its balance now fail, and
-    // settlement goes on paying its escrow.
-    buy_fuel(&chain, token, PRODUCER_ACCOUNT, stranger, 1_000_0000).get()?;
-    Tokens2::push_from(&chain, stranger)
+    // A receiver that turns the token away is paid all the same: what its
+    // trustee puts in an escrow lands whatever its state.
+    Tokens2::push_from(&chain, FEES)
         .setState(token, psibase::services::tokens2::STATE_REJECT)
         .get()?;
-    assert_error(send(&chain, token, alice, stranger, 1), "");
-    send(&chain, token, alice, bob, 1).get()?;
-    assert!(fees_held(&chain, token, stranger) > fees);
+    assert_error(send(&chain, token, alice, FEES, 1), "");
+    Wrapper::push_from(&chain, alice).pay_fees().get()?;
+    assert!(fees_held(&chain, token, FEES) > 0);
 
     chain.finish_block();
-    assert!(check_disk_invariant("receiver that rejects the token", &chain));
-    Ok(())
-}
-
-// An escrow its beneficiary may withdraw from is listed in the beneficiary's
-// balance record while that record has room. Anybody can open escrows in
-// another account's name, so a record can be full when the relay's escrow (in
-// the resource service's record) or the fee escrow (in the receiver's) is
-// first paid into: it then has a row of its own, which is the most its
-// opening can allocate.
-#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn settlement_opens_escrows_in_full_records(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    use crate::billing::{FEES_OPEN_ROW_BYTES, FEE_RECEIVER_CREDIT_MAX_BYTES};
-    use crate::tables::capacity_limit_pricing::RELAY_OPEN_MAX_BYTES;
-
-    let token = initial_setup(&chain)?;
-    let bob = account!("bob");
-
-    Wrapper::push(&chain).init().get()?;
-    chain.finish_block();
-    chain
-        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
-        .init_billing(FEES, token)
-        .get()?;
-    // Bob holds sixteen escrows for the resource service and sixteen for the
-    // fee receiver: their records are full.
-    for beneficiary in [Wrapper::SERVICE, FEES] {
-        for kind in 0..16u8 {
-            Tokens2::push_from(&chain, bob)
-                .transfer(
-                    token,
-                    Address::own(bob),
-                    Address::held(bob, beneficiary, KIND_FIRST_FREE + kind),
-                    1u64.into(),
-                    "".into(),
-                    vec![],
-                    false,
-                )
-                .get()?;
-        }
-    }
-    send(&chain, token, bob, PRODUCER_ACCOUNT, 50_000_0000).get()?;
-    buy_fuel(&chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, 10_000_0000).get()?;
-    let enabling = chain
-        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
-        .enable_billing();
-    enabling.get()?;
-    let opened = system_writes(&enabling.trace);
-    println!("system writes, escrows opened as rows: {opened:?}");
-    assert_eq!(
-        opened,
-        vec![RELAY_OPEN_MAX_BYTES as i64, FEES_OPEN_ROW_BYTES as i64]
-    );
-    assert_eq!(FEES_OPEN_ROW_BYTES, FEE_RECEIVER_CREDIT_MAX_BYTES);
-
-    // And never again.
-    let next = Wrapper::push_from(&chain, PRODUCER_ACCOUNT).conf_buffer(Some(
-        crate::tables::tables::BufferConfig {
-            threshold_percent: 0,
-            capacity: 0,
-        },
-    ));
-    next.get()?;
-    assert_eq!(system_writes(&next.trace), Vec::<i64>::new());
-
-    chain.finish_block();
-    assert!(check_disk_invariant("escrows in full records", &chain));
+    assert!(check_disk_invariant("fees owed and paid", &chain));
     Ok(())
 }
 

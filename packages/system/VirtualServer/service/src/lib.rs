@@ -6,6 +6,7 @@ pub mod tables;
 pub use crate::tables::DEFAULT_AUTO_FILL_THRESHOLD_PERCENT;
 
 mod billing;
+mod db;
 mod fuel;
 mod math_utils;
 mod tx_cache;
@@ -88,7 +89,8 @@ mod tx_cache;
 /// resource.
 ///
 /// This service attempts to balance the required collateral as reported by the state of the curve
-/// with the actual collateral as measured by the token balance of the relay's escrow. The curve for a
+/// with the actual collateral, which is counted in the resource's pricing row (the tokens rest in
+/// this service's own balance). The curve for a
 /// capacity-limited resource can be undercollateralized in certain well-defined scenarios (e.g.
 /// consumption before billing is enabled).
 ///
@@ -214,9 +216,9 @@ mod service {
         // after the db scan, and before resMonitoring is enabled. Therefore we must
         // explicitly add their exact footprints into the prealloc.
         let prealloc = get_prealloc()
-            + row_size(&InitTable::new(), &InitRow::default())
-            + row_size(&NetworkSpecsTable::new(), &NetworkSpecs::default())
-            + row_size(&CapacityPricingTable::new(), &CapacityPricing::default());
+            + row_size(&crate::db::write::<InitTable, _>(), &InitRow::default())
+            + row_size(&crate::db::write::<NetworkSpecsTable, _>(), &NetworkSpecs::default())
+            + row_size(&crate::db::write::<CapacityPricingTable, _>(), &CapacityPricing::default());
 
         InitRow::init(prealloc);
 
@@ -258,16 +260,15 @@ mod service {
     /// no token of the network's, so the one this service takes is named here.
     /// This publishes the service's offers for it: fuel (`vserver.<account>.fuel`)
     /// and named reserves of fuel, which anybody may then open and pay into for
-    /// anybody; the reserve of each capacity-priced resource; and the escrow the
-    /// fees are collected in.
+    /// anybody, and the escrow fees are paid into.
     ///
-    /// The fees are collected for `fee_receiver` in an escrow this service holds
-    /// for it (`psibase::services::virtual_server::fees_address`). A deposit into
-    /// an escrow by its trustee lands whatever the beneficiary's state for the
-    /// token is, so nothing is asked of the receiver and nothing it does can stop
-    /// a settlement. It withdraws to its own balance when it likes, with a
-    /// `tokens2` transfer of its own, of any part; that stays true of an escrow
-    /// whose beneficiary is no longer the fee receiver.
+    /// The fees collected for `fee_receiver` are counted as owed to it, and paid
+    /// by `pay_fees` into an escrow this service holds for it
+    /// (`psibase::services::virtual_server::fees_address`), from which it
+    /// withdraws to its own balance when it likes, with a `tokens2` transfer of
+    /// its own, of any part. A deposit into an escrow by its trustee lands
+    /// whatever the beneficiary's state for the token is, so nothing is asked of
+    /// the receiver.
     ///
     /// After calling this action, the billing system is NOT yet enabled. The
     /// `enable_billing` action must be called explicitly to enable user billing.
@@ -282,14 +283,11 @@ mod service {
 
         BillingConfig::initialize(fee_receiver, token);
 
-        let pricing_index = CapacityPricingTable::read().get_index_pk();
-        let relays: Vec<_> = (&pricing_index)
-            .into_iter()
-            .map(|pricing| pricing.resource())
-            .collect();
-        for (kind, settings) in fuel::offers(relays.into_iter()) {
+        for (kind, settings) in fuel::offers() {
             Tokens2::call().setOffer(token, kind, Some(settings));
         }
+        // The row settlement adds this receiver's fees to
+        FeesOwed::open(fee_receiver);
 
         let pricing = CapacityPricing::get_assert(Disk);
         pricing.reduce_reserve_budget(pricing.max_reserve - max_supply);
@@ -305,6 +303,23 @@ mod service {
     #[action]
     fn get_billing_token() -> Option<u32> {
         BillingConfig::get().map(|c| c.token)
+    }
+
+    /// Pays the fees collected since the last payment into the escrow held for
+    /// the account they were collected for: one `tokens2` transfer per account
+    /// owed. Anybody may call it, whenever they like; the fee receiver calls it
+    /// before withdrawing. Settling a transaction only adds to what is owed,
+    /// so that a transaction moves tokens once, for its payer, and not again
+    /// for the fees.
+    #[action]
+    fn pay_fees() {
+        FeesOwed::pay_all();
+    }
+
+    /// The fees collected for `receiver` and not yet paid into its escrow.
+    #[action]
+    fn get_fees_owed(receiver: AccountNumber) -> Quantity {
+        Quantity::new(FeesOwed::owed(receiver))
     }
 
     /// Set the virtual server specs
@@ -730,8 +745,8 @@ mod service {
         // The service that is writing may be `tokens2` itself, which cannot be called from
         // inside its own action. So nothing here reads a payer's fuel: a charge is added up,
         // and whether the payer can pay it is checked where reading is safe (`useNetSys`,
-        // `useCpuSys`, settlement). The one read that can happen here is of a relay's
-        // collateral when bytes are freed; `prestartTx` reads it ahead of the transaction.
+        // `useCpuSys`, settlement). A relay's collateral, which a free needs, is a
+        // number in this service's own pricing row.
 
         assert_eq!(get_sender(), Transact::SERVICE, "[useDiskSys] Unauthorized");
 
@@ -872,10 +887,6 @@ mod service {
         }
 
         let _ = balance_cache::get_available(user_account, None);
-
-        for pricing in &CapacityPricingTable::read().get_index_pk() {
-            let _ = accrual::capacity_limited::get_collateral(pricing.resource());
-        }
     }
 
     /// A notification called before the start of a transaction that specifies the primary

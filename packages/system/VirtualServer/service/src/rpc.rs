@@ -157,7 +157,7 @@ impl Query {
 impl Query {
     /// Returns the current billing configuration
     async fn get_billing_config(&self) -> Option<BillingConfig> {
-        BillingConfigTable::read().get_index_pk().get(&())
+        crate::db::read::<BillingConfigTable, _>().get_index_pk().get(&())
     }
 
     /// Returns the current server specs.
@@ -192,7 +192,7 @@ impl Query {
     /// These are the specifications of the server as perceived by users of the network.
     /// These are therefore the specs that are relevant for metering/billing.
     async fn get_network_specs(&self) -> NetworkSpecs {
-        NetworkSpecsTable::read().get_index_pk().get(&()).unwrap()
+        crate::db::read::<NetworkSpecsTable, _>().get_index_pk().get(&()).unwrap()
     }
 
     /// Returns the data related to pricing of network bandwidth
@@ -319,7 +319,7 @@ impl Query {
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<RawKey, ResourceProvider>> {
-        TableQuery::new(ResourceProviderTable::read().get_index_pk())
+        TableQuery::new(crate::db::read::<ResourceProviderTable, _>().get_index_pk())
             .first(first)
             .last(last)
             .before(before)

@@ -17,17 +17,17 @@ pub mod tables {
 
     impl InitRow {
         pub fn init(used_bytes: u64) {
-            InitTable::read_write()
+            crate::db::write::<InitTable, _>()
                 .put(&InitRow { used_bytes })
                 .unwrap();
         }
 
         pub fn is_init() -> bool {
-            InitTable::read().get_index_pk().get(&()).is_some()
+            crate::db::read::<InitTable, _>().get_index_pk().get(&()).is_some()
         }
 
         pub fn used_bytes() -> u64 {
-            InitTable::read()
+            crate::db::read::<InitTable, _>()
                 .get_index_pk()
                 .get(&())
                 .map_or(0, |r| r.used_bytes)
@@ -238,6 +238,12 @@ pub mod tables {
         pub curve_d: u64,
         /// Fee on refunds, parts per million
         pub fee_ppm: u32,
+        /// The reserve tokens actually held against the curve: what payers have
+        /// been charged for this resource, less what was refunded and what was
+        /// released as fees. The tokens themselves rest in this service's own
+        /// balance; this is how many of them are the relay's.
+        #[graphql(skip)]
+        pub collateral: u64,
     }
 
     /// A producer that accepts payment for resources through a node-local app.
@@ -255,6 +261,17 @@ pub mod tables {
 
         /// Currencies the provider accepts. Stored lowercase.
         pub accepted: Vec<String>,
+    }
+
+    /// Fees collected for an account and not yet paid into the escrow held for
+    /// it (`pay_fees`). One row per account that is, or has been, the fee
+    /// receiver: what was collected for one is never another's.
+    #[table(name = "FeesOwedTable", index = 9)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct FeesOwed {
+        #[primary_key]
+        pub receiver: AccountNumber,
+        pub amount: u64,
     }
 }
 

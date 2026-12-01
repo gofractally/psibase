@@ -3,7 +3,7 @@ use psibase::*;
 
 impl NetworkVariables {
     pub fn get() -> Self {
-        NetworkVariablesTable::read()
+        crate::db::read::<NetworkVariablesTable, _>()
             .get_index_pk()
             .get(&())
             .unwrap_or_default()
@@ -31,6 +31,6 @@ impl NetworkVariables {
             "Total storage allocation must not exceed available server storage",
         );
 
-        NetworkVariablesTable::read_write().put(new_vars).unwrap();
+        crate::db::write::<NetworkVariablesTable, _>().put(new_vars).unwrap();
     }
 }

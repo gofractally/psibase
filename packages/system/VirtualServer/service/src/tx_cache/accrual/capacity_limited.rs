@@ -9,8 +9,7 @@
 
 use super::is_system_user;
 use crate::resource_type::ResourceType;
-use crate::fuel;
-use crate::tables::tables::{BillingConfig, CapacityPricing};
+use crate::tables::tables::CapacityPricing;
 use crate::tx_cache::{balance_cache, drain_cache, with_cache};
 use psibase::AccountNumber;
 use std::cell::RefCell;
@@ -20,9 +19,6 @@ use std::collections::HashMap;
 pub struct Accrual {
     pub relay_delta: i128,
     pub fee: u64,
-    /// What the relay's escrow held when the transaction started. Only this
-    /// service moves it, and only at settlement, so it is read once.
-    collateral: Option<u64>,
 }
 
 thread_local! {
@@ -34,20 +30,10 @@ fn with<R>(resource: ResourceType, f: impl FnOnce(&mut Accrual) -> R) -> R {
     with_cache(&STATE, |m| f(m.entry(resource).or_default()))
 }
 
-/// The relay's collateral: its escrow and what this transaction has
-/// accrued to it. Reads the escrow, from `tokens2`, the first time in a
-/// transaction: `prestartTx` does that, so that a free billed while
-/// `tokens2` is running finds it here.
+/// The relay's collateral: what its row says is held, which settlement alone
+/// changes, and what this transaction has accrued to it.
 pub fn get_collateral(resource: ResourceType) -> u64 {
-    let actual = match with(resource, |a| a.collateral) {
-        Some(actual) => actual,
-        None => {
-            let actual = BillingConfig::get()
-                .map_or(0, |c| fuel::balance(c.token, fuel::relay(resource)));
-            with(resource, |a| a.collateral = Some(actual));
-            actual
-        }
-    };
+    let actual = CapacityPricing::get_assert(resource).collateral;
     let pending = with(resource, |a| a.relay_delta);
     (actual as i128 + pending).max(0) as u64
 }

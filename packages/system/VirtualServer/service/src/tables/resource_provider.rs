@@ -25,7 +25,7 @@ impl ResourceProvider {
 
 impl ResourceProvider {
     pub fn get(provider: AccountNumber) -> Option<Self> {
-        ResourceProviderTable::read().get_index_pk().get(&provider)
+        crate::db::read::<ResourceProviderTable, _>().get_index_pk().get(&provider)
     }
 
     pub fn register(app: AccountNumber, accepted: Vec<String>) {
@@ -64,7 +64,7 @@ impl ResourceProvider {
             })
             .collect();
 
-        ResourceProviderTable::read_write()
+        crate::db::write::<ResourceProviderTable, _>()
             .put(&ResourceProvider {
                 provider: sender,
                 app,
@@ -75,6 +75,6 @@ impl ResourceProvider {
 
     pub fn unregister() {
         let sender = get_sender();
-        ResourceProviderTable::read_write().erase(&sender);
+        crate::db::write::<ResourceProviderTable, _>().erase(&sender);
     }
 }

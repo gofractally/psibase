@@ -194,6 +194,15 @@ namespace SystemService
       /// this token to `fuelAddress(account)`.
       std::optional<std::uint32_t> get_billing_token();
 
+      /// Pays the fees collected since the last payment into the escrow held for the
+      /// account they were collected for (`feesAddress`): one `tokens2` transfer per
+      /// account owed. Anybody may call it. Settling a transaction only adds to what
+      /// is owed.
+      void pay_fees();
+
+      /// The fees collected for `receiver` and not yet paid into its escrow.
+      UserService::Quantity get_fees_owed(psibase::AccountNumber receiver);
+
       /// The escrow type of a named reserve of fuel. Unlike an account's main
       /// fuel, a reserve is not kept when it is empty.
       static constexpr std::uint8_t kindReserve = UserService::Tokens2::Kind::firstFree + 16;
@@ -445,6 +454,8 @@ namespace SystemService
                 method(init_billing, fee_receiver, token),
                 method(get_fee_receiver),
                 method(get_billing_token),
+                method(pay_fees),
+                method(get_fees_owed, receiver),
                 method(set_specs, specs),
                 method(set_network_variables, variables),
                 method(enable_billing),
