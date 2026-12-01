@@ -71,7 +71,12 @@ export function activityChanged(
  *
  * One read that gains is not the end: what it gained need not be the
  * newest (the events of a block come a transaction at a time, and the
- * history of each is stored a moment after its events are sent).
+ * history of each is stored a moment after its events are sent). Nor is
+ * a read that gains nothing after one that gained, if it comes too soon:
+ * the first may have gained an older entry while the newest is not stored
+ * yet. So it is not called caught up before `settleAfterMs` have passed
+ * since the first read, which is to be longer than the source takes to
+ * store what it has announced.
  */
 export async function readUntilSettled(
     read: () => Promise<boolean>,
@@ -79,15 +84,18 @@ export async function readUntilSettled(
     waits: readonly number[],
     sleep: (ms: number) => Promise<void> = (ms) =>
         new Promise((resolve) => setTimeout(resolve, ms)),
+    settleAfterMs = 0,
 ): Promise<number> {
     let reads = 0;
     let gained = false;
+    let waited = 0;
     for (const wait of waits) {
         if (wait) await sleep(wait);
+        waited += wait;
         if (!current()) return reads;
         reads++;
         if (await read()) gained = true;
-        else if (gained) return reads;
+        else if (gained && waited >= settleAfterMs) return reads;
     }
     return reads;
 }

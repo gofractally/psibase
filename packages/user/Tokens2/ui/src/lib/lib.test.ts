@@ -782,6 +782,39 @@ describe("a history list catching up with what the wallet showed", () => {
         });
     });
 
+    it("is not caught up by a read that gains nothing if it comes before the source has had time to store the newest", async () => {
+        // As the wallet reads: at 0, 0.7, 2, 3.5 and 6 s, and not caught
+        // up before 3 s.
+        const run = async (gains: boolean[]) => {
+            const waited: number[] = [];
+            let i = 0;
+            const reads = await readUntilSettled(
+                async () => gains[i++] ?? false,
+                () => true,
+                [0, 700, 1300, 1500, 2500],
+                async (ms) => void waited.push(ms),
+                3000,
+            );
+            return { reads, waited };
+        };
+        // What was seen: the read at 0.7 s gained an older entry, the one
+        // at 2 s nothing, and the newest was stored after that.
+        expect(await run([false, true, false, true])).toEqual({
+            reads: 5,
+            waited: [700, 1300, 1500, 2500],
+        });
+        // One movement, there at once: confirmed by the read at 3.5 s.
+        expect(await run([true, false, false, false])).toEqual({
+            reads: 4,
+            waited: [700, 1300, 1500],
+        });
+        // Nothing by 3.5 s: read once more.
+        expect(await run([false, false, false, false, true])).toEqual({
+            reads: 5,
+            waited: [700, 1300, 1500, 2500],
+        });
+    });
+
     it("stops when a later change has taken over", async () => {
         let current = true;
         const waited: number[] = [];

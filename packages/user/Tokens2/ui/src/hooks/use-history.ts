@@ -91,14 +91,23 @@ async function refreshOnce(
 // events of a block come a transaction at a time, and a read made between
 // two of them, or one that an earlier call's read was still in flight
 // for, brings the first movement and not the second. So the lists are
-// read until a read that gains nothing follows one that gained.
-const RETRY_AFTER_MS = [0, 600, 2000];
+// read until a read that gains nothing follows one that gained. And that
+// only counts once the node has had time to store what it announced: an
+// event is sent when its transaction runs, its history is stored when the
+// block it ends up in is done, and between the two there can be most of
+// two blocks (seen: more than 1.7 s). A read before that which gains
+// nothing says nothing if an earlier read gained an OLDER entry: stopping
+// there lost the newest of two movements a second apart, and of a run of
+// transfers now and then. So: reads at 0, 0.7, 2 and 3.5 s, not called
+// caught up before 3 s, and once more at 6 s if nothing had come by then.
+const RETRY_AFTER_MS = [0, 700, 1300, 1500, 2500];
+const SETTLE_AFTER_MS = 3000;
 const latest = new Map<string, number>();
 
 /**
  * Brings the history lists on screen up to date after the live wallet
  * showed that something moved. It reads until the lists have gained
- * something and then gain nothing more, at most three times over a few
+ * something and then gain nothing more, four or five times over a few
  * seconds; a later call takes over from an earlier one.
  */
 export async function refreshHistoryHead(
@@ -111,5 +120,7 @@ export async function refreshHistoryHead(
         () => refreshOnce(queryClient, user),
         () => latest.get(user) === turn,
         RETRY_AFTER_MS,
+        undefined,
+        SETTLE_AFTER_MS,
     );
 }
