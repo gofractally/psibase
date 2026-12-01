@@ -211,12 +211,28 @@ The image never enters this service.
 
 ## Payment requests
 
-Nothing about a request is on chain.
+Nothing about a request is on chain, and nothing about a permission either.
 
-- **From an app.** Another app's plugin calls this plugin's `transfer.send`. The user is shown the request and may approve it once or always for that app, by the same permission mechanism every plugin call across apps uses.
 - **From a person.** The wallet builds a link, `/send?to=…&token=…&amount=…&memo=…`, that opens the payer's wallet with the transfer filled in.
+- **From an app, one payment.** The app sends the visitor to the wallet's own page, `/invoice?to=…&token=…&amount=…&memo=…&return=…`. The wallet shows who is to be paid, how much and what for; the user pays or declines there and is sent back to `return` with `status=paid` or `status=declined`. `return` is followed only if it is a page of the payee's own site. What comes back in the address proves nothing: the app learns that it was paid from the chain.
+- **From an app, without asking each time: a standing permission.** The app sends the visitor to `/permission-request?app=…&token=…&each=…&total=…&days=…&user=…&return=…`. The wallet shows the app, the token, the most one payment may be and the most the app may take in any stretch of that many days; the user allows or declines on the wallet's page and is sent back (`status=allowed` or `status=declined`). From then on the app's page calls the plugin's `standing.pay(token, amount, memo, expected-user)` and nobody is asked.
+- **An app the user trusts with everything.** Another app's plugin calls this plugin's `transfer.send`. The user is asked once, by the permission app, whether to trust that app, and after that it sends without limit.
 
-Not built: a request page that shows the requesting app's own description of what the payment is for.
+A standing permission, in full (`plugin/src/standing.rs`, the plugin's `standing` interface):
+
+| | |
+|---|---|
+| Where it is | In the plugin's own store in the user's browser, for this network, by user, app and token. The chain holds nothing: the limits are nobody else's to read, and the user takes it back in the wallet's Settings with no transaction. In another browser the app asks again |
+| Who is paid | The app's own account and no other |
+| When | Only while the user is in that app: the caller must be the app whose page the user has open, not a plugin another app's page called on the way |
+| From whom | The account the app is signed in as, which must be the account the app's page showed when it asked (`expected-user`): a page left open across a change of account charges nobody else |
+| How much | One payment at most `each`; all payments in any `days` × 24 hours at most `total`. Payments are counted by day (UTC), and a day counts for `days` more days, so that the limit holds for every such stretch and not only for calendar days |
+| Counting | A payment is counted before its transaction is sent and stays counted whatever becomes of it. Otherwise an app could keep its count low by closing its page between the node taking the payment and the browser hearing of it. A payment that fails therefore still uses up its part |
+| Asked again | New limits replace the old; what the app has taken stays counted. The wallet's page says what the app already may take and has taken |
+| What the user sees | Settings lists each app with its limits, what it has taken, what is left for now and its latest 32 payments with their memos, and takes a permission back |
+| What the app sees | `standing.mine(token)`: its own permission and what is left; `standing.give-up(token)` |
+
+Not built: a permission that follows the user to another browser. It would need a place to keep it that the user's devices share and nobody else reads.
 
 ## Testing
 
@@ -226,11 +242,12 @@ Not built: a request page that shows the requesting app's own description of wha
 | The invariant | `query_plus_events_is_the_next_query`, natively | Over random actions (most chosen from the ledger's state so that they succeed), for each account and for readers who are not signed in: the events are packed, checked against their readers as a node checks them, unpacked, applied, and the result compared with a fresh query. Also: supply equals what is held, each account's totals equal the escrows they describe, and every way of moving funds happened at least 300 times |
 | The bytes | `packed_events_carry_their_readers_and_read_back` | Each event packed and read back, with its readers |
 | On chain | `service/src/tests.rs` (`cargo psibase test`) | One random sequence of 900 actions is played to the chain and to the model. The outcome of every action agrees (success, or the same refusal), and the stored rows of every table agree throughout |
-| Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown; history entries named by where the funds went and their effect on the reader's own balance; a token named by number or symbol |
+| Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown; history entries named by where the funds went and their effect on the reader's own balance; a token named by number or symbol. A standing permission (`standing.rs`): both limits; that no stretch of the days holds more than the total, over a year of an app taking all it can; a clock set back; asking again; who may ask |
 | The page's own logic | `ui/src/lib/*.test.ts` (vitest) | Amounts, payment links, the wording of every kind of history entry from each side, which tokens are listed and which can be sent |
 | On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; every movement is sent to the accounts of both addresses; an account's state is its alone; a recall is sent to the owner and the accounts of the address. Each connection sends its query on the socket and nothing else; the test records, for each, the socket's answer with its block, every block of events after it, and a query made over HTTP once the chain is quiet |
 | The recording, through the plugin | `plugin/tests/replay.rs` | For every recorded connection, the first query with the recorded events applied by the plugin's own code is the last query |
 | In a browser | `ui/e2e/wallet.mjs` (Chromium, two people with passkeys, a local chain) | Sign-up, create and mint, send and accept with its memo shown, always accept or just this once, a transfer that asks for acknowledgement, a token refused, history by page, a request link, a trustee (an account driven from the command line) holding funds for one of the two in an escrow they withdraw from and in one they cannot, a token with a symbol named by it everywhere and found by it, an owner putting a symbol on their own token and taking it off while another holder's open wallet follows, an owner buying a symbol onto a token with the network's token, and that nothing private is shown signed out |
+| In a browser, from another app | `Www/ui/e2e/home.mjs`, steps s1 to s4 (the home page's app stands for the app that is paid) | A standing permission: an app with none is refused and can neither allow itself one nor read the user's; the wallet's page refuses a request that does not say everything, one made as another account, and limits that make no sense; allowed, the app takes payments with nobody asked and no visit to the wallet; more than one payment may be, more than is left, and a page that shows another account are refused and count for nothing; Settings lists what was taken with each memo; asked again, what was taken stays counted; taken back, the app is refused at once |
 
 Run the native tests from `packages/user` with the host target, since the workspace builds for wasm by default:
 
@@ -245,5 +262,5 @@ The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2
 - **Policies** (section 11 of the design): a token naming a service that extends or overrides the token service's actions for that token, the mask, re-entry, and `policyEvent`. The earlier hook mechanism and its example (`TokFee`) were removed with the old design. Until this is built there are no untransferable tokens: the design makes them a policy. When it is built, `setSymbol` joins the actions a policy cannot touch: a token's name is not the token's to forge.
 - The movement as one history event with its audience as its first argument, in place of a kept copy and a streamed copy.
 - The dependents of `tokens` ported (the resource service, credentials, invites, the boot recipe), and the rename to `tokens`.
-- Standing permission for an app to transfer for the user without the wallet's page each time (kept and enforced by the supervisor; where it is stored so that it follows the user between devices is still to design).
+- A standing permission that follows the user between browsers (it is kept in the browser where it was given; see Payment requests).
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.

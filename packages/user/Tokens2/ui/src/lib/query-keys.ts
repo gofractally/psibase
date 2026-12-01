@@ -18,6 +18,8 @@ const QueryKey = {
     freeSymbols: (user: OptionalUser) => ["freeSymbols", user] as const,
     /** A token as a person named it: a symbol or a number, lower case. */
     tokenNamed: (name: string) => ["tokenNamed", name] as const,
+    /** What the user lets apps take without being asked each time. */
+    standing: (user: OptionalUser) => ["standing", user] as const,
 } as const satisfies Record<string, QueryKeyGenerator>;
 
 export default QueryKey;

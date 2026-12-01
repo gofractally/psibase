@@ -75,6 +75,38 @@ export type UserBalance = {
     iconHash: string;
 };
 
+/** A payment an app took under a standing permission. */
+export type StandingPayment = {
+    /** Seconds since 1970. */
+    at: number | bigint;
+    amount: Decimal;
+    memo: string;
+};
+
+/**
+ * What the user lets an app take from their balance without being asked
+ * each time. Amounts are decimals with the token's places.
+ */
+export type StandingPermission = {
+    app: string;
+    tokenId: TID;
+    /** The token's symbol; empty if it has none. */
+    symbol: string;
+    precision: number;
+    /** The most one payment may be. */
+    each: Decimal;
+    /** The most the app may take in any `days` days. */
+    total: Decimal;
+    days: number;
+    /** What it took that counts now, and what it may still take. */
+    taken: Decimal;
+    left: Decimal;
+    /** When the user allowed it, seconds since 1970. */
+    since: number | bigint;
+    /** The latest payments, newest first. */
+    payments: StandingPayment[];
+};
+
 export type Held = {
     custodian: string;
     account: string;
@@ -294,7 +326,6 @@ class Issuer extends PluginInterface {
     get removeIcon() {
         return this._call<[tokenId: TID]>("removeIcon");
     }
-
 }
 
 class Queries extends PluginInterface {
@@ -350,6 +381,59 @@ class Helpers extends PluginInterface {
     }
 }
 
+/**
+ * Standing permissions: an app the user allowed takes payments from their
+ * balance, within limits, without the user being asked each time. An app
+ * asks for one by sending the visitor to the wallet's `/permission-request`
+ * page (the plugin's `standing` interface says how).
+ */
+class Standing extends PluginInterface {
+    protected override readonly _intf = "standing" as const;
+
+    /**
+     * The calling app takes a payment to its own account. `expectedUser`
+     * is the account the app's page showed when the payment was asked for.
+     */
+    get pay() {
+        return this._call<
+            [tokenId: TID, amount: Decimal, memo: string, expectedUser: string]
+        >("pay");
+    }
+
+    /** What the calling app is allowed in this token, if anything. */
+    get mine() {
+        return this._call<[tokenId: TID], StandingPermission | null>("mine");
+    }
+
+    /** The calling app gives up what it was allowed in this token. */
+    get giveUp() {
+        return this._call<[tokenId: TID]>("giveUp");
+    }
+
+    /** The wallet's own: saves what the user allowed on its page. */
+    get allow() {
+        return this._call<
+            [
+                app: string,
+                tokenId: TID,
+                each: Decimal,
+                total: Decimal,
+                days: number,
+            ]
+        >("allow");
+    }
+
+    /** The wallet's own: takes a permission back. */
+    get revoke() {
+        return this._call<[app: string, tokenId: TID]>("revoke");
+    }
+
+    /** The wallet's own: every permission the user gave on this browser. */
+    get all() {
+        return this._call<[], StandingPermission[]>("all");
+    }
+}
+
 export class Plugin {
     readonly live: Live;
     readonly transfer: Transfer;
@@ -357,6 +441,7 @@ export class Plugin {
     readonly issuer: Issuer;
     readonly queries: Queries;
     readonly helpers: Helpers;
+    readonly standing: Standing;
     readonly authorized: Authorized;
 
     constructor(readonly service: Account) {
@@ -366,6 +451,7 @@ export class Plugin {
         this.issuer = new Issuer();
         this.queries = new Queries();
         this.helpers = new Helpers();
+        this.standing = new Standing();
         this.authorized = new Authorized();
 
         const instances = [
@@ -375,6 +461,7 @@ export class Plugin {
             this.issuer,
             this.queries,
             this.helpers,
+            this.standing,
             this.authorized,
         ] as PluginInterface[];
 

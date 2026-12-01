@@ -115,3 +115,27 @@ export type PendingTransfer = z.infer<typeof zPendingTransfer>;
 export type Held = z.infer<typeof zHeld>;
 export type Activity = z.infer<typeof zActivity>;
 export type ActivityPage = z.infer<typeof zActivityPage>;
+
+// What the user lets an app take without being asked each time
+// (the plugin's `standing` interface).
+export const zStandingPayment = z.object({
+    at: z.union([z.number(), z.bigint()]).transform((at) => Number(at)),
+    amount: z.string(),
+    memo: z.string(),
+});
+
+export const zStandingPermission = z.object({
+    app: z.string(),
+    tokenId: z.number(),
+    symbol: z.string(),
+    precision: z.number(),
+    each: z.string(),
+    total: z.string(),
+    days: z.number(),
+    taken: z.string(),
+    left: z.string(),
+    since: z.union([z.number(), z.bigint()]).transform((at) => Number(at)),
+    payments: z.array(zStandingPayment),
+});
+
+export type StandingPermission = z.infer<typeof zStandingPermission>;
