@@ -245,5 +245,5 @@ The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2
 - **Policies** (section 11 of the design): a token naming a service that extends or overrides the token service's actions for that token, the mask, re-entry, and `policyEvent`. The earlier hook mechanism and its example (`TokFee`) were removed with the old design. Until this is built there are no untransferable tokens: the design makes them a policy. When it is built, `setSymbol` joins the actions a policy cannot touch: a token's name is not the token's to forge.
 - The movement as one history event with its audience as its first argument, in place of a kept copy and a streamed copy.
 - The dependents of `tokens` ported (the resource service, credentials, invites, the boot recipe), and the rename to `tokens`.
-- The plugin's `helpers` for other apps (the caller's balances, amounts as decimals and back, a token by number or symbol), and a page for another app's payment request.
+- Standing permission for an app to transfer for the user without the wallet's page each time (kept and enforced by the supervisor; where it is stored so that it follows the user between devices is still to design).
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.
