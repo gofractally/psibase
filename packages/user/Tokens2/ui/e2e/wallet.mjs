@@ -1358,9 +1358,11 @@ if (!cli) {
             await entry.fill("ab");
             await says(page).getByText("A symbol is 3 to 7 letters.").waitFor({ timeout: T });
             if (!(await button.isDisabled())) throw new Error("two letters can be bought");
-            // Three letters are not on sale on this chain.
+            // Three letters: where the boot opened the sale they are quoted
+            // like any other length (or taken); on a chain where that
+            // length is not on sale the wallet says so.
             await entry.fill("abc");
-            await says(page).getByText("Symbols of 3 letters are not sold.").waitFor({ timeout: T });
+            await says(page).getByText(/^(Symbols of 3 letters are not sold\.|ABC is taken\.|ABC is free\. It costs [\d,]+\.\d{4} PSI\.)$/).waitFor({ timeout: T });
             // One that exists (the issuer's, from above).
             await entry.fill(symbol);
             await says(page).getByText(`${NAME} is taken.`).waitFor({ timeout: T });

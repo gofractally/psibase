@@ -73,10 +73,6 @@ TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":
 echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | P push - > /dev/null \
     || echo "prod could not be named a sponsor: accounts made by the command line will have no fuel" >&2
 echo "$TOKEN" > "$CHAIN/psi-token"
-# The symbol service acts as its own account when it puts symbols on sale
-# or hands one out (sell-symbols.sh, symbol.sh), and that costs fuel as
-# anybody's transaction does.
-CHAIN=$CHAIN BUILD=$BUILD "$HERE/fuel.sh" symbol > /dev/null || echo "the symbol service has no fuel: sell-symbols.sh and symbol.sh will be refused" >&2
 echo "token #$TOKEN is PSI; prod holds the treasury"
 echo "open:  https://psibase.localhost:$PORT"
 echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 PSI)"
