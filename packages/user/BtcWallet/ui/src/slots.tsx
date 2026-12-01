@@ -53,3 +53,12 @@ export const showRecoveryPhrase = async (): Promise<void> => {
     const { recoveryPhraseUrl } = await import("@/lib/keys-vault");
     window.location.assign(await recoveryPhraseUrl(window.location.href));
 };
+
+/**
+ * Goes to the vault's page that takes in an existing wallet's recovery
+ * phrase. The words are typed there, never here.
+ */
+export const importWallet = async (): Promise<void> => {
+    const { importWalletUrl } = await import("@/lib/keys-vault");
+    window.location.assign(await importWalletUrl(window.location.href));
+};

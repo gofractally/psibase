@@ -3,6 +3,8 @@ import { useState } from "react";
 
 import { openVault, showRecoveryPhrase, vaultHost } from "@/slots";
 
+import { WalletsSection } from "@/components/wallets";
+
 import {
     CopyButton,
     NetworkBadge,
@@ -227,6 +229,8 @@ export const SettingsPage = () => {
                     wallet opens the one chosen here.
                 </p>
             </Section>
+
+            {!isMock() && <WalletsSection />}
 
             <Section title="Security">
                 <div className="space-y-4 rounded-2xl border p-4">

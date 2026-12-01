@@ -326,6 +326,35 @@ await step("the recovery phrase is asked of the vault, which names this wallet; 
     await shot("6-vault-phrase");
 });
 
+await step("an existing wallet is brought in by typing its phrase on the vault's page, and opens with the addresses every wallet gives for those words", async () => {
+    await page.goto(`${WALLET}/settings`);
+    await page.getByTestId("import-wallet").click();
+    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
+    await page.waitForSelector("#import:not([hidden])", { timeout: T });
+    check((await page.locator("#lede").innerText()).includes("btcwallet asks to use keys you already have"), "the vault does not say who asks");
+    // The phrase of BIP84's test vectors.
+    await page.fill("#import-words", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
+    await page.click('#import button[type="submit"]');
+    await page.waitForURL((u) => u.origin === WALLET, { timeout: T });
+    await page.getByText("Imported wallet 1").first().waitFor({ timeout: T });
+    await page.waitForFunction(() => localStorage.getItem("btcwallet.wallet") === "imported/1", null, { timeout: T });
+    await shot("7-wallets");
+    // Taproot is the account left open by the step before: BIP86's
+    // address for these words; then BIP84's.
+    const taproot = await receiveAddress();
+    check(taproot === "tb1p8wpt9v4frpf3tkn0srd97pksgsxc5hs52lafxwru9kgeephvs7rqlqt9zj", `the imported wallet's first Taproot address is ${taproot}`);
+    await page.goto(`${WALLET}/`);
+    await page.getByRole("button", { name: "Native SegWit" }).first().click().catch(() => page.getByText("Native SegWit", { exact: true }).first().click());
+    const address = await receiveAddress();
+    check(address === "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl", `the imported wallet's first SegWit address is ${address}`);
+    // The account's own wallet is still there, with the address it had.
+    await page.goto(`${WALLET}/settings`);
+    await page.getByText("This vault's wallet").first().click();
+    await page.waitForFunction(() => localStorage.getItem("btcwallet.wallet") === "bitcoin", null, { timeout: T });
+    check((await receiveAddress()) !== address, "the account's own wallet shows the imported one's address");
+    return address;
+});
+
 check(elsewhere.size === 0, `the wallet asked servers this script does not play: ${[...elsewhere]}`);
 console.log(`\n${passed} passed, 0 failed`);
 await browser.close();

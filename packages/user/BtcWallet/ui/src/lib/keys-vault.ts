@@ -10,8 +10,39 @@ import { getSupervisor, siblingUrl } from "@psibase/common-lib";
 
 import type { KeysStatus, SignRequest, WalletKeys } from "./keys";
 
-const SEED = "bitcoin";
+/** The wallet every account has: a sub-seed the vault derives. */
+export const OWN_WALLET = "bitcoin";
+/** Wallets brought in by their recovery phrase have names of this kind. */
+const IMPORTED = "imported/";
 const SUITE = "bip39-bip32-k1-v1";
+const SEED_KEY = "btcwallet.wallet";
+
+// Which of the account's wallets is open. A name only; remembered in this
+// browser. The vault refuses a name that is not one of this app's.
+let seed = (() => {
+    try {
+        const kept = localStorage.getItem(SEED_KEY);
+        return kept && (kept === OWN_WALLET || kept.startsWith(IMPORTED)) ? kept : OWN_WALLET;
+    } catch {
+        return OWN_WALLET;
+    }
+})();
+
+export const currentWallet = () => seed;
+
+/** Opens another of the account's wallets; the page is loaded afresh for it. */
+export const openWallet = (name: string) => {
+    try {
+        localStorage.setItem(SEED_KEY, name);
+    } catch {
+        // Not kept: it is this visit's choice only.
+    }
+    seed = name;
+    window.location.reload();
+};
+
+export const walletLabel = (name: string) =>
+    name === OWN_WALLET ? "This vault's wallet" : `Imported wallet ${name.slice(IMPORTED.length)}`;
 
 const hex = (bytes: Uint8Array) =>
     Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -28,7 +59,7 @@ const vault = <T>(method: string, params: unknown[] = []): Promise<T> =>
     }) as Promise<T>;
 
 const ref = (path: number[], tweak?: Uint8Array) => ({
-    seed: SEED,
+    seed,
     suite: SUITE,
     path,
     tweak: tweak ? hex(tweak) : undefined,
@@ -82,7 +113,47 @@ export const vaultKeys: WalletKeys = {
  * the passkey, on the vault's origin). The words never come here.
  */
 export const recoveryPhraseUrl = async (returnTo: string) =>
-    `${await vault<string>("requestExport", [SEED])}&return=${encodeURIComponent(returnTo)}`;
+    `${await vault<string>("requestExport", [seed])}&return=${encodeURIComponent(returnTo)}`;
+
+/** The account's wallets: its own, then those brought in. */
+export const listWallets = async (): Promise<string[]> => {
+    const imported = await vault<string[]>("listImported");
+    // One that was open and is no longer there (another browser's choice)
+    // falls back to the account's own.
+    if (seed !== OWN_WALLET && !imported.includes(seed)) seed = OWN_WALLET;
+    return [OWN_WALLET, ...imported.sort()];
+};
+
+/**
+ * The address of the vault's page that takes in an existing wallet's
+ * recovery phrase, under the next free name. The words are typed there;
+ * this app learns only that the wallet now exists.
+ */
+export const importWalletUrl = async (returnTo: string) => {
+    const taken = await vault<string[]>("listImported");
+    let n = 1;
+    while (taken.includes(`${IMPORTED}${n}`)) ++n;
+    const name = `${IMPORTED}${n}`;
+    // Opened on return, if the phrase was taken in.
+    try {
+        sessionStorage.setItem("btcwallet.importing", name);
+    } catch {
+        // It can be opened from Settings instead.
+    }
+    return `${await vault<string>("requestImport", [name])}&return=${encodeURIComponent(returnTo)}`;
+};
+
+/** After coming back from the vault: opens the wallet that was just brought in. */
+export const openImportedOnReturn = async () => {
+    let name: string | null = null;
+    try {
+        name = sessionStorage.getItem("btcwallet.importing");
+        sessionStorage.removeItem("btcwallet.importing");
+    } catch {
+        return;
+    }
+    if (name && name !== seed && (await vault<string[]>("listImported")).includes(name)) openWallet(name);
+};
 
 /** The vault's own page for this account: lock, back up, restore. */
 export const vaultPageUrl = async (returnTo: string) => {
