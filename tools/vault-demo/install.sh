@@ -58,7 +58,8 @@ if [ -d "$SRC/packages/user/BtcWallet/ui/dist" ]; then
     P push "$SRC/packages/user/BtcWallet/postinstall.json" > /dev/null
 fi
 
-PORT=$(grep -o 'https://127.0.0.1:[0-9]*' "$CHAIN/node.log" 2>/dev/null | head -1 | grep -o '[0-9]*$' || true)
+# The node's port, from what it is listening on.
+PORT=$(lsof -nP -a -p "$(cat "$CHAIN/psinode.pid" 2>/dev/null)" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {sub(/.*:/, "", $9); print $9; exit}' || true)
 echo "demo:   https://vaultdemo.psibase.localhost:${PORT:-<port>}/"
 [ -d "$SRC/packages/user/BtcWallet/ui/dist" ] && echo "wallet: https://btcwallet.psibase.localhost:${PORT:-<port>}/"
 exit 0
