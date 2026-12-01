@@ -28,10 +28,10 @@ Nothing in the tree calls `tokens2` but `symbol`. Every other service still uses
 | # | What tokens has | What tokens2 does | Status |
 |---|---|---|---|
 | 1 | **Symbols.** A token query returns the symbol; a token can be named by its symbol wherever its number is accepted; `symbol.mapSymbol` attaches one | A symbol is put on a tokens2 token with `symbol.assign` or `symbol.newToken`; `symbol` tells tokens2 (`setSymbol`), which keeps it with the token and reports it to everybody. The query service returns each token's symbol and finds a token by it; the plugin and the wallet show it and take it wherever a person names a token. The service's other actions take numbers only | Restored: on the wallet's Issue screen an owner buys a symbol onto their token, paid in the network's token of tokens2, or puts on one they already hold. Except: buying a symbol without a token for it still bills in the old `tokens`. **Not built** |
-| 2 | **Precision at most 8** | At most 18 | **Open** |
-| 3 | **`Quantity`, `Precision`, `Memo` types** in action arguments, with their schema bounds and JSON forms | Plain `u64`, `u8`, `String`; the memo's length is checked by the rules | **Open** |
-| 4 | **Read actions for other services:** `getBalConf`, `getUserConf`, `getTokenConf`; `getSysToken` returns the token record or nothing; `getToken` and `getBalance` abort on a token that does not exist | `getToken` returns nothing for a missing token, with different field names; `getBalance` returns 0; `getSysToken` returns a number (0 for none); `getEscrow`, `getOffer`. No settings reads | **Open** |
-| 5 | **Mirrors for other code:** a C++ header and a Rust mirror in `rust/psibase`, each with a schema test | None (the benchmark has its own) | **Not built**: needed before any dependent is ported |
+| 2 | **Precision at most 8** | The same. (It was 18, which a 64-bit amount cannot use.) | Same as tokens, by the owner's question of 2026-11-30 |
+| 3 | **`Quantity`, `Precision`, `Memo` types** in action arguments, with their schema bounds and JSON forms | The same types, in the actions and in what `getBalance` and `getEscrow` return. Stored rows and events keep plain numbers and text | Same as tokens, by the owner's question of 2026-11-30 |
+| 4 | **Read actions for other services:** `getBalConf`, `getUserConf`, `getTokenConf`; `getSysToken` returns the token record or nothing; `getToken` and `getBalance` abort on a token that does not exist | `getToken` returns nothing for a missing token, with different field names; `getBalance` returns 0; `getEscrow`, `getOffer`. No settings reads, and no `getSysToken` (see "No system token" below) | **Open** |
+| 5 | **Mirrors for other code:** a C++ header and a Rust mirror in `rust/psibase`, each with a schema test | `include/services/user/Tokens2.hpp` (test `Tokens2-test`) and `rust/psibase/src/services/tokens2.rs` (its `verify_schema`) | Built |
 | 6 | **Public history of a token:** anyone can list a token's mints, burns and recalls with who did them, and its settings changes | Mint, burn and recall are told to the accounts concerned only; everybody is told the new totals. Settings changes are stored (`tokenLog`) but no query returns them | **Open** |
 | 7 | **History filters:** by counterparty, by kind of change, by amount range, by memo text | By token only | **Open** |
 | 8 | **Queries:** `config`, `userSettings`, `userBalance(user, token)`, `userTokensWithActivity`, `userPending` as a paged list, sub-account lists | One `wallet(user)` answer with everything, not paged; `token`, `tokenBySymbol`, `tokens`, `ownedTokens`, `history` | **Open** |
@@ -51,6 +51,7 @@ Nothing in the tree calls `tokens2` but `symbol`. Every other service still uses
 | Payment requests are not on chain | Yes |
 | Deployed as `tokens2` beside `tokens` until its dependents are ported, then renamed | Yes |
 | No setting that accepts every token at once | Yes |
+| No system token: `setSysToken`, `getSysToken` and their event are gone; each service that takes payment names the token it takes in its own settings | The owner, 2026-11-30: "every app must decide for itself what token it accepts" |
 
 ## What an earlier tokens2 had that this one does not
 

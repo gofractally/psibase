@@ -53,16 +53,19 @@ namespace UserService
       void unassign(uint32_t token_id);
       /// Creates a token for the sender with a symbol the sender owns, in
       /// one action (through transact.runAs).
-      uint32_t newToken(SID symbol, uint8_t precision, uint64_t max_issued);
+      uint32_t newToken(SID symbol, Precision precision, Quantity max_issued);
       std::optional<SID>      getAssigned(uint32_t token_id);
       std::optional<uint32_t> getTokenOf(SID symbol);
 
-      /// Opens this service to payment in the network's token of the
-      /// `tokens2` service. Anyone may call it.
-      void openSales();
+      /// Names the token of the `tokens2` service that symbols are sold
+      /// for, and opens this service to payment in it. Only this service's
+      /// own account.
+      void setSaleToken(uint32_t token_id);
+      /// The token symbols are sold for; 0 if none has been named.
+      uint32_t getSaleToken();
       /// Buys a symbol and puts it on a token the sender owns, for at most
       /// `max_price`, out of what the sender has paid in to this service.
-      void buyFor(uint32_t token_id, SID symbol, uint64_t max_price);
+      void buyFor(uint32_t token_id, SID symbol, Quantity max_price);
 
       // clang-format off
       struct Events
@@ -96,7 +99,8 @@ namespace UserService
       method(newToken, symbol, precision, max_issued),
       method(getAssigned, token_id),
       method(getTokenOf, symbol),
-      method(openSales),
+      method(setSaleToken, token_id),
+      method(getSaleToken),
       method(buyFor, token_id, symbol, max_price),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Symbol,

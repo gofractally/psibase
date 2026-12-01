@@ -62,7 +62,7 @@ def walk(x):
 walk(json.load(sys.stdin))' "$@"
 }
 P create -i psibank 2>&1 | tail -1
-TOKEN=$(echo '[{"sender":"psibank","service":"tokens2","method":"create","data":{"precision":2,"max_issued":100000000000}}]' | P push --trace json - | returned psibank create)
+TOKEN=$(echo '[{"sender":"psibank","service":"tokens2","method":"create","data":{"precision":2,"max_issued":{"value":100000000000}}}]' | P push --trace json - | returned psibank create)
 NFT=$(echo '[{"sender":"symbol","service":"symbol","method":"admin_create","data":{"symbol":"psi","recipient":"psibank"}},{"sender":"psibank","service":"symbol","method":"getSymbol","data":{"symbol":"psi"}}]' | P push --trace json - | returned psibank getSymbol ownerNft)
 [ -n "$TOKEN" ] && [ -n "$NFT" ] || { echo "the token or its symbol could not be made" >&2; exit 1; }
 # psibank accepts the symbol's NFT, offers it to the symbol service, which
@@ -71,7 +71,7 @@ P push - > /dev/null <<JSON || { echo "the symbol could not be put on the token"
 [{"sender":"psibank","service":"nft","method":"debit","data":{"nftId":$NFT,"memo":""}},
  {"sender":"psibank","service":"nft","method":"credit","data":{"nft_id":$NFT,"debitor":"symbol","memo":"symbol for a token"}},
  {"sender":"psibank","service":"symbol","method":"assign","data":{"token_id":$TOKEN,"symbol":"psi"}},
- {"sender":"psibank","service":"tokens2","method":"mint","data":{"token_id":$TOKEN,"amount":100000000,"memo":""}}]
+ {"sender":"psibank","service":"tokens2","method":"mint","data":{"token_id":$TOKEN,"amount":{"value":100000000},"memo":""}}]
 JSON
 echo "$TOKEN" > "$CHAIN/psi-token"
 echo "token #$TOKEN is PSI; psibank holds 1,000,000.00"

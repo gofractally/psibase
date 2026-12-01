@@ -25,8 +25,8 @@ mod service {
         /// digits. It moves with demand: a purchase names the most it
         /// will pay.
         price: String,
-        /// The network's token of the `tokens2` service, which the price
-        /// is in; 0 if the network has not named one.
+        /// The token of the `tokens2` service that symbols are sold for,
+        /// which the price is in; 0 if the symbol service has named none.
         token: u32,
         /// The symbol service takes payment in that token.
         open: bool,
@@ -120,7 +120,7 @@ mod service {
         /// What `symbol` would cost to buy now with `buyFor`, and whether
         /// it can be bought at all. Public.
         async fn quote(&self, symbol: String) -> Quote {
-            let token = tokens2::Wrapper::call().getSysToken();
+            let token = symbol::tables::SaleRow::token();
             let open = token != 0
                 && tokens2::Wrapper::call()
                     .getOffer(token, symbol::SERVICE, symbol::PAYMENT)

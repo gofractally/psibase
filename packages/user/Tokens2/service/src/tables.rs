@@ -12,8 +12,6 @@ pub mod tables {
     pub struct SettingsRow {
         /// The number of the newest token.
         pub last_token: u32,
-        /// The token the network charges in; 0 until set.
-        pub sys_token: u32,
     }
     impl SettingsRow {
         #[primary_key]

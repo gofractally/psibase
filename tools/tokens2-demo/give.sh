@@ -16,5 +16,5 @@ TOKEN=$(cat "$CHAIN/psi-token")
 [{"sender":"psibank","service":"tokens2","method":"transfer","data":{"token_id":$TOKEN,
   "from":{"trustee":"psibank","beneficiary":"psibank","kind":0,"tag":""},
   "to":{"trustee":"$TO","beneficiary":"$TO","kind":0,"tag":""},
-  "amount":${2:-10000},"memo":"welcome","data":"","requireAck":false}}]
+  "amount":{"value":${2:-10000}},"memo":"welcome","data":"","requireAck":false}}]
 JSON

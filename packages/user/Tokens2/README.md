@@ -112,7 +112,7 @@ The rules are written once, in `core/src/actions.rs`, against a trait (`core/src
 
 | Table | Key | Holds |
 |---|---|---|
-| Settings | | The last token number, the system token |
+| Settings | | The last token number |
 | Token | id (also by NFT, and by symbol) | Precision, flags, the ownership NFT, issued, burned, the most that may be issued, and the symbol the symbol service has put on it |
 | Icon | token | The icon's hash and type |
 | Record | (account, token) | What the account can spend; the totals it holds for others and others hold for it that it could withdraw; accept, ask or reject; the escrows it may withdraw from that have no tag (up to 16, kept in the record so that a deposit at an exchange or a savings pocket costs no extra row; one opened when the record is full has a row instead, so that nobody can fill an account's record to shut it out); its offers as a trustee (at most 16) |
@@ -136,15 +136,18 @@ For every token, at every moment: what was issued less what was burned equals th
 | `setOffer(token, type, settings)` | A trustee | Offers a type of escrow; no settings withdraws the offer |
 | `setTokenConf(token, index, enabled)` | The owner | 0: unrecallable, which cannot be turned off |
 | `setIcon`, `removeIcon` | The owner | |
-| `setSysToken(token)` | The service's account | |
 | `setSymbol(token, symbol)` | The `symbol` service | Which symbol the token has; none takes it off |
-| `getToken`, `getBalance`, `getEscrow`, `getOffer`, `getSysToken` | Other services | `getEscrow` answers the escrow's trustee, its beneficiary and the token's owner |
+| `getToken`, `getBalance`, `getEscrow`, `getOffer` | Other services | `getEscrow` answers the escrow's trustee, its beneficiary and the token's owner |
 
-A token's precision is at most 18.
+An amount is a `Quantity`, a token's precision a `Precision` (at most 8 decimal places, which is what a 64-bit amount can use) and a memo a `Memo` (at most 80 bytes): the types of the service this one replaces, in the actions and in what the reads return. An argument outside its type is refused before the action runs.
+
+There is no token of the network's. A service that takes payment says which token it takes in its own settings (the symbol service: `symbol.setSaleToken`); nothing here names one for everybody.
+
+Other services call this one through its declarations: `rust/psibase/src/services/tokens2.rs` and `include/services/user/Tokens2.hpp`, each checked against the service's schema by a test (`rs-tests`, `Tokens2-test`).
 
 ## Events
 
-Thirteen, numbered as below. The first six are also stored as history; the rest only keep views current.
+Twelve, numbered as below. The first six are also stored as history; the rest only keep views current.
 
 | # | Event | Sent to |
 |---|---|---|
@@ -156,10 +159,9 @@ Thirteen, numbered as below. The first six are also stored as history; the rest 
 | 5 | Transferred: `from`, the address the funds are at now (which is the waiting escrow if it waits), the amount, that address's settings, memo, data | The accounts of both addresses |
 | 6 | Supply: issued and burned | Everybody |
 | 7, 8 | Icon set, icon removed | Everybody |
-| 9 | System token set | Everybody |
-| 10 | A trustee's offer set or withdrawn | Everybody |
-| 11 | An account's state for a token set | That account |
-| 12 | A token's symbol set or taken off | Everybody |
+| 9 | A trustee's offer set or withdrawn | Everybody |
+| 10 | An account's state for a token set | That account |
+| 11 | A token's symbol set or taken off | Everybody |
 
 Every movement of funds is one `Transferred`, whatever it was: a payment, a transfer that waits, its acceptance, a deposit, a withdrawal, a fill. The ledger records where funds went, not who moved them. History is kept by the node: `activity` and `tokenLog` are this service's history events, which the node's indexer thread stores and indexes beside the chain's thread, as part of the block (gofractally/psibase#2311), and the wallet pages through them with the query service. For now a movement goes out twice, once as that history event (kept, streamed to nobody) and once in the compact form the live view applies (a UI event, kept nowhere). Next: the movement declared once, as a history event whose first argument is its audience, kept and streamed by the one call.
 
@@ -193,7 +195,7 @@ A token is known by its number, and by a symbol if the `symbol` service has put 
 
 - A token's owner puts a symbol they hold on the token, and takes it off, on the wallet's Create & manage page. That is the symbol service's act, so the page calls the symbol service's plugin (`assign`, `unassign`, `free-symbols`), which hands the symbol's NFT over through the NFT app's plugin. The first time, the user is asked twice: whether the wallet may use the symbol app for them, and whether the symbol app may use the NFT app. Only the app the user is in, or an app it names, may ask such a question, so the wallet names the symbol app (`perms`' `set-allowed-callers`).
 
-- A token's owner buys a symbol where the token is, on Issue: type a name, see whether it is free and what it costs, and buy it onto the token. The price is in the network's token (`setSysToken`). Nothing is pulled from a balance: the wallet pays the price in to the symbol service (a deposit into what `symbol` holds for the buyer, `transfer.deposit` in the plugin), and then asks the symbol service to take the price from there and put the symbol on the token (`symbol.buyFor`). What is not spent stays the buyer's, shown as held for them, to withdraw. The two steps are two transactions; if the second does not happen, what was paid in counts toward the next try.
+- A token's owner buys a symbol where the token is, on Issue: type a name, see whether it is free and what it costs, and buy it onto the token. The price is in the token the symbol service has named for its sales (`symbol.setSaleToken`). Nothing is pulled from a balance: the wallet pays the price in to the symbol service (a deposit into what `symbol` holds for the buyer, `transfer.deposit` in the plugin), and then asks the symbol service to take the price from there and put the symbol on the token (`symbol.buyFor`). What is not spent stays the buyer's, shown as held for them, to withdraw. The two steps are two transactions; if the second does not happen, what was paid in counts toward the next try.
 
 Not built: a symbol app of its own, and buying a symbol without a token to put it on (that still goes through `symbol.create`, which bills in the old `tokens` service). A chain needs its network token named and symbol lengths put on sale before anything can be bought: the boot recipe's job; on a development chain, `tools/tokens2-demo/sell-symbols.sh`.
 
@@ -243,5 +245,5 @@ The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2
 - **Policies** (section 11 of the design): a token naming a service that extends or overrides the token service's actions for that token, the mask, re-entry, and `policyEvent`. The earlier hook mechanism and its example (`TokFee`) were removed with the old design. Until this is built there are no untransferable tokens: the design makes them a policy. When it is built, `setSymbol` joins the actions a policy cannot touch: a token's name is not the token's to forge.
 - The movement as one history event with its audience as its first argument, in place of a kept copy and a streamed copy.
 - The dependents of `tokens` ported (the resource service, credentials, invites, the boot recipe), and the rename to `tokens`.
-- The plugin's `helpers` for other apps (balances, the system token), and a page for another app's payment request.
+- The plugin's `helpers` for other apps (the caller's balances, amounts as decimals and back, a token by number or symbol), and a page for another app's payment request.
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.

@@ -425,8 +425,7 @@ pub mod fuzz {
                 kind: r.pick(&[IconType::Png, IconType::Jpeg, IconType::Webp]),
             },
             10 => Action::RemoveIcon { token },
-            11 => Action::SetSysToken { token },
-            12 => {
+            11 => {
                 // Mostly by the one service that may; 0 takes it off.
                 if r.below(4) != 0 {
                     sender = c.symbols;

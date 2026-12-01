@@ -67,7 +67,8 @@ pub struct Mapping {
 pub mod Service {
     use crate::services::symbol::{Mapping, SymbolLength, SymbolRecord, SID};
     use crate::services::tokens::TID;
-    use crate::{services::tokens::Quantity, AccountNumber};
+    use crate::services::tokens::{Precision, Quantity};
+    use crate::AccountNumber;
 
     #[action]
     fn init() {
@@ -135,12 +136,17 @@ pub mod Service {
     }
 
     #[action]
-    fn openSales() {
+    fn setSaleToken(token_id: u32) {
         unimplemented!()
     }
 
     #[action]
-    fn buyFor(token_id: u32, symbol: AccountNumber, max_price: u64) {
+    fn getSaleToken() -> u32 {
+        unimplemented!()
+    }
+
+    #[action]
+    fn buyFor(token_id: u32, symbol: AccountNumber, max_price: Quantity) {
         unimplemented!()
     }
 
@@ -155,7 +161,7 @@ pub mod Service {
     }
 
     #[action]
-    fn newToken(symbol: AccountNumber, precision: u8, max_issued: u64) -> u32 {
+    fn newToken(symbol: AccountNumber, precision: Precision, max_issued: Quantity) -> u32 {
         unimplemented!()
     }
 

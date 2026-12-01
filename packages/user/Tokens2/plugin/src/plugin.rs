@@ -1,6 +1,8 @@
 use crate::bindings;
 use crate::errors::ErrorType;
 use crate::logic;
+use psibase::services::tokens::{Precision, Quantity};
+use psibase::Memo;
 
 use bindings::exports::tokens2::plugin as exports;
 use bindings::host::accounts::api as accounts;
@@ -88,9 +90,20 @@ fn account(name: &str) -> Result<AccountNumber, Error> {
     Ok(logic::account(name)?)
 }
 
-fn memo(text: String) -> Result<String, Error> {
+fn memo(text: String) -> Result<Memo, Error> {
     logic::check_memo(&text)?;
-    Ok(text)
+    // The same bound as the check above, as the action's own type.
+    Memo::new(text).map_err(|_| ErrorType::MemoTooLong.into())
+}
+
+/// An amount in units, as the actions take it.
+fn units(amount: u64) -> Quantity {
+    Quantity::new(amount)
+}
+
+/// No memo.
+fn no_memo() -> Memo {
+    Memo::empty()
 }
 
 /// Reads the tokens the view has come to mention and does not hold.
@@ -138,7 +151,6 @@ fn wallet(view: &View) -> types::Wallet {
     types::Wallet {
         user: data.user,
         block: data.block,
-        sys_token: data.sys_token,
         tokens: data.tokens.into_iter().map(token_info).collect(),
         balances: data
             .balances
@@ -301,7 +313,7 @@ impl Transfer for Tokens2Plugin {
         let (to, memo_text) = (account(&to)?, memo(memo_text)?);
         let amount = amount_of(token_id, &amount)?;
         let from = Address::own(me()?);
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(to), amount, memo_text, vec![], require_ack);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(to), units(amount), memo_text, vec![], require_ack);
         Ok(())
     }
 
@@ -313,7 +325,7 @@ impl Transfer for Tokens2Plugin {
         let me = me()?;
         let from = waiting(account(&creditor)?, me, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), amount, String::new(), vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], false);
         Ok(())
     }
 
@@ -322,7 +334,7 @@ impl Transfer for Tokens2Plugin {
         let creditor = account(&creditor)?;
         let from = waiting(creditor, me()?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(creditor), amount, String::new(), vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(creditor), units(amount), no_memo(), vec![], false);
         Ok(())
     }
 
@@ -331,7 +343,7 @@ impl Transfer for Tokens2Plugin {
         let me = me()?;
         let from = waiting(me, account(&debitor)?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), amount, String::new(), vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], false);
         Ok(())
     }
 
@@ -347,7 +359,7 @@ impl Transfer for Tokens2Plugin {
         let to = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag: String::new() };
         let amount = amount_of(token_id, &amount)?;
         let memo_text = memo(memo_text)?;
-        Tokens2::add_to_tx().transfer(token_id, Address::own(me), to, amount, memo_text, vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, Address::own(me), to, units(amount), memo_text, vec![], false);
         Ok(())
     }
 
@@ -362,7 +374,7 @@ impl Transfer for Tokens2Plugin {
         };
         let from = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag };
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), amount, String::new(), vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], false);
         Ok(())
     }
 
@@ -370,7 +382,7 @@ impl Transfer for Tokens2Plugin {
     fn burn(token_id: u32, amount: String, memo_text: String) -> Result<(), Error> {
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().burn(token_id, amount, memo_text);
+        Tokens2::add_to_tx().burn(token_id, units(amount), memo_text);
         Ok(())
     }
 }
@@ -393,7 +405,8 @@ impl Issuer for Tokens2Plugin {
     fn create(precision: u8, max_issued: String) -> Result<(), Error> {
         logic::check_precision(precision)?;
         let max_issued = logic::parse_amount(&max_issued, precision)?;
-        Tokens2::add_to_tx().create(precision, max_issued);
+        let places = Precision::new(precision).map_err(|_| Error::from(ErrorType::BadPrecision))?;
+        Tokens2::add_to_tx().create(places, units(max_issued));
         Ok(())
     }
 
@@ -409,7 +422,7 @@ impl Issuer for Tokens2Plugin {
     fn mint(token_id: u32, amount: String, memo_text: String) -> Result<(), Error> {
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().mint(token_id, amount, memo_text);
+        Tokens2::add_to_tx().mint(token_id, units(amount), memo_text);
         Ok(())
     }
 
@@ -417,7 +430,7 @@ impl Issuer for Tokens2Plugin {
     fn recall(token_id: u32, from: String, amount: String, memo_text: String) -> Result<(), Error> {
         let (from, memo_text) = (account(&from)?, memo(memo_text)?);
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().recall(token_id, Address::own(from), amount, memo_text);
+        Tokens2::add_to_tx().recall(token_id, Address::own(from), units(amount), memo_text);
         Ok(())
     }
 
