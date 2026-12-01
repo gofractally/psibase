@@ -185,6 +185,21 @@ namespace SystemService
    using JWTKeyTable = psibase::Table<JWTKeyRecord, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(JWTKeyTable)
 
+   /// A login token that was given up before it expired
+   /// (gofractally/psibase#2328): when an app is switched to another account,
+   /// or signed out, the token it held is retired, so that a copy of it
+   /// (a tab that has not noticed) can no longer act. Kept until the token
+   /// would have expired anyway.
+   struct RetiredTokenRow
+   {
+      // Whom the token was for, and its own id.
+      std::string  id;
+      std::int64_t exp;
+   };
+   PSIO_REFLECT(RetiredTokenRow, attr(id, utf8), exp)
+   using RetiredTokenTable = psibase::Table<RetiredTokenRow, &RetiredTokenRow::id>;
+   PSIO_REFLECT_TYPENAME(RetiredTokenTable)
+
    struct LoginReply
    {
       std::string access_token;
@@ -299,7 +314,11 @@ namespace SystemService
                                                                 PendingVerifyTable,
                                                                 ReverifySignaturesTable,
                                                                 SpeculativeTransactionTable,
-                                                                TxStatsTable>;
+                                                                TxStatsTable,
+                                                                // Last: a table's place in
+                                                                // this list is its number
+                                                                // in a node's database.
+                                                                RetiredTokenTable>;
       using Session                 = psibase::SessionTables<TraceClientTable>;
       using WriteOnly               = psibase::WriteOnlyTables<UnappliedTransactionTable,
                                                                ReversibleBlocksTable,
@@ -338,6 +357,10 @@ namespace SystemService
       /// Like getUser, but also reports guest sessions. Apps are never told
       /// about guests; this is for the request gate and usage accounting.
       SessionInfo getSession(psibase::HttpRequest request);
+      /// Retires the login token `request` carries as its bearer token:
+      /// from now on it names nobody. Called by the http service, which
+      /// alone sees the token, for `POST /logout` on this service's host.
+      void retireToken(psibase::HttpRequest request);
    };
    PSIO_REFLECT(RTransact,
                 method(next),
@@ -352,7 +375,8 @@ namespace SystemService
                 method(serveSys, request, socket, user),
                 method(login, rootHost),
                 method(getUser, request),
-                method(getSession, request))
+                method(getSession, request),
+                method(retireToken, request))
    PSIBASE_REFLECT_TABLES(RTransact,
                           RTransact::Subjective,
                           RTransact::Session,

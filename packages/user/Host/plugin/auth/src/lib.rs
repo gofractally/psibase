@@ -68,7 +68,33 @@ fn set_active_query_token(query_token: &str, app: &str, user: &str) {
     Bucket::new(DB, &bucket_id(user)).set(&app, &psio::to_pssz(&query_token.to_string()));
 }
 
+/// Asks the node to retire `token` (gofractally/psibase#2328): from then on
+/// it is refused wherever it is presented, so a tab that still holds it
+/// stops acting as `user` at once instead of when the token expires. The
+/// token is its own authority for this. If the node cannot be reached the
+/// token is forgotten here all the same and lives until it expires.
+fn retire_token(token: &str) {
+    let req = HttpRequest {
+        uri: format!("{}/logout", CallContext::get_app_url("transact")),
+        method: "POST".to_string(),
+        headers: vec![Header {
+            key: "Authorization".to_string(),
+            value: format!("Bearer {}", token),
+        }],
+        body: None,
+    };
+    let _ = Supervisor::send_request(&req, false);
+}
+
 fn remove_active_query_token(app: &str, user: &str) {
+    // The token this app held for the user is given up, not only dropped.
+    if let Some(token) = Bucket::new(DB, &bucket_id(user))
+        .get(&app)
+        .map(|t| psio::from_pssz::<String>(&t).unwrap())
+    {
+        retire_token(&token);
+    }
+
     let req = post_to_app(
         app,
         SET_HOST_COOKIE_PATH,
@@ -99,6 +125,18 @@ impl Api for HostAuth {
     fn log_out_user(user: String, app: String) {
         check_caller(&["host"], "log_out_user@host:auth/api");
         remove_active_query_token(&app, &user);
+    }
+
+    fn retire_user_token(user: String, app: String) {
+        check_caller(&["host"], "retire-user-token@host:auth/api");
+        let bucket = Bucket::new(DB, &bucket_id(&user));
+        if let Some(token) = bucket
+            .get(&app)
+            .map(|t| psio::from_pssz::<String>(&t).unwrap())
+        {
+            retire_token(&token);
+            bucket.delete(&&app);
+        }
     }
 
     fn get_active_query_token(app: String, user: String) -> Option<String> {

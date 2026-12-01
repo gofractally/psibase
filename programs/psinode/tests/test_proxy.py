@@ -8,8 +8,10 @@ from test_psibase import TestPackage, make_package_repository
 import testutil
 import json
 import tempfile
+import time
 import unittest
 import urllib3
+from services import Transact
 
 NAVIGATE = {'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Sec-Fetch-Mode': 'navigate'}
@@ -88,6 +90,60 @@ class TestProxy(unittest.TestCase):
             with a.get(path, 'bar') as reply:
                 self.assertEqual(reply.status_code, 404, path)
                 self.assertIn('/proxy/', reply.json()['error'], path)
+
+    @testutil.psinode_test
+    def test_whoami_and_retired_tokens(self, cluster):
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.wait(new_block())
+
+        def whoami(api, service='explorer'):
+            with api.get('/common/whoami', service) as reply:
+                reply.raise_for_status()
+                self.assertEqual(reply.headers.get('Cache-Control'), 'no-store')
+                return reply.json()['account']
+        def as_bearer(token):
+            api = a.new_api()
+            api.session.headers['Authorization'] = 'Bearer ' + token
+            return api
+        def as_cookie(token):
+            api = a.new_api()
+            api.session.headers['Cookie'] = '__Host-SESSION=' + token
+            return api
+
+        # Nobody: null, on any host
+        self.assertIsNone(whoami(a))
+        self.assertIsNone(whoami(a, 'tokens'))
+
+        # A host's session, by cookie or by token, is the account it names
+        first = Transact(a).login('alice')
+        time.sleep(0.01)
+        second = Transact(a).login('alice')
+        bob = Transact(a).login('bob')
+        self.assertNotEqual(first, second)
+        self.assertEqual(whoami(as_cookie(first)), 'alice')
+        self.assertEqual(whoami(as_bearer(second)), 'alice')
+        self.assertEqual(whoami(as_cookie(bob), 'tokens'), 'bob')
+
+        # A page of another app does not learn it
+        with as_cookie(first).get('/common/whoami', 'explorer', headers={'Sec-Fetch-Site': 'same-site', 'Origin': 'http://evil.example'}) as reply:
+            self.assertEqual(reply.status_code, 403)
+
+        # Retiring a token: that token stops, and no other does
+        with as_bearer(first).post('/logout', 'transact') as reply:
+            reply.raise_for_status()
+        self.assertIsNone(whoami(as_cookie(first)))
+        self.assertIsNone(whoami(as_bearer(first)))
+        self.assertEqual(whoami(as_cookie(second)), 'alice')
+        self.assertEqual(whoami(as_cookie(bob)), 'bob')
+        # Again, and with a token that is not one: answered the same, nothing changes
+        with as_bearer(first).post('/logout', 'transact') as reply:
+            reply.raise_for_status()
+        with as_bearer(second[:-4] + 'AAAA').post('/logout', 'transact') as reply:
+            reply.raise_for_status()
+        with a.post('/logout', 'transact') as reply:
+            reply.raise_for_status()
+        self.assertEqual(whoami(as_cookie(second)), 'alice')
 
     def assertResponse(self, response, expected):
         response.raise_for_status()

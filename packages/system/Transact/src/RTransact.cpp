@@ -1298,8 +1298,22 @@ namespace
       // Guest sessions have no account: sub is the null account and gst
       // identifies the guest's key. Empty for account sessions.
       std::string gst;
+      // The token's own id: what tells it from any other token for the
+      // same subject, so that this one can be retired (RetiredTokenTable)
+      // and the others left alone. A token made before ids has none and
+      // cannot be retired.
+      std::string jti;
    };
-   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8))
+   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8), attr(jti, utf8))
+
+   // An id for a new token: the time it was made, to the microsecond. Two
+   // tokens for one subject are never made in the same microsecond.
+   std::string newTokenId()
+   {
+      auto now = std::chrono::time_point_cast<std::chrono::microseconds>(
+          std::chrono::system_clock::now());
+      return std::to_string(now.time_since_epoch().count());
+   }
 
    // POST /guest-login. The guest proves control of `key` by signing
    // sha256(guestLoginMessage(rootHost, exp)).
@@ -1481,7 +1495,8 @@ std::string RTransact::login(std::string rootHost)
                                                                  std::chrono::days(30));
    return encodeJWT(getJWTKey(), LoginTokenData{.sub = sender,
                                                 .aud = std::move(rootHost),
-                                                .exp = exp.time_since_epoch().count()});
+                                                .exp = exp.time_since_epoch().count(),
+                                                .jti = newTokenId()});
 }
 
 namespace
@@ -1493,6 +1508,21 @@ namespace
       std::optional<LoginTokenData> visitor;
    };
 
+   // What a retired token is known by: whom it was for, and its own id.
+   std::string retiredKey(const LoginTokenData& token)
+   {
+      return (token.gst.empty() ? token.sub.str() : token.gst) + "/" + token.jti;
+   }
+
+   // Whether this token was given up before it expired (RetiredTokenTable).
+   // One read, with no section and so no lock, as for the key.
+   bool isRetired(const LoginTokenData& token)
+   {
+      if (token.jti.empty())
+         return false;
+      return RTransact::Subjective{}.open<RetiredTokenTable>().get(retiredKey(token)).has_value();
+   }
+
    FoundSession findSessionToken(const HttpRequest& request)
    {
       std::vector<char> key = getJWTKey();
@@ -1500,7 +1530,7 @@ namespace
       auto              rootHost = to<HttpServer>().rootHost(request.host);
 
       auto isValidJwt = [&](const LoginTokenData& decoded)
-      { return decoded.aud == rootHost && checkExp(decoded.exp); };
+      { return decoded.aud == rootHost && checkExp(decoded.exp) && !isRetired(decoded); };
 
       for (const auto& token : request.getCookie("__Secure-VISITOR"))
       {
@@ -1574,6 +1604,52 @@ SessionInfo RTransact::getSession(HttpRequest request)
    if (found.visitor)
       result.visitor = subjectOf(*found.visitor);
    return result;
+}
+
+// Retires the login token a request presents as its bearer token
+// (gofractally/psibase#2328). The supervisor asks for this (POST /logout)
+// when an app is switched to another account or signed out, before it
+// forgets the token, so that a copy of the token stops working at once
+// instead of when it expires. Only the token itself is needed: whoever
+// holds it may give it up. A cookie is not taken: a page of another site
+// can make a browser send one. A token that is unknown, expired or already
+// retired changes nothing.
+void RTransact::retireToken(HttpRequest request)
+{
+   check(getSender() == HttpServer::service, "Wrong sender");
+   auto key  = getJWTKey();
+   auto host = to<HttpServer>().rootHost(request.host);
+   for (const auto& header : request.headers)
+   {
+      if (!iequal(header.name, "authorization"))
+         continue;
+      parseHeader(header.value,
+                  [&](std::string_view value)
+                  {
+                     std::string_view prefix = "Bearer ";
+                     if (!value.starts_with(prefix))
+                        return;
+                     auto decoded = decodeJWT<LoginTokenData>(key, value.substr(prefix.size()));
+                     if (!decoded || decoded->aud != host || !checkExp(decoded->exp) ||
+                         decoded->jti.empty())
+                        return;
+                     auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                                    std::chrono::system_clock::now().time_since_epoch())
+                                    .count();
+                     PSIBASE_SUBJECTIVE_TX
+                     {
+                        auto table = Subjective{}.open<RetiredTokenTable>();
+                        // Those whose tokens have expired by themselves go.
+                        std::vector<RetiredTokenRow> expired;
+                        for (auto row : table.getIndex<0>())
+                           if (row.exp < now)
+                              expired.push_back(std::move(row));
+                        for (const auto& row : expired)
+                           table.remove(row);
+                        table.put(RetiredTokenRow{retiredKey(*decoded), decoded->exp});
+                     }
+                  });
+   }
 }
 
 std::optional<AccountNumber> RTransact::getUser(HttpRequest request)
@@ -1748,10 +1824,26 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       auto token = encodeJWT(getJWTKey(), LoginTokenData{.sub = AccountNumber{},
                                                          .aud = host,
                                                          .exp = exp,
-                                                         .gst = id});
+                                                         .gst = id,
+                                                         .jti = newTokenId()});
       HttpReply reply{.contentType = "application/json",
                       .headers     = allowCors(request, AccountNumber{"supervisor"})};
       psio::to_ijson(GuestLoginReply{.access_token = token, .guest = id, .exp = exp}, reply.body);
+      return reply;
+   }
+
+   // POST /logout: the reply to a request to retire the token it carried
+   // (gofractally/psibase#2328). The token is not here to be seen: the http
+   // service takes it off every request before a service is called, and
+   // has already handed this one to retireToken. Every call is answered the
+   // same way, so the call tells nothing.
+   if (request.method == "POST" && target == "/logout")
+   {
+      HttpReply reply{.contentType = "application/json",
+                      .headers     = allowCors(request, AccountNumber{"supervisor"})};
+      reply.headers.push_back({"Cache-Control", "no-store"});
+      std::string_view body = "{}";
+      reply.body            = std::vector(body.begin(), body.end());
       return reply;
    }
 
@@ -1802,7 +1894,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
              std::chrono::system_clock::now() + std::chrono::days(30));
          auto token = encodeJWT(getJWTKey(), LoginTokenData{.sub = sender,
                                                             .aud = std::string(rootHost(request)),
-                                                            .exp = exp.time_since_epoch().count()});
+                                                            .exp = exp.time_since_epoch().count(),
+                                                            .jti = newTokenId()});
          HttpReply           reply{.contentType = "application/json",
                                    .headers     = allowCors(request, AccountNumber{"supervisor"})};
          psio::to_ijson(LoginReply{token}, reply.body);

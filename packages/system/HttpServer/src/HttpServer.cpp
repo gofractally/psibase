@@ -10,6 +10,7 @@
 #include <services/system/HttpServer.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
+#include <services/system/Transact.hpp>
 
 static constexpr bool enable_print = false;
 
@@ -521,6 +522,13 @@ namespace SystemService
       if (!session.bearer && crossOrigin(req))
          user.reset();
 
+      // A token being given up (gofractally/psibase#2328): kept as it
+      // came, because no service is shown a token, and handed to the one
+      // that issued it once the host is known to be that service's.
+      std::optional<HttpRequest> givenUp;
+      if (session.bearer && req.method == "POST" && req.path() == "/logout")
+         givenUp = req;
+
       // Remove sensitive headers
       http_detail::stripAuthenticationHeaders(req);
       http_detail::stripViaHeader(req);
@@ -528,6 +536,9 @@ namespace SystemService
       // Extract subdomain
       auto root        = to<XHttp>().rootHost(req.host);
       auto service_opt = getTargetService(req, root);
+
+      if (givenUp && service_opt && *service_opt == Transact::service)
+         recurse().to<RTransact>().retireToken(std::move(*givenUp));
 
       // No requests between app subdomains. A link from one app to another
       // is a page navigation and is let through; so is the supervisor's
@@ -638,6 +649,26 @@ namespace SystemService
                            .body        = std::vector(msg.begin(), msg.end()),
                            .headers     = std::move(hdrs)});
          }
+         return;
+      }
+
+      // `/common/whoami`: which account this host's session is, for the
+      // host's own page (gofractally/psibase#2328). A page cannot read its
+      // session cookie, and the service behind this host is never shown it,
+      // so only this service can say. A page asks after a switch, and when
+      // it has reason to doubt that what it shows is who the node takes it
+      // for. The answer is the account or null and nothing else, and is
+      // never kept by a cache. It says nothing of a guest or a visitor.
+      if (req.method == "GET" && req.path() == "/common/whoami")
+      {
+         std::string body = user ? "{\"account\":\"" + user->str() + "\"}" : "{\"account\":null}";
+         auto        hdrs = allowCors();
+         hdrs.push_back({"Cache-Control", "no-store"});
+         sendReplyImpl(HttpServer::service, sock,
+                       {.status      = HttpStatus::ok,
+                        .contentType = "application/json",
+                        .body        = std::vector(body.begin(), body.end()),
+                        .headers     = std::move(hdrs)});
          return;
       }
 

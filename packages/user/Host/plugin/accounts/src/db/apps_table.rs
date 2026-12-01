@@ -64,10 +64,21 @@ impl AppsTable {
     }
 
     pub(crate) fn login(&self, user: &str) -> Result<(), Error> {
+        let previous = self.get_logged_in_user().filter(|p| p != user);
+
         // Get the user's query token and set the app's cookie before recording
         // the login, so that a failure (or a trap) in there leaves the app with
         // whoever was logged in before rather than with a user that has no token.
         HostAuth::set_logged_in_user(user, &self.app)?;
+
+        // An app is one account at a time (gofractally/psibase#2328). The
+        // token it held for the account before is retired, so nothing that
+        // still has it can go on acting as that account in this app. The
+        // app's cookie is already the new account's: only the stored token
+        // is given up here, not the cookie.
+        if let Some(previous) = previous {
+            HostAuth::retire_user_token(&previous, &self.app);
+        }
 
         logged_in_user_table().set(&self.app, user.as_bytes());
         self.connect(user);

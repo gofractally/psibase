@@ -9,6 +9,11 @@ interface api {
     /// Notify of user logout
     log-out-user: func(user: string, app: string);
 
+    /// Gives up the token `app` held for `user` without touching the app's
+    /// cookie: the node is asked to retire it and it is forgotten here.
+    /// Used when the app has just been signed in as another account.
+    retire-user-token: func(user: string, app: string);
+
     /// Privileged apps can get the query token to make calls on user's behalf
     get-active-query-token: func(app: string, user: string) -> option<string>;
 }
