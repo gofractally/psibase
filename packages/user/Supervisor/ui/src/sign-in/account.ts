@@ -1,26 +1,25 @@
-// Accounts: choosing one, creating one, getting one back.
+// Accounts: choosing one, creating a further one, getting one back.
 //
-// Creating (gofractally/psibase#2275):
-//   1. Passkey   — already done: the visitor is a guest.
-//   2. Verify    — a sign-in provider vouches for the visitor, which makes
-//                  them eligible for an account. The node keeps the
-//                  provider's stable user id and handle, never its tokens.
-//   3. Name      — the visitor picks a name and confirms with the passkey,
-//                  which derives the account's owner and active keys. Only
-//                  the two public keys leave this page; the node's sponsor
-//                  signs the transaction that creates the account and
-//                  becomes its recovery partner.
+// A FIRST account is not made here: it is signed up for from the first
+// screen (signup.ts: provider, username, passkey). This step is for
+// someone who has a passkey's session:
 //
-// The active key then goes into the supervisor's key store, the account is
-// added to the passkey's encrypted account list, and the owner key is wiped.
+//   - choosing which of their accounts an app is entered as;
+//   - a further account, which one of their own accounts creates and is
+//     the recovery partner of. It was named on the first screen, where its
+//     own passkey was made; the vault says its two public keys, and only
+//     those leave for the chain (gofractally/psibase#2275);
+//   - recovering an account through its recovery partner, and bringing one
+//     in with its key file.
+//
+// A new account's active key then goes into the supervisor's key store.
 import { clearGuestSession, rootHost } from "../guest-session";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
     NAME_RULE,
     type PageContext,
-    STARTED_OVER_KEY,
-    type StartedOver,
+    SAY_ONCE_KEY,
     pushPrepared,
     setLinks,
 } from "./context";
@@ -28,15 +27,12 @@ import {
     type ChainRecord,
     adoptFor,
     adoptFromVault,
-    claimByName,
     connectedAccounts,
     fetchRecord,
     keysFor,
     callPlugin,
     dropFromDevice,
-    dropPendingName,
     heldAccounts,
-    notePasskey,
     loadDevice,
     loginFor,
     recheckDevice,
@@ -48,13 +44,10 @@ import {
 } from "./device";
 import { derHex, parsePrivateKey, signWith } from "./imported-key";
 import { pushSigned } from "./owner-tx";
-import { dropHeld } from "./held-root";
 import {
     type AccountKeys,
     type Unlocked,
     accountKeys,
-    canDiscardPasskey,
-    discardPasskey,
     openVault,
 } from "./passkey";
 
@@ -283,15 +276,6 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     // ------------------------------------------------------- creating
 
-    const showClosed = () => {
-        frame(
-            "Accounts aren't open yet",
-            "This network isn't creating new accounts right now.",
-            2,
-        );
-        links(guestLink);
-    };
-
     const providerButtons = (
         status: Status,
         start: (provider: string) => void,
@@ -310,161 +294,14 @@ export const runAccountStep = async (ctx: PageContext) => {
         list.hidden = false;
     };
 
-    // Leaves the sign-up that is in progress and goes back to the first
-    // screen. `why` is said there, when leaving was not the visitor's
-    // choice.
-    //
-    // A passkey is thrown away (the password manager is told to, where the
-    // browser can) only when it is certain that it opens nothing:
-    //   - it was made for the pending name in this sign-up (`pendingMade`),
-    //     so it is not one carried over from before the chain was started
-    //     again, nor an account's; and
-    //   - no account has that name and the sign-up service has issued no
-    //     creation that could still make one, or the passkey itself was
-    //     asked and the account of that name is not its (`notTheirs`).
-    // An account of that name may be the visitor's own, created from a
-    // page that did not finish; then this passkey is the only way in to
-    // it. If the chain or the service cannot be asked, nothing is thrown
-    // away.
-    const startOver = async (why?: { name: string; problem?: string }, notTheirs = false) => {
-        const device = loadDevice();
-        const made = device.pendingMade;
-        let orphan = made && made === ctx.session.credentialId ? made : undefined;
-        if (orphan && !notTheirs) {
-            const [record, status] = await Promise.all([
-                device.pendingName
-                    ? fetchRecord(net.siblingOrigin("auth-sig"), device.pendingName, net.token).catch(
-                          () => "unknown" as const,
-                      )
-                    : ("unknown" as const),
-                api<Status>("/status").catch(() => undefined),
-            ]);
-            // Kept unless no account has the name and none is on its way:
-            // a creation the sign-up service issued for this visitor may
-            // still land, and then this passkey is that account's.
-            if (record !== undefined || !status || status.link?.pending) orphan = undefined;
-        }
-        const removed =
-            !!orphan &&
-            (await canDiscardPasskey()) &&
-            (await discardPasskey(orphan).then(
-                () => true,
-                (e) => {
-                    console.warn(e);
-                    return false;
-                },
-            ));
-        dropPendingName();
-        await dropHeld();
+    // Nobody here has an account to choose or to create another with: a
+    // first account is made from the first screen (signup.ts), so the
+    // visitor goes there. The session, which stands for no account, goes.
+    const toFirstScreen = (say?: string) => {
+        if (say) window.sessionStorage.setItem(SAY_ONCE_KEY, say);
         clearGuestSession();
-        if (why) {
-            const said: StartedOver = {
-                ...why,
-                passkey: removed ? "removed" : orphan ? "left" : "kept",
-            };
-            window.sessionStorage.setItem(STARTED_OVER_KEY, JSON.stringify(said));
-        }
         window.location.replace(
             `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path })}`,
-        );
-    };
-
-    // One button for the name picked on the first screen, and the way back
-    // to that screen. Never a form for another name here: this session's
-    // passkey was made for this one.
-    const showPicked = (title: string, lede: string, button: string, run: () => void) => {
-        frame(title, lede, 3);
-        const list = $("acct-list");
-        list.textContent = "";
-        const go = document.createElement("button");
-        go.type = "button";
-        go.className = "si-btn si-primary";
-        go.textContent = button;
-        go.addEventListener("click", run);
-        list.append(go);
-        list.hidden = false;
-        links(guestLink, { label: "Use a different name", run: () => void startOver() });
-    };
-
-    // Creating the account that was named on the first screen failed, or
-    // the network could not be asked about the name: the same name again.
-    // (Reached only with a provider sign-in behind it.)
-    const showCreatePicked = (picked: string) =>
-        showPicked(
-            `Create ${picked}`,
-            `Your passkey for ${picked} is made and you are verified. ${picked} has not been created yet.`,
-            `Create ${picked}`,
-            () => {
-                creator = undefined;
-                void create(picked);
-            },
-        );
-
-    // The name picked on the first screen cannot be had: an account has it
-    // now, or the network no longer allows it. An account of that name may
-    // be the visitor's own, created from this page a moment ago without
-    // the page getting to the end (a slow block and a reload, a closed
-    // tab). Only the passkey can say, so it is asked before anything is
-    // thrown away: if it derives the account's key the account is theirs
-    // and they are signed in to it. Only when the chain says it is not
-    // theirs is the passkey of no use, and they start again.
-    const mineOrTaken = async (picked: string, problem?: string) => {
-        notice();
-        let unlocked: Unlocked | undefined;
-        try {
-            unlocked = await ctx.unlock(
-                "Checking " + picked,
-                `Confirm with the passkey you made for ${picked}.`,
-                picked,
-                true,
-            );
-            const found = await keysFor(net, unlocked, picked);
-            if (!found) return await startOver({ name: picked, problem }, true);
-            if (found.record.state !== "normal") {
-                // Theirs, but paused or frozen: the manage step says what
-                // can be done.
-                await claimByName(net, unlocked, picked);
-                ctx.go("manage", { account: picked });
-                return;
-            }
-            await settle(unlocked, picked, found.keys);
-        } catch (e) {
-            // Not checked (the chain, or the passkey): nothing is thrown
-            // away, and the same question can be asked again.
-            showPicked(
-                `${picked} is an account now`,
-                `If you created ${picked} a moment ago, confirm with the passkey you made for it and you'll be signed in. If somebody else has it, you'll be asked for another name.`,
-                "Check with my passkey",
-                () => void mineOrTaken(picked, problem),
-            );
-            notice(
-                ctx.isCancelled(e)
-                    ? undefined
-                    : `Could not check whether ${picked} is yours. ` +
-                          (e instanceof Error ? e.message : "Try again."),
-            );
-        } finally {
-            unlocked?.wipe();
-        }
-    };
-
-    const showProviders = (status: Status) => {
-        // The name was picked on the first screen and its passkey made:
-        // this step is about that account, and says so.
-        const picked = loadDevice().pendingName;
-        frame(
-            picked ? `Create ${picked}` : "Create your account",
-            (picked ? `Your passkey for ${picked} is made. Now` : "First,") +
-                " show you're a real person. We only keep your public handle, to give each person one account.",
-            2,
-        );
-        providerButtons(status, (p) => void startProvider(p, {}));
-        links(
-            guestLink,
-            // Another name is another account, with its own passkey.
-            { label: "Use a different name", run: () => void startOver() },
-            { label: "Recover an account", run: () => ctx.go("account", { intent: "recover" }) },
-            { label: "Import an account with its key", run: () => ctx.go("account", { intent: "import" }) },
         );
     };
 
@@ -671,8 +508,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         await ctx.enterApp(name, true);
     };
 
-    // Who creates the account: the network's sponsor, for a visitor a
-    // sign-in provider vouched for, or one of the visitor's own accounts.
+    // Which of the visitor's own accounts creates the new one.
     let creator: string | undefined;
 
     const create = async (name: string) => {
@@ -691,24 +527,16 @@ export const runAccountStep = async (ctx: PageContext) => {
             const keys = await accountKeys(unlocked, name, 0n, 0n);
             ctx.working("Creating your account", `Reserving ${name}`);
             try {
-                if (creator) {
-                    // The page acts as the creating account for this one call.
-                    await loginFor("supervisor", creator);
-                    await callPlugin({
-                        service: "auth-sig",
-                        plugin: "plugin",
-                        intf: "actions",
-                        method: "createAccountWith",
-                        params: [name, keys.owner.key, 0, keys.active.key, 0],
-                    });
-                } else {
-                    const reply = await api<{ transaction: string }>("/create", {
-                        name,
-                        owner: keys.owner,
-                        active: keys.active,
-                    });
-                    await pushPrepared(transact, reply.transaction);
-                }
+                if (!creator) throw new Error("one of your accounts creates it");
+                // The page acts as the creating account for this one call.
+                await loginFor("supervisor", creator);
+                await callPlugin({
+                    service: "auth-sig",
+                    plugin: "plugin",
+                    intf: "actions",
+                    method: "createAccountWith",
+                    params: [name, keys.owner.key, 0, keys.active.key, 0],
+                });
             } catch (e) {
                 throw new Error(
                     "The network did not create the account: " +
@@ -1067,10 +895,6 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     // --------------------------------------------------------- wiring
 
-    // Whether the name picked on the first screen has been tried in this
-    // visit, so a failure shows the form instead of trying again.
-    let triedPicked = false;
-
     // Shows whatever comes next for this guest.
     const refresh = async () => {
         if (intent === "recover") return showRecoverName();
@@ -1080,54 +904,15 @@ export const runAccountStep = async (ctx: PageContext) => {
         // since the last sign-in, is not a way in.
         await recheckDevice(net);
         if (intent !== "new" && loadDevice().accounts.length) return showChooser();
-        const status = await api<Status>("/status");
-        const device = loadDevice();
         const held = heldAccounts();
         // One account creates the next; with several, the visitor says which.
-        const ownAccount = () =>
-            wantedName
+        if (held.length)
+            return wantedName
                 ? showCreateNamed(wantedName, held)
                 : held.length > 1
                   ? showCreators(held)
                   : showName(held[0]);
-        if (status.link?.account) {
-            // The provider sign-in already has its account. If this browser
-            // does not hold it yet, bring it here first.
-            if (!device.accounts.some((a) => a.name === status.link!.account)) {
-                return recover(status.link.account, false);
-            }
-            // A further account is created by one the visitor already has.
-            if (held.length) return ownAccount();
-            return showChooser();
-        }
-        if (intent === "new" && held.length && !status.link) return ownAccount();
-        if (!status.open) return showClosed();
-        if (status.link) {
-            // Back from the provider. The visitor named the account on the
-            // first screen, and this session's passkey was made for that
-            // name: its user id and its label in the password manager say
-            // so, for good. So the account is created under that name
-            // without asking again, and under no other. If the name cannot
-            // be had any more (someone took it meanwhile), another name is
-            // another account with a passkey of its own: back to the first
-            // screen, which says why.
-            const picked = loadDevice().pendingName;
-            if (!picked) return startOver();
-            if (!NAME_RULE.test(picked) || picked.endsWith("-")) {
-                return mineOrTaken(picked, "It is not a name a new account can have.");
-            }
-            const reply = await availability(picked).catch(() => undefined);
-            if (reply && !reply.ok) return mineOrTaken(picked, reply.problem);
-            if (reply && !triedPicked) {
-                triedPicked = true;
-                creator = undefined;
-                return create(picked);
-            }
-            // Creating it failed, or the network could not be asked.
-            return showCreatePicked(picked);
-        }
-        if (status.providers.length === 0) return showClosed();
-        return showProviders(status);
+        return toFirstScreen();
     };
 
     $<HTMLInputElement>("acct-name").addEventListener("input", (e) => {
@@ -1182,11 +967,10 @@ export const runAccountStep = async (ctx: PageContext) => {
             );
             if (!record) {
                 dropFromDevice(failed);
-                notePasskey({ pendingName: failed });
+                const said = `${failed} is not an account on this network any more, so this browser no longer offers it.`;
+                if (!loadDevice().accounts.length) return toFirstScreen(said + " To make an account, sign up below.");
                 await refresh();
-                notice(
-                    `${failed} is not an account on this network any more, so this browser no longer offers it. Your passkey still works: you can create ${failed} again here, or pick another name.`,
-                );
+                notice(said);
             } else if (record !== "unknown" && record.state !== "normal") {
                 notice(
                     `${failed} is ${record.state}. Open Manage accounts to see what can be done.`,
@@ -1203,7 +987,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             );
         }
     } catch (e) {
-        await refresh().catch(() => showClosed());
+        await refresh().catch(() => toFirstScreen());
         report(e);
     }
 };

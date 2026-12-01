@@ -299,13 +299,18 @@ const enter = async (name) => {
             });
         } else if (await visible(`#acct-list button:has-text("${name}")`)) {
             await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
-        } else if (await visible("#acct-providers button")) {
-            await once("provider", () => page.click("#acct-providers button >> nth=0"));
+        } else if (await visible('#view-welcome:not([hidden]) #notice:has-text("There is no account called")')) {
+            // Not an account yet: a first account is signed up for with the
+            // provider's button under "New here?", then the username the
+            // provider's handle proposes, then its passkey.
+            await once("provider", () => page.click("#start-providers button >> nth=0"));
         } else if (await visible("#login")) {
             await once("provider-page", async () => {
                 await page.fill("#login", name);
                 await page.click("#approve");
             });
+        } else if (await visible("#acct-name-form:not([hidden]) #acct-create:not([disabled])")) {
+            await once("create", () => page.click("#acct-create"));
         }
         await page.waitForTimeout(300);
     }

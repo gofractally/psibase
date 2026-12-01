@@ -96,19 +96,11 @@ export const pushPrepared = async (transactOrigin: string, hex: string) => {
 };
 
 /**
- * Why the account step sent the visitor back to the first screen, to be
- * said there once. It is kept for the tab and not put in the address: a
- * link must not be able to make this page say what became of a passkey.
+ * Something for the first screen to say once, when a step of this page
+ * sends the visitor back to it. It is kept for the tab and not put in the
+ * address: a link must not be able to make this page say things.
  */
-export const STARTED_OVER_KEY = "psibase.sign-in.started-over.v1";
-export interface StartedOver {
-    /** The name that could not be had. */
-    name: string;
-    /** Why, in the network's words. */
-    problem?: string;
-    /** What became of the passkey that was made for it. */
-    passkey: "removed" | "left" | "kept";
-}
+export const SAY_ONCE_KEY = "psibase.sign-in.say-once.v1";
 
 export const NAME_RULE = /^[a-z][a-z0-9-]{7,9}$/;
 export const ANY_NAME_RULE = /^[a-z][a-z0-9-]{0,9}$/;

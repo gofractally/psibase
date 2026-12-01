@@ -10,17 +10,25 @@
 // The rules it holds the page to:
 //   - an account has a passkey of its own, named after it, which says which
 //     account and chain it is for;
-//   - a new account is always made the same way, signed in or not: a name,
-//     its passkey, (its password, for a passkey that gives no secret), the
-//     provider or one of the visitor's accounts, in;
+//   - a first account is signed up for with a sign-in provider: the
+//     provider, then the username (the provider's handle is proposed and
+//     can be changed), then its passkey (and its password, for a passkey
+//     that gives no secret), in. Until there is a passkey the sign-up has
+//     a session of its own, of which nothing is left afterwards;
+//   - the first screen logs in: a name that is not an account is said to
+//     be none, and is not turned into a sign-up;
+//   - a further account is named on the first screen by someone who has
+//     one, gets a passkey of its own, and is created by their account;
+//   - a passkey is only ever asked for on the vault's host;
 //   - signing in is a name and one passkey prompt, with no account chooser
 //     and no password field for a passkey that needs none;
 //   - a passkey picked for the wrong name is named, and nothing is signed in;
 //   - the only test of a passkey is the chain: when the chain cannot be asked,
 //     nobody is signed in, whatever this browser remembers;
-//   - a passkey is one name's for good: if the name is taken while its owner
-//     is being verified, they start again, and no other name is created
-//     from that passkey;
+//   - a passkey is made last, for a name that is free at that moment: a
+//     name taken while its owner was choosing costs no passkey, and one
+//     taken in the instant after is said to be, with what became of the
+//     passkey made for it;
 //   - a passkey is thrown away only when the chain says it opens nothing: a
 //     name that is "taken" may be the visitor's own account, made from a
 //     page that was cut off, and then the passkey signs them in to it;
@@ -59,6 +67,9 @@ const exe =
     );
 const browser = await chromium.launch({ executablePath: exe, headless: true });
 
+/** Every host a passkey was asked for on, by anyone, in the whole run. */
+const promptedAt = [];
+const people = [];
 /** One visitor: a browser profile, one page, and the passkeys of one device. */
 const person = async (label, hasPrf) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
@@ -69,7 +80,7 @@ const person = async (label, hasPrf) => {
             navigator.credentials[m] = (o) => {
                 if (o && o.publicKey && o.uiMode !== "immediate")
                     console.log(
-                        `PASSKEY_PROMPT ${m} allow=${o.publicKey.allowCredentials?.length ?? 0}`,
+                        `PASSKEY_PROMPT ${m} allow=${o.publicKey.allowCredentials?.length ?? 0} at=${location.host}`,
                     );
                 return orig(o);
             };
@@ -78,7 +89,11 @@ const person = async (label, hasPrf) => {
     const page = await context.newPage();
     const log = [];
     const visited = [];
-    page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+    page.on("console", (m) => {
+        const at = /^PASSKEY_PROMPT .* at=(\S+)/.exec(m.text());
+        if (at) promptedAt.push(at[1]);
+        log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`);
+    });
     page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
     page.on("response", (r) => {
         if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
@@ -99,7 +114,9 @@ const person = async (label, hasPrf) => {
             automaticPresenceSimulation: true,
         },
     });
-    return { context, page, log, visited, cdp, label, authenticatorId };
+    const one = { context, page, log, visited, cdp, label, authenticatorId };
+    people.push(one);
+    return one;
 };
 
 let n = 0;
@@ -230,8 +247,16 @@ const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } =
                 await page.fill("#fb-input", password ?? p.password ?? "");
                 await page.click('#fb-form button[type="submit"]');
             });
-        } else if (await visible(page, "#acct-providers button")) {
-            await once("provider", () => page.click("#acct-providers button >> nth=0"));
+        } else if (await visible(page, "#acct-name-form:not([hidden]) #acct-create")) {
+            // Back from the provider: the username, proposed from the
+            // provider's handle, and the button that makes its passkey.
+            await once("name", async () => {
+                p.nameForm = { proposed: await page.inputValue("#acct-name") };
+                if (p.nameForm.proposed !== name) await page.fill("#acct-name", name);
+                await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
+                p.nameForm.button = (await page.locator("#acct-create").innerText()).trim();
+                await page.click("#acct-create");
+            });
         } else if (await visible(page, "#login")) {
             await once("provider-page", async () => {
                 await page.fill("#login", p.handle ?? name);
@@ -243,6 +268,25 @@ const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } =
         await page.waitForTimeout(300);
     }
 };
+/** "New here?": the first screen's button for the sign-in provider. */
+const PROVIDER = "#start-new:not([hidden]) #start-providers button >> nth=0";
+/** Signs up from the first screen: the provider, the username, its passkey, in. */
+const signUp = async (p, name, options) => {
+    await p.page.click(PROVIDER);
+    return carryOn(p, name, options);
+};
+/** From the first screen through the provider to the screen that asks for the username. */
+const toNameScreen = async (p, handle) => {
+    await p.page.click(PROVIDER);
+    await p.page.waitForSelector("#login", { timeout: T });
+    await p.page.fill("#login", handle);
+    await p.page.click("#approve");
+    await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: T });
+};
+const nameHint = async (page) => ((await page.locator("#acct-name-hint").innerText().catch(() => "")) ?? "").trim();
+const acctNotice = async (page) => ((await page.locator("#acct-notice").innerText().catch(() => "")) ?? "").trim();
+/** What a sign-up keeps for itself while it has no passkey (signup.ts): for this tab, on the supervisor's origin. */
+const signUpKept = (p) => p.page.evaluate(() => sessionStorage.getItem("psibase.sign-up.v1"));
 const signOutEverywhere = async (p) => {
     await p.page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
     await p.page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
@@ -256,14 +300,26 @@ const a = await person("A", true);
 const chain = await chainId(a);
 const says = (name) => `${name}@${chain.slice(0, 32)}`;
 
-await step(a, `${A} signs up: a name, one new passkey, the provider, in`, async (page) => {
+await step(a, `${A} signs up: the provider first, then the username it proposes, then one new passkey, in; nothing is left of the sign-up's own session`, async (page) => {
     await toFirstScreen(page);
     check((await page.locator('#start-form input[type="password"]').count()) === 0, "the first screen has a password field");
     check((await page.inputValue("#start-name")) === "", "a name is filled in for a stranger");
-    await page.fill("#start-name", A);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
+    await buttonSays(page, "Log in");
+    await page.waitForSelector(PROVIDER, { timeout: T });
+    const offered = (await page.locator("#start-providers button").allInnerTexts()).map((t) => t.trim());
+    check(offered.length >= 1 && offered.every((t) => t.length > 0), `the providers offered: ${JSON.stringify(offered)}`);
+    await snap(a, "first-screen");
+    // The provider is asked before any passkey exists.
+    await page.click(PROVIDER);
+    await page.waitForSelector("#login", { timeout: T });
+    check(prompts(a).create === 0 && prompts(a).get === 0, `a passkey was asked for before the provider: ${JSON.stringify(prompts(a))}`);
+    check((await passkeys(a)).length === 0, "a passkey exists before the provider was asked");
     const did = await carryOn(a, A);
+    check(did.join() === "provider-page,name", `the visitor had to: ${did.join(", ")}`);
+    // The handle given to the provider is the name proposed, and the
+    // button says what it will create.
+    check(a.nameForm.proposed === A, `the name proposed was "${a.nameForm.proposed}"`);
+    check(a.nameForm.button === `Create ${A}`, `the button said "${a.nameForm.button}"`);
     const made = prompts(a);
     check(made.create === 1, `${made.create} passkeys were created`);
     check(made.get <= 1, `the passkey was asked for ${made.get} more times`);
@@ -274,7 +330,14 @@ await step(a, `${A} signs up: a name, one new passkey, the provider, in`, async 
     check((await sessionSub(a)) === A, `the app's session is ${await sessionSub(a)}`);
     const r = await record(a, A);
     check(r?.state === "normal", `the account is ${r?.state}`);
-    return `prompts: ${JSON.stringify(made)}; did: ${did.join(", ")}; passkey says ${keys[0].says}`;
+    // The session the sign-up made for itself is gone; the browser's
+    // session is the passkey's.
+    await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    check((await signUpKept(a)) === null, `the sign-up's own session is still kept: ${await signUpKept(a)}`);
+    const left = await remembered(a);
+    check(left.session && left.passkey, `after signing up the browser has ${JSON.stringify(left)}`);
+    return `prompts: ${JSON.stringify(made)}; did: ${did.join(", ")}; proposed "${a.nameForm.proposed}"; passkey says ${keys[0].says}`;
 });
 
 await step(a, "signing out of this browser leaves nothing of who was here", async (page) => {
@@ -283,7 +346,8 @@ await step(a, "signing out of this browser leaves nothing of who was here", asyn
     check(left.accounts === null && !left.session && !left.passkey, `left behind: ${JSON.stringify(left)}`);
     check((await sessionSub(a)) === undefined, `the app still has a session for ${await sessionSub(a)}`);
     check((await page.inputValue("#start-name")) === "", "the name is still filled in");
-    return "no accounts, no session, no passkey hint, no cookie";
+    check((await signUpKept(a)) === null, "a sign-up's session is kept");
+    return "no accounts, no session, no passkey hint, no cookie, no sign-up session";
 });
 
 await step(a, `${A} logs in: the name and one passkey prompt, no chooser, no password field`, async (page) => {
@@ -437,54 +501,103 @@ const d = await person("D", true);
 const D = `fd${rand()}1`;
 const D2 = `fe${rand()}1`;
 
-await step(d, `${D} picks a name and stops at the unique-person step: coming back, that step names the account, and another name starts again`, async (page) => {
+await step(d, `a name that is not an account is not turned into a sign-up by Log in: ${D} is said to be no account, and no passkey is made`, async (page) => {
     await toFirstScreen(page);
     await page.fill("#start-name", D);
-    await buttonSays(page, "Sign up");
+    // For a stranger the button only ever logs in, whatever is typed.
+    await page.waitForTimeout(900);
+    await buttonSays(page, "Log in");
     await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: T });
-    // They leave and come back to the app later.
+    await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
+    const said = await notice(page);
+    check(said.includes(`There is no account called ${D}`) && said.includes("New here?"), `the page said: "${said}"`);
+    check(await visible(page, "#view-welcome:not([hidden])"), "the first screen was left");
+    check(await visible(page, PROVIDER), "the provider's button is not offered");
+    check(!d.visited.some((u) => u.includes("step=account") || u.includes("passkey.html")), `the visitor was sent on: ${d.visited.join(" > ")}`);
+    check(prompts(d).create === 0 && prompts(d).get === 0, `a passkey was asked for: ${JSON.stringify(prompts(d))}`);
+    check((await passkeys(d)).length === 0, "a passkey was made");
+    const left = await remembered(d);
+    check(!left.session && !left.passkey && left.accounts === null, `left behind: ${JSON.stringify(left)}`);
+    check((await signUpKept(d)) === null, "a sign-up was started");
+    return `"${said}"`;
+});
+
+await step(d, "a provider handle too short for a username is shown as it is, with the rule; leaving and coming back finds the same screen, no passkey is made, and Back keeps nothing", async (page) => {
+    const short = `d${rand().slice(0, 3)}`;
+    await toNameScreen(d, short);
+    check((await page.inputValue("#acct-name")) === short, `the name proposed is "${await page.inputValue("#acct-name")}", not "${short}"`);
+    await page.waitForFunction(() => (document.getElementById("acct-name-hint")?.textContent ?? "").includes("8 to 10"), null, { timeout: T });
+    const rule = await nameHint(page);
+    check(rule.includes("8 to 10 characters") && rule.includes("4 more needed"), `the rule is said as: "${rule}"`);
+    check(await page.locator("#acct-create").isDisabled(), "a name that is too short can be created");
+    const lede = (await page.locator("#acct-lede").innerText()).trim();
+    check(lede.includes(`verified as ${short}`), `the screen says: "${lede}"`);
+    await snap(d, "name-screen-short");
+    // They leave and come back to the app later: the same step.
     await toFirstScreenOrStep(page);
-    await page.waitForSelector("#acct-providers button", { timeout: T });
-    const title = (await page.locator("#acct-title").innerText()).trim();
-    check(title === `Create ${D}`, `the step is titled "${title}"`);
-    check((await passkeys(d)).length === 1, `the device has ${(await passkeys(d)).length} passkeys`);
-    await page.click("text=Use a different name");
+    await page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: T });
+    check((await page.inputValue("#acct-name")) === short, `coming back, the name proposed is "${await page.inputValue("#acct-name")}"`);
+    check(prompts(d).create === 0 && prompts(d).get === 0 && (await passkeys(d)).length === 0, "a passkey was made before a name was chosen");
+    check((await signUpKept(d)) !== null, "the sign-up was not kept for the tab");
+    check(!(await remembered(d)).session, "the sign-up's own session was put where a passkey's belongs");
+    await page.click("#acct-below >> text=Back");
     await welcome(page);
     check((await page.inputValue("#start-name")) === "", `the name field holds "${await page.inputValue("#start-name")}"`);
     const left = await remembered(d);
     check(!left.session && !left.passkey && !left.accounts?.pendingName, `left behind: ${JSON.stringify(left)}`);
-    return `"${title}"; then the first screen, with nothing kept`;
+    check((await signUpKept(d)) === null, "the sign-up's own session is still kept");
+    return `"${short}": "${rule}"; then the first screen, with nothing kept`;
 });
 
-await step(d, "a session left over with no account and no name starts on the first screen, not at the unique-person step", async (page) => {
+await step(d, `the name proposed is the provider's handle as a username can be written, and it can be changed: ${D2} is created, with one passkey named for it`, async (page) => {
+    d.log.length = 0;
+    // A handle as a provider allows them: capitals, and a digit first,
+    // which a username cannot have.
+    const handle = `9${rand().toUpperCase()}Zq`;
+    const proposed = handle.toLowerCase().replace(/[^a-z0-9-]/g, "").replace(/^[^a-z]+/, "");
+    await toNameScreen(d, handle);
+    check((await page.inputValue("#acct-name")) === proposed, `"${handle}" was proposed as "${await page.inputValue("#acct-name")}", not "${proposed}"`);
+    await page.waitForFunction(() => (document.getElementById("acct-name-hint")?.textContent ?? "").includes("is available"), null, { timeout: T });
+    check((await page.locator("#acct-create").innerText()).trim() === `Create ${proposed}`, `the button says "${await page.locator("#acct-create").innerText()}"`);
+    await snap(d, "name-screen");
+    // They would rather be called something else.
+    const did = await carryOn(d, D2);
+    check(did.join() === "name", `the visitor had to: ${did.join(", ")}`);
+    check(d.nameForm.button === `Create ${D2}`, `the button said "${d.nameForm.button}"`);
+    check(prompts(d).create === 1 && prompts(d).get === 0, `prompts: ${JSON.stringify(prompts(d))}`);
+    check((await sessionSub(d)) === D2, `the app's session is ${await sessionSub(d)}`);
+    const keys = await passkeys(d);
+    check(keys.length === 1 && keys[0].says === says(D2), `the device's passkeys say ${keys.map((k) => k.says)}`);
+    check(!(await record(d, proposed)) || proposed === D2, `an account was made under the proposed name ${proposed}`);
+    return `"${handle}" was proposed as "${proposed}"; created as ${D2}; prompts ${JSON.stringify(prompts(d))}`;
+});
+
+await step(d, "a session left over with no account behind it starts on the first screen, and asks for nothing", async (page) => {
     // As an earlier version of the page, or a passkey that turned out not
     // to be an account's, left it: a session, and nothing that says whose.
-    await page.fill("#start-name", D2);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: T });
+    await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     await page.evaluate(() => {
         localStorage.removeItem("psibase.has-passkey.v1");
         localStorage.removeItem("psibase.accounts.v1");
     });
+    await d.context.clearCookies();
     d.log.length = 0;
     await page.goto(`${S}://${app}.${root}/`);
     await welcome(page);
-    check(!(await visible(page, "#acct-providers button")), "the unique-person step is shown");
+    check(!(await visible(page, "#acct-name-form")), "a step of a sign-up is shown");
     check((await page.inputValue("#start-name")) === "", `the name field holds "${await page.inputValue("#start-name")}"`);
     const made = prompts(d);
     check(made.get === 0 && made.create === 0, `a passkey was asked for: ${JSON.stringify(made)}`);
     check(!(await remembered(d)).session, "the left-over session was kept");
-    // And from there it is an ordinary sign-up: one new passkey, named.
+    // And from there it is an ordinary log-in.
     await page.fill("#start-name", D2);
-    await buttonSays(page, "Sign up");
+    await buttonSays(page, "Log in");
     await page.click("#btn-create");
     await carryOn(d, D2);
-    check(prompts(d).create === 1 && prompts(d).get === 0, `prompts: ${JSON.stringify(prompts(d))}`);
+    check(prompts(d).create === 0 && prompts(d).get === 1, `prompts: ${JSON.stringify(prompts(d))}`);
     check((await sessionSub(d)) === D2, `the app's session is ${await sessionSub(d)}`);
-    check((await passkeys(d)).some((k) => k.says === says(D2)), "no passkey says it is for the account");
-    return `first screen; then ${D2} with ${JSON.stringify(prompts(d))}`;
+    return `first screen; then ${D2} logs in with ${JSON.stringify(prompts(d))}`;
 });
 
 // ================================== the name is taken while its owner is verified
@@ -494,14 +607,12 @@ const F = `ff${rand()}1`;
 const F2 = `fg${rand()}1`;
 f.handle = `person-${rand()}`;
 
-await step(f, `${F} is taken while its owner is at the unique-person step: they are sent back to the first screen and told why, and no other name is created from the passkey made for ${F}`, async (page) => {
+await step(f, `${F} is taken while its owner is choosing it: "Create ${F}" asks again first, says so, and makes no passkey; another name gets the one passkey`, async (page) => {
     await toFirstScreen(page);
-    await page.fill("#start-name", F);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: T });
-    const first = await passkeys(f);
-    check(first.length === 1 && first[0].says === says(F), `the device's passkeys say ${first.map((k) => k.says)}`);
+    await toNameScreen(f, f.handle);
+    await page.fill("#acct-name", F);
+    await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
+    check((await nameHint(page)) === `${F} is available.`, `the screen says: "${await nameHint(page)}"`);
     // Meanwhile somebody else, already signed in, creates an account of
     // that name.
     await d.page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
@@ -511,48 +622,50 @@ await step(f, `${F} is taken while its owner is at the unique-person step: they 
     await d.page.click("#btn-create");
     await carryOn(d, F, { creator: D2 });
     check((await record(d, F))?.partner === D2, `${F} was not created by ${D2}`);
-    // The first visitor goes on: verified by the provider, and back.
+    // The first visitor goes on with the name the screen called available.
     f.log.length = 0;
-    await page.click("#acct-providers button >> nth=0");
-    // (A stand-in provider has a page to approve on; the development
-    // provider has none.)
-    for (const end = Date.now() + T, done = { approved: false }; !(await visible(page, "#view-welcome:not([hidden])")); ) {
-        if (Date.now() > end) throw new Error("did not come back to the first screen");
-        if (!done.approved && (await visible(page, "#login"))) {
-            done.approved = true;
-            await page.fill("#login", f.handle);
-            await page.click("#approve");
-        }
-        await page.waitForTimeout(300);
-    }
-    await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
-    const said = await notice(page);
-    check(said.includes(`${F} can't be used any more`) && said.includes("taken") && said.includes("choose another name"), `the page said: "${said}"`);
-    check(!(await visible(page, "#acct-name-form")), "a form for another name is shown");
-    // Said once, and not something an address can make the page say.
-    check(![...new URL(page.url()).searchParams.keys()].some((k) => k !== "app" && k !== "path"), `the address carries ${page.url()}`);
-    check(!(await page.evaluate(() => sessionStorage.getItem("psibase.sign-in.started-over.v1"))), "the reason is kept, to be said again on a reload");
-    const left = await remembered(f);
-    check(!left.session && !left.accounts?.pendingName && !left.accounts?.pendingMade, `left behind: ${JSON.stringify(left)}`);
+    await page.click("#acct-create");
+    await page.waitForSelector("#acct-notice:not([hidden])", { timeout: T });
+    const said = await acctNotice(page);
+    check(said.includes(`${F} can't be used`) && said.includes("taken"), `the page said: "${said}"`);
+    check(await visible(page, "#acct-name-form:not([hidden]) #acct-name"), "the name is not asked for again where it can be changed");
+    check(!f.visited.some((u) => u.includes("passkey.html")), "the visitor was sent to the vault for a name that was taken");
     check(prompts(f).create === 0 && prompts(f).get === 0, `a passkey was asked for: ${JSON.stringify(prompts(f))}`);
-    const after = await passkeys(f);
-    const removed = !after.some((k) => k.says === says(F));
-    // What became of the passkey made for the first name is said too.
-    check(said.includes("told to remove") || said.includes("you can delete it"), `the page said: "${said}"`);
-    // Another name is another account with a passkey of its own, and the
-    // same person is verified again for it.
-    f.log.length = 0;
-    await page.fill("#start-name", F2);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
+    check((await passkeys(f)).length === 0, `the device has a passkey for a name that was never ${F}'s: ${(await passkeys(f)).map((k) => k.says)}`);
+    // Another name, on the same screen: the same person need not be
+    // verified again, and the passkey is made for that name.
+    await page.fill("#acct-name", F2);
     const did = await carryOn(f, F2);
+    check(did.join() === "name", `the visitor had to: ${did.join(", ")}`);
     check(prompts(f).create === 1 && prompts(f).get === 0, `prompts: ${JSON.stringify(prompts(f))}`);
     check((await sessionSub(f)) === F2, `the app's session is ${await sessionSub(f)}`);
     const now = await passkeys(f);
-    check(now.some((k) => k.says === says(F2)), `no passkey says it is for ${F2}: ${now.map((k) => k.says)}`);
+    check(now.length === 1 && now[0].says === says(F2), `the device's passkeys say ${now.map((k) => k.says)}`);
     const owner = await record(f, F);
     check(owner?.partner === D2, `${F} changed hands: its partner is ${owner?.partner}`);
-    return `"${said}"; the passkey made for ${F} is ${removed ? "gone from the device" : "still on the device"}; then ${F2}: ${did.join(", ")}, passkeys say ${now.map((k) => k.says).join(", ")}`;
+    return `"${said}"; no passkey for ${F}; then ${F2}: ${did.join(", ")}, passkeys say ${now.map((k) => k.says).join(", ")}`;
+});
+
+await step(await person("E", true), `a provider sign-in that already has an account is not asked for a username: it is told to log in or recover, no passkey is made, and nothing is kept`, async (page) => {
+    const e = people.at(-1);
+    await toFirstScreen(page);
+    // The same person as ${F2}'s owner, on a browser that knows nothing.
+    await page.click(PROVIDER);
+    await page.waitForSelector("#login", { timeout: T });
+    await page.fill("#login", f.handle);
+    await page.click("#approve");
+    await welcome(page);
+    await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
+    const said = await notice(page);
+    check(said.includes("has an account already") && said.includes("Log in") && said.includes("Recover"), `the page said: "${said}"`);
+    // Which account is not said to someone who has shown no passkey.
+    check(!said.includes(F2), `the page named the account: "${said}"`);
+    check(!(await visible(page, "#acct-name-form")), "a username is asked for");
+    check((await passkeys(e)).length === 0 && prompts(e).create === 0, "a passkey was made");
+    const left = await remembered(e);
+    check(!left.session && !left.passkey && left.accounts === null, `left behind: ${JSON.stringify(left)}`);
+    check((await signUpKept(e)) === null, "the sign-up's own session is still kept");
+    return `"${said}"`;
 });
 
 // ============================= the visitor's own account, and a page cut off
@@ -563,22 +676,16 @@ g.handle = `person-${rand()}`;
 
 await step(g, `${G} is created on the chain but the page is cut off before it finishes: coming back, the passkey is asked whose ${G} is, ${G} is signed in, and the passkey is kept`, async (page) => {
     await toFirstScreen(page);
-    await page.fill("#start-name", G);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: T });
+    await toNameScreen(g, g.handle);
+    await page.fill("#acct-name", G);
+    await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
     // From here the page cannot read accounts, so it submits its account
     // and never learns that it landed.
     const records = `${S}://auth-sig.${root}/graphql`;
     await page.route(records, (route) => route.abort());
-    await page.click("#acct-providers button >> nth=0");
-    for (const end = Date.now() + 60000, done = { approved: false }; ; ) {
+    await page.click("#acct-create");
+    for (const end = Date.now() + 60000; ; ) {
         if (Date.now() > end) throw new Error(`${G} was not created`);
-        if (!done.approved && (await visible(page, "#login"))) {
-            done.approved = true;
-            await page.fill("#login", g.handle);
-            await page.click("#approve");
-        }
         // (Read as somebody who is signed in: a stranger's request for a
         // record is not answered.)
         if (await record(d, G).catch(() => undefined)) break;
@@ -589,6 +696,7 @@ await step(g, `${G} is created on the chain but the page is cut off before it fi
     await page.goto("about:blank");
     await page.unroute(records);
     check((await sessionSub(g)) === undefined, `the app's session is ${await sessionSub(g)}`);
+    check((await passkeys(g)).length === 1, `the device has ${(await passkeys(g)).length} passkeys`);
     // The sign-up service has not noticed yet that the account landed, so
     // all the page is told is that the name is taken.
     const status = `${S}://x-signup.${root}/status`;
@@ -596,7 +704,7 @@ await step(g, `${G} is created on the chain but the page is cut off before it fi
     await page.route(status, async (route) => {
         const response = await route.fetch();
         const body = await response.json();
-        if (body.link) body.link.account = null;
+        if (body.link) body.link.account = body.link.pending = null;
         body.accounts = [];
         asked++;
         await route.fulfill({ response, json: body });
@@ -611,6 +719,7 @@ await step(g, `${G} is created on the chain but the page is cut off before it fi
     check(keys.length === 1 && keys[0].says === says(G), `the device's passkeys say ${keys.map((k) => k.says).join(", ") || "nothing"}`);
     const made = prompts(g);
     check(made.create === 0 && made.get === 1 && made.narrowed === 1, `prompts: ${JSON.stringify(made)}`);
+    check((await signUpKept(g)) === null, "the sign-up's own session is still kept");
     return `signed in as ${G}; its passkey is still on the device; prompts: ${JSON.stringify(made)}`;
 });
 
@@ -637,32 +746,38 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
     await page.goto(`${S}://vault.${root}/common/chainid`);
     await page.evaluate(() => localStorage.setItem("test.no-signal", "1"));
     await toFirstScreen(page);
-    await page.fill("#start-name", H);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: T });
-    // Somebody else takes the name meanwhile.
-    await d.page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
-    await welcome(d.page);
-    await d.page.fill("#start-name", H);
-    await buttonSays(d.page, "Sign up");
-    await d.page.click("#btn-create");
-    await carryOn(d, H, { creator: D2 });
-    check((await record(d, H))?.partner === D2, `${H} was not created by ${D2}`);
-    await page.click("#acct-providers button >> nth=0");
-    for (const end = Date.now() + T, done = { approved: false }; !(await visible(page, "#view-welcome:not([hidden])")); ) {
-        if (Date.now() > end) throw new Error("did not come back to the first screen");
-        if (!done.approved && (await visible(page, "#login"))) {
-            done.approved = true;
-            await page.fill("#login", h.handle);
-            await page.click("#approve");
+    await toNameScreen(h, h.handle);
+    await page.fill("#acct-name", H);
+    await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
+    // The passkey is made for a name that is free. Somebody else takes the
+    // name in the instant between that and the account being created: here,
+    // while the request that creates it is held.
+    const creation = `${S}://x-signup.${root}/create`;
+    let held = 0;
+    await page.route(creation, async (route) => {
+        if (held++ === 0) {
+            await d.page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
+            await welcome(d.page);
+            await d.page.fill("#start-name", H);
+            await buttonSays(d.page, "Sign up");
+            await d.page.click("#btn-create");
+            await carryOn(d, H, { creator: D2 });
         }
-        await page.waitForTimeout(300);
-    }
-    await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
-    const first = await notice(page);
+        await route.continue();
+    });
+    await page.click("#acct-create");
+    await page.waitForSelector("#acct-notice:not([hidden])", { timeout: 90000 });
+    await page.unroute(creation);
+    check(held > 0, "the account's creation was never asked for");
+    check((await record(d, H))?.partner === D2, `${H} was not created by ${D2}`);
+    const first = await acctNotice(page);
     check(first.includes(`${H} can't be used any more`) && first.includes("you can delete it from your password manager"), `the page said: "${first}"`);
     check((await passkeys(h)).some((k) => k.says === says(H)), "the passkey is gone from a device that was never told to drop it");
+    // They are asked for another name on the same screen, and give up.
+    check(await visible(page, "#acct-name-form:not([hidden]) #acct-name"), "another name is not asked for");
+    await page.click("#acct-below >> text=Back");
+    await welcome(page);
+    check((await signUpKept(h)) === null, "the sign-up's own session is still kept");
     // Later, on a browser that can, the same person tries the name again.
     // The device offers what it has: that passkey.
     await page.goto(`${S}://vault.${root}/common/chainid`);
@@ -691,11 +806,9 @@ const c = await person("C", false);
 await step(c, `${C} signs up with a passkey that gives no secret: its password is shown once, in a form a password manager saves`, async (page) => {
     await toFirstScreen(page);
     check((await page.locator('#start-form input[type="password"]').count()) === 0, "the first screen has a password field");
-    await page.fill("#start-name", C);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
-    const did = await carryOn(c, C);
+    const did = await signUp(c, C);
     check(did.includes("keep-password"), `no password was shown; did: ${did.join(", ")}`);
+    check(did.indexOf("name") < did.indexOf("keep-password"), `the password came before the name: ${did.join(", ")}`);
     check(did.filter((d) => d === "keep-password").length === 1, "the password was shown more than once");
     check(c.keepForm.name === C && c.keepForm.readOnly, `the form's name field: ${JSON.stringify(c.keepForm)}`);
     check(c.keepForm.autocomplete === "new-password", `the password field is marked ${c.keepForm.autocomplete}`);
@@ -763,6 +876,28 @@ await step(c, `a well-formed password that is not ${C}'s opens nothing, and the 
     check(!/WIF|check digits|private key/i.test(said), `the page said: "${said}"`);
     check((await sessionSub(c)) === undefined, `somebody was signed in: ${await sessionSub(c)}`);
     return `"${said}"`;
+});
+
+await step(a, "in the whole run a passkey was asked for on the vault's host only, and no sign-up left its own session behind", async () => {
+    check(promptedAt.length > 0, "no passkey was ever asked for");
+    const elsewhere = [...new Set(promptedAt.filter((host) => host !== `vault.${root}`))];
+    check(elsewhere.length === 0, `a passkey was asked for at ${elsewhere}`);
+    // Each device has one passkey for each account that was made on it
+    // and is still its own, and none for a name that never became one.
+    for (const [who, names] of [[c, [C]], [d, [D2, F, H]], [f, [F2]], [g, [G]], [h, []]]) {
+        const has = (await passkeys(who)).map((k) => k.says).sort();
+        const want = names.map(says).sort();
+        check(has.join() === want.join(), `${who.label}'s device has passkeys for ${has.join(", ") || "nothing"}, not ${want.join(", ") || "nothing"}`);
+    }
+    for (const who of people) {
+        await who.page.goto(`${S}://supervisor.${root}/common/chainid`);
+        const kept = await who.page.evaluate(() => ({
+            tab: Object.keys(sessionStorage).filter((k) => k.includes("sign-up")),
+            browser: Object.keys(localStorage).filter((k) => k.includes("sign-up")),
+        }));
+        check(kept.tab.length === 0 && kept.browser.length === 0, `${who.label} still has ${JSON.stringify(kept)}`);
+    }
+    return `${promptedAt.length} prompts, all at vault.${root}`;
 });
 
 console.log(`\n${results.length} passed, 0 failed`);

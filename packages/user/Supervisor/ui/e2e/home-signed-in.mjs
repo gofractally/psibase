@@ -144,7 +144,7 @@ const lands = async (host, what) => {
     }
 };
 
-/** From the first screen's button to the wallet, doing each thing a visitor would once. */
+/** From the first screen's provider button to the wallet, doing each thing a visitor would once. */
 const carryOn = async () => {
     const did = [];
     const once = async (what, run) => {
@@ -160,13 +160,14 @@ const carryOn = async () => {
             await page.waitForTimeout(400);
             if (new URL(page.url()).host === `${wallet}.${root}`) return did;
         }
-        if (await visible("#acct-providers button")) {
-            await once("provider", () => page.click("#acct-providers button >> nth=0"));
-        } else if (await visible("#login")) {
+        if (await visible("#login")) {
             await once("provider-page", async () => {
                 await page.fill("#login", A);
                 await page.click("#approve");
             });
+        } else if (await visible("#acct-name-form:not([hidden]) #acct-create:not([disabled])")) {
+            // The username the provider's handle proposes; its passkey is made next.
+            await once("create", () => page.click("#acct-create"));
         }
         await page.waitForTimeout(300);
     }
@@ -175,8 +176,8 @@ const carryOn = async () => {
 await step(`${A} signs up on the way to the wallet`, async () => {
     await page.goto(`${S}://${wallet}.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    await page.fill("#start-name", A);
-    await page.click("#btn-create");
+    // A first account: the provider's button, then the username, then its passkey.
+    await page.click("#start-providers button >> nth=0");
     await carryOn();
     check((await sessionSub(wallet)) === A, `the wallet's session is ${await sessionSub(wallet)}`);
 });

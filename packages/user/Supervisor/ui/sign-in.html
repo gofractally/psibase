@@ -314,6 +314,44 @@
                 background: color-mix(in srgb, var(--si-accent) 10%, transparent);
             }
 
+            /* The first screen: the name and its button on one line. */
+            #signin .si-start-row {
+                display: flex;
+                gap: 10px;
+                align-items: stretch;
+            }
+
+            #signin #start-form .si-start-row .si-field {
+                flex: 1;
+                min-width: 0;
+                margin-bottom: 0;
+            }
+
+            #signin .si-start-row .si-btn.si-primary {
+                width: auto;
+                flex: none;
+                padding: 0 18px;
+                font-size: 15.5px;
+                white-space: nowrap;
+            }
+
+            @media (max-width: 480px) {
+                #signin .si-start-row {
+                    flex-direction: column;
+                }
+
+                #signin .si-start-row .si-btn.si-primary {
+                    width: 100%;
+                    padding: 15px 18px;
+                }
+            }
+
+            #signin .si-new {
+                margin-top: 22px;
+                padding-top: 18px;
+                border-top: 1px solid var(--si-card-border);
+            }
+
             #signin .si-below {
                 margin: 12px 2px 0;
                 font-size: 13.5px;
@@ -869,6 +907,7 @@
                          it on the vault's page, where the passkey is used. -->
                     <form id="start-form" autocomplete="on" novalidate>
                         <label class="si-label" for="start-name">Username</label>
+                        <div class="si-start-row">
                         <div class="si-field">
                             <span class="si-at" aria-hidden="true">@</span>
                             <input
@@ -894,10 +933,18 @@
                                 stroke-linejoin="round"
                             />
                         </svg>
-                        <span id="btn-create-label">Sign up or log in</span>
+                        <span id="btn-create-label">Log in</span>
                     </button>
+                        </div>
                     </form>
                     <p class="si-below" id="below" hidden></p>
+
+                    <!-- A first account starts with a sign-in provider, which says the
+                         visitor is one person; the username and its passkey come after. -->
+                    <div id="start-new" class="si-new" hidden>
+                        <p class="si-label">New here?</p>
+                        <div id="start-providers" class="si-stack"></div>
+                    </div>
 
                     <ul class="si-points">
                         <li>
@@ -918,9 +965,9 @@
                 <!-- Account view: a guest becomes a named account -->
                 <div id="view-account" class="si-view" hidden>
                     <ol class="si-steps" aria-hidden="true">
-                        <li id="acct-step-1">Passkey</li>
-                        <li id="acct-step-2">Verify</li>
-                        <li id="acct-step-3">Name</li>
+                        <li id="acct-step-1">Verify</li>
+                        <li id="acct-step-2">Name</li>
+                        <li id="acct-step-3">Passkey</li>
                     </ol>
                     <h1 id="acct-title">Create your account</h1>
                     <p class="si-lede" id="acct-lede"></p>
@@ -941,7 +988,6 @@
                                 autocapitalize="none"
                                 autocorrect="off"
                                 spellcheck="false"
-                                maxlength="10"
                             />
                         </div>
                         <p class="si-hint" id="acct-name-hint"></p>

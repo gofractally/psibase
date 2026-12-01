@@ -22,11 +22,18 @@ import {
     ANY_NAME_RULE,
     NAME_RULE,
     type PageContext,
-    STARTED_OVER_KEY,
-    type StartedOver,
+    SAY_ONCE_KEY,
     type View,
 } from "./context";
 import { dropHeld, holdRoot, takeHeldRoot } from "./held-root";
+import {
+    type GuestSigner,
+    type SignupEnv,
+    beginSignup,
+    endSignUp,
+    loadSignUp,
+    runSignupStep,
+} from "./signup";
 import {
     NETWORK_KEY,
     type Network,
@@ -193,10 +200,7 @@ const currentHolder = (): Holder => {
     // The account this app knows, or the only account there is. With
     // several and no choice yet, no one account stands for the holder.
     const held = heldAccounts();
-    const name =
-        choiceFor(destination.app) ||
-        (held.length === 1 ? held[0] : undefined) ||
-        (held.length === 0 ? device.pendingName : undefined);
+    const name = choiceFor(destination.app) || (held.length === 1 ? held[0] : undefined);
     return { name, displayName: device.displayName };
 };
 
@@ -212,10 +216,15 @@ const forgetPasskeyHint = () => {
     window.localStorage.removeItem(WHO_KEY);
 };
 
-// The button says what it will do with the name as typed: "Log in" for a
-// name that is an account, "Sign up" for one that is free, and both while
-// that is not known.
-const NEUTRAL_BUTTON = "Sign up or log in";
+// The first screen logs in. A first account is signed up for with the
+// provider buttons under it (signup.ts), so for a stranger the button only
+// ever says "Log in". Someone who has an account on this browser can also
+// name a further one here, which one of their accounts then creates: for
+// them the button says what it will do with the name as typed, "Log in"
+// for a name that is an account, "Sign up" for one that is free, and both
+// while that is not known.
+const mayCreateAnother = () => heldAccounts().length > 0;
+const neutralButton = () => (mayCreateAnother() ? "Sign up or log in" : "Log in");
 let labelSeq = 0;
 let labelTimer: number | undefined;
 
@@ -235,13 +244,13 @@ const labelButtonForName = async (delay = 0) => {
     const seq = ++labelSeq;
     window.clearTimeout(labelTimer);
     const name = cleanName($<HTMLInputElement>("start-name").value);
-    if (!ANY_NAME_RULE.test(name)) {
-        setButton(NEUTRAL_BUTTON);
+    if (!ANY_NAME_RULE.test(name) || !mayCreateAnother()) {
+        setButton(neutralButton());
         return;
     }
     await new Promise((r) => (labelTimer = window.setTimeout(r, delay)));
     if (seq !== labelSeq) return;
-    let label = NEUTRAL_BUTTON;
+    let label = neutralButton();
     try {
         const found = await lookUpName(name);
         if (found.exists) label = "Log in";
@@ -252,6 +261,97 @@ const labelButtonForName = async (delay = 0) => {
     if (seq === labelSeq && !$("view-welcome").hidden) setButton(label);
 };
 
+// ------------------------------------------------- "New here?": signing up
+
+interface SignupProvider {
+    name: string;
+    label: string;
+}
+
+let providersAsked: Promise<SignupProvider[]> | undefined;
+/** The sign-in providers a first account can be made with; none if the network is not making accounts. */
+const signupProviders = () =>
+    (providersAsked ??= fetch(`${siblingOrigin("x-signup")}/status`)
+        .then((res) => (res.ok ? res.json() : { open: false, providers: [] }))
+        .then((status: { open?: boolean; providers?: SignupProvider[] }) =>
+            status.open ? (status.providers ?? []) : [],
+        )
+        .catch(() => {
+            providersAsked = undefined;
+            return [];
+        }));
+
+// The development provider keeps its own label; it is no identity check.
+const providerButtonLabel = (provider: SignupProvider) =>
+    provider.name === "dev" ? provider.label : `Continue with ${provider.label}`;
+
+const signupEnv = (): SignupEnv => ({
+    $,
+    show,
+    working,
+    app: () => destination.app,
+    path: destination.path,
+    rootName,
+    siblingOrigin,
+    guestLogin: async (signer) => {
+        const reply = await guestLoginWith(signer);
+        return { token: reply.access_token, guest: reply.guest, exp: reply.exp };
+    },
+    passkeySession: async (unlocked) => {
+        const session = await guestLogin(unlocked);
+        saveGuestSession(session);
+        await nameForPlugins(session);
+        window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
+        return session;
+    },
+    rememberedPasskey: () => window.localStorage.getItem(HAS_PASSKEY_KEY) ?? undefined,
+    forgetPasskey: forgetPasskeyHint,
+    enterApp: (session, name) => enterApp(session, name, true),
+    firstScreen: (notice) => {
+        if (notice) window.sessionStorage.setItem(SAY_ONCE_KEY, notice);
+        window.location.replace(firstScreenUrl());
+    },
+    logIn: (name, notice) => {
+        if (notice) window.sessionStorage.setItem(SAY_ONCE_KEY, notice);
+        window.sessionStorage.setItem(LOG_IN_KEY, name);
+        window.location.replace(firstScreenUrl());
+    },
+});
+
+// An account this page has just found to be the visitor's own, made by a
+// sign-up that did not get to its end: the first screen logs in to it
+// without the name being typed again. Kept for the tab, not the address.
+const LOG_IN_KEY = "psibase.sign-in.log-in.v1";
+
+const firstScreenUrl = () =>
+    `${window.location.pathname}?${new URLSearchParams(
+        destination.explicit ? { app: destination.app, path: destination.path } : {},
+    )}`;
+
+/** The buttons under "New here?": one per provider. None for someone who has an account here. */
+const renderProviders = async () => {
+    const section = $("start-new");
+    const list = $("start-providers");
+    const providers = mayCreateAnother() ? [] : await signupProviders();
+    list.textContent = "";
+    for (const provider of providers) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "si-btn si-provider";
+        button.dataset.provider = provider.name;
+        button.textContent = providerButtonLabel(provider);
+        button.addEventListener("click", () => {
+            setNotice();
+            void beginSignup(signupEnv(), provider).catch((e) => {
+                renderWelcome();
+                setNotice(describeFailure(e));
+            });
+        });
+        list.append(button);
+    }
+    section.hidden = providers.length === 0;
+};
+
 const renderWelcome = () => {
     $("network").textContent = rootName;
     document.title = `Welcome · ${rootName}`;
@@ -259,12 +359,14 @@ const renderWelcome = () => {
     const knownPasskey = !!window.localStorage.getItem(HAS_PASSKEY_KEY);
     const holder = knownPasskey ? verifiedHolder : {};
     const greeting = holder.displayName ?? holder.name;
-    $("headline").textContent = greeting ? `Welcome back, ${greeting}` : "Welcome";
-    $("lede").textContent =
-        "Enter your username. New here? Pick one, and a passkey makes it yours.";
+    $("headline").textContent = greeting ? `Welcome back, ${greeting}` : "Log in";
+    $("lede").textContent = mayCreateAnother()
+        ? "Enter your username. For another account, pick a new name: it gets a passkey of its own."
+        : "Enter your username, and your passkey signs you in.";
+    void renderProviders();
     const name = $<HTMLInputElement>("start-name");
     if (!name.value && holder.name) name.value = holder.name;
-    setButton(NEUTRAL_BUTTON);
+    setButton(neutralButton());
     void labelButtonForName();
     if (accountStep) {
         // Asked to connect an account without being signed in: the passkey
@@ -314,22 +416,31 @@ interface GuestLoginReply {
     exp: number;
 }
 
-const guestLogin = async (unlocked: Unlocked): Promise<GuestSession> => {
+/**
+ * Logs a guest key in to the node. Whose key it is does not matter to the
+ * node: a passkey's guest key (signed in the vault), or the key a sign-up
+ * makes for itself before there is a passkey (signup.ts).
+ */
+const guestLoginWith = async (signer: GuestSigner): Promise<GuestLoginReply> => {
     const exp = Math.floor(Date.now() / 1000) + 60;
-    // Signed by the guest key, in the vault.
-    const proof = await unlocked.guest.sign(`psibase guest login\n${rootName}\n${exp}`);
+    const proof = await signer.sign(`psibase guest login\n${rootName}\n${exp}`);
     const res = await fetch(`${siblingOrigin("transact")}/guest-login`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
             Accept: "application/json",
         },
-        body: JSON.stringify({ key: unlocked.guest.publicKey, exp, sig: proof }),
+        body: JSON.stringify({ key: signer.publicKey, exp, sig: proof }),
     });
     if (!res.ok) {
         throw new Error("The network did not accept the sign-in. Try again.");
     }
-    const reply = (await res.json()) as GuestLoginReply;
+    return (await res.json()) as GuestLoginReply;
+};
+
+/** The passkey's own session: its guest key signs the login, in the vault. */
+const guestLogin = async (unlocked: Unlocked): Promise<GuestSession> => {
+    const reply = await guestLoginWith(unlocked.guest);
     return {
         token: reply.access_token,
         guest: reply.guest,
@@ -381,6 +492,8 @@ const signOutEverywhere = async () => {
     clearDevice();
     clearGuestSession();
     await dropHeld();
+    // And a sign-up that was under way, with the session it made for itself.
+    await endSignUp();
 };
 
 // The origin that actually serves an app. Some names are aliases that the
@@ -714,6 +827,20 @@ const readStart = async (): Promise<{ name: string; exists: boolean } | undefine
     }
     working("Checking that name");
     const found = await lookUpName(name);
+    if (!found.exists && !mayCreateAnother()) {
+        // Logging in is for an account that exists. A name that is not one
+        // is never turned into a sign-up here: a first account starts with
+        // the buttons under "New here?".
+        renderWelcome();
+        const providers = await signupProviders();
+        setNotice(
+            `There is no account called ${name}. ` +
+                (providers.length
+                    ? `New here? Use ${providers.length === 1 ? `"${providerButtonLabel(providers[0])}"` : "one of the buttons"} below to make an account.`
+                    : "Check the spelling."),
+        );
+        return undefined;
+    }
     if (!found.exists && (found.problem || !NAME_RULE.test(name) || name.endsWith("-"))) {
         renderWelcome();
         setNotice(
@@ -730,6 +857,20 @@ const network = (session: GuestSession): Network => ({
     siblingOrigin,
     token: session.token,
 });
+
+/**
+ * The passkey a sign-up made for `name` on this browser, where the sign-up
+ * did not get to its end: the account may exist all the same, and that is
+ * then its passkey.
+ */
+const madeFor = (name: string): Uint8Array | undefined => {
+    const device = loadDevice();
+    try {
+        return device.pendingName === name && device.pendingMade ? fromB64Url(device.pendingMade) : undefined;
+    } catch {
+        return undefined;
+    }
+};
 
 /**
  * `back`: the visitor was sent to the vault's page for the passkey and has
@@ -753,22 +894,16 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         // it, or, on a browser that does not know, whichever the visitor
         // picks from those they have (it is checked against the chain
         // below). A passkey is never created for a name that is taken. A
-        // free name is a new account and gets a new passkey; the one
-        // exception is a name carried over from a chain that was started
-        // again, whose passkey this browser still has and uses once more.
-        const carried = loadDevice();
-        const reuse = back
-            ? back.resume.reuse
-            : !start.exists && carried.carriedPasskey === true && carried.pendingName === name;
-        const resume: Resume = { kind: "signin", name, exists: start.exists, reuse };
+        // free name (only someone with an account on this browser gets
+        // this far with one) is a further account and gets a new passkey;
+        // one of their accounts then creates it.
+        const resume: Resume = { kind: "signin", name, exists: start.exists };
         if (back?.error) throw back.error;
         unlocked =
             back?.unlocked ??
             (start.exists
-                ? await obtainPasskey("existing", resume, credentialFor(name))
-                : reuse
-                  ? await obtainPasskey("existing", resume, loadRememberedCredential())
-                  : await obtainPasskey("create", resume, undefined, true));
+                ? await obtainPasskey("existing", resume, credentialFor(name) ?? madeFor(name))
+                : await obtainPasskey("create", resume, undefined, true));
         working("Signing you in", "Checking your keys with the network.");
         // A sign-in that opens nothing leaves this browser as it was: with
         // the session it had, if it had one, and never with a session for
@@ -808,7 +943,6 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
                 return;
             }
         }
-        const held = heldAccounts();
         // Which account the passkey says it is for, to name it if it was
         // the wrong one.
         const labelled = accountOfUserId(unlocked.userId, bytesHex(unlocked.chainId));
@@ -903,20 +1037,17 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
             offerOwnAccount(name);
             return;
         }
-        // A free name: the next step makes the account. With none yet it is
-        // the free account, verified with a provider; with one already, one
-        // of their accounts creates it.
-        // Which passkey was made for it is noted too: if the sign-up is
-        // given up, or the name is taken meanwhile, that passkey and no
-        // other is the one to throw away.
-        notePending(name, reuse ? undefined : session.credentialId);
+        // A free name: the next step makes the account, which one of the
+        // visitor's own accounts creates. Which passkey was made for it is
+        // noted too.
+        notePending(name, session.credentialId);
         // What the passkey unlocked is kept for that step (held-root.ts),
         // so the visitor is not asked for it again a page later.
         await holdRoot(unlocked);
         unlocked.wipe();
         // The name goes along, so the next step creates that account
         // instead of asking what to call it.
-        go("account", held.length ? { intent: "new", name } : {});
+        go("account", { intent: "new", name });
     } catch (e) {
         unlocked?.wipe();
         if (e instanceof Unsupported) {
@@ -1235,14 +1366,31 @@ const start = async () => {
     // the device offered every one it had.
     if (session) {
         const device = loadDevice();
-        const making = !!device.pendingName && !!loadRememberedCredential();
         const intent = query.get("intent");
         const takingOver = step === "account" && (intent === "recover" || intent === "import");
-        if (!device.accounts.length && !making && !takingOver) {
+        if (!device.accounts.length && !takingOver) {
             clearGuestSession();
             session = undefined;
         }
     }
+    // A sign-up under way (signup.ts): back from the provider, choosing
+    // the username, back from the vault's page with the passkey that was
+    // made for it, or come back to after the page was left. It has a
+    // session of its own, and there is none of a passkey's.
+    if (loadSignUp()) {
+        if (!session && (query.get("signup") === "1" || !step)) {
+            await runSignupStep(signupEnv(), back?.resume.kind === "signup" ? back : undefined);
+            return;
+        }
+        // Someone signed in here since, or came for something else.
+        if (session) await endSignUp();
+    }
+    if (back?.resume.kind === "signup") {
+        // The sign-up it was for is gone (its session ran out).
+        back.unlocked?.wipe();
+        window.sessionStorage.setItem(SAY_ONCE_KEY, "That sign-up took too long. Start again below.");
+    }
+
     const forget = $("btn-forget");
     forget.addEventListener("click", async () => {
         working("Signing out");
@@ -1317,7 +1465,7 @@ const start = async () => {
             $("headline").textContent = "Another account";
             $("lede").textContent =
                 "Pick a name for it. It gets a passkey of its own. Or enter the name of an account you already have, to sign in to it here.";
-            setButton(NEUTRAL_BUTTON);
+            setButton(neutralButton());
             setBelow("", { label: "Back", run: () => window.history.back() });
             return;
         }
@@ -1405,34 +1553,24 @@ const start = async () => {
 
     await verifyRemembered();
     renderWelcome();
-    // Sent back from the account step: the name picked here could not be
-    // had after all (somebody took it while its owner was being verified).
-    // Said once; a reload does not repeat it.
-    const startedOver = window.sessionStorage.getItem(STARTED_OVER_KEY);
-    if (startedOver) {
-        window.sessionStorage.removeItem(STARTED_OVER_KEY);
-        let said: StartedOver | undefined;
-        try {
-            said = JSON.parse(startedOver) as StartedOver;
-        } catch {
-            said = undefined;
-        }
-        if (said && typeof said.name === "string" && ANY_NAME_RULE.test(said.name)) {
-            const { name, problem, passkey } = said;
-            setNotice(
-                `${name} can't be used any more${typeof problem === "string" && problem ? `: ${problem}` : "."} Each account has a passkey of its own, so choose another name and a passkey is made for it.` +
-                    (passkey === "removed"
-                        ? ` Your password manager was told to remove the passkey made for ${name}.`
-                        : passkey === "left"
-                          ? ` The passkey made for ${name} opens nothing; you can delete it from your password manager.`
-                          : ""),
-            );
-            return;
-        }
+    // Sent back here by a step of this page, with something to say. Said
+    // once; a reload does not repeat it.
+    const said = window.sessionStorage.getItem(SAY_ONCE_KEY);
+    window.sessionStorage.removeItem(SAY_ONCE_KEY);
+    if (said) setNotice(said.slice(0, 600));
+    // An account a sign-up made without getting to its end: its passkey
+    // signs in to it, with nothing typed again.
+    const logInAs = window.sessionStorage.getItem(LOG_IN_KEY);
+    window.sessionStorage.removeItem(LOG_IN_KEY);
+    if (logInAs && ANY_NAME_RULE.test(logInAs)) {
+        $<HTMLInputElement>("start-name").value = logInAs;
+        if (!said) void signIn();
+        return;
     }
+    if (said) return;
     if (networkChanged) {
         setNotice(
-            "This network was started afresh since you were last here. Your passkey still works; sign up again to create your account on it.",
+            "This network was started afresh since you were last here. Your passkey still works: sign up again below, and it is used for your account here.",
         );
     }
 };

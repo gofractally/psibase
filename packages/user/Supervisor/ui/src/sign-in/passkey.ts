@@ -145,8 +145,10 @@ const HOP_KEY = "psibase.sign-in.passkey-hop.v1";
 
 /** What the page was doing when it sent the visitor to the vault's page. */
 export type Resume =
-    | { kind: "signin"; name: string; exists: boolean; reuse: boolean }
+    | { kind: "signin"; name: string; exists: boolean }
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
+    /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
+    | { kind: "signup"; name: string }
     /** An owner action on a step of this page: the visitor chooses it again. */
     | { kind: "unlock" };
 

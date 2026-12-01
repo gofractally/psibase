@@ -70,59 +70,62 @@ const sessionSub = async (p, host = app) => {
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
 const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await page.waitForLoadState("networkidle"); await page.waitForTimeout(500); };
+// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
+const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
 const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
 const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
 
+// A first account: the sign-in provider, then the username it proposes,
+// then the passkey for that name (gofractally/psibase#2334).
 const signUp = async (p, name) => {
-    await step(p, `${name}: types a free name, makes a passkey and is taken to verify`, async (page) => {
+    await step(p, `${name}: a name that is no account is not signed up by Log in; the provider is asked first, under a session that opens no app, and no passkey exists yet`, async (page) => {
         await page.goto(`${S}://${app}.${root}/`);
         await page.waitForSelector("#view-welcome:not([hidden])");
         await page.fill("#start-name", "abc");
         await page.click("#btn-create");
         await page.waitForSelector("#notice:not([hidden])", { timeout: 30000 });
         const hint = await page.textContent("#notice");
-        await page.fill("#start-name", name);
+        if (!hint.includes("There is no account called abc")) throw new Error("the page said: " + hint);
         await snap(p, "start");
-        await page.click("#btn-create");
-        await page.waitForSelector("#acct-providers button", { timeout: 60000 });
+        await page.click("#start-providers button >> nth=0");
+        await provider(page, name);
+        await page.waitForSelector("#acct-name-form:not([hidden]) #acct-create:not([disabled])", { timeout: 60000 });
+        const proposed = await page.inputValue("#acct-name");
+        if (proposed !== name) throw new Error(`the name proposed is "${proposed}", not the provider's "${name}"`);
         if (await sessionSub(p)) throw new Error("the app was given a session before there was an account");
-        // Signed in with a passkey but no account: the node does not serve an app's page.
+        // Verified by the provider but with no account: the node does not serve an app's page.
         const tab = await p.context.newPage();
         await tab.goto(`${S}://${app}.${root}/`);
         await tab.waitForLoadState("domcontentloaded");
         const landed = new URL(tab.url());
         await tab.close();
         if (!landed.host.startsWith("supervisor.") || !landed.pathname.endsWith("/sign-in.html")) throw new Error("without an account the app's page was served: " + landed.href);
-        // Nor does the node answer an app's API for the passkey-only session's token, beyond what signing up needs.
-        const token = await page.evaluate(() => JSON.parse(window.localStorage.getItem("psibase.guest-session.v1") ?? "{}").token);
-        if (!token) throw new Error("no passkey session token on the sign-in page");
+        // Nor does the node answer an app's API for the token of the session the sign-up made for itself, beyond what signing up needs.
+        const token = await page.evaluate(() => JSON.parse(window.sessionStorage.getItem("psibase.sign-up.v1") ?? "{}").token);
+        if (!token) throw new Error("the sign-up has no session of its own on the sign-in page");
+        if (await page.evaluate(() => window.localStorage.getItem("psibase.guest-session.v1"))) throw new Error("the sign-up's session was kept where a passkey's belongs");
         const ask = async (svc, path, method = "POST") => (await p.context.request.fetch(`${S}://${svc}.${root}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/graphql" }, data: method === "POST" ? "{ __typename }" : undefined })).status();
         const refused = [await ask("tokens", "/graphql"), await ask(app, "/markets", "GET"), await ask("explorer", "/graphql")];
         const allowed = [await ask("auth-sig", "/graphql"), await ask("dyn-ld", "/graphql"), await ask("tokens", "/plugin.wasm", "GET")];
-        if (refused.some((c) => c !== 401)) throw new Error("a passkey-only token was answered by an app's API: " + refused.join(","));
+        if (refused.some((c) => c !== 401)) throw new Error("a sign-up's token was answered by an app's API: " + refused.join(","));
         if (allowed.some((c) => c === 401)) throw new Error("what signing up needs was refused: " + allowed.join(","));
         const creds = (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials;
-        return `short name: ${hint}; passkeys on the device: ${creds.length}`;
+        if (creds.length) throw new Error(`a passkey was made before the name was chosen: ${creds.length}`);
+        return `not an account: ${hint}; passkeys on the device: ${creds.length}`;
     });
-    await step(p, `${name}: verifies with the provider and the name is the one typed`, async (page) => {
-        await page.click("#acct-providers button >> nth=0");
-        await provider(page, name);
-        await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-        const prefilled = await page.inputValue("#acct-name");
-        if (prefilled !== name) throw new Error(`name form holds "${prefilled}", expected the picked name`);
-        await page.waitForSelector("#acct-create:not([disabled])");
-        await snap(p, "name");
-        return "prefilled with the picked name";
-    });
-    await step(p, `${name}: account is created with owner and active keys`, async (page) => {
+    await step(p, `${name}: the username the provider gave is created with one passkey made for it, with owner and active keys, and the sign-up's own session is gone`, async (page) => {
         p.log.length = 0;
         await page.click("#acct-create");
-        await onApp(page); await page.waitForLoadState("networkidle");
+        await onApp(page); await idle(page);
         const r = await record(p, name);
         const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
         const puts = p.log.filter((l) => l.includes("LIST_PUT")).length;
+        // The passkey is made once, and what it unlocked serves the whole of the creation.
+        if (prompts !== 1) throw new Error(`the passkey was asked for ${prompts} time(s)`);
+        const creds = (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials;
+        if (creds.length !== 1) throw new Error(`the device has ${creds.length} passkeys`);
         return `${await expectSub(p, name)}; state ${r.state}, partner ${r.partner}, seqs ${r.owner.seq}/${r.active.seq}; passkey prompts ${prompts}; writes to the node's list ${puts}`;
     });
 };
@@ -150,8 +153,14 @@ await step(a, "a browser whose data is from another chain starts clean, keeping 
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 30000 });
     const state = await page.evaluate(() => ({ accounts: localStorage.getItem("psibase.accounts.v1"), session: localStorage.getItem("psibase.guest-session.v1"), passkey: !!localStorage.getItem("psibase.has-passkey.v1") }));
     const text = [await page.textContent("#headline"), await page.textContent("#btn-create-label")].join(" / ");
-    if (state.accounts || state.session || !state.passkey) throw new Error(JSON.stringify(state));
+    // What is left names no account: only that the passkey was carried
+    // over, so that the next sign-up uses it and the page can say why the
+    // accounts are gone.
+    const kept = state.accounts ? JSON.parse(state.accounts) : { accounts: [] };
+    if (kept.accounts.length || kept.current || kept.pendingName || state.session || !state.passkey) throw new Error(JSON.stringify(state));
     if (text.includes(A)) throw new Error("still greets the old account: " + text);
+    const said = (await page.locator("#view-welcome").innerText()).replace(/\s+/g, " ");
+    if (!said.includes("This network was started afresh since you were last here")) throw new Error("the page does not say the network was started afresh: " + said.slice(0, 200));
     // The passkey still works: the account is on this (unchanged) chain, so it comes back.
     if (await page.inputValue("#start-name")) throw new Error("the name field still holds a name from the other chain");
     await page.fill("#start-name", A);
