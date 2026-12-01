@@ -214,7 +214,7 @@ class FakeSocket {
     binaryType = "";
     onopen?: (() => void) | null;
     onmessage?: ((message: { data: ArrayBuffer }) => void) | null;
-    onclose?: (() => void) | null;
+    onclose?: ((event?: { code: number }) => void) | null;
     onerror?: (() => void) | null;
     constructor(readonly url: string) {
         FakeSocket.all.push(this);
@@ -242,10 +242,17 @@ describe("the relay", () => {
         const handlers: CallHandler[] = [];
         const asked: string[] = [];
         let token: string | undefined = "tok";
-        registerOwnEvents(handlers, async (origin) => {
-            asked.push(origin);
-            return { app: "myapp", origin, token };
-        });
+        // How often the supervisor was told that the chain moved (it
+        // forgets the query answers it remembers then).
+        let moved = 0;
+        registerOwnEvents(
+            handlers,
+            async (origin) => {
+                asked.push(origin);
+                return { app: "myapp", origin, token };
+            },
+            () => moved++,
+        );
         const ask = (id: string, query?: string) =>
             handlers[0].dispatch({
                 // A page cannot choose the service or give a token: anything
@@ -298,8 +305,13 @@ describe("the relay", () => {
         expect(posted).toEqual([]);
 
         say(first, result(sub, 5, 200, '{"data":1}'));
+        // An answer is no news of a change; events are, each time they
+        // are passed on, and the page will ask its service again for them.
+        const before = moved;
         say(first, events(7, sub, mine, empty));
+        expect(moved).toBe(before + 1);
         say(first, events(7, sub + 1, mine));
+        expect(moved).toBe(before + 1); // another subscription's: not passed on
         expect(payloads(0)).toEqual([
             { kind: "result", block: 5, status: 200, body: '{"data":1}' },
             { kind: "events", block: 6, bodies: [new Uint8Array(mine)] },
@@ -315,6 +327,7 @@ describe("the relay", () => {
         // A reset is the whole socket's; a gap is this subscription's.
         say(first, reset(8));
         say(first, gap(sub, 4));
+        expect(moved).toBe(before + 3);
         expect(payloads(3)).toEqual([
             { kind: "reset", block: 8 },
             { kind: "gap", block: 4 },
@@ -406,6 +419,23 @@ describe("the relay", () => {
             ["three", { kind: "closed" }],
             ["four", { kind: "closed" }],
             ["five", { kind: "reset", block: 9 }],
+        ]);
+
+        // A node with no place for the socket answers the query and then
+        // closes it with the code for that: the page is told the answer,
+        // and then that this is why nothing more will come.
+        const from = posted.length;
+        ask("six", "{ q }");
+        expect(await sent(third, 1, 2)).toEqual([
+            PYTHON.unsubscribe,
+            query(sub + 7, "{ q }"),
+        ]);
+        say(third, result(sub + 7, 11, 200, "as of 11"));
+        third.onclose!({ code: 1013 });
+        expect(posted.slice(from).map((p) => [p.data.id, p.data.payload])).toEqual([
+            ["five", { kind: "closed" }],
+            ["six", { kind: "result", block: 11, status: 200, body: "as of 11" }],
+            ["six", { kind: "closed", full: true }],
         ]);
 
         // A request that is not a query or a stop is not taken at all.

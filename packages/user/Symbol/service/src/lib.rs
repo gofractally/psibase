@@ -471,7 +471,9 @@ pub mod tables {
 
 #[psibase::service(name = "symbol", tables = "tables")]
 pub mod service {
-    use crate::tables::{Assigned, InitRow, InitTable, Mapping, SaleRow, SaleTable, Symbol, SymbolLength};
+    use crate::tables::{
+        Assigned, InitRow, InitTable, Mapping, SaleRow, SaleTable, Symbol, SymbolLength, SymbolLengthTable,
+    };
     use psibase::services::symbol::SID;
     use psibase::services::tokens::{BalanceFlags, Precision, Quantity, TID};
     use psibase::*;
@@ -522,14 +524,29 @@ pub mod service {
         SymbolLength::add(length, initial_price.value, target, floor_price.value);
     }
 
+    /// Offers, in `token` of the `tokens2` service, an escrow of type
+    /// `PAYMENT` that anyone may open for themselves, deposit into, and
+    /// take back from in part; `false` withdraws the offer.
+    fn offer_payment(token: u32, open: bool) {
+        // tokens2's escrow settings: 2 deposits land, 16 may leave in part.
+        const AUTO_DEPOSIT: u8 = 2;
+        const PARTIAL: u8 = 16;
+        tokens2::Wrapper::call().setOffer(token, crate::PAYMENT, open.then_some(AUTO_DEPOSIT | PARTIAL));
+    }
+
     /// Names the token of the `tokens2` service that symbols are sold
     /// for, and lets buyers pay in: it offers, in that token, an escrow of
     /// type `PAYMENT` that anyone may open for themselves, deposit into,
     /// and take back from in part. The token service has no token of the
     /// network's: each service says which token it takes, and this is
-    /// where this one does. Only this service's own account. Naming
-    /// another token later changes what new purchases cost in; what
-    /// buyers paid in of the earlier one stays theirs to withdraw.
+    /// where this one does. Only this service's own account.
+    ///
+    /// The prices of the lengths on sale are amounts of this token, so it
+    /// cannot be changed while any length is on sale: another token, with
+    /// other decimal places or another worth, would reprice all of them
+    /// without anybody having said so. With none on sale another token may
+    /// be named; the offer in the earlier one is withdrawn, and what
+    /// buyers paid in of it stays theirs to take back.
     #[action]
     fn setSaleToken(token_id: u32) {
         assert!(
@@ -540,11 +557,20 @@ pub mod service {
             tokens2::Wrapper::call().getToken(token_id).is_some(),
             "token not found",
         );
+        let now = SaleRow::token();
+        if now == token_id {
+            return;
+        }
+        if now != 0 {
+            assert!(
+                SymbolLengthTable::read().get_index_pk().into_iter().next().is_none(),
+                "{}",
+                format!("the lengths on sale are priced in token #{now}: take them off sale first"),
+            );
+            offer_payment(now, false);
+        }
         SaleTable::read_write().put(&SaleRow { token: token_id }).unwrap();
-        // tokens2's escrow settings: 2 deposits land, 16 may leave in part.
-        const AUTO_DEPOSIT: u8 = 2;
-        const PARTIAL: u8 = 16;
-        tokens2::Wrapper::call().setOffer(token_id, crate::PAYMENT, Some(AUTO_DEPOSIT | PARTIAL));
+        offer_payment(token_id, true);
     }
 
     /// The token of the `tokens2` service that symbols are sold for; 0

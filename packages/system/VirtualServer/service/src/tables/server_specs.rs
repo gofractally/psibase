@@ -9,11 +9,11 @@ const MAX_SERVER_SPECS: ServerSpecs = ServerSpecs {
 impl ServerSpecs {
     pub fn set(new_specs: &Self) {
         new_specs.validate();
-        ServerSpecsTable::read_write().put(new_specs).unwrap();
+        crate::db::write::<ServerSpecsTable, _>().put(new_specs).unwrap();
     }
 
     pub fn get() -> Option<Self> {
-        ServerSpecsTable::read().get_index_pk().get(&())
+        crate::db::read::<ServerSpecsTable, _>().get_index_pk().get(&())
     }
 
     fn validate(&self) {

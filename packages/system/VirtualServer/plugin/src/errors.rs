@@ -1,8 +1,8 @@
 #[derive(Debug, psibase_plugin::ErrorEnum, thiserror::Error)]
 #[repr(u32)]
 pub enum ErrorType {
-    #[error("Network token not found")]
-    NetworkTokenNotFound,
+    #[error("Billing is not initialized: no billing token")]
+    BillingTokenNotFound,
     #[error("No user logged in")]
     NotLoggedIn,
     #[error("Conversion error: {0}")]
@@ -11,4 +11,6 @@ pub enum ErrorType {
     Overflow,
     #[error("Query error: {0}")]
     QueryError(String),
+    #[error("Not enough of the billing token to fuel a new account: {0} needed")]
+    CannotFuelNewAccount(String),
 }

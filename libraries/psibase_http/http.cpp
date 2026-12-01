@@ -103,16 +103,24 @@ namespace psibase::http
       }
 
       ~server_impl() { stop(); }
+      // Whether this server started the node's event hub (a node that
+      // indexes history has started it already)
+      bool startedHub = false;
 
       bool start();
 
       void stop()
       {
-         // Nothing is posted to the strand after this
+         // No socket is subscribed after this. The ring itself is the
+         // node's (its history indexer reads it): it stops with the node.
          if (sharedState)
          {
             if (auto hub = sharedState->uiEvents())
-               hub->stop();
+            {
+               hub->serveSockets.store(false);
+               if (startedHub)
+                  hub->stop();
+            }
          }
          ioc.stop();
          for (auto& t : threads)
@@ -472,13 +480,17 @@ namespace psibase::http
       }
 
       // UI events (gofractally/psibase#2311) are matched to subscribers on
-      // one strand of the server.
+      // a thread of the hub's own.
       if (http_config->ui_events)
       {
          if (auto hub = sharedState->uiEvents())
          {
-            hub->start([strand = net::make_strand(ioc)](std::function<void()> f)
-                       { net::post(strand, std::move(f)); });
+            if (!hub->enabled())
+            {
+               hub->start();
+               startedHub = true;
+            }
+            hub->serveSockets.store(true);
             PSIBASE_LOG(loggers::generic::get(), info) << "UI events are kept and delivered";
          }
       }

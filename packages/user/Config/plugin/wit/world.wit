@@ -137,11 +137,13 @@ interface virtual-server {
     use virtual-server:plugin/types.{billing-config};
 
     /// Initialize the billing system
-    /// A system token must have already been set to enable billing.
     ///
     /// Parameters:
-    /// * `fee-receiver` - The account that will receive the billing fees
-    init-billing: func(fee-receiver: string) -> result<_, error>;
+    /// * `fee-receiver` - The account that will receive the billing fees. It
+    ///   should accept the token, or its fees wait for it as pending transfers.
+    /// * `token-id` - The token (of the token service on `tokens2`) that
+    ///   resources are billed in
+    init-billing: func(fee-receiver: string, token-id: u32) -> result<_, error>;
 
     /// Set network variables
     /// These variables change how the network specs are derived from the server specs.

@@ -276,6 +276,13 @@ export const Layout = () => {
                                         Trying again.
                                     </p>
                                 )}
+                                {status === "not-live" && (
+                                    <p className="text-muted-foreground text-sm">
+                                        The network is busy and your wallet
+                                        could not be loaded yet. Trying again in
+                                        about a minute.
+                                    </p>
+                                )}
                             </div>
                         ) : (
                             <>

@@ -98,6 +98,33 @@ function title(a: ActivityLike, me: string): string {
                 ? `Transfer to ${from.owner} came back`
                 : `Transfer from ${from.holder} went back`;
 
+        // Into the fuel a network's resource service holds for an account,
+        // which pays for that account's transactions. Who paid is known
+        // when it came from a balance.
+        case "fueled": {
+            const payer = from.holder === from.owner ? from.holder : "";
+            if (to.owner === me) {
+                if (payer === me) return "Bought fuel";
+                return payer
+                    ? `${payer} gave you fuel`
+                    : "Fuel was added for you";
+            }
+            if (payer === me) return `Bought fuel for ${to.owner}`;
+            return payer
+                ? `${payer} bought fuel for ${to.owner}`
+                : `Fuel was added for ${to.owner}`;
+        }
+        // Out of it: the service took the price of what the account did.
+        case "fuel-used":
+            return from.owner === me
+                ? "Paid from your fuel"
+                : `Paid from the fuel of ${from.owner}`;
+        // And back into it from the service: part of a price given back.
+        case "fuel-returned":
+            return to.owner === me
+                ? `${to.holder} gave fuel back`
+                : `${to.holder} gave fuel back to ${to.owner}`;
+
         // From a balance into an escrow. Only an account itself spends
         // its balance, so who paid is known.
         case "held": {

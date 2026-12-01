@@ -14,8 +14,10 @@ const A3 = A.slice(0, -1) + "y";
 // The app the visitor is on their way to. It has to have a page on the
 // chain under test: set APP where "exchange" is not installed.
 const app = process.env.APP ?? "exchange";
-// A second app, for what an app sees of the visitor's other accounts.
-const other = process.env.OTHER_APP ?? "www";
+// A second app, for what an app sees of the visitor's other accounts:
+// one that asks which account to use (the home page and the wallet are
+// entered as whoever is signed in, with nothing asked).
+const other = process.env.OTHER_APP ?? "explorer";
 const root = `psibase.localhost:${port}`;
 const shots = process.env.SHOTS ?? "/tmp/pw-signin/shots";
 const exe = path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
@@ -134,6 +136,18 @@ const signUp = async (p, name) => {
     });
 };
 
+// On a network that bills, a new account's first fuel is bought by the
+// account that creates it. The command line reads the balances; the
+// helper is beside the wallet's scripts, and CHAIN_CLI names it when this
+// script is run from a copy.
+const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
+const cli = findCli(port);
+const billed = cli?.networkToken() || 0;
+/** What an account can spend of the network's token, in its smallest unit. */
+const balance = (who) => Number(cli.pushed([{ sender: "prod", service: "tokens2", method: "getBalance", data: { token_id: billed, account: who } }], "tokens2", "getBalance")?.value ?? -1);
+// A name that is never created: its would-be creator cannot pay.
+const A4 = A.slice(0, -1) + "x";
+
 const a = await person("A");
 await signUp(a, A);
 
@@ -236,16 +250,37 @@ await step(a, "Create another account from the manage view: it is named on the f
     await page.click("#btn-create");
     await page.waitForSelector(`#acct-list button:has-text("with ${A}")`, { timeout: 60000 });
     const asked = (await page.textContent("#acct-title")).trim();
+    // Where the network bills, the page says what the creating account
+    // pays for the new one's fuel before anything is confirmed.
+    const lede = (await page.textContent("#acct-lede")).trim();
+    const cost = lede.match(new RegExp(`${A} pays about ([\\d.]+) ([A-Z]+) for its fuel`));
+    if (billed && !cost) throw new Error(`the page does not say what ${A} pays: ${lede}`);
+    if (!billed && !lede.includes(`${A} pays for it`)) throw new Error(`on a network that does not bill the page says: ${lede}`);
+    const had = billed ? balance(A) : 0;
     await page.click(`#acct-list button:has-text("with ${A}")`);
     await onApp(page);
     const r = await record(a, A2);
     if (r.partner !== A) throw new Error("partner of the second account is " + r.partner);
+    let fuel = "";
+    if (billed) {
+        // The creator paid about what the page said (the price moves with
+        // what the network's resources cost, and is taken when the account
+        // is created: a hundredth either way is allowed here), and the new
+        // account was given none of the token itself: what it has is fuel,
+        // which the next step shows by having it send a transaction of its
+        // own.
+        const paid = had - balance(A);
+        const said = Math.round(Number(cost[1]) * 10000);
+        if (paid <= 0 || Math.abs(paid - said) > said / 100) throw new Error(`${A} paid ${(paid / 10000).toFixed(4)}, and the page said about ${cost[1]} ${cost[2]}`);
+        if (balance(A2) !== 0) throw new Error(`${A2} was given ${balance(A2) / 10000} of the token`);
+        fuel = `; ${A} paid ${(paid / 10000).toFixed(4)} ${cost[2]} for its fuel, and the page said about ${cost[1]}`;
+    }
     const made = a.log.filter((l) => l.includes("PASSKEY_PROMPT create")).length;
     if (made !== 1) throw new Error(`${made} passkeys were created`);
     if ((await passkeyOf(a, A)) === (await passkeyOf(a, A2))) throw new Error("the two accounts share a passkey");
     await manage(page, A2);
     const names = await page.locator(".si-acct .si-dest-host").allTextContents();
-    return `"${title}", then "${asked}"; ${await expectSub(a, A2)}; partner ${r.partner}; on this browser: ${names.join(", ")}`;
+    return `"${title}", then "${asked}"; ${await expectSub(a, A2)}; partner ${r.partner}; on this browser: ${names.join(", ")}${fuel}`;
 });
 
 await step(a, "an owner action on each account asks for that account's own passkey, and no other", async (page) => {
@@ -265,14 +300,40 @@ await step(a, "an owner action on each account asks for that account's own passk
     return out.join("; ");
 });
 
+await step(a, "an account that cannot pay for a new account's fuel is not offered as its creator, and the page says why", async (page) => {
+    if (!billed) return "this network does not bill";
+    // The second account has fuel and none of the token.
+    await manage(page, A2);
+    await page.click("text=Create another account");
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 30000 });
+    await page.fill("#start-name", A4);
+    await page.click("#btn-create");
+    const rich = page.locator(`#acct-list button[data-creator="${A}"]`);
+    await rich.waitFor({ timeout: 60000 });
+    const poor = page.locator(`#acct-list button[data-creator="${A2}"]`);
+    if (!(await poor.isDisabled())) throw new Error(`${A2}, which has none of the token, is offered as the creator`);
+    const why = (await poor.textContent()).trim();
+    if (!new RegExp(`^${A2} has too little to fuel a new account: about [\\d.]+ [A-Z]+ is needed\\.$`).test(why)) throw new Error(`the page says: ${why}`);
+    if (await rich.isDisabled()) throw new Error(`${A}, which can pay, is not offered`);
+    await snap(a, "creator-too-poor");
+    if (await record(a, A4)) throw new Error(`${A4} was created`);
+    // The passkey made for the name that was not created is taken off the
+    // device again: the steps after this count on which passkeys it has.
+    const { credentials } = await a.cdp.send("WebAuthn.getCredentials", { authenticatorId: a.authenticatorId });
+    for (const c of credentials)
+        if (Buffer.from(c.userHandle ?? "", "base64").toString().split("@")[0] === A4)
+            await a.cdp.send("WebAuthn.removeCredential", { authenticatorId: a.authenticatorId, credentialId: c.credentialId });
+    return why;
+});
+
 await step(a, "new device again, one that has only the first account's passkey: the name and the passkey sign in as that account, and it does not bring the other one along", async (page) => {
     // (A browser that does not know which passkey is an account's lets the
     // person pick among those on the device. A virtual device picks for
     // them, either one, so this device is given one to pick. Signing in
     // with the wrong one of two is in sign-in-flow.mjs.)
     const { credentials } = await a.cdp.send("WebAuthn.getCredentials", { authenticatorId: a.authenticatorId });
-    const other = credentials.find((c) => Buffer.from(c.userHandle ?? "", "base64").toString().split("@")[0] === A2);
-    await a.cdp.send("WebAuthn.removeCredential", { authenticatorId: a.authenticatorId, credentialId: other.credentialId });
+    const second = credentials.find((c) => Buffer.from(c.userHandle ?? "", "base64").toString().split("@")[0] === A2);
+    await a.cdp.send("WebAuthn.removeCredential", { authenticatorId: a.authenticatorId, credentialId: second.credentialId });
     await newDevice(a);
     a.log.length = 0;
     await page.goto(`${S}://${app}.${root}/`);
@@ -349,9 +410,15 @@ await step(a, `asks to change the partner again, which now waits for ${B}`, asyn
 });
 
 await step(b, "recovery page lists the account and the request; approve it by hand", async (page) => {
+    // The recovery page is the older homepage app's, under the network's
+    // name. It is entered as whoever is signed in; where it asks which
+    // account, B is chosen.
     await page.goto(`${S}://supervisor.${root}/sign-in.html?app=homepage&path=/recovery`);
-    await page.click(`text=Continue as ${B}`);
-    await page.waitForURL((u) => u.pathname === "/recovery", { timeout: 60000 });
+    const there = (u) => u.pathname === "/recovery";
+    const choice = page.locator(`text=Continue as ${B}`);
+    await Promise.race([choice.waitFor({ timeout: 60000 }), page.waitForURL(there, { timeout: 60000 })]).catch(() => {});
+    if (!there(new URL(page.url()))) await choice.click();
+    await page.waitForURL(there, { timeout: 60000 });
     await page.waitForSelector(`text=${A}`, { timeout: 60000 });
     await page.waitForSelector("text=Approve", { timeout: 30000 });
     await snap(b, "recovery-page");

@@ -196,11 +196,19 @@ fn events_keep_the_wallet_current_through_their_bytes() {
     // The token was not in the view: it is missing until supplied.
     assert_eq!(bob.missing_tokens(), vec![t]);
     bob.supply_token(t, tokens2_core::view::read_token(&l, t).unwrap());
-    assert_eq!(bob, snapshot(&l, n("bob"), 2, &BTreeSet::new()));
+    assert_eq!(bob, View { since: bob.since, ..snapshot(&l, n("bob"), 2, &BTreeSet::new()) });
     assert_eq!(wallet(&bob).balances[0].amount, "25.50");
-    // A block the view already covers changes nothing.
-    assert!(apply_bodies(&mut bob, 2, &bodies));
+    // A block before the one the view has come to changes nothing, and
+    // neither does the block a view was read at.
+    assert!(apply_bodies(&mut bob, 1, &bodies));
     assert_eq!(wallet(&bob).balances[0].amount, "25.50");
+    let mut read_at_two = snapshot(&l, n("bob"), 2, &BTreeSet::new());
+    assert!(apply_bodies(&mut read_at_two, 2, &bodies));
+    assert_eq!(wallet(&read_at_two).balances[0].amount, "25.50");
+    // A further part of the block the view has come to is applied: the
+    // node sends a block's events a transaction at a time, and never the
+    // same part twice. (These bodies again are a second transfer of 25.50.)
+    assert!(block_events(&bob, 2, &bodies).is_some());
 }
 
 #[test]
@@ -339,6 +347,24 @@ fn history_names_each_movement_by_where_it_went() {
     assert_eq!(describe(5, at_exchange, ("exchange", "bob", TRADING)), Some("moved"));
     assert_eq!(describe(5, waiting, ("exchange", "bob", TRADING)), Some("moved"));
     assert_eq!(describe(9, own("alice"), own("bob")), None);
+    // Fuel: what a resource service holds for an account to pay for the
+    // account's transactions. Into it, from a balance (bought, or given
+    // by somebody else) or from another escrow; out of it to the service
+    // itself or to what it holds for whoever is paid the fees is fuel
+    // used; back to the account's own balance is an ordinary release.
+    let fuel = ("vserver", "alice", kind::FUEL);
+    assert_eq!(describe(5, own("alice"), fuel), Some("fueled"));
+    assert_eq!(describe(5, own("genesis"), fuel), Some("fueled"));
+    assert_eq!(describe(5, at_exchange, fuel), Some("fueled"));
+    assert_eq!(describe(5, fuel, own("vserver")), Some("fuel-used"));
+    assert_eq!(describe(5, fuel, ("vserver", "prod", 33)), Some("fuel-used"));
+    assert_eq!(describe(5, fuel, own("alice")), Some("released"));
+    // The service gives part of a price back (for what a transaction freed).
+    assert_eq!(describe(5, own("vserver"), fuel), Some("fuel-returned"));
+    assert_eq!(effect_on("alice", own("vserver"), fuel), "neither");
+    // Using fuel moves nobody's balance but the service's.
+    assert_eq!(effect_on("alice", fuel, own("vserver")), "neither");
+    assert_eq!(effect_on("alice", own("alice"), fuel), "outgoing");
 
     // What each did to one person's own balance: only what arrives in
     // it or leaves it counts.
@@ -366,7 +392,7 @@ fn history_names_each_movement_by_where_it_went() {
           "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"tag":"ab","amount":"2550","memo":"rent"}},
         {"cursor":9,"node":{"block":null,"tokenId":1,"kind":5,
           "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"tag":"ab","amount":"2550","memo":""}}
-      ],"pageInfo":{"hasPreviousPage":true}}}}"#;
+      ],"pageInfo":{"hasPreviousPage":true}},"headBlock":412}}"#;
     let raw = history_from_json(json).unwrap();
     assert_eq!(raw.token_ids(), vec![1]);
     let page = raw.page("bob", &BTreeMap::from([(1, 2)])).unwrap();
@@ -383,6 +409,13 @@ fn history_names_each_movement_by_where_it_went() {
     );
     assert_eq!((page.items[1].amount.as_str(), page.items[1].memo.as_str(), page.next.as_str()), ("25.50", "rent", "7"));
     assert_eq!(page.items[1].time, "2026-11-30T01:00:00Z");
+    // The block the page was read at, which the query asks for beside it:
+    // a reader told of a movement in a later block reads again.
+    assert_eq!(page.block, 412);
+    assert!(history_query("alice", 0, 0, "").unwrap().ends_with("headBlock }"));
+    // An answer without it is not a page: nothing could be said of how
+    // far it goes.
+    assert!(history_from_json(r#"{"data":{"history":{"edges":[],"pageInfo":{"hasPreviousPage":false}}}}"#).is_err());
 
     assert!(history_query("alice", 0, 0, "").unwrap().contains("last: 50"));
     assert!(history_query("alice", 3, 500, "42").unwrap().contains(r#"last: 100, tokenId: 3, before: "42""#));

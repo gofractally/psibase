@@ -27,32 +27,28 @@ namespace psibase
    /// what every service is admitted against. One call of it runs for the
    /// length of a block, on this object's thread.
    ///
+   /// The indexer is the second reader of the node's event ring
+   /// (UiEvents.hpp). The chain thread writes each event once, into the
+   /// ring, and does nothing else for the indexer: after a transaction
+   /// that succeeded it stores how far the ring is published and wakes
+   /// whichever reader sleeps. A transaction that fails takes the ring's
+   /// tail back; the indexer never sees it.
+   ///
    /// At the start of the block the service registers a region of its own
-   /// linear memory (`eventsRegion`) and waits (`eventsWait`). The chain
-   /// thread writes each history event straight into that region as it is
-   /// emitted: one copy, from the emitting service's memory into the
-   /// indexer's. After each transaction that succeeded AND emitted, the
-   /// chain thread says how far the region is the block's from now on, and
-   /// the indexer, which reads it in place, is woken: it is at most one
-   /// transaction behind. A transaction that fails leaves bytes past that
-   /// mark, which the next one overwrites; the indexer never sees them.
-   ///
-   /// Records in the region, one after another:
+   /// linear memory (`eventsRegion`) and waits (`eventsWait`). The wait,
+   /// on the indexer's own thread, copies the history events published
+   /// since it last looked out of the ring into that region, and returns
+   /// how far the region is filled. Records in the region, one after
+   /// another:
    ///   [u32 size of the event][u64 service][the packed UiEvent]
+   /// When the region is full and all of it was read, the wait says
+   /// `restart` and fills it again from its front.
    ///
-   /// The region does not move while it is registered: the service
-   /// reserves it before it registers it, and the engine keeps an
-   /// instance's memory where it is (wasmtime reserves the whole address
-   /// range of a 32-bit memory up front; the JIT engines do the same for
-   /// their guard pages). The service hands the region to every wait
-   /// again, and a region that is somewhere else ends the call.
-   ///
-   /// When the region is full the chain thread waits until the indexer
-   /// has read what is the block's, moves what is not yet the block's to
-   /// the front, and goes on: back-pressure inside a block. A transaction
-   /// that emits more than the whole region holds keeps the rest on the
-   /// node's side until it succeeds; then they go through the region a
-   /// part at a time. Nothing is dropped.
+   /// The indexer is never skipped and never loses an event: while a
+   /// block is indexed its history events are always written, the ring's
+   /// writer waits rather than come round to what the indexer has not
+   /// read, and at the end of the block the chain thread waits until the
+   /// indexer has finished.
    ///
    /// The index is in the block's own history database (`DbId::writeOnly`)
    /// and is part of the block's revision: it forks, is saved and is read
@@ -83,26 +79,16 @@ namespace psibase
       // The chain thread. A block is named by the number begin returns;
       // the other calls do nothing for a block that is no longer current.
 
-      /// A block starts on `base`.
-      std::uint64_t begin(BlockNum blockNum, ConstRevisionPtr base);
-      /// A history event was emitted: it is copied into the indexer's
-      /// region. Waits for the region if the indexer has not registered
-      /// it yet, and for room if it is full.
-      void write(std::uint64_t block, AccountNumber service, std::span<const char> event);
-      /// Where the block's writing stands, for a transaction to return to
-      std::uint64_t position(std::uint64_t block) const
-      {
-         if (block != current)
-            return 0;
-         return spill.empty() ? shifted + written : spillBase + spill.size();
-      }
-      /// A transaction failed: what was written since `position` is not
-      /// the block's.
-      void rollback(std::uint64_t block, std::uint64_t position);
-      /// A transaction succeeded: what was written is the block's from now
-      /// on. The indexer is woken only if something was.
-      void publish(std::uint64_t block);
-      /// The block is complete. Waits until its events are indexed.
+      /// A block starts on `base`. Its events are written through `block`
+      /// into the ring of `hub`, which stays until the block is finished
+      /// or abandoned here.
+      std::uint64_t begin(BlockNum         blockNum,
+                          ConstRevisionPtr base,
+                          UiEventHub&      hub,
+                          UiEventBlock&    events);
+      /// The block is complete: what it emitted and has not published is
+      /// published now (through the block's handle, by the caller, before
+      /// this: see BlockContext). Waits until its events are indexed.
       /// Returns the revision that holds the index, or nothing if the
       /// block has no index (the indexer could not run, which is logged).
       ConstRevisionPtr finish(std::uint64_t block);
@@ -118,20 +104,20 @@ namespace psibase
       // The indexer's thread, from inside the call that runs for the
       // block (the `eventsRegion` and `eventsWait` host functions).
 
-      /// The region events of this block are written into.
+      /// The region events of this block are copied into.
       void registerRegion(char* data, std::uint32_t size);
       /// `consumed`: how far the caller has read. Returns how far the
-      /// region is the block's, once that is further; `finished` once the
-      /// block is over and everything was read; `restart` after the chain
-      /// thread moved the region's contents to the front (the caller reads
+      /// region is filled, once that is further; `finished` once the
+      /// block is over and everything was read; `restart` when the region
+      /// was full and is filled again from its front (the caller reads
       /// from 0 again); `abandoned` if the block was dropped. Throws if
       /// `data` is not where the registered region is.
       static constexpr std::int64_t finished  = -1;
       static constexpr std::int64_t abandoned = -2;
       static constexpr std::int64_t restart   = -3;
       std::int64_t waitEvents(const char* data, std::uint32_t consumed);
-      /// The call is over, however it ended: nothing is written into the
-      /// region from here on. Before the instance's memory goes.
+      /// The call is over, however it ended: nothing is copied into the
+      /// region from here on.
       void releaseRegion();
       /// The tree the call built, to be handed to the chain thread
       void setResult(ConstRevisionPtr built);
@@ -166,34 +152,20 @@ namespace psibase
       bool             stopping  = false;
       ConstRevisionPtr result;
 
-      // The region. `region` is set by the indexer's thread and read by
-      // the chain's, under the mutex; `regionState` says without it
-      // whether there is one.
-      enum : int
+      // The ring the current block's events are in (set by begin, under
+      // the mutex), and where the block's records end once it is finishing
+      UiEventHub*   hub = nullptr;
+      std::uint64_t end = 0;
+      // The region: the indexer thread's own
+      char*         region   = nullptr;
+      std::uint32_t capacity = 0;
+      std::uint32_t filled   = 0;
+
+      // What the debug line of the last block said was waited so far
+      struct Said
       {
-         regionPending,  // the indexer has not said yet
-         regionReady,
-         regionNone,  // this block is not indexed
-      };
-      std::atomic<int> regionState{regionNone};
-      char*            region    = nullptr;
-      std::uint32_t    capacity  = 0;
-      std::uint32_t    committed = 0;      // the block's, as the indexer may read
-      std::uint32_t    epoch     = 0;      // bumped when the contents move
-      bool             wantRoom  = false;  // the chain thread waits for the indexer to catch up
-      bool             parked    = false;  // the indexer has, and waits for the move
-      // The chain thread's own
-      std::uint32_t written      = 0;
-      std::uint64_t shifted      = 0;  // bytes that left the front of the region
-      std::uint32_t committedOwn = 0;
-      // Events of a transaction that has emitted more than the whole
-      // region holds, as records, until the transaction succeeds
-      std::vector<char> spill;
-      std::uint64_t     spillBase = 0;  // the position its first byte stands for
-      // Waits for the indexer to have read what is the block's and moves
-      // the rest to the front. False: the block is no longer indexed.
-      bool makeRoom(std::unique_lock<std::mutex>& l);
-      void drainSpill(std::unique_lock<std::mutex>& l);
+         std::uint64_t lag = 0, room = 0, dispatch = 0;
+      } said;
 
       std::thread thread;
    };

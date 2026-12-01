@@ -135,7 +135,8 @@ namespace
                // never see such tokens, and nothing treats it as the user
                // speaking.
                check(header.value.starts_with("__Host-") ||
-                         header.value.starts_with("__Secure-VISITOR="),
+                         header.value.starts_with("__Secure-VISITOR=") ||
+                         header.value.starts_with("__Secure-ANON="),
                      "Only __Host- cookies are allowed");
             }
          }
@@ -198,8 +199,13 @@ namespace
    // write and no call.
    void identifyUser(std::int32_t sock, const HttpRequestRef& req, std::string_view rootHost)
    {
+      // A browser that is not signed in carries the node's id for it
+      // (`__Secure-ANON`): its requests are counted against that visitor
+      // too, which costs the same one call as a session does.
       std::optional<AccountNumber> user;
-      if ((req.getHeader("authorization") || !req.getCookie("__Host-SESSION").empty()) &&
+      std::string                  visitor;
+      if ((req.getHeader("authorization") || !req.getCookie("__Host-SESSION").empty() ||
+           !req.getCookie("__Secure-ANON").empty()) &&
           chainIsBooted())
       {
          HttpRequest credentials{.host        = req.host,
@@ -207,19 +213,22 @@ namespace
                                  .target      = req.target,
                                  .contentType = req.contentType,
                                  .headers     = req.headers};
-         user = to<RTransact>().getUser(std::move(credentials));
+         auto session = to<RTransact>().getSession(std::move(credentials));
+         user         = session.user;
+         visitor      = std::move(session.anon);
       }
+      auto host = XHttp::getService(req.host, rootHost);
       if (user)
       {
          Native::sessionDirect(KvMode::readWrite)
              .open<SocketIdentityTable>()
-             .put(SocketIdentityRow{sock, *user, AccountNumber{}});
+             .put(SocketIdentityRow{sock, *user, AccountNumber{}, {}});
       }
-      else if (auto host = XHttp::getService(req.host, rootHost); host != AccountNumber{})
+      else if (host != AccountNumber{} || !visitor.empty())
       {
          Native::sessionDirect(KvMode::readWrite)
              .open<SocketIdentityTable>()
-             .put(SocketIdentityRow{sock, AccountNumber{}, host});
+             .put(SocketIdentityRow{sock, AccountNumber{}, host, std::move(visitor)});
       }
    }
 }  // namespace
@@ -1084,7 +1093,10 @@ extern "C" [[clang::export_name("serve")]] void serve()
    // __Secure-VISITOR says who to bill; the chain's HTTP service reads it
    // and removes it before any app sees the request.
    req.removeCookies([](std::string_view name)
-                     { return !name.starts_with("__Host-") && name != "__Secure-VISITOR"; });
+                     {
+                        return !name.starts_with("__Host-") && name != "__Secure-VISITOR" &&
+                               name != "__Secure-ANON";
+                     });
 
    // Decide whether this request must be identified before app code runs.
    // Only this service can see the connection, so it makes the decision and

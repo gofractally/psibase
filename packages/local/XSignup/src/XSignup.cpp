@@ -937,6 +937,24 @@ namespace
       return json(req, NameReply{!problem, problem.value_or(""), taken});
    }
 
+   // The chain service that funds new accounts, as much of it as is called here
+   // (packages/user/Genesis).
+   struct Genesis : psibase::Service
+   {
+      static constexpr auto service = AccountNumber{"genesis"};
+      void                  welcome(AccountNumber account);
+      bool                  is_sponsor(AccountNumber account);
+      PSIO_REFLECT(Genesis, method(welcome, account), method(is_sponsor, account))
+   };
+
+   // Whether the chain has that service and it lets this sponsor fund the
+   // accounts it creates.
+   bool fundsNewAccounts(AccountNumber sponsor)
+   {
+      return to<Accounts>().getAccount(Genesis::service).has_value() &&
+             to<Genesis>().is_sponsor(sponsor);
+   }
+
    HttpReply serveCreate(const HttpRequest& req, const SessionInfo& session)
    {
       auto body   = psio::from_ijson<CreateRequest>(req.body);
@@ -981,7 +999,18 @@ namespace
                     // The sponsor, as the sender, becomes the account's
                     // recovery partner.
                     .rawData = psio::to_pssz(std::tuple{name, *owner, *active})};
-      auto   trx = to<XKeys>().signTxFor(std::vector<Action>{std::move(create)}, creationSeconds);
+      std::vector<Action> actions{std::move(create)};
+      // On a network that funds its new accounts (gofractally/psibase#2331), the
+      // sponsor has the account funded in the transaction that creates it: PSI
+      // in its balance and fuel, so that it can act from the start. If the funds
+      // for new accounts are used up, that action fails, and the account is not
+      // created.
+      if (fundsNewAccounts(config.sponsor))
+         actions.push_back(Action{.sender  = config.sponsor,
+                                  .service = Genesis::service,
+                                  .method  = MethodNumber{"welcome"},
+                                  .rawData = psio::to_pssz(std::tuple{name})});
+      auto trx = to<XKeys>().signTxFor(std::move(actions), creationSeconds);
       return json(req, CreateReply{psio::to_pssz(trx), creationSeconds});
    }
 

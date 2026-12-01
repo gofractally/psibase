@@ -131,8 +131,15 @@ export type LiveCounters = {
  * began loading or failed, the connection was lost or made).
  */
 export type LiveFeed = {
-    /** The supervisor's socket to the node. `idle`: not needed (signed out). */
-    connection: "idle" | "connecting" | "open" | "lost";
+    /**
+     * The supervisor's socket to the node. `idle`: not needed (signed out).
+     * `full`: the node answered what it was asked and then closed the
+     * socket, because it sends events to as many as it allows. What is
+     * shown is as of those answers and is not kept current; the
+     * supervisor asks again from time to time (half a minute or more
+     * apart) and says `open` once the node sends it events.
+     */
+    connection: "idle" | "connecting" | "open" | "lost" | "full";
     /** Whether anybody is signed in at this page's app. If not, `apps` is empty. */
     signedIn: boolean;
     /** The signed-in account's name, and nothing else about it. */

@@ -13,6 +13,7 @@
 #include <psibase/fileUtil.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/http.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/log.hpp>
 #include <psibase/node.hpp>
 #include <psibase/prefix.hpp>
@@ -507,13 +508,58 @@ PSIO_REFLECT(MemStats,
              wasmCode,
              unclassified)
 
+// What the chain thread did for the readers of the event ring since the
+// node started (gofractally/psibase#2311): the sockets' dispatch thread
+// and the history indexer. Times are microseconds the chain thread waited.
+struct EventStats
+{
+   std::uint64_t written              = 0;  // events copied into the ring
+   std::uint64_t skipped              = 0;  // events no reader wanted
+   std::uint64_t published            = 0;  // transactions and block ends published
+   std::uint64_t dispatchWaits        = 0;  // waits for the dispatch thread (at most the budget)
+   std::uint64_t dispatchWaitMicros   = 0;
+   std::uint64_t dispatchLate         = 0;  // of those, given up on
+   std::uint64_t dispatchLapped       = 0;  // the dispatch thread was written over
+   std::uint64_t subscribers          = 0;  // sockets subscribed now: counted against the limit
+   std::uint64_t answerOnly           = 0;  // sockets over the limit that only answer queries, now
+   std::uint64_t socketsShed          = 0;  // connections closed "too slow" for their backlog
+   std::uint64_t socketsRefused       = 0;  // subscriptions over --max-websockets
+   std::uint64_t indexedBlocks        = 0;
+   std::uint64_t indexLagWaits        = 0;  // waits for the indexer between transactions
+   std::uint64_t indexLagWaitMicros   = 0;
+   std::uint64_t indexLate            = 0;
+   std::uint64_t indexRoomWaits       = 0;  // waits rather than write over what it had not read
+   std::uint64_t indexRoomWaitMicros  = 0;
+   std::uint64_t indexEndWaitMicros   = 0;  // waits for the index at the end of a block
+};
+PSIO_REFLECT(EventStats,
+             written,
+             skipped,
+             published,
+             dispatchWaits,
+             dispatchWaitMicros,
+             dispatchLate,
+             dispatchLapped,
+             subscribers,
+             answerOnly,
+             socketsShed,
+             socketsRefused,
+             indexedBlocks,
+             indexLagWaits,
+             indexLagWaitMicros,
+             indexLate,
+             indexRoomWaits,
+             indexRoomWaitMicros,
+             indexEndWaitMicros)
+
 struct Perf
 {
    std::int64_t                           timestamp;
    std::optional<MemStats>                memory;
    std::optional<std::vector<ThreadInfo>> tasks;
+   std::optional<EventStats>              events;
 };
-PSIO_REFLECT(Perf, timestamp, memory, tasks)
+PSIO_REFLECT(Perf, timestamp, memory, tasks, events)
 
 // The I-JSON of a reply body. It is written on an HTTP thread, where
 // nothing catches: a value without a JSON text (a string that is not UTF-8,
@@ -670,6 +716,82 @@ void to_openmetrics_text(const Perf& perf, S& stream)
 // Usage metering (gofractally/psibase#2270): totals per kind of identity.
 // No per-identity labels: their number is not bounded by anything the
 // operator controls, and client addresses would leave the node.
+// The event ring's counters (gofractally/psibase#2311): what the chain
+// thread wrote, and how long it waited for the ring's two readers
+void write_om_events(const Perf& perf, auto& stream)
+{
+   if (!perf.events)
+      return;
+   const auto& e       = *perf.events;
+   auto        counter = [&](std::string_view name, std::string_view unit, std::string_view help,
+                      const std::string& value)
+   {
+      write_om_descriptor(name, "counter", unit, help, stream);
+      std::string line{name};
+      line += "_total ";
+      line += value;
+      line += '\n';
+      stream.write(line.data(), line.size());
+   };
+   auto count   = [](std::uint64_t n) { return std::to_string(n); };
+   auto seconds = [](std::uint64_t us) { return std::to_string(us) + "e-6"; };
+   counter("psinode_events_written", "", "Events copied into the event ring", count(e.written));
+   counter("psinode_events_skipped", "", "Events no reader wanted", count(e.skipped));
+   counter("psinode_events_published", "", "Transactions and block ends published to the ring",
+           count(e.published));
+   counter("psinode_events_dispatch_waits", "",
+           "Times the chain thread waited for the socket dispatch thread", count(e.dispatchWaits));
+   counter("psinode_events_dispatch_wait_seconds", "seconds",
+           "Time the chain thread waited for the socket dispatch thread",
+           seconds(e.dispatchWaitMicros));
+   counter("psinode_events_dispatch_late", "",
+           "Times the chain thread went on without the socket dispatch thread",
+           count(e.dispatchLate));
+   counter("psinode_events_dispatch_lapped", "",
+           "Times the socket dispatch thread was written over", count(e.dispatchLapped));
+   {
+      write_om_descriptor("psinode_events_subscribers", "gauge", "",
+                          "Sockets subscribed to events now (counted against --max-websockets)",
+                          stream);
+      auto line = "psinode_events_subscribers " + std::to_string(e.subscribers) + "\n";
+      stream.write(line.data(), line.size());
+   }
+   {
+      write_om_descriptor("psinode_events_answer_only_sockets", "gauge", "",
+                          "Sockets over --max-websockets that only answer queries until they "
+                          "are closed, now",
+                          stream);
+      auto line = "psinode_events_answer_only_sockets " + std::to_string(e.answerOnly) + "\n";
+      stream.write(line.data(), line.size());
+   }
+   counter("psinode_events_sockets_shed", "",
+           "Connections closed as too slow while the socket dispatch thread was behind",
+           count(e.socketsShed));
+   counter("psinode_events_sockets_refused", "",
+           "Subscriptions refused because the node had as many subscribers as it takes",
+           count(e.socketsRefused));
+   counter("psinode_events_indexed_blocks", "", "Blocks whose history was indexed",
+           count(e.indexedBlocks));
+   counter("psinode_events_index_lag_waits", "",
+           "Times the chain thread waited for the history indexer between transactions",
+           count(e.indexLagWaits));
+   counter("psinode_events_index_lag_wait_seconds", "seconds",
+           "Time the chain thread waited for the history indexer between transactions",
+           seconds(e.indexLagWaitMicros));
+   counter("psinode_events_index_late", "",
+           "Times the chain thread went on within a block without the history indexer",
+           count(e.indexLate));
+   counter("psinode_events_index_room_waits", "",
+           "Times the chain thread waited rather than write over unread history",
+           count(e.indexRoomWaits));
+   counter("psinode_events_index_room_wait_seconds", "seconds",
+           "Time the chain thread waited rather than write over unread history",
+           seconds(e.indexRoomWaitMicros));
+   counter("psinode_events_index_end_wait_seconds", "seconds",
+           "Time the chain thread waited for the history index at the end of a block",
+           seconds(e.indexEndWaitMicros));
+}
+
 void write_om_usage(const std::vector<psibase::UsageMeter::KindTotal>& totals, auto& stream)
 {
    if (totals.empty())
@@ -1086,6 +1208,32 @@ Perf get_perf(const SharedState& state)
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();
    result.memory    = getMemStats(state);
+   if (auto hub = const_cast<SharedState&>(state).uiEvents())
+   {
+      const auto& c    = hub->counters;
+      auto        read = [](const std::atomic<std::uint64_t>& v)
+      { return v.load(std::memory_order_relaxed); };
+      result.events = EventStats{
+          .written             = read(c.written),
+          .skipped             = read(c.skipped),
+          .published           = read(c.published),
+          .dispatchWaits       = read(c.lagWaits),
+          .dispatchWaitMicros  = read(c.lagWaitMicros),
+          .dispatchLate        = read(c.lagExceeded),
+          .dispatchLapped      = read(c.lapped),
+          .subscribers         = hub->subscribers(),
+          .answerOnly          = psibase::eventLimits().answerOnly.load(),
+          .socketsShed         = read(c.shed),
+          .socketsRefused      = read(c.refused),
+          .indexedBlocks       = read(c.indexedBlocks),
+          .indexLagWaits       = read(c.indexLagWaits),
+          .indexLagWaitMicros  = read(c.indexLagWaitMicros),
+          .indexLate           = read(c.indexLagExceeded),
+          .indexRoomWaits      = read(c.indexRoomWaits),
+          .indexRoomWaitMicros = read(c.indexRoomWaitMicros),
+          .indexEndWaitMicros  = read(c.indexEndWaitMicros),
+      };
+   }
    std::error_code                     error;
    std::filesystem::directory_iterator tasks("/proc/self/task", error);
    if (!error)
@@ -1488,6 +1636,13 @@ void run(const std::string&              db_path,
    // transaction behind the chain's (gofractally/psibase#2311).
    system->eventIndexer = std::make_shared<psibase::EventIndexer>(
        [sharedState] { return sharedState->getSystemContext(); });
+   // It reads them out of the node's event ring, which is therefore
+   // there whether or not the node serves sockets
+   if (auto hub = sharedState->uiEvents())
+   {
+      hub->lagBudgetMs = psibase::eventLimits().lagBudgetMs.load();
+      hub->start();
+   }
    auto proofSystem = sharedState->getSystemContext();
 
    // Usage metering: continue from the stored counters and tell the
@@ -1980,6 +2135,7 @@ void run(const std::string&              db_path,
                 TextWriter        stream{data};
                 write_om_mem(result, stream);
                 write_om_tasks(result, stream);
+                write_om_events(result, stream);
                 write_om_usage(usage, stream);
                 stream.write("# EOF\n", 6);
                 return data;
@@ -2376,6 +2532,21 @@ int main(int argc, char* argv[])
    opt("service-threads", po::value(&service_threads)->default_value(1, "")->value_name("num"),
        "The number of threads that run async actions posted by services");
    // UI events (gofractally/psibase#2311). Read when the node starts.
+   opt("max-websockets",
+       po::value<std::uint32_t>()->default_value(4096)->value_name("num")->notifier(
+           [](std::uint32_t n) { psibase::eventLimits().maxSubscribers = n; }),
+       "The most WebSocket connections that are subscribed to events at once. One more is not "
+       "subscribed: its queries are answered, and it is closed (1013, \"too many subscribers\") "
+       "when it has asked nothing for 2 s, at the latest after 10 s; and no more of those are "
+       "held at once than this number either. (When the thread that serves them falls more "
+       "than 50 ms behind the chain, the hundredth of them with the most waiting is closed with "
+       "the reason \"too slow\")");
+   opt("socket-lag-budget",
+       po::value<std::uint32_t>()->default_value(50)->value_name("ms")->notifier(
+           [](std::uint32_t ms) { psibase::eventLimits().lagBudgetMs = ms; }),
+       "How far the thread that serves event subscriptions may be behind the chain. The chain "
+       "waits for it at most this long, once; and each transaction it comes to this late closes "
+       "the hundredth of the subscribed connections with the most waiting (\"too slow\")");
    opt("ui-events", po::value(&ui_events)->default_value(true, "on"),
        "Keep the UI events that services emit and deliver them to the WebSockets that subscribe. "
        "Off, a node keeps none and nobody can subscribe");

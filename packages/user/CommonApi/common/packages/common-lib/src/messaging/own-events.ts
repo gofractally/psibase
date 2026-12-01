@@ -36,7 +36,11 @@ export type OwnEventsRequest = {
  * - `gap`: the node could not send the events that follow the answer;
  * - `closed`: nothing more will come for this request (the socket closed or
  *   failed, the node refused the token, another request took its place, or
- *   the page asked to stop).
+ *   the page asked to stop). With `full`, the node closed the socket
+ *   because it sends events to as many as it allows: it answered the query
+ *   first if it could (that `result` came before this and stands), it will
+ *   send no events, and asked again at once it would do the same. Ask
+ *   again after half a minute or more.
  * After `reset`, `gap` or `closed`, ask again to go on: a query that names
  * the user is the wrong one after a change of user.
  */
@@ -44,7 +48,7 @@ export type OwnEvents =
     | { kind: "result"; block: number; status: number; body: string }
     | { kind: "events"; block: number; bodies: Uint8Array[] }
     | { kind: "reset" | "gap"; block: number }
-    | { kind: "closed" };
+    | { kind: "closed"; full?: boolean };
 
 /** Supervisor to page. */
 export interface OwnEventsMessage {

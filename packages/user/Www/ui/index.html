@@ -244,6 +244,9 @@
                 background: var(--ok);
                 animation: none;
             }
+            [data-connection="not-live"] .dot {
+                animation: none;
+            }
             [data-connection="lost"] .dot,
             [data-connection="error"] .dot,
             [data-connection="refused"] .dot {

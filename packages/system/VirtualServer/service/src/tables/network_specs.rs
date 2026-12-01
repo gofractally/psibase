@@ -62,7 +62,7 @@ impl NetworkSpecs {
         let server_specs = ServerSpecs::get().unwrap_or_default();
         let vars = NetworkVariables::get();
 
-        let table = NetworkSpecsTable::read_write();
+        let table = crate::db::write::<NetworkSpecsTable, _>();
         let old_specs = table.get_index_pk().get(&()).unwrap_or_default();
 
         let new_specs = NetworkSpecs {
@@ -85,7 +85,7 @@ impl NetworkSpecs {
     }
 
     pub fn get_assert() -> Self {
-        NetworkSpecsTable::read()
+        crate::db::read::<NetworkSpecsTable, _>()
             .get_index_pk()
             .get(&())
             .expect("Network specs not yet initialized")

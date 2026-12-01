@@ -10,7 +10,8 @@ namespace psibase
       constexpr std::string_view localIds[] = {"unix", "loopback", "node", "unknown"};
 
       constexpr UsageKind baseKinds[] = {UsageKind::local, UsageKind::ip, UsageKind::account,
-                                         UsageKind::peer, UsageKind::guest, UsageKind::host};
+                                         UsageKind::peer, UsageKind::guest, UsageKind::host,
+                                         UsageKind::visitor};
 
       bool isLocalId(std::string_view id)
       {
@@ -108,6 +109,8 @@ namespace psibase
             return "guest";
          case UsageKind::host:
             return "host";
+         case UsageKind::visitor:
+            return "visitor";
          case UsageKind::expired:
             return "expired";
          case UsageKind::overflow:
@@ -152,6 +155,10 @@ namespace psibase
          }
          case UsageKind::peer:
             return id == "unix" || id == "loopback" || id == "unknown" || isAddressId(id);
+         case UsageKind::visitor:
+            return id.size() == 32 && std::ranges::all_of(id, [](char c) {
+                      return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                   });
          case UsageKind::guest:
             // Reserved: no id is valid until the tier exists.
             return false;
@@ -203,6 +210,11 @@ namespace psibase
    UsageIdentity UsageIdentity::host(AccountNumber account)
    {
       return {UsageKind::host, account.str()};
+   }
+
+   UsageIdentity UsageIdentity::visitor(std::string_view id)
+   {
+      return {UsageKind::visitor, std::string{id}};
    }
 
    UsageIdentity UsageIdentity::address(const IPAddress& address)

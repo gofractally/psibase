@@ -1,0 +1,51 @@
+[package]
+name = "genesis"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+flags = ["isPrivileged"]
+# Each step runs as the service whose authority it needs.
+postinstall = [
+    { sender = "genesis", service = "genesis", method = "create_token" },
+    { sender = "symbol", service = "transact", method = "runAs", data = { action = { sender = "symbol", service = "genesis", method = "set_symbol", data = {} }, allowedActions = [{ service = "symbol", method = "admin_create" }, { service = "symbol", method = "setSaleToken" }, { service = "symbol", method = "sellLength" }] } },
+    { sender = "vserver", service = "transact", method = "runAs", data = { action = { sender = "vserver", service = "genesis", method = "init_billing", data = {} }, allowedActions = [{ service = "vserver", method = "init_billing" }] } },
+]
+# At the end of a boot, once every package is installed and the system
+# accounts exist: the bare network name is pointed at the landing page, the
+# accounts that act are funded, and billing is switched on. The bare name is
+# moved with the http service's own setting and not with a redirect on
+# `homepage`: a redirect would take that app's whole host with it, and its
+# pages (recovery, invites, settings) are still served there.
+postboot = [
+    { sender = "http", service = "http", method = "setFrontPage", data = { app = "www" } },
+    { sender = "vserver", service = "genesis", method = "start" },
+]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-user-workspace-hack.workspace = true
+serde.workspace = true
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Homepage = "0.29.0"
+HttpServer = "0.29.0"
+Nft = "0.29.0"
+Producers = "0.29.0"
+Symbol = "0.29.0"
+Tokens2 = "0.29.0"
+Transact = "0.29.0"
+TransactService = "0.29.0"
+VirtualServer = "0.29.0"
+Www = "0.29.0"
+
+[dev-dependencies]
+genesis-pkg = { path = "..", version = "0.29.0" }
+serde_json.workspace = true

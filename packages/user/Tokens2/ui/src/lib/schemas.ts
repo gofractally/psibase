@@ -104,6 +104,8 @@ export const zActivity = z.object({
 export const zActivityPage = z.object({
     items: zActivity.array(),
     next: z.string(),
+    /** The block the page was read at: the history is complete up to it. */
+    block: z.number(),
 });
 
 export type TokenInfo = z.infer<typeof zTokenInfo>;

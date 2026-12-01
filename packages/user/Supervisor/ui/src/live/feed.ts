@@ -44,6 +44,13 @@ type Asked = { id: string; origin: string };
 /** The page's subscription: one at a time, since there is one page. */
 type Feed = Asked & {
     connection: LiveFeed["connection"];
+    /**
+     * The node closed a socket for having no place for it, and has taken
+     * none as a subscriber since. Until it does, the page is told `full`
+     * whatever the socket is doing: it is opened and asked again from
+     * time to time, and what is shown is as of the last answers.
+     */
+    full?: boolean;
     /** Who the apps are shown for; none: nobody is signed in. */
     user?: string;
     socket?: LiveSocket;
@@ -123,12 +130,24 @@ const begin = async (to: Asked, asGranted: AsPage) => {
     mine.user = user;
     const socket = createLiveSocket(codec, accountNumber, {
         state: (state) => {
-            mine.connection = state;
+            if (state === "full") mine.full = true;
+            mine.connection = mine.full ? "full" : state;
             if (state === "lost") apps.disconnected();
+            if (state === "full") apps.paused();
             tell(mine);
             if (state === "open") apps.connected();
         },
-        message: (message) => apps.receive(message),
+        message: (message) => {
+            // The answer to the plain subscription to blocks, which a node
+            // with no place for the socket does not give: this one is
+            // being sent events.
+            if (message.type === "subscribed" && mine.full) {
+                mine.full = false;
+                mine.connection = "open";
+                tell(mine);
+            }
+            apps.receive(message);
+        },
     }, () => admission);
     const apps = createLiveApps({
         asPage: asGranted,

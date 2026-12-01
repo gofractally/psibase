@@ -32,6 +32,9 @@ pub struct PsibaseMetadata {
     dependencies: HashMap<String, String>,
     services: Option<Vec<String>>,
     postinstall: Option<Vec<PrettyAction>>,
+    /// Actions run once, at the very end of a boot that includes the package:
+    /// after every package is installed and the system accounts exist.
+    postboot: Option<Vec<PrettyAction>>,
     data: Vec<DataFiles>,
 }
 
@@ -114,6 +117,7 @@ fn should_build_package(
     services: &[(AccountNumber, ServiceInfo, PathBuf)],
     data: &[(AccountNumber, String, PathBuf)],
     postinstall: &[PrettyAction],
+    postboot: &[PrettyAction],
 ) -> Result<bool, anyhow::Error> {
     let timestamp = if let Ok(metadata) = filename.metadata() {
         metadata.modified()?
@@ -164,6 +168,9 @@ fn should_build_package(
     // check postinstall
     let existing_postinstall = existing.read_postinstall()?;
     if &existing_postinstall[..] != postinstall {
+        return Ok(true);
+    }
+    if &existing.read_postboot()?[..] != postboot {
         return Ok(true);
     }
     Ok(false)
@@ -278,6 +285,7 @@ pub struct PackageBuilder<'a> {
     plugin_crates: Vec<&'a Package>,
     plugin_targets: Vec<(&'a str, String)>,
     postinstall: Vec<PrettyAction>,
+    postboot: Vec<PrettyAction>,
     // (service-crate, src, dest)
     data_sources: Vec<(&'a str, PathBuf, String)>,
     depends: Vec<PackageRef>,
@@ -295,6 +303,7 @@ impl<'a> PackageBuilder<'a> {
         let mut plugin_crates = Vec::new();
         let mut plugin_targets = Vec::new();
         let mut postinstall = Vec::new();
+        let mut postboot = Vec::new();
         let mut data_sources = Vec::new();
 
         let get_dep = get_dep_type(|service, dep| {
@@ -335,6 +344,9 @@ impl<'a> PackageBuilder<'a> {
             if !visited.contains(root.repr.as_str()) {
                 if let Some(actions) = &meta.postinstall {
                     postinstall.extend_from_slice(actions.as_slice());
+                }
+                if let Some(actions) = &meta.postboot {
+                    postboot.extend_from_slice(actions.as_slice());
                 }
                 for (k, v) in meta.dependencies {
                     depends_set.insert(PackageRef {
@@ -386,6 +398,9 @@ impl<'a> PackageBuilder<'a> {
                 if let Some(actions) = &pmeta.postinstall {
                     postinstall.extend_from_slice(actions.as_slice());
                 }
+                if let Some(actions) = &pmeta.postboot {
+                    postboot.extend_from_slice(actions.as_slice());
+                }
             }
         }
 
@@ -397,6 +412,7 @@ impl<'a> PackageBuilder<'a> {
             plugin_crates,
             plugin_targets,
             postinstall,
+            postboot,
             data_sources,
             depends,
         })
@@ -414,6 +430,7 @@ impl<'a> PackageBuilder<'a> {
             plugin_crates: _,
             plugin_targets: _,
             postinstall,
+            postboot,
             data_sources,
             depends,
         } = self;
@@ -465,7 +482,7 @@ impl<'a> PackageBuilder<'a> {
             })
             .collect();
 
-        for act in &postinstall {
+        for act in postinstall.iter().chain(&postboot) {
             if AccountNumber::from(act.service) == AccountNumber::new(0) {
                 return Err(anyhow!(
                     "Invalid postinstall service account '{}'",
@@ -494,7 +511,14 @@ impl<'a> PackageBuilder<'a> {
         let out_dir = get_package_dir(args, metadata);
         let out_path = out_dir.join(package_name.clone() + ".psi");
         let mut file =
-            if should_build_package(&out_path, &meta, &service_wasms, &data_files, &postinstall)
+            if should_build_package(
+                &out_path,
+                &meta,
+                &service_wasms,
+                &data_files,
+                &postinstall,
+                &postboot,
+            )
                 .unwrap_or(true)
             {
                 std::fs::create_dir_all(&out_dir)?;
@@ -528,6 +552,10 @@ impl<'a> PackageBuilder<'a> {
                 if !postinstall.is_empty() {
                     out.start_file("script/postinstall.json", options)?;
                     write!(out, "{}", psio::to_ijson(&postinstall))?;
+                }
+                if !postboot.is_empty() {
+                    out.start_file("script/postboot.json", options)?;
+                    write!(out, "{}", psio::to_ijson(&postboot))?;
                 }
                 let mut file = out.finish()?;
                 file.rewind()?;

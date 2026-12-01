@@ -8,7 +8,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <new>
 #include <map>
 #include <memory>
 #include <random>
@@ -95,68 +99,72 @@ namespace
       }
    };
 
+   Checksum256 idOf(int i);
+
    std::string text(const UiEventBody& body)
    {
       return std::string(body.data.begin(), body.data.end());
    }
 
-   std::shared_ptr<UiEventBlock> makeBlock(BlockNum num, std::uint32_t maxEvents = 8192)
+   // The events of a block, for a test of the dispatcher by itself
+   struct TestBlock
    {
-      auto block      = std::make_shared<UiEventBlock>(maxEvents);
+      BlockNum    blockNum = 0;
+      Checksum256 blockId  = {};
+      Checksum256 previous = {};
+      struct Event
+      {
+         AccountNumber     caller;
+         EventKind         kind;
+         std::vector<char> bytes;
+      };
+      std::vector<Event> events;
+      void append(AccountNumber caller, EventKind kind, std::span<const char> event)
+      {
+         events.push_back({caller, kind, {event.begin(), event.end()}});
+      }
+      std::uint32_t count() const { return static_cast<std::uint32_t>(events.size()); }
+   };
+
+   std::shared_ptr<TestBlock> makeBlock(BlockNum num, std::uint32_t = 0)
+   {
+      auto block      = std::make_shared<TestBlock>();
       block->blockNum = num;
       return block;
    }
+
+   // What the chain thread and the dispatch thread do with a block, in
+   // one: the events are written into the dispatcher's ring and delivered
+   // from there. Returns the first part (all of it, unless the ring's end
+   // fell between two events).
+   StreamedBlock dispatch(UiEventDispatcher& dispatcher, const TestBlock& block)
+   {
+      std::vector<StreamedBlock> parts;
+      auto&                      ring = dispatcher.stream();
+      for (const auto& e : block.events)
+      {
+         const auto pos = ring.event(e.caller, e.kind, e.bytes);
+         if (parts.empty() || parts.back().pos + parts.back().offsets.back() != pos ||
+             pos % ring.capacity() == 0)
+            parts.push_back(StreamedBlock{.blockNum = block.blockNum,
+                                          .blockId  = block.blockId,
+                                          .previous = block.previous,
+                                          .pos      = pos,
+                                          .expires  = eventClockMs() + dispatcher.lifetimeMs,
+                                          .offsets  = {0}});
+         parts.back().offsets.push_back(static_cast<std::uint32_t>(ring.tail() - parts.back().pos));
+      }
+      if (parts.empty())
+         parts.push_back(StreamedBlock{.blockNum = block.blockNum,
+                                       .blockId  = block.blockId,
+                                       .previous = block.previous,
+                                       .expires  = eventClockMs() + dispatcher.lifetimeMs,
+                                       .offsets  = {0}});
+      for (auto& part : parts)
+         dispatcher.deliver(part);
+      return std::move(parts.front());
+   }
 }  // namespace
-
-TEST_CASE("UiEventBlock: one buffer, offsets, rollback", "[uievents]")
-{
-   UiEventBlock block{8192};
-   CHECK(block.count() == 0);
-   auto a = packed(account("x"), 1, "first", true);
-   auto b = packed(account("x"), 2, "second, longer", true);
-   block.append(account("tokens"), EventKind::ui, a);
-   auto mark = block.mark();
-   block.append(account("symbol"), EventKind::ui, b);
-   REQUIRE(block.count() == 2);
-   CHECK(block.caller(0) == account("tokens"));
-   CHECK(block.caller(1) == account("symbol"));
-   CHECK(std::ranges::equal(std::as_const(block).event(0), a));
-   CHECK(std::ranges::equal(std::as_const(block).event(1), b));
-
-   block.rollback(mark);
-   REQUIRE(block.count() == 1);
-   block.append(account("nft"), EventKind::ui, a);
-   CHECK(block.caller(1) == account("nft"));
-   CHECK(std::ranges::equal(std::as_const(block).event(1), a));
-
-   block.clear();
-   CHECK(block.count() == 0);
-   block.append(account("tokens"), EventKind::ui, b);
-   CHECK(std::ranges::equal(std::as_const(block).event(0), b));
-}
-
-TEST_CASE("UiEventBlock: a full block", "[uievents]")
-{
-   // Every event at its largest: about 21 MB
-   UiEventBlock      block{8192};
-   std::vector<char> big(maxUiEventSize);
-   for (std::uint32_t i = 0; i < 8192; ++i)
-   {
-      std::memcpy(big.data(), &i, 4);
-      block.append(account("tokens"), EventKind::ui, big);
-   }
-   REQUIRE(block.count() == 8192);
-   for (std::uint32_t i : {0u, 1u, 4000u, 8191u})
-   {
-      std::uint32_t tag;
-      auto          ev = std::as_const(block).event(i);
-      REQUIRE(ev.size() == big.size());
-      std::memcpy(&tag, ev.data(), 4);
-      CHECK(tag == i);
-   }
-   block.clear();
-   CHECK(block.count() == 0);
-}
 
 TEST_CASE("dispatch: the caller is the service, whatever the event claims", "[uievents]")
 {
@@ -166,7 +174,7 @@ TEST_CASE("dispatch: the caller is the service, whatever the event claims", "[ui
 
    auto block = makeBlock(7);
    block->append(account("tokens"), EventKind::ui, packed(account("liar"), 1, "hello", true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    REQUIRE(sink->received.size() == 1);
    REQUIRE(sink->received[0].events.size() == 1);
@@ -200,7 +208,7 @@ TEST_CASE("dispatch: who may see an event", "[uievents]")
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "empty", false, {AccountNumber{}}));
    // A public event with an audience is public
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "public2", true, {account("bob")}));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    auto names = [](const TestSink& sink)
    {
@@ -234,7 +242,7 @@ TEST_CASE("dispatch: type masks", "[uievents]")
    // Not one bit: sent to nobody
    block->append(account("exchange"), EventKind::ui, packed({}, 0b011, "two bits", true));
    block->append(account("exchange"), EventKind::ui, packed({}, 0, "no bit", true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    REQUIRE(trades->received.size() == 1);
    REQUIRE(trades->received[0].events.size() == 1);
@@ -263,7 +271,7 @@ TEST_CASE("dispatch: malformed events are sent to nobody", "[uievents]")
       bytes[rng() % bytes.size()] ^= static_cast<char>(1 + rng() % 255);
       block->append(account("tokens"), EventKind::ui, bytes);
    }
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
    // Whatever survived a flipped byte is still a well-formed body from
    // `tokens`: uiEvents checks each one.
    REQUIRE(sink->received.size() == 1);
@@ -305,7 +313,7 @@ TEST_CASE("dispatch: a block of 65535, 65536 and 65537 events", "[uievents][wide
                        packed({}, 1, std::to_string(i), false, audience));
       }
       REQUIRE(block->count() == n);
-      auto streamed = dispatcher.dispatch(block);
+      auto streamed = dispatch(dispatcher, *block);
 
       auto check = [&](const TestSink& sink, const std::string& name)
       {
@@ -360,7 +368,7 @@ TEST_CASE("dispatch: a connection's events as runs", "[uievents]")
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "p0", true));
    to("a3", {account("alice"), account("bob")});
    to("a4", {account("alice")});
-   auto streamed = dispatcher.dispatch(block);
+   auto streamed = dispatch(dispatcher, *block);
 
    auto texts = [](const TestSink& sink)
    {
@@ -381,9 +389,9 @@ TEST_CASE("dispatch: a connection's events as runs", "[uievents]")
    CHECK(streamed.offsets.size() == 9);
    CHECK(std::count(streamed.valid.begin(), streamed.valid.end(), true) == 7);
 
-   // What was copied out is what is sent: the block can change or go
-   // without it mattering to anybody
-   block->clear();
+   // What is in the ring is what is sent: the block can go without it
+   // mattering to anybody
+   block.reset();
    auto late  = std::make_shared<TestSink>();
    auto added = dispatcher.subscribe(late, subscription(account("bob"), {{account("tokens"), ~0ull}}));
    REQUIRE(dispatcher.replay(added.at(0), streamed));
@@ -430,7 +438,7 @@ TEST_CASE("stream memory: expired or written over is not copied", "[uievents]")
       for (std::size_t i = 0; i < count; ++i)
          block->append(account("tokens"), EventKind::ui,
                        packed({}, 1, std::string(1000, 'x'), true));
-      return dispatcher.dispatch(block);
+      return dispatch(dispatcher, *block);
    };
    auto first = send(1, 4);
    CHECK(sink->copy());
@@ -481,7 +489,7 @@ TEST_CASE("dispatch: unsubscribe, replace, dead sinks, slow sinks", "[uievents]"
    {
       auto block = makeBlock(num);
       block->append(account("tokens"), EventKind::ui, packed({}, 1, "x", true));
-      dispatcher.dispatch(block);
+      dispatch(dispatcher, *block);
    };
    send(1);
    CHECK(a->received.size() == 1);
@@ -513,20 +521,11 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
 {
    auto hub = std::make_shared<UiEventHub>();
    CHECK(!hub->enabled());
-   CHECK(hub->open(8192) == nullptr);
+   CHECK(hub->open() == nullptr);
 
    // The dispatch thread of this test: run when asked
-   std::vector<std::function<void()>> queue;
-   auto                               run = [&]
-   {
-      while (!queue.empty())
-      {
-         auto f = std::move(queue.front());
-         queue.erase(queue.begin());
-         f();
-      }
-   };
-   hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
+   auto run = [&] { hub->pump(); };
+   hub->start(UiEventHub::Mode::manual);
    REQUIRE(hub->enabled());
 
    Checksum256 ids[6] = {};
@@ -535,7 +534,7 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
    auto publish = [&](BlockNum num, const Checksum256& id, const Checksum256& previous,
                       std::string_view text)
    {
-      auto block = hub->open(8192);
+      auto block = hub->open();
       REQUIRE(block);
       CHECK(block->count() == 0);
       block->blockNum = num;
@@ -583,16 +582,6 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
    CHECK(sink->resets.size() == 2);
    CHECK(sink->received.size() == 4);
 
-   // Buffers come back as soon as the dispatch thread has copied what it
-   // delivers, whatever the connections do, and are reused
-   auto again = hub->open(8192);
-   REQUIRE(again);
-   CHECK(again->count() == 0);
-   // A different limit: a different buffer
-   auto other = hub->open(100);
-   REQUIRE(other);
-   CHECK(other->maxEvents() == 100);
-
    hub->unsubscribe(sink.get());
    run();
    publish(14, ids[0], ids[5], "d");
@@ -600,9 +589,10 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
    CHECK(sink->received.size() == 4);
 
    hub->stop();
-   CHECK(hub->open(8192) == nullptr);
+   CHECK(hub->open() == nullptr);
+   const auto tail = hub->ring().tail();
    hub->headChanged(1, ids[0]);
-   CHECK(queue.empty());
+   CHECK(hub->ring().tail() == tail);
 }
 
 // What a client parses (programs/psinode/tests/test_ui_events.py does):
@@ -691,7 +681,7 @@ TEST_CASE("dispatch: an event over the bounds is sent to nobody", "[uievents]")
    block->append(account("tokens"), EventKind::ui, raw(maxUiEventAudience, maxUiEventData));  // at the bounds
    block->append(account("tokens"), EventKind::ui, raw(maxUiEventAudience + 1, 10));
    block->append(account("tokens"), EventKind::ui, raw(1, maxUiEventData + 1));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
    REQUIRE(sink->received.size() == 1);
    REQUIRE(sink->received[0].events.size() == 2);
    CHECK(sink->received[0].events[0].data.size() == 10);
@@ -723,8 +713,7 @@ TEST_CASE("kinds: one stream in the order emitted, the node says which kind", "[
    block->append(account("tokens"), EventKind::ui, packed({}, 0b10, "u2", true));
    // Not a kind
    block->append(account("tokens"), static_cast<EventKind>(7), packed({}, 0b01, "x", true));
-   CHECK(block->history() == std::vector<std::uint32_t>{1, 2});
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    auto names = [](const TestSink& sink)
    {
@@ -743,14 +732,6 @@ TEST_CASE("kinds: one stream in the order emitted, the node says which kind", "[
    CHECK(all->received[0].events[1].type == (0b01 | eventKindBit(EventKind::history)));
    CHECK(all->received[0].events[2].type == (0b10 | eventKindBit(EventKind::history)));
 
-   // A failed transaction's history events leave the list too
-   auto second = makeBlock(2);
-   second->append(account("tokens"), EventKind::history, packed({}, 1, "kept", true));
-   second->append(account("tokens"), EventKind::ui, packed({}, 1, "gone", true));
-   second->append(account("tokens"), EventKind::history, packed({}, 1, "gone too", true));
-   second->rollbackTo(1);
-   CHECK(second->history() == std::vector<std::uint32_t>{0});
-   CHECK(second->count() == 1);
 }
 
 TEST_CASE("audience: a key that is not zero names a group, sent to nobody for now", "[uievents]")
@@ -770,7 +751,7 @@ TEST_CASE("audience: a key that is not zero names a group, sent to nobody for no
    auto block = makeBlock(1);
    block->append(account("tokens"), EventKind::ui, keyed(0));  // public
    block->append(account("tokens"), EventKind::ui, keyed(1));  // a group
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
    REQUIRE(sink->received.size() == 1);
    CHECK(sink->received[0].events.size() == 1);
 }
@@ -788,7 +769,7 @@ TEST_CASE("a socket is signed in per service", "[uievents]")
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol private", false, {account("alice")}));
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol public", true));
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "tokens public", true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    REQUIRE(sink->received.size() == 1);
    std::vector<std::string> got;
@@ -815,7 +796,7 @@ TEST_CASE("subscriptions of one socket: each event under the subscription it is 
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "to bob", false, {account("bob")}));
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "public", true));
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol", true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    std::map<std::uint32_t, std::vector<std::string>> bySub;
    for (const auto& r : sink->received)
@@ -831,7 +812,7 @@ TEST_CASE("subscriptions of one socket: each event under the subscription it is 
    auto next = makeBlock(6);
    next->append(account("tokens"), EventKind::ui, packed({}, 1, "to alice", false, {account("alice")}));
    next->append(account("tokens"), EventKind::ui, packed({}, 1, "to bob", false, {account("bob")}));
-   dispatcher.dispatch(next);
+   dispatch(dispatcher, *next);
    REQUIRE(sink->received.size() == 1);
    CHECK(sink->received[0].sub == 23);
    CHECK(text(sink->received[0].events[0]) == "to bob");
@@ -841,24 +822,16 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
 {
    // A small stream (16 KiB), so that the test can fill it
    auto hub = std::make_shared<UiEventHub>(std::size_t{16} << 10);
-   std::vector<std::function<void()>> queue;
-   auto                               run = [&]
-   {
-      while (!queue.empty())
-      {
-         auto f = std::move(queue.front());
-         queue.erase(queue.begin());
-         f();
-      }
-   };
-   hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
+   // The dispatch thread of this test: run when asked
+   auto run = [&] { hub->pump(); };
+   hub->start(UiEventHub::Mode::manual);
 
    Checksum256 ids[64] = {};
    for (int i = 0; i < 64; ++i)
       ids[i][0] = static_cast<std::uint8_t>(i + 1);
    auto publish = [&](BlockNum num, std::string_view data)
    {
-      auto block      = hub->open(8192);
+      auto block      = hub->open();
       block->blockNum = num;
       block->blockId  = ids[num];
       block->previous = num ? ids[num - 1] : Checksum256{};
@@ -879,6 +852,10 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
    auto from = [](std::uint32_t sub, BlockNum from)
    { return UiSubscription{{{account("tokens"), ~0ull, AccountNumber{}, sub, from}}}; };
 
+   // Somebody is subscribed (to something else): events are written
+   auto somebody = std::make_shared<TestSink>();
+   hub->subscribe(somebody, UiSubscription{{{account("nothing"), ~0ull}}});
+   run();
    for (BlockNum n = 1; n <= 5; ++n)
       publish(n, "e" + std::to_string(n));
    run();
@@ -928,8 +905,10 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
    // for it
    const std::string pad(1500, '.');
    for (BlockNum n = 10; n <= 40; ++n)
+   {
       publish(n, "e" + std::to_string(n) + pad);
-   run();
+      run();
+   }
    auto old = std::make_shared<TestSink>();
    hub->subscribe(old, from(10, 12));
    run();
@@ -1003,7 +982,7 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "not this service", true));
    block->append(account("tokens"), EventKind::history, packed({}, 2, "", true));
    block->append(account("tokens"), EventKind::ui, packed({}, 4, std::string(300, 'z'), true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
    REQUIRE(sink->messages.size() == 1);
 
    // The same thing built as a value and packed by psio
@@ -1070,8 +1049,9 @@ TEST_CASE("the block event is the last message of its block on a socket", "[uiev
       // What ForkDb does before it publishes
       BlockHeader header;
       header.blockNum = num;
-      BlockContext::addBlockEvent(*block, header);
-      dispatcher.dispatch(block);
+      block->append(blockEventService, EventKind::ui,
+                    BlockContext::blockEvent(header, block->blockId));
+      dispatch(dispatcher, *block);
    }
    std::vector<std::pair<BlockNum, std::uint32_t>> order;
    for (const auto& r : sink->received)
@@ -1087,10 +1067,11 @@ TEST_CASE("the block event is the last message of its block on a socket", "[uiev
    CHECK(event.blockNum == 3);
 }
 
-// The indexer's region (gofractally/psibase#2311): the chain thread writes
-// a block's history events straight into memory the indexer registered,
-// and the indexer reads them in place, never past what a transaction that
-// succeeded made the block's.
+// The history indexer (gofractally/psibase#2311): the second reader of the
+// event ring. The chain thread writes each event once, into the ring; the
+// indexer's wait, on its own thread, copies the history events that were
+// published into the region it registered. It is never skipped or written
+// over, and the block waits for it at its end.
 namespace
 {
    // What the indexer's side read, as (service, bytes) in order
@@ -1101,14 +1082,22 @@ namespace
       std::vector<std::string>                                  ends;  // per block
       std::uint32_t                                             regionSize = 4096;
       std::atomic<int>                                          restarts{0};
+      // Does not read while set: an index that takes its time
+      std::atomic<bool> hold{false};
+      // Ends at once, with an error: an indexer that cannot run
+      std::atomic<bool> fail{false};
 
       void operator()(psibase::EventIndexer& indexer, psibase::BlockNum, psibase::ConstRevisionPtr)
       {
+         if (fail)
+            throw std::runtime_error("the indexer cannot run");
          std::vector<char> region(regionSize);
          indexer.registerRegion(region.data(), regionSize);
          std::uint32_t consumed = 0;
          for (;;)
          {
+            while (hold)
+               std::this_thread::sleep_for(std::chrono::milliseconds{1});
             auto upTo = indexer.waitEvents(region.data(), consumed);
             if (upTo == psibase::EventIndexer::finished || upTo == psibase::EventIndexer::abandoned)
             {
@@ -1135,148 +1124,336 @@ namespace
             }
          }
       }
+      std::vector<std::string> bodies()
+      {
+         std::lock_guard          l{mutex};
+         std::vector<std::string> got;
+         for (auto& [service, body] : seen)
+            got.push_back(body);
+         return got;
+      }
+   };
+
+   // A chain's ring, its indexer and the block being executed
+   struct IndexedChain
+   {
+      std::shared_ptr<RegionReader> reader = std::make_shared<RegionReader>();
+      std::shared_ptr<UiEventHub>   hub;
+      psibase::EventIndexer         indexer{psibase::EventIndexer::Runner{
+          [reader = reader](auto& i, auto n, auto r) { (*reader)(i, n, r); }}};
+      std::unique_ptr<UiEventBlock> block;
+      std::uint64_t                 indexing = 0;
+
+      explicit IndexedChain(std::size_t ringBytes = std::size_t{1} << 20,
+                            std::uint64_t lifetimeMs = 5000)
+          : hub(std::make_shared<UiEventHub>(ringBytes, lifetimeMs))
+      {
+         // Every wait of the chain thread is bounded: a mistake here stops
+         // the test with a message instead of hanging it
+         indexer.waitLimit     = std::chrono::seconds{20};
+         hub->indexWaitLimitMs = 20000;
+         hub->start(UiEventHub::Mode::manual);
+      }
+      ~IndexedChain()
+      {
+         if (indexing)
+            indexer.abandon(indexing);
+      }
+      void begin(BlockNum num)
+      {
+         block           = hub->open();
+         block->blockNum = num;
+         indexing        = indexer.begin(num, nullptr, *hub, *block);
+      }
+      void history(std::string_view body, std::string_view service = "alice")
+      {
+         block->append(AccountNumber{service}, EventKind::history, {body.data(), body.size()});
+      }
+      void ui(std::string_view body)
+      {
+         block->append(AccountNumber{"alice"}, EventKind::ui, {body.data(), body.size()});
+      }
+      void commit() { hub->stream(*block); }
+      // What BlockContext::writeRevision does, and then ForkDb
+      void finish()
+      {
+         hub->indexEnd(*block);
+         indexer.finish(std::exchange(indexing, 0));
+         block->blockId = idOf(static_cast<int>(block->blockNum));
+         hub->publish(std::move(block));
+      }
+      void abandon()
+      {
+         indexer.abandon(std::exchange(indexing, 0));
+         block.reset();
+      }
    };
 }  // namespace
 
-TEST_CASE("the indexer reads a block's history events in place, one transaction behind",
+TEST_CASE("the indexer reads a block's history events out of the ring, published ones only",
           "[indexer]")
 {
-   auto reader = std::make_shared<RegionReader>();
-   psibase::EventIndexer indexer{
-       psibase::EventIndexer::Runner{[reader](auto& i, auto n, auto r) { (*reader)(i, n, r); }}};
-   indexer.waitLimit = std::chrono::seconds{20};
-   using psibase::AccountNumber;
-   auto text = [](std::string_view s) { return std::span<const char>{s.data(), s.size()}; };
+   IndexedChain chain;
+   auto&        reader = chain.reader;
 
-   auto block = indexer.begin(7, nullptr);
-   // A transaction that succeeds
-   auto start = indexer.position(block);
-   indexer.write(block, AccountNumber{"alice"}, text("one"));
-   indexer.write(block, AccountNumber{"bob"}, text("two"));
-   indexer.publish(block);
-   // One that fails: what it wrote is not the block's and is written over
-   start = indexer.position(block);
-   indexer.write(block, AccountNumber{"carol"}, text("never"));
-   indexer.rollback(block, start);
-   indexer.publish(block);
-   // One that emits nothing wakes nobody, and one more that succeeds
-   indexer.publish(block);
-   indexer.write(block, AccountNumber{"dave"}, text("three"));
-   indexer.publish(block);
-   // What a transaction left unpublished at the end of the block is the block's
-   indexer.write(block, AccountNumber{"erin"}, text("four"));
-   indexer.finish(block);
-
+   chain.begin(7);
+   // A transaction that succeeds. Its UI event is not the indexer's, and
+   // with no socket subscribed is not written at all; its history events
+   // are written whether or not anybody is subscribed.
+   chain.history("one");
+   chain.ui("for sockets");
+   chain.history("two", "bob");
+   chain.commit();
+   // One that fails: what it wrote is taken back, and is never seen
+   auto mark = chain.block->mark();
+   chain.history("never", "carol");
+   chain.block->rollback(mark);
+   chain.commit();
+   // One that emits nothing publishes nothing, and one more that succeeds
+   chain.commit();
+   chain.history("three", "dave");
+   chain.commit();
+   // What was emitted outside a transaction is the block's at its end
+   chain.history("four", "erin");
+   chain.finish();
+   // (five were written; the failed transaction's one was taken back)
+   CHECK(chain.hub->counters.written.load() == 5);
+   CHECK(chain.hub->counters.skipped.load() == 1);
    {
       std::lock_guard l{reader->mutex};
       REQUIRE(reader->seen.size() == 4);
-      CHECK(reader->seen[0] ==
-            std::pair{AccountNumber{"alice"}.value, std::string{"one"}});
-      CHECK(reader->seen[1].second == "two");
+      CHECK(reader->seen[0] == std::pair{AccountNumber{"alice"}.value, std::string{"one"}});
+      CHECK(reader->seen[1] == std::pair{AccountNumber{"bob"}.value, std::string{"two"}});
       CHECK(reader->seen[2] == std::pair{AccountNumber{"dave"}.value, std::string{"three"}});
       CHECK(reader->seen[3].second == "four");
       CHECK(reader->ends == std::vector<std::string>{"finished"});
       reader->seen.clear();
    }
+   // Between blocks nothing is indexed: history is not written for nobody
+   CHECK(chain.hub->counters.indexedBlocks.load() == 1);
+   CHECK(chain.hub->counters.indexEndWaits.load() == 1);
 
-   // A block that is dropped: the indexer is told, and the next block
-   // starts clean
-   block = indexer.begin(8, nullptr);
-   indexer.write(block, AccountNumber{"alice"}, text("dropped"));
-   indexer.publish(block);
-   indexer.abandon(block);
-   block = indexer.begin(9, nullptr);
-   indexer.write(block, AccountNumber{"alice"}, text("kept"));
-   indexer.finish(block);
-   {
-      std::lock_guard l{reader->mutex};
-      CHECK(reader->ends ==
-            std::vector<std::string>{"finished", "abandoned", "finished"});
-      REQUIRE(!reader->seen.empty());
-      CHECK(reader->seen.back().second == "kept");
-      reader->seen.clear();
-   }
-
-   // More than the region holds: the chain thread waits for the indexer
-   // to catch up and the region is used again, with nothing lost and
-   // nothing out of order. A transaction is open across the wrap.
-   block = indexer.begin(10, nullptr);
-   const std::string big(900, 'x');
+   // More than the region holds: it is filled again from its front, with
+   // nothing lost and nothing out of order
+   chain.begin(8);
+   const std::string        big(900, 'x');
    std::vector<std::string> expected;
    for (int i = 0; i < 40; ++i)
    {
       auto body = std::to_string(i) + big;
-      indexer.write(block, AccountNumber{"alice"}, text(body));
+      chain.history(body);
       expected.push_back(body);
       if (i % 3 == 2)
-         indexer.publish(block);
+         chain.commit();
    }
-   // And a failed transaction after the region has wrapped
-   auto mark = indexer.position(block);
-   indexer.write(block, AccountNumber{"alice"}, text("gone" + big));
-   indexer.rollback(block, mark);
-   indexer.finish(block);
-   {
-      std::lock_guard l{reader->mutex};
-      std::vector<std::string> got;
-      for (auto& [service, body] : reader->seen)
-         got.push_back(body);
-      CHECK(got == expected);
-      CHECK(reader->restarts.load() > 0);
-   }
+   mark = chain.block->mark();
+   chain.history("gone" + big);
+   chain.block->rollback(mark);
+   chain.finish();
+   CHECK(reader->bodies() == expected);
+   CHECK(reader->restarts.load() > 0);
+}
 
-   // One transaction that emits more than the whole region holds: none of
-   // it is the block's until it succeeds, and then all of it is, in order.
-   // Before it, one that does the same and fails.
+TEST_CASE("a stalled indexer: the chain thread waits for it and never writes over what it has "
+          "not read",
+          "[indexer]")
+{
+   // 64 KiB of ring, and what is in it may be given back after 20 ms. The
+   // indexer does not read for far longer than that while the chain emits
+   // five times what the ring holds.
+   IndexedChain chain{std::size_t{64} << 10, 20};
+   auto&        reader = chain.reader;
+   auto&        c      = chain.hub->counters;
+   chain.begin(1);
+   reader->hold = true;
+
+   const std::string        big(1000, 'y');
+   std::vector<std::string> expected;
+   std::atomic<int>         emitted{0};
+   std::thread              chainThread{[&]
+                           {
+                              for (int i = 0; i < 320; ++i)
+                              {
+                                 auto body = std::to_string(i) + big;
+                                 chain.history(body);
+                                 expected.push_back(body);
+                                 chain.commit();
+                                 emitted = i + 1;
+                              }
+                           }};
+   std::this_thread::sleep_for(std::chrono::milliseconds{300});
+   // It is waiting: it wrote what the ring holds and no more
+   const int before = emitted;
+   CHECK(before > 20);
+   CHECK(before < 80);
+   CHECK(chain.hub->ring().tail() <= chain.hub->indexCursor() + chain.hub->ring().capacity());
+   // Between transactions it waited once, for the budget, and went on
+   CHECK(c.indexLagExceeded.load() == 1);
+   reader->hold = false;
+   chain.hub->indexWake();
+   chainThread.join();
+   chain.finish();
+   // Everything, in order, intact: nothing was written over or given back
+   CHECK(reader->bodies() == expected);
+   CHECK(c.indexRoomWaits.load() >= 1);
+   CHECK(c.indexRoomWaitMicros.load() >= 150000);
+   CHECK(reader->ends == std::vector<std::string>{"finished"});
+   CHECK(chain.hub->ring().tail() > 4 * chain.hub->ring().capacity());
+
+   // And at the end of a block the chain thread waits for the index
+   // however long it takes
+   chain.begin(2);
+   reader->hold = true;
+   chain.history("slow");
+   chain.commit();
+   const auto  start = std::chrono::steady_clock::now();
+   std::thread release{[&]
+                       {
+                          std::this_thread::sleep_for(std::chrono::milliseconds{200});
+                          reader->hold = false;
+                       }};
+   chain.finish();
+   release.join();
+   CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds{190});
+   CHECK(reader->bodies().back() == "slow");
+}
+
+TEST_CASE("ring memory that a reader has not read is not given back", "[indexer]")
+{
+   EventStream ring{std::size_t{4} << 20};
+   const std::string body(1000, 'z');
+   std::vector<std::uint64_t> at;
+   for (int i = 0; i < 3000; ++i)
+   {
+      auto text = std::to_string(i) + body;
+      at.push_back(ring.event(account("alice"), EventKind::history, {text.data(), text.size()}));
+      ring.publish();
+      // Time passes: everything is older than its lifetime at once
+      if (i % 100 == 99)
+         ring.release(1000 + i, 0, at[1500]);
+   }
+   ring.release(1000000, 0, at[1500]);
+   ring.release(2000000, 0, at[1500]);
+   // From the reader's cursor on every record is as it was written
+   for (int i = 1500; i < 3000; ++i)
+   {
+      auto        text = std::to_string(i) + body;
+      const char* p    = ring.at(at[i]);
+      std::uint32_t size;
+      std::memcpy(&size, p, 4);
+      REQUIRE(size == EventStream::eventRecordSize(text.size()));
+      REQUIRE(std::memcmp(p + streamRecordHeader, text.data(), text.size()) == 0);
+   }
+}
+
+TEST_CASE("the indexer and blocks that are given up, replaced, or cannot be indexed",
+          "[indexer]")
+{
+   IndexedChain chain{std::size_t{64} << 10};
+   auto&        reader = chain.reader;
+   const std::string big(1000, 'w');
+
+   // A block that is dropped: the indexer is told, and the next block
+   // starts clean
+   chain.begin(8);
+   chain.history("dropped");
+   chain.commit();
+   chain.history("not even published");
+   chain.abandon();
+   chain.begin(9);
+   chain.history("kept");
+   chain.finish();
+   // (The indexer's thread may not have taken the dropped block up at
+   // all: then it was never told of it.)
+   auto finished = [&]
    {
       std::lock_guard l{reader->mutex};
+      return std::count(reader->ends.begin(), reader->ends.end(), "finished");
+   };
+   CHECK(finished() == 1);
+   CHECK(reader->ends.back() == "finished");
+   CHECK(reader->bodies().back() == "kept");
+
+   // Dropped while the indexer is busy with it: the chain thread waits
+   // until the indexer has let go, and no longer
+   chain.begin(10);
+   chain.history("a");
+   chain.commit();
+   reader->hold = true;
+   {
+      std::thread release{[&]
+                          {
+                             std::this_thread::sleep_for(std::chrono::milliseconds{100});
+                             reader->hold = false;
+                          }};
+      chain.abandon();
+      release.join();
+   }
+   CHECK(finished() == 1);
+
+   // Another block is begun in its place without the first being given up
+   // (a fork is switched to): the first is given up then, and its handle
+   // going later changes nothing
+   chain.begin(11);
+   chain.history("first fork");
+   chain.commit();
+   auto first      = std::move(chain.block);
+   chain.begin(11);
+   chain.history("second fork");
+   chain.commit();
+   first.reset();
+   chain.history("more");
+   chain.finish();
+   {
+      std::lock_guard l{reader->mutex};
+      CHECK(std::count(reader->ends.begin(), reader->ends.end(), "finished") == 2);
+      CHECK(reader->ends.back() == "finished");
+      REQUIRE(reader->seen.size() >= 2);
+      CHECK(reader->seen[reader->seen.size() - 2].second == "second fork");
+      CHECK(reader->seen.back().second == "more");
       reader->seen.clear();
    }
-   block = indexer.begin(12, nullptr);
-   indexer.write(block, AccountNumber{"alice"}, text("first"));
-   indexer.publish(block);
-   mark = indexer.position(block);
-   for (int i = 0; i < 30; ++i)
-      indexer.write(block, AccountNumber{"alice"}, text("fails" + big));
-   indexer.rollback(block, mark);
-   expected = {"first"};
-   for (int i = 0; i < 30; ++i)
+
+   // An indexer that cannot run: the block is not held up for a reader
+   // that is gone, however much it emits, and has no index
+   reader->fail = true;
+   chain.begin(12);
+   for (int i = 0; i < 300; ++i)
    {
-      auto body = "w" + std::to_string(i) + big;
-      indexer.write(block, AccountNumber{"alice"}, text(body));
-      expected.push_back(body);
+      chain.history(big);
+      chain.commit();
    }
-   {
-      // The indexer runs on its own thread: it is given a moment to take
-      // what was published ("first"), and then must hold nothing else.
-      // What was written since is not the block's yet.
-      for (int i = 0; i < 2000; ++i)
-      {
-         {
-            std::lock_guard l{reader->mutex};
-            if (!reader->seen.empty())
-               break;
-         }
-         std::this_thread::sleep_for(std::chrono::milliseconds{1});
-      }
-      std::lock_guard l{reader->mutex};
-      CHECK(reader->seen.size() == 1);
-   }
-   indexer.publish(block);
-   indexer.write(block, AccountNumber{"alice"}, text("last"));
-   expected.push_back("last");
-   indexer.finish(block);
-   {
-      std::lock_guard l{reader->mutex};
-      std::vector<std::string> got;
-      for (auto& [service, body] : reader->seen)
-         got.push_back(body);
-      CHECK(got == expected);
-   }
+   chain.finish();
+   reader->fail = false;
+   CHECK(reader->bodies().empty());
+
+   // A transaction that emits more than the whole ring holds cannot be
+   // indexed. That is the node's failure, not the transaction's (whether
+   // a transaction succeeds never depends on a node's ring): the node
+   // says why and stops. Here, the test is told instead.
+   CHECK(chain.hub->ringShortOf(8) == 0);
+   CHECK(chain.hub->ringShortOf(65537) > chain.hub->ring().capacity());
+   // (told once for each limit)
+   CHECK(chain.hub->ringShortOf(65537) == 0);
+   std::vector<std::string> fatal;
+   chain.hub->onFatal = [&](const char* message) { fatal.push_back(message); };
+   chain.begin(13);
+   chain.history("before");
+   chain.commit();
+   auto mark = chain.block->mark();
+   for (int i = 0; i < 100 && fatal.empty(); ++i)
+      chain.history(big);
+   REQUIRE(fatal.size() == 1);
+   CHECK(fatal[0].find("event ring too small") != std::string::npos);
+   // Nothing was written over meanwhile: what the indexer has is intact
+   chain.block->rollback(mark);
+   chain.history("after");
+   chain.finish();
+   CHECK(reader->bodies() == std::vector<std::string>{"before", "after"});
 
    // A destroyed chain with a block open does not hang
-   block = indexer.begin(11, nullptr);
-   indexer.write(block, AccountNumber{"alice"}, text("open"));
+   chain.begin(14);
+   chain.history("open");
 }
 
 // Sizing benchmark for delivering a block's events to sockets
@@ -1459,24 +1636,16 @@ TEST_CASE("how many connections fit a block's budget", "[.][stream-bench]")
 TEST_CASE("hub: a block reaches its subscribers a transaction at a time", "[uievents][stream]")
 {
    auto                               hub = std::make_shared<UiEventHub>();
-   std::vector<std::function<void()>> queue;
-   auto                               run = [&]
-   {
-      while (!queue.empty())
-      {
-         auto f = std::move(queue.front());
-         queue.erase(queue.begin());
-         f();
-      }
-   };
-   hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
+   // The dispatch thread of this test: run when asked
+   auto run = [&] { hub->pump(); };
+   hub->start(UiEventHub::Mode::manual);
 
    Checksum256 ids[16] = {};
    for (int i = 0; i < 16; ++i)
       ids[i][0] = static_cast<std::uint8_t>(i + 1);
    auto open = [&](BlockNum num, const Checksum256& previous)
    {
-      auto block      = hub->open(8192);
+      auto block      = hub->open();
       block->blockNum = num;
       block->previous = previous;
       return block;
@@ -1522,9 +1691,12 @@ TEST_CASE("hub: a block reaches its subscribers a transaction at a time", "[uiev
    transaction(*block, "t1");
    run();
    CHECK(texts(*a) == Texts{"11:t1"});
-   // Nothing new: nothing is posted
-   hub->stream(*block);
-   CHECK(queue.empty());
+   // Nothing new: nothing is published
+   {
+      const auto before = hub->ring().published();
+      hub->stream(*block);
+      CHECK(hub->ring().published() == before);
+   }
 
    // A subscription that arrives in the middle of the block is given the
    // block from its start: one with no starting block,
@@ -1663,17 +1835,9 @@ TEST_CASE("hub: a part written over before it was delivered", "[uievents][stream
    // memory comes all the way round before a part is delivered, nobody is
    // given any of the block, and everyone reads again when it is finished.
    auto hub = std::make_shared<UiEventHub>(std::size_t{16} << 10);
-   std::vector<std::function<void()>> queue;
-   auto                               run = [&]
-   {
-      while (!queue.empty())
-      {
-         auto f = std::move(queue.front());
-         queue.erase(queue.begin());
-         f();
-      }
-   };
-   hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
+   // The dispatch thread of this test: run when asked
+   auto run = [&] { hub->pump(); };
+   hub->start(UiEventHub::Mode::manual);
    Checksum256 ids[4] = {};
    for (int i = 0; i < 4; ++i)
       ids[i][0] = static_cast<std::uint8_t>(i + 1);
@@ -1682,7 +1846,7 @@ TEST_CASE("hub: a part written over before it was delivered", "[uievents][stream
    hub->subscribe(sink, UiSubscription{{{account("tokens"), ~0ull}}});
    run();
 
-   auto block      = hub->open(8192);
+   auto block      = hub->open();
    block->blockNum = 1;
    const std::string big(1000, 'x');
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "first", true));
@@ -1701,7 +1865,7 @@ TEST_CASE("hub: a part written over before it was delivered", "[uievents][stream
    CHECK(sink->resets == std::vector<std::pair<BlockNum, bool>>{{1, false}});
 
    // The next block is delivered as usual
-   block           = hub->open(8192);
+   block           = hub->open();
    block->blockNum = 2;
    block->previous = ids[0];
    block->blockId  = ids[1];
@@ -1710,5 +1874,941 @@ TEST_CASE("hub: a part written over before it was delivered", "[uievents][stream
    run();
    REQUIRE(sink->received.size() == 1);
    CHECK(sink->received[0].block == 2);
+   hub->stop();
+}
+
+// ---------------------------------------------------------------------
+// The ring, the chain thread's end of it and the dispatch thread
+// (gofractally/psibase#2311)
+
+// Counts what this program takes from the heap on a thread that asks
+namespace
+{
+   thread_local bool          countHeap = false;
+   std::atomic<std::uint64_t> heapCount{0};
+   struct CountHeap
+   {
+      CountHeap() { countHeap = true; }
+      ~CountHeap() { countHeap = false; }
+   };
+}  // namespace
+
+void* operator new(std::size_t size)
+{
+   if (countHeap)
+      heapCount.fetch_add(1, std::memory_order_relaxed);
+   if (auto p = std::malloc(size ? size : 1))
+      return p;
+   throw std::bad_alloc{};
+}
+void* operator new[](std::size_t size)
+{
+   return operator new(size);
+}
+void* operator new(std::size_t size, std::align_val_t align)
+{
+   if (countHeap)
+      heapCount.fetch_add(1, std::memory_order_relaxed);
+   void* p = nullptr;
+   if (::posix_memalign(&p, std::max(static_cast<std::size_t>(align), sizeof(void*)),
+                        size ? size : 1) != 0)
+      throw std::bad_alloc{};
+   return p;
+}
+void* operator new[](std::size_t size, std::align_val_t align)
+{
+   return operator new(size, align);
+}
+void operator delete(void* p) noexcept
+{
+   std::free(p);
+}
+void operator delete[](void* p) noexcept
+{
+   std::free(p);
+}
+void operator delete(void* p, std::size_t) noexcept
+{
+   std::free(p);
+}
+void operator delete[](void* p, std::size_t) noexcept
+{
+   std::free(p);
+}
+void operator delete(void* p, std::align_val_t) noexcept
+{
+   std::free(p);
+}
+void operator delete[](void* p, std::align_val_t) noexcept
+{
+   std::free(p);
+}
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept
+{
+   std::free(p);
+}
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept
+{
+   std::free(p);
+}
+
+namespace
+{
+   // A sink for tests with a dispatch thread: counts, under a lock
+   struct ThreadSink : UiEventSink
+   {
+      std::mutex                             mutex;
+      std::condition_variable                changed;
+      std::vector<std::string>               texts;
+      std::vector<std::pair<BlockNum, bool>> resets;
+      std::vector<BlockNum>                  subscribed;
+      // Does not return from uiEvents while set
+      bool hold   = false;
+      bool inside = false;
+      // Takes nothing: its queue is full
+      bool full = false;
+
+      void uiSubscribed(BlockNum after) override
+      {
+         std::lock_guard l{mutex};
+         subscribed.push_back(after);
+         changed.notify_all();
+      }
+      void uiGap(std::uint32_t, BlockNum) override {}
+      bool uiEvents(const UiStreamEvents& events) override
+      {
+         std::vector<char>          scratch, bodies;
+         std::vector<std::uint32_t> sizes;
+         bool                       copied = true;
+         for (const auto& run : events.runs)
+            copied = copied && copyRun(*events.stream, run, events.expires, scratch, sizes, bodies);
+         std::unique_lock l{mutex};
+         if (full)
+            return false;
+         std::size_t at = 0;
+         if (copied)
+            for (auto size : sizes)
+            {
+               auto body = psio::decode<UiEventBody>(
+                   psio::pssz{}, std::span<const char>{bodies.data() + at, size});
+               texts.push_back(std::to_string(events.block) + ":" + text(body));
+               at += size;
+            }
+         inside = true;
+         changed.notify_all();
+         changed.wait(l, [&] { return !hold; });
+         inside = false;
+         return true;
+      }
+      void uiReset(BlockNum after, bool unsubscribed) override
+      {
+         std::lock_guard l{mutex};
+         resets.push_back({after, unsubscribed});
+         changed.notify_all();
+      }
+      std::vector<std::string> seen()
+      {
+         std::lock_guard l{mutex};
+         return texts;
+      }
+      std::vector<std::pair<BlockNum, bool>> wasReset()
+      {
+         std::lock_guard l{mutex};
+         return resets;
+      }
+   };
+
+   Checksum256 idOf(int i)
+   {
+      Checksum256 id = {};
+      id[0]          = static_cast<std::uint8_t>(i);
+      id[1]          = static_cast<std::uint8_t>(i >> 8);
+      id[31]         = 1;
+      return id;
+   }
+   UiSubscription tokensFrom(BlockNum from = 0, std::uint32_t sub = 0)
+   {
+      return UiSubscription{{{account("tokens"), ~0ull, AccountNumber{}, sub, from}}};
+   }
+}  // namespace
+
+TEST_CASE("chain thread: an emit and the end of a transaction take nothing from the heap",
+          "[uievents][ring]")
+{
+   const auto event = packed({}, 1, std::string(1000, 'e'), true);
+   const int  n     = 2000;
+   for (int subscribers : {0, 1})
+   {
+      for (bool keepAll : {false, true})
+      {
+         INFO("subscribers: " << subscribers << ", every event kept: " << keepAll);
+         auto hub     = std::make_shared<UiEventHub>(std::size_t{1} << 20);
+         hub->keepAll = keepAll;
+         // (However slow this machine is, the dispatch thread is waited
+         // for: the test is of the heap, not of the budget)
+         hub->lagBudgetMs = 60000;
+         hub->start(UiEventHub::Mode::threaded);
+         auto sink = std::make_shared<ThreadSink>();
+         if (subscribers)
+            hub->subscribe(sink, tokensFrom());
+         hub->drain();
+
+         auto block      = hub->open();
+         block->blockNum = 5;
+         // The block's first transaction, like every other
+         heapCount.store(0);
+         for (int i = 0; i < n; ++i)
+         {
+            CountHeap counting;
+            auto      mark = block->mark();
+            block->append(account("tokens"), EventKind::ui, event);
+            block->append(account("tokens"), EventKind::history, event);
+            if (i % 7 == 3)
+               // One that failed
+               block->rollback(mark);
+            else
+               hub->stream(*block);
+         }
+         CHECK(heapCount.load() == 0);
+         block->blockId = idOf(5);
+         hub->publish(std::move(block));
+         hub->drain();
+         const auto kept = static_cast<std::size_t>(n - (n + 3) / 7) * 2;
+         if (subscribers)
+            CHECK(sink->seen().size() == kept);
+         if (subscribers || keepAll)
+         {
+            CHECK(hub->counters.written.load() == static_cast<std::uint64_t>(n) * 2);
+            CHECK(hub->counters.skipped.load() == 0);
+            // The ring went round several times meanwhile
+            CHECK(hub->ring().tail() > 2 * hub->ring().capacity());
+         }
+         else
+         {
+            // No subscriber: nothing was copied, and only the block's end
+            // is in the ring
+            CHECK(hub->counters.written.load() == 0);
+            CHECK(hub->counters.skipped.load() == static_cast<std::uint64_t>(n) * 2);
+            CHECK(hub->ring().tail() < 1024);
+         }
+         CHECK(sink->wasReset().empty());
+         hub->stop();
+      }
+   }
+}
+
+TEST_CASE("chain thread: with the indexer reading the ring, still nothing from the heap",
+          "[uievents][ring][indexer]")
+{
+   const auto event = packed({}, 1, std::string(1000, 'e'), true);
+   const int  n     = 2000;
+   for (int subscribers : {0, 1})
+   {
+      INFO("subscribers: " << subscribers);
+      auto reader = std::make_shared<RegionReader>();
+      auto hub    = std::make_shared<UiEventHub>(std::size_t{1} << 20);
+      psibase::EventIndexer indexer{psibase::EventIndexer::Runner{
+          [reader](auto& i, auto num, auto r) { (*reader)(i, num, r); }}};
+      indexer.waitLimit     = std::chrono::seconds{60};
+      hub->indexWaitLimitMs = 60000;
+      hub->lagBudgetMs      = 60000;
+      hub->start(UiEventHub::Mode::threaded);
+      auto sink = std::make_shared<ThreadSink>();
+      if (subscribers)
+         hub->subscribe(sink, tokensFrom());
+      hub->drain();
+
+      auto block      = hub->open();
+      block->blockNum = 5;
+      auto indexing   = indexer.begin(5, nullptr, *hub, *block);
+      heapCount.store(0);
+      for (int i = 0; i < n; ++i)
+      {
+         CountHeap counting;
+         auto      mark = block->mark();
+         block->append(account("tokens"), EventKind::ui, event);
+         block->append(account("tokens"), EventKind::history, event);
+         if (i % 7 == 3)
+            block->rollback(mark);
+         else
+            hub->stream(*block);
+      }
+      CHECK(heapCount.load() == 0);
+      hub->indexEnd(*block);
+      indexer.finish(indexing);
+      block->blockId = idOf(5);
+      hub->publish(std::move(block));
+      hub->drain();
+      // The indexer was given every history event of the transactions
+      // that succeeded, whether or not a socket was subscribed; the ring
+      // went round meanwhile and nothing of it was lost
+      const auto kept = static_cast<std::size_t>(n - (n + 3) / 7);
+      CHECK(reader->bodies().size() == kept);
+      CHECK(hub->ring().tail() > hub->ring().capacity());
+      if (subscribers)
+         CHECK(sink->seen().size() == 2 * kept);
+      else
+         // UI events were not written for nobody
+         CHECK(hub->counters.skipped.load() == static_cast<std::uint64_t>(n));
+      hub->stop();
+   }
+}
+
+TEST_CASE("ring: it goes round with a transaction open, and a failed one is taken back across "
+          "its end",
+          "[uievents][ring]")
+{
+   // 32 KiB: a transaction of a few 1 KB events straddles the end often
+   auto hub = std::make_shared<UiEventHub>(std::size_t{32} << 10);
+   hub->start(UiEventHub::Mode::manual);
+   auto sink = std::make_shared<TestSink>();
+   hub->subscribe(sink, tokensFrom());
+   hub->pump();
+
+   std::mt19937             rng{12345};
+   std::vector<std::string> expected;
+   Checksum256              previous = {};
+   int                      serial   = 0;
+   for (BlockNum num = 1; num <= 30; ++num)
+   {
+      auto block      = hub->open();
+      block->blockNum = num;
+      block->previous = previous;
+      for (int t = 0; t < 6; ++t)
+      {
+         auto                     mark = block->mark();
+         std::vector<std::string> mine;
+         const int                count = 1 + static_cast<int>(rng() % 5);
+         for (int i = 0; i < count; ++i)
+         {
+            auto data = std::to_string(serial++) + std::string(rng() % 1500, '.');
+            block->append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+            mine.push_back(std::to_string(num) + ":" + data);
+         }
+         if (rng() % 4 == 0)
+         {
+            block->rollback(mark);
+            continue;
+         }
+         hub->stream(*block);
+         hub->pump();
+         expected.insert(expected.end(), mine.begin(), mine.end());
+      }
+      block->blockId = idOf(static_cast<int>(num));
+      previous       = block->blockId;
+      hub->publish(std::move(block));
+      hub->pump();
+   }
+   std::vector<std::string> got;
+   for (const auto& r : sink->received)
+      for (const auto& e : r.events)
+         got.push_back(std::to_string(r.block) + ":" + text(e));
+   CHECK(got == expected);
+   CHECK(sink->resets.empty());
+   CHECK(hub->counters.lapped.load() == 0);
+   CHECK(hub->ring().tail() > 8 * hub->ring().capacity());
+   hub->stop();
+}
+
+TEST_CASE("no subscriber: nothing is written; the first one is told to read again once, and is "
+          "exact from then on",
+          "[uievents][ring]")
+{
+   auto hub = std::make_shared<UiEventHub>();
+   // (No grace after the last subscriber: this is about the moment itself)
+   hub->idleGraceMs = 0;
+   hub->start(UiEventHub::Mode::manual);
+   auto open = [&](BlockNum num, const Checksum256& previous)
+   {
+      auto block      = hub->open();
+      block->blockNum = num;
+      block->previous = previous;
+      return block;
+   };
+   auto transaction = [&](UiEventBlock& block, std::string_view data)
+   {
+      block.append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+      hub->stream(block);
+      hub->pump();
+   };
+   auto finish = [&](std::unique_ptr<UiEventBlock> block, int id)
+   {
+      block->blockId = idOf(id);
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, "end", true));
+      hub->publish(std::move(block));
+      hub->pump();
+   };
+   auto texts = [](const TestSink& sink)
+   {
+      std::vector<std::string> result;
+      for (const auto& r : sink.received)
+         for (const auto& e : r.events)
+            result.push_back(std::to_string(r.block) + ":" + text(e));
+      return result;
+   };
+   using Texts  = std::vector<std::string>;
+   using Resets = std::vector<std::pair<BlockNum, bool>>;
+
+   // Blocks go by with nobody subscribed: only their ends are in the ring
+   auto block = open(10, {});
+   transaction(*block, "unseen");
+   finish(std::move(block), 10);
+   CHECK(hub->counters.written.load() == 0);
+   CHECK(hub->counters.skipped.load() == 2);
+
+   // Block 11 has emitted when the first subscriptions arrive: a query
+   // that was answered at block 10, and one with no starting block
+   block = open(11, idOf(10));
+   transaction(*block, "early");
+   auto a = std::make_shared<TestSink>();
+   auto b = std::make_shared<TestSink>();
+   hub->subscribe(a, tokensFrom(11, 3));
+   hub->subscribe(b, tokensFrom());
+   hub->pump();
+   CHECK(b->subscribed == std::vector<BlockNum>{10});
+   // From here on everything is written, but the block has a hole:
+   // nothing of it is sent
+   transaction(*block, "late");
+   CHECK(hub->counters.written.load() == 1);
+   CHECK(a->received.empty());
+   CHECK(a->resets.empty());
+   finish(std::move(block), 11);
+   // Told once, when the block is in what they read
+   CHECK(a->resets == Resets{{11, false}});
+   CHECK(b->resets == Resets{{11, false}});
+   CHECK(a->received.empty());
+
+   // Exact from the next block on
+   block = open(12, idOf(11));
+   transaction(*block, "t1");
+   transaction(*block, "t2");
+   finish(std::move(block), 12);
+   CHECK(texts(*a) == Texts{"12:t1", "12:t2", "12:end"});
+   CHECK(texts(*b) == Texts{"12:t1", "12:t2", "12:end"});
+   CHECK(a->resets.size() == 1);
+
+   // A block that had emitted nothing when its first subscriber arrived
+   // is whole: no reset
+   hub->unsubscribe(a.get());
+   hub->unsubscribe(b.get());
+   hub->pump();
+   block = open(13, idOf(12));
+   hub->stream(*block);
+   auto c = std::make_shared<TestSink>();
+   hub->subscribe(c, tokensFrom(13));
+   hub->pump();
+   transaction(*block, "first");
+   finish(std::move(block), 13);
+   CHECK(texts(*c) == Texts{"13:first", "13:end"});
+   CHECK(c->resets.empty());
+
+   // The last subscriber leaves in the middle of a block and another
+   // comes: what was emitted between is missing, so it reads again
+   block = open(14, idOf(13));
+   transaction(*block, "seen");
+   hub->unsubscribe(c.get());
+   hub->pump();
+   transaction(*block, "nobody");
+   auto d = std::make_shared<TestSink>();
+   hub->subscribe(d, tokensFrom(14));
+   hub->pump();
+   transaction(*block, "again");
+   finish(std::move(block), 14);
+   CHECK(d->resets == Resets{{14, false}});
+   CHECK(texts(*d).empty() != (texts(*d) == Texts{"14:seen"}));
+   hub->stop();
+}
+
+TEST_CASE("dispatch thread: the chain thread waits for it one budget and no more; a sink that "
+          "cannot take its events is dropped alone",
+          "[uievents][ring]")
+{
+   auto hub         = std::make_shared<UiEventHub>(std::size_t{4} << 20);
+   hub->lagBudgetMs = 50;
+   hub->start(UiEventHub::Mode::threaded);
+   auto slow = std::make_shared<ThreadSink>();
+   auto good = std::make_shared<ThreadSink>();
+   hub->subscribe(good, tokensFrom());
+   hub->subscribe(slow, UiSubscription{{{account("symbol"), ~0ull}}});
+   hub->drain();
+
+   auto block      = hub->open();
+   block->blockNum = 1;
+   auto emit       = [&](AccountNumber service, std::string_view data)
+   {
+      block->append(service, EventKind::ui, packed({}, 1, data, true));
+      hub->stream(*block);
+   };
+   // In step: the chain thread does not wait
+   for (int i = 0; i < 100; ++i)
+   {
+      emit(account("tokens"), "t" + std::to_string(i));
+      hub->drain();
+   }
+   CHECK(hub->counters.lagExceeded.load() == 0);
+
+   // The dispatch thread is stuck in a sink
+   {
+      std::lock_guard l{slow->mutex};
+      slow->hold = true;
+   }
+   emit(account("symbol"), "stuck");
+   {
+      std::unique_lock l{slow->mutex};
+      slow->changed.wait(l, [&] { return slow->inside; });
+   }
+   const auto start = std::chrono::steady_clock::now();
+   // This one finds the one before it unread: one wait of the budget
+   emit(account("tokens"), "a");
+   emit(account("tokens"), "b");
+   const auto waited = std::chrono::steady_clock::now() - start;
+   CHECK(waited >= std::chrono::milliseconds{45});
+   CHECK(hub->counters.lagExceeded.load() == 1);
+   // And is not held up again while the dispatch thread stays behind
+   const auto again = std::chrono::steady_clock::now();
+   for (int i = 0; i < 200; ++i)
+      emit(account("tokens"), "c" + std::to_string(i));
+   CHECK(std::chrono::steady_clock::now() - again < std::chrono::milliseconds{45});
+   CHECK(hub->counters.lagExceeded.load() == 1);
+   CHECK(hub->counters.lagWaits.load() >= 1);
+
+   // It comes back and catches up: nothing was lost
+   {
+      std::lock_guard l{slow->mutex};
+      slow->hold = false;
+      slow->changed.notify_all();
+   }
+   hub->drain();
+   CHECK(good->seen().size() == 302);
+   CHECK(good->seen().back() == "1:c199");
+   CHECK(good->wasReset().empty());
+
+   // A sink whose queue is full: it alone is dropped, and told so
+   {
+      std::lock_guard l{slow->mutex};
+      slow->full = true;
+   }
+   emit(account("symbol"), "too much");
+   emit(account("tokens"), "fine");
+   hub->drain();
+   CHECK(slow->wasReset() == std::vector<std::pair<BlockNum, bool>>{{1, true}});
+   CHECK(good->seen().back() == "1:fine");
+   CHECK(good->wasReset().empty());
+   // It is not subscribed any more
+   emit(account("symbol"), "nobody");
+   block->blockId = idOf(1);
+   hub->publish(std::move(block));
+   hub->drain();
+   CHECK(slow->wasReset().size() == 1);
+   hub->stop();
+}
+
+TEST_CASE("dispatch thread: written over by the chain thread, its subscribers read again",
+          "[uievents][ring]")
+{
+   // 64 KiB of ring and a dispatch thread that is stuck while far more
+   // than that is published
+   auto hub         = std::make_shared<UiEventHub>(std::size_t{64} << 10);
+   hub->lagBudgetMs = 1;
+   hub->start(UiEventHub::Mode::threaded);
+   auto sink  = std::make_shared<ThreadSink>();
+   auto other = std::make_shared<ThreadSink>();
+   hub->subscribe(sink, tokensFrom());
+   hub->subscribe(other, UiSubscription{{{account("symbol"), ~0ull}}});
+   hub->drain();
+
+   auto block      = hub->open();
+   block->blockNum = 1;
+   {
+      std::lock_guard l{sink->mutex};
+      sink->hold = true;
+   }
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "first", true));
+   hub->stream(*block);
+   {
+      std::unique_lock l{sink->mutex};
+      sink->changed.wait(l, [&] { return sink->inside; });
+   }
+   const std::string big(1000, 'x');
+   for (int i = 0; i < 400; ++i)
+   {
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, big, true));
+      hub->stream(*block);
+   }
+   {
+      std::lock_guard l{sink->mutex};
+      sink->hold = false;
+      sink->changed.notify_all();
+   }
+   block->blockId = idOf(1);
+   hub->publish(std::move(block));
+   hub->drain();
+   CHECK(hub->counters.lapped.load() >= 1);
+   // Everyone subscribed is told, when the block is in what they read
+   CHECK(sink->wasReset() == std::vector<std::pair<BlockNum, bool>>{{1, false}});
+   CHECK(other->wasReset() == std::vector<std::pair<BlockNum, bool>>{{1, false}});
+   CHECK(sink->seen() == std::vector<std::string>{"1:first"});
+
+   // And the next block is delivered as usual
+   block           = hub->open();
+   block->blockNum = 2;
+   block->previous = idOf(1);
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "next", true));
+   block->blockId = idOf(2);
+   hub->publish(std::move(block));
+   hub->drain();
+   CHECK(sink->seen().back() == "2:next");
+   CHECK(sink->wasReset().size() == 1);
+   hub->stop();
+}
+
+// ---------------------------------------------------------------------
+// How many subscribe, and who goes when the dispatch thread is behind
+// (gofractally/psibase#2311)
+
+namespace
+{
+   // A connection as the dispatcher sees it: how much waits in its queue
+   struct QueueSink : TestSink
+   {
+      std::size_t backlog = 0;
+      bool        refused = false;
+      std::size_t uiBacklog() const override { return backlog; }
+      void        uiRefused() override { refused = true; }
+   };
+}  // namespace
+
+TEST_CASE("subscribers: the node takes so many; one more is refused and the others go on",
+          "[uievents][limits]")
+{
+   auto hub            = std::make_shared<UiEventHub>();
+   hub->maxSubscribers = 3;
+   hub->idleGraceMs    = 0;
+   hub->start(UiEventHub::Mode::manual);
+   std::vector<std::shared_ptr<QueueSink>> sinks;
+   for (int i = 0; i < 5; ++i)
+   {
+      sinks.push_back(std::make_shared<QueueSink>());
+      hub->subscribe(sinks.back(), tokensFrom());
+   }
+   hub->pump();
+   for (int i = 0; i < 5; ++i)
+   {
+      INFO("sink " << i);
+      CHECK(sinks[i]->refused == (i >= 3));
+      CHECK(sinks[i]->subscribed.size() == (i < 3 ? 1u : 0u));
+   }
+   CHECK(hub->counters.refused.load() == 2);
+   // One that is subscribed may change what it is subscribed to
+   hub->subscribe(sinks[0], tokensFrom(0, 4));
+   hub->pump();
+   CHECK(!sinks[0]->refused);
+
+   auto block      = hub->open();
+   block->blockNum = 1;
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "e", true));
+   block->blockId = idOf(1);
+   hub->publish(std::move(block));
+   hub->pump();
+   for (int i = 0; i < 5; ++i)
+      CHECK(sinks[i]->received.size() == (i < 3 ? 1u : 0u));
+
+   // One leaves: there is room for one more, and events are still wanted
+   hub->unsubscribe(sinks[1].get());
+   hub->subscribe(sinks[4], tokensFrom());
+   hub->pump();
+   CHECK(sinks[4]->subscribed.size() == 1);
+   // The ones that were refused do not count as wanting events
+   hub->unsubscribe(sinks[0].get());
+   hub->unsubscribe(sinks[2].get());
+   hub->unsubscribe(sinks[4].get());
+   hub->pump();
+   block           = hub->open();
+   block->blockNum = 2;
+   const auto before = hub->counters.written.load();
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "nobody", true));
+   CHECK(hub->counters.written.load() == before);
+   hub->stop();
+}
+
+TEST_CASE("dispatch thread over its budget: the connections with the most waiting go",
+          "[uievents][limits]")
+{
+   auto hub         = std::make_shared<UiEventHub>();
+   hub->lagBudgetMs = 20;
+   hub->start(UiEventHub::Mode::manual);
+   // 250 connections: a hundredth is two
+   std::vector<std::shared_ptr<QueueSink>> sinks;
+   for (int i = 0; i < 250; ++i)
+   {
+      sinks.push_back(std::make_shared<QueueSink>());
+      hub->subscribe(sinks.back(), tokensFrom());
+   }
+   hub->pump();
+   auto block      = hub->open();
+   block->blockNum = 1;
+   auto transaction = [&](std::string_view data)
+   {
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+      hub->stream(*block);
+   };
+   auto ended = [&]
+   {
+      std::vector<int> result;
+      for (int i = 0; i < 250; ++i)
+         if (!sinks[i]->resets.empty())
+         {
+            CHECK(sinks[i]->resets == std::vector<std::pair<BlockNum, bool>>{{1, true}});
+            result.push_back(i);
+         }
+      return result;
+   };
+
+   // On time: nobody goes, whatever waits in their queues
+   sinks[7]->backlog   = 900;
+   sinks[100]->backlog = 500;
+   sinks[30]->backlog  = 50;
+   transaction("on time");
+   hub->pump();
+   CHECK(!hub->overloaded());
+   CHECK(ended().empty());
+
+   // Late: the two with the most waiting are ended as too slow, before
+   // the transaction is handed out; the rest are given it and stay
+   transaction("late");
+   std::this_thread::sleep_for(std::chrono::milliseconds{40});
+   hub->pump();
+   CHECK(hub->overloaded());
+   CHECK(ended() == std::vector<int>{7, 100});
+   CHECK(hub->counters.shed.load() == 2);
+   CHECK(sinks[30]->received.size() == 2);
+   CHECK(sinks[0]->received.size() == 2);
+
+   // Still late: the next one. A connection with nothing waiting is never
+   // ended, however late this thread is
+   transaction("late again");
+   std::this_thread::sleep_for(std::chrono::milliseconds{40});
+   hub->pump();
+   CHECK(ended() == std::vector<int>{7, 30, 100});
+   transaction("and again");
+   std::this_thread::sleep_for(std::chrono::milliseconds{40});
+   hub->pump();
+   CHECK(hub->overloaded());
+   CHECK(ended().size() == 3);
+   CHECK(hub->counters.shed.load() == 3);
+
+   // On time again: it is over
+   transaction("in step");
+   hub->pump();
+   CHECK(!hub->overloaded());
+   CHECK(sinks[0]->received.size() == 5);
+   // The ones that were ended are sent nothing more
+   CHECK(sinks[7]->received.size() == 1);
+   CHECK(sinks[30]->received.size() == 2);
+
+   // With no budget at all, whoever has anything waiting when a
+   // transaction arrives is behind
+   hub->lagBudgetMs    = 0;
+   sinks[200]->backlog = 1;
+   transaction("no budget");
+   hub->pump();
+   CHECK(ended() == std::vector<int>{7, 30, 100, 200});
+   CHECK(sinks[0]->received.size() == 6);
+   CHECK(sinks[0]->resets.empty());
+   hub->stop();
+}
+
+TEST_CASE("subscribers: the count is of the sinks that are alive, however one ended",
+          "[uievents][limits]")
+{
+   auto hub            = std::make_shared<UiEventHub>();
+   hub->maxSubscribers = 1;
+   hub->idleGraceMs    = 0;
+   hub->start(UiEventHub::Mode::manual);
+   // A subscription as a query makes it: with a starting block, so that
+   // the sink is sent nothing until an event comes
+   auto query = [](int sub) { return tokensFrom(1000, static_cast<std::uint32_t>(sub)); };
+   for (int round = 0; round < 20; ++round)
+   {
+      INFO("round " << round);
+      auto one = std::make_shared<QueueSink>();
+      hub->subscribe(one, query(round + 1));
+      hub->pump();
+      CHECK(!one->refused);
+      CHECK(hub->subscribers() == 1);
+      // At the limit: one more is refused, and is not counted
+      auto two = std::make_shared<QueueSink>();
+      hub->subscribe(two, query(round + 1));
+      hub->pump();
+      CHECK(two->refused);
+      CHECK(hub->subscribers() == 1);
+      // The one that is counted ends, in one of the ways there are
+      switch (round % 4)
+      {
+         case 0:  // it goes without a word (its peer went away)
+            one.reset();
+            break;
+         case 1:  // it says so
+            hub->unsubscribe(one.get());
+            one.reset();
+            break;
+         case 2:  // it unsubscribes from everything and stays connected
+            hub->subscribe(one, UiSubscription{});
+            break;
+         case 3:  // it says so twice, and its going races a request of its own
+            hub->subscribe(one, query(round + 1));
+            hub->unsubscribe(one.get());
+            hub->unsubscribe(one.get());
+            one.reset();
+            break;
+      }
+      // And there is room for the next, at once
+      auto three = std::make_shared<QueueSink>();
+      hub->subscribe(three, query(round + 1));
+      hub->pump();
+      CHECK(!three->refused);
+      CHECK(hub->subscribers() == 1);
+      hub->unsubscribe(three.get());
+      hub->pump();
+      CHECK(hub->subscribers() == 0);
+   }
+   CHECK(hub->counters.refused.load() == 20);
+   // A sink that went without a word is not what events are written for,
+   // once a block has gone by
+   auto ghost = std::make_shared<QueueSink>();
+   hub->subscribe(ghost, tokensFrom());
+   hub->pump();
+   ghost.reset();
+   auto block      = hub->open();
+   block->blockNum = 1;
+   block->blockId  = idOf(1);
+   hub->publish(std::move(block));
+   hub->pump();
+   CHECK(hub->subscribers() == 0);
+   block             = hub->open();
+   block->blockNum   = 2;
+   const auto before = hub->counters.written.load();
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "nobody", true));
+   CHECK(hub->counters.written.load() == before);
+   hub->stop();
+}
+
+TEST_CASE("after the last subscriber has gone, events are written a moment longer",
+          "[uievents][limits]")
+{
+   auto hub         = std::make_shared<UiEventHub>();
+   hub->idleGraceMs = 150;
+   hub->start(UiEventHub::Mode::manual);
+   Checksum256 previous = {};
+   BlockNum    num      = 0;
+   auto        open     = [&]
+   {
+      auto block      = hub->open();
+      block->blockNum = ++num;
+      block->previous = previous;
+      return block;
+   };
+   auto finish = [&](std::unique_ptr<UiEventBlock> block)
+   {
+      block->blockId = idOf(static_cast<int>(num));
+      previous       = block->blockId;
+      hub->publish(std::move(block));
+      hub->pump();
+   };
+   auto emit = [&](UiEventBlock& block, std::string_view data)
+   {
+      block.append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+      hub->stream(block);
+      hub->pump();
+   };
+   auto texts = [](const TestSink& sink)
+   {
+      std::vector<std::string> result;
+      for (const auto& r : sink.received)
+         for (const auto& e : r.events)
+            result.push_back(std::to_string(r.block) + ":" + text(e));
+      return result;
+   };
+   // Never anybody: nothing is written
+   auto block = open();
+   emit(*block, "nobody yet");
+   CHECK(hub->counters.written.load() == 0);
+   finish(std::move(block));
+
+   auto a = std::make_shared<TestSink>();
+   hub->subscribe(a, tokensFrom());
+   hub->pump();
+   block = open();
+   emit(*block, "one");
+   // The only subscriber leaves in the middle of the block, and another
+   // comes a moment later: what was emitted between was written, the
+   // block is whole, and nobody is told to read again
+   hub->unsubscribe(a.get());
+   hub->pump();
+   CHECK(hub->subscribers() == 0);
+   emit(*block, "between");
+   auto b = std::make_shared<TestSink>();
+   hub->subscribe(b, tokensFrom(num));
+   hub->pump();
+   emit(*block, "three");
+   finish(std::move(block));
+   CHECK(texts(*b) == std::vector<std::string>{"2:one", "2:between", "2:three"});
+   CHECK(b->resets.empty());
+   CHECK(hub->counters.skipped.load() == 1);
+
+   // Longer than the moment with nobody: no more is written
+   hub->unsubscribe(b.get());
+   hub->pump();
+   block = open();
+   emit(*block, "in the moment");
+   const auto written = hub->counters.written.load();
+   std::this_thread::sleep_for(std::chrono::milliseconds{200});
+   emit(*block, "after it");
+   CHECK(hub->counters.written.load() == written);
+   // and whoever comes now, in a block that has a hole, reads again
+   auto c = std::make_shared<TestSink>();
+   hub->subscribe(c, tokensFrom(num));
+   hub->pump();
+   emit(*block, "late");
+   finish(std::move(block));
+   CHECK(c->resets == std::vector<std::pair<BlockNum, bool>>{{3, false}});
+   hub->stop();
+}
+
+TEST_CASE("a sink that was refused and only answers queries is not subscribed again",
+          "[uievents][limits]")
+{
+   struct AnswerOnly : QueueSink
+   {
+      bool uiAnswerOnly() const override { return refused; }
+   };
+   auto hub            = std::make_shared<UiEventHub>();
+   hub->maxSubscribers = 1;
+   hub->idleGraceMs    = 0;
+   hub->start(UiEventHub::Mode::manual);
+   auto first = std::make_shared<QueueSink>();
+   auto over  = std::make_shared<AnswerOnly>();
+   hub->subscribe(first, tokensFrom());
+   hub->subscribe(over, tokensFrom());
+   hub->pump();
+   CHECK(over->refused);
+   CHECK(hub->subscribers() == 1);
+   // Each query on it asks for its subscription again: not honoured, not
+   // counted, not told anything, and not refused a second time
+   hub->subscribe(over, tokensFrom(5, 2));
+   hub->pump();
+   CHECK(hub->counters.refused.load() == 1);
+   // not even when there is room
+   hub->unsubscribe(first.get());
+   hub->pump();
+   hub->subscribe(over, tokensFrom(5, 3));
+   hub->pump();
+   CHECK(hub->subscribers() == 0);
+   CHECK(over->subscribed.empty());
+   // and nothing is written for it
+   auto block      = hub->open();
+   block->blockNum = 1;
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "nobody", true));
+   CHECK(hub->counters.written.load() == 0);
    hub->stop();
 }

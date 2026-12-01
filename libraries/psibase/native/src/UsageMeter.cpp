@@ -13,7 +13,7 @@ namespace psibase
    namespace
    {
       constexpr UsageKind baseKinds[] = {UsageKind::local, UsageKind::ip, UsageKind::account,
-                                         UsageKind::peer, UsageKind::host};
+                                         UsageKind::peer, UsageKind::host, UsageKind::visitor};
 
       // Rows written under one acquisition of the node-local write lock.
       constexpr std::size_t flushBatch = 128;

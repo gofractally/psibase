@@ -20,7 +20,7 @@ use bindings::exports::{
 };
 use bindings::{
     aes::plugin as aes, base64::plugin as base64, credentials::plugin as credentials,
-    tokens::plugin as tokens, transact::plugin as transact,
+    tokens2::plugin as tokens, transact::plugin as transact,
 };
 use invite::plugin::{
     authorized::Guest as Authorized,
@@ -95,7 +95,8 @@ fn prepare_new_invite_impl(
     let invite_id: u32 = rand::rng().random();
     let invite_token = encode_invite_token(invite_id, symmetric_key);
 
-    let sys = tokens::helpers::fetch_network_token()?;
+    // An invite is paid for in the token resources are billed in.
+    let sys = get_billing_token()?;
     let min_cost = if sys.is_some() {
         get_invite_cost(num_accounts)?
     } else {
@@ -108,7 +109,28 @@ fn prepare_new_invite_impl(
 
     let min_cost_u64 = Decimal::from_str(&min_cost).unwrap().quantity.value;
     if sys.is_some() && min_cost_u64 > 0 {
-        tokens::user::credit(sys.unwrap(), &service_name, &min_cost, "Create an invite")?;
+        if service_name == Invite::SERVICE.to_string() {
+            // The inviter's deposit with the invite service, which `createInvite`
+            // draws on. The offers that open it are published first.
+            Invite::Wrapper::add_to_tx().openDeposits();
+            tokens::transfer::deposit(
+                sys.unwrap(),
+                &service_name,
+                Invite::KIND_DEPOSIT,
+                &min_cost,
+                "Create an invite",
+            )?;
+        } else {
+            // Another service creates the invite and pays for it: it is sent
+            // the cost, which lands in its balance if it accepts the token.
+            tokens::transfer::send(
+                sys.unwrap(),
+                &service_name,
+                &min_cost,
+                "Create an invite",
+                false,
+            )?;
+        }
     }
 
     let payload = psio::to_pssz(&InvPayload {
@@ -214,6 +236,13 @@ impl Redemption for InvitePlugin {
 
         InviteTokensTable::accepted();
     }
+}
+
+fn get_billing_token() -> Result<Option<u32>, Error> {
+    let response = host::server::post_graphql_get_json("query { billingToken }")?;
+    let value: serde_json::Value =
+        serde_json::from_str(&response).map_err(|e| QueryError(e.to_string()))?;
+    Ok(value["data"]["billingToken"].as_u64().map(|id| id as u32))
 }
 
 fn get_invite_cost(num_accounts: u16) -> Result<String, Error> {

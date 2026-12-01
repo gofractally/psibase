@@ -57,16 +57,8 @@ use crate::math_utils::PPM;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
-use psibase::services::tokens::{Decimal, Precision, Quantity, Wrapper as Tokens};
+use psibase::services::tokens::{Decimal, Precision, Quantity};
 use psibase::*;
-
-pub(crate) fn relay_sub_account(resource: ResourceType) -> Option<String> {
-    Some(format!("{}:relay", resource.name().to_lowercase()))
-}
-
-fn relay_sub(resource: ResourceType) -> String {
-    UserSettings::to_sub_account_key(crate::Wrapper::SERVICE, relay_sub_account(resource))
-}
 
 /// This is a constant product curve, where the fundamental equation is XY = k. In this case,
 /// we derive X = (x+x0) and Y = (y+y0) where x0 and y0 are virtual offsets.
@@ -237,7 +229,6 @@ pub(crate) fn check_curve_params(max_reserve: u64, max_capacity: u64, curve_d: u
     }
 }
 
-use psibase::services::transact::Wrapper as Transact;
 impl CapacityPricing {
     pub(crate) fn resource(&self) -> ResourceType {
         ResourceType::from_id(self.resource_id)
@@ -245,7 +236,7 @@ impl CapacityPricing {
 
     fn update<F: FnOnce(&mut CapacityPricing)>(resource: ResourceType, f: F) {
         let id = resource.as_id();
-        let table = CapacityPricingTable::read_write();
+        let table = crate::db::write::<CapacityPricingTable, _>();
         let mut pricing = table
             .get_index_pk()
             .get(&id)
@@ -287,14 +278,14 @@ impl CapacityPricing {
     pub fn initialize(resource: ResourceType, max_capacity: u64, curve_d: u64, fee_ppm: u32) {
         // Since reducing the reserve (burning) is supported, we can initialize
         //   the reserve now at u64::MAX and then reduce it later (if needed) when
-        //   the total system token supply is known.
+        //   the billing token's supply is known.
         let max_reserve = u64::MAX;
 
         assert!(fee_ppm <= PPM as u32, "fee_ppm must be <= 1,000,000");
         check_curve_params(max_reserve, max_capacity, curve_d);
 
         let id = resource.as_id();
-        let table = CapacityPricingTable::read_write();
+        let table = crate::db::write::<CapacityPricingTable, _>();
         assert!(
             table.get_index_pk().get(&id).is_none(),
             "Capacity pricing already initialized for resource {}",
@@ -309,35 +300,23 @@ impl CapacityPricing {
                 max_capacity,
                 curve_d,
                 fee_ppm,
+                collateral: 0,
             })
             .unwrap();
     }
 
-    /// Creates the relay sub-account that holds reserve tokens for `resource`.
-    pub fn create_relay(resource: ResourceType) {
-        Tokens::call().createSub(relay_sub(resource));
-    }
-
     pub fn get(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
-        CapacityPricingTable::read().get_index_pk().get(&id)
+        crate::db::read::<CapacityPricingTable, _>().get_index_pk().get(&id)
     }
 
     pub fn get_assert(resource: ResourceType) -> Self {
         Self::get(resource).expect("Capacity pricing not initialized")
     }
 
-    /// Live reserve-token balance held in the relay sub-account
+    /// The reserve tokens actually held against the curve
     fn actual_relay_balance(&self) -> u64 {
-        match BillingConfig::get() {
-            Some(config) => {
-                Tokens::call()
-                    .getSubBal(config.sys, relay_sub(self.resource()))
-                    .unwrap_or(0.into())
-                    .value
-            }
-            None => 0,
-        }
+        self.collateral
     }
 
     /// Signed relay discrepancy: the required reserve minus the actual relay
@@ -456,32 +435,27 @@ impl CapacityPricing {
         );
     }
 
-    /// Moves `delta` system tokens between vserver's primary balance and the relay
-    /// subaccount (positive = into the relay, negative = out).
-    pub(crate) fn settle_relay(resource: ResourceType, delta: i128) {
-        let sys = BillingConfig::get_assert().sys;
-        let sub = relay_sub(resource);
-        if delta == 0 {
-            return;
+    /// Settles the relay for one transaction, and returns what is left for the
+    /// fee receiver.
+    ///
+    /// `relay_delta` is what the transaction's payers were charged for the
+    /// resource less what they were refunded and what was taken as fees
+    /// (positive = into the relay); `fee` is the fees taken. The relay's
+    /// collateral is a number in this row: the tokens rest in this service's own
+    /// balance, where the payers' charges arrive, so settling moves none. First
+    /// the delta is applied; then the drift (the required reserve less what is
+    /// then held) is settled out of `fee`: a shortfall takes what it can of the
+    /// fee, an excess is released and joins it.
+    ///
+    /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
+    pub(crate) fn settle(resource: ResourceType, relay_delta: i128, fee: u64) -> u64 {
+        let mut pricing = Self::get_assert(resource);
+        let held = pricing.collateral as i128 + relay_delta;
+        if held < 0 {
+            abort_message("relay collateral underflow");
         }
-
-        // [DB WRITE] Possible allocation - Therefore must be attributed to the system account.
-        // Consider finding a way to guarantee avoiding this allocation, which would avoid the need to
-        // attribute it to the system account.
-        const RELAY_BALANCE_RECORD_BYTES: u64 = 64;
-        Transact::call().systemWrite(RELAY_BALANCE_RECORD_BYTES);
-        if delta > 0 {
-            Tokens::call().toSub(sys, sub, Quantity::new(delta as u64));
-        } else if delta < 0 {
-            Tokens::call().fromSub(sys, sub, Quantity::new((-delta) as u64));
-        }
-        Transact::call().systemWrite(0);
-    }
-
-    /// Settles the relay drift using up to `available` tokens, returning the leftover.
-    pub(crate) fn settle_drift(resource: ResourceType, available: u64) -> u64 {
-        let drift = Self::get_assert(resource).relay_net();
-        let available = available as i128;
+        let drift = pricing.required_reserve() as i128 - held;
+        let available = fee as i128;
 
         let (relay_move, remaining): (i128, i128) = if drift > 0 {
             let covered = drift.min(available);
@@ -490,7 +464,13 @@ impl CapacityPricing {
             (drift, available - drift)
         };
 
-        Self::settle_relay(resource, relay_move);
+        let collateral = (held + relay_move) as u64;
+        if collateral != pricing.collateral {
+            pricing.collateral = collateral;
+            crate::db::write::<CapacityPricingTable, _>()
+                .put(&pricing)
+                .unwrap();
+        }
         remaining as u64
     }
 
@@ -507,7 +487,7 @@ impl CapacityPricing {
 /// been initialized (in which case decimals fall back to displaying raw values).
 fn sys_token_precision() -> Precision {
     BillingConfig::get()
-        .map(|_| BillingConfig::get_sys_token().precision)
+        .map(|_| BillingConfig::precision())
         .unwrap_or_else(|| Precision::new(0).unwrap())
 }
 
@@ -517,17 +497,17 @@ fn sys_decimal(value: u64) -> Decimal {
 
 #[ComplexObject]
 impl CapacityPricing {
-    /// Reserve tokens required by the current curve position, denominated in the system token.
+    /// Reserve tokens required by the current curve position, denominated in the billing token.
     pub async fn reserve(&self) -> Decimal {
         sys_decimal(self.required_reserve())
     }
 
-    /// Max reserve tokens that may be sold into the relay, denominated in the system token.
+    /// Max reserve tokens that may be sold into the relay, denominated in the billing token.
     pub async fn max_reserve(&self) -> Decimal {
         sys_decimal(self.max_reserve)
     }
 
-    /// Spot price, denominated in the system token.
+    /// Spot price, denominated in the billing token.
     pub async fn spot_price(&self) -> Decimal {
         let price = self
             .curve()
@@ -547,13 +527,13 @@ impl CapacityPricing {
     }
 
     /// Reserve tokens owed to the relay but not yet deposited,
-    /// denominated in the system token.
+    /// denominated in the billing token.
     pub async fn relay_shortfall(&self) -> Decimal {
         sys_decimal(self.relay_net().max(0) as u64)
     }
 
     /// Reserve tokens in the relay beyond what the curve expects,
-    /// denominated in the system token.
+    /// denominated in the billing token.
     pub async fn relay_excess(&self) -> Decimal {
         sys_decimal((-self.relay_net()).max(0) as u64)
     }

@@ -260,6 +260,23 @@ class Transfer extends PluginInterface {
         >("deposit");
     }
 
+    /**
+     * The same into what `custodian` holds for somebody else: it is the
+     * beneficiary's from then on.
+     */
+    get depositFor() {
+        return this._call<
+            [
+                tokenId: TID,
+                custodian: Account,
+                beneficiary: Account,
+                kind: number,
+                amount: Decimal,
+                memo: string,
+            ]
+        >("depositFor");
+    }
+
     get withdraw() {
         return this._call<
             [

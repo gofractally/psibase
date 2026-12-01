@@ -91,6 +91,11 @@ const T = B;   // the existing account, held by a key file
 execFileSync("openssl", ["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:secp256k1", "-out", `${dir}/${T}.pem`]);
 execFileSync("openssl", ["pkey", "-in", `${dir}/${T}.pem`, "-pubout", "-out", `${dir}/${T}.pub`]);
 console.log("create:", cli(["create", "-k", `${dir}/${T}.pub`, T]).trim().split("\n").pop().slice(0, 120));
+// On a network that bills, an account the command line made has no fuel
+// and can send nothing: it is funded as a sign-up is. The helper is beside
+// the wallet's scripts; CHAIN_CLI names it when this one is run from a copy.
+const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
+findCli(port)?.fund(T);
 const a = await person("A");
 await step(a, "the account's name, no passkey that opens it: the page offers recovery and a key file", async (page) => {
     await page.goto(`${S}://${app}.${root}/`);

@@ -84,6 +84,8 @@ type App = {
     held: { block: number; bodies: Uint8Array[] }[];
     /** Queries in a row that did not end in a view. */
     attempts: number;
+    /** Asked again at once after a reset, and not ready since. */
+    askedAgain?: boolean;
     retry?: ReturnType<typeof setTimeout>;
     loadMs?: number;
     calls: number;
@@ -302,6 +304,7 @@ export const createLiveApps = (env: {
         }
         if (sub !== app.sub) return;
         app.attempts = 0;
+        app.askedAgain = false;
         // What came before the answer is applied next, before anything
         // that came after it.
         const held = app.held;
@@ -417,15 +420,45 @@ export const createLiveApps = (env: {
             }
         },
 
+        /**
+         * The node closed the socket for having no place for it, after
+         * answering what it was asked: every subscription is gone and
+         * nothing is wrong with any app. What an app showed stays shown,
+         * as of its answer, until the socket is open again and it is
+         * asked anew; an app that had no answer yet is as before it was
+         * started.
+         */
+        paused: () => {
+            for (const app of apps) {
+                if (app.state === "failed") continue;
+                drop(app);
+                if (app.state !== "ready") app.state = "installing";
+            }
+        },
+
         /** A message of the socket. */
         receive: (message: SocketMessage) => {
             switch (message.type) {
                 case "subscribed":
                     return;
                 case "reset":
-                    // The chain switched forks: every view is read again.
-                    for (const app of apps)
-                        if (app.sub) again(app, problem("connection"));
+                    // The node took back what it had sent (the chain
+                    // switched forks, or this socket was the first to
+                    // subscribe and fell inside a block): every view is
+                    // read again. Nothing is wrong with the connection,
+                    // so at once and without counting it against the app;
+                    // a second reset before the app was ready again is
+                    // treated as a failure, with its wait.
+                    for (const app of apps) {
+                        if (!app.sub) continue;
+                        if (app.askedAgain) {
+                            again(app, problem("connection"));
+                            continue;
+                        }
+                        app.askedAgain = true;
+                        drop(app);
+                        enqueue(() => start(app));
+                    }
                     return;
                 case "gap": {
                     const app = subscribed(message.sub);

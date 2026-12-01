@@ -62,7 +62,7 @@ pub struct BufferConfig {
     /// attempt to automatically refill the account's resource buffer. A threshold of 0 means
     /// that the client should not attempt to automatically manage the account's buffer.
     pub threshold_percent: u8,
-    /// The total capacity of the account's buffer used to reserve system tokens.
+    /// The total capacity of the account's buffer used to reserve billing tokens.
     pub capacity: u64,
 }
 
@@ -107,7 +107,7 @@ pub struct BufferConfig {
 ///
 /// This service also manages monitoring all of the network's resource consumption, and exposes
 /// an interface that can be used to tune a billing system for rate-limiting per-account resource
-/// consumption. Users can send system tokens into a "reserve" that can be subsequently redeemed for
+/// consumption. Users can send billing tokens into a "reserve" that can be subsequently redeemed for
 /// resource consumption.
 ///
 /// As physical resources (CPU, disk space, network bandwidth, etc.) are consumed, the
@@ -115,17 +115,17 @@ pub struct BufferConfig {
 /// tokens do not equate to any specific resource amounts, since it's dependent upon the spot
 /// price of the consumed resource at the time of consumption.
 ///
-/// Note that this service is unopinionated about how the user gets the system tokens with
-/// which to pay for the resources. This allows for networks wherein users' system token
-/// balances are distributed manually by a custodian, as well as networks wherein the system
+/// Note that this service is unopinionated about how the user gets the billing tokens with
+/// which to pay for the resources. This allows for networks wherein users' billing token
+/// balances are distributed manually by a custodian, as well as networks wherein the
 /// token is distributed by other means (e.g. proof of work, proof of stake, etc.).
 ///
 /// To use:
 /// 1 - Call `init`: Initialize the service. This will derive the network specs using the
 ///     default server specs.
-/// 2 - Call `init_billing`: Initializes the billing system. To call this, the system token
-///     must have already been set in the `Tokens` service. The specified `fee_receiver` will
-///     receive all of the system token fees paid for resources by users.
+/// 2 - Call `init_billing`: Initializes the billing system, naming the token (of the
+///     `tokens2` service) that resources are billed in. The specified `fee_receiver`
+///     will receive all of the fees paid in it for resources by users.
 /// 3 - Call `enable_billing`: When ready, calling this action enables the
 ///     billing system. The caller must have already filled their resource buffer because
 ///     this action is itself billed.
@@ -144,7 +144,7 @@ pub struct BufferConfig {
 /// resource.
 ///
 /// This service attempts to balance the required collateral as reported by the state of the curve
-/// with the actual collateral as measured by the relay subaccount token balance. The curve for a
+/// with the actual collateral as measured by the token balance of the relay's escrow. The curve for a
 /// capacity-limited resource can be undercollateralized in certain well-defined scenarios (e.g.
 /// consumption before billing is enabled).
 ///
@@ -212,18 +212,45 @@ mod service {
 
     /// Initializes the billing system
     ///
-    /// The `fee_receiver` account will receive all resource billing fees.
+    /// Resources are billed in `token`, a token of the `tokens2` service:
+    /// there is no token of the network's, so the one this service takes is
+    /// named here. The fees are collected for `fee_receiver` in an escrow
+    /// this service holds for it ([`super::fees_address`]), from which it
+    /// withdraws to its own balance when it likes; nothing is asked of it.
     ///
     /// After calling this action, the billing system is NOT yet enabled. The
     /// `enable_billing` action must be called explicitly to enable user billing.
     #[action]
-    fn init_billing(fee_receiver: AccountNumber) {
+    fn init_billing(fee_receiver: AccountNumber, token: u32) {
         unimplemented!()
     }
 
     /// Get the account that receives all resource billing fees
     #[action]
     fn get_fee_receiver() -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
+    /// The `tokens2` token resources are billed in; nothing before
+    /// `init_billing`.
+    #[action]
+    fn get_billing_token() -> Option<u32> {
+        unimplemented!()
+    }
+
+    /// Pays the fees collected since the last payment into the escrow held for
+    /// the account they were collected for ([`super::fees_address`]): one
+    /// `tokens2` transfer per account owed. Anybody may call it; the fee
+    /// receiver calls it before withdrawing. Settling a transaction only adds
+    /// to what is owed.
+    #[action]
+    fn pay_fees() {
+        unimplemented!()
+    }
+
+    /// The fees collected for `receiver` and not yet paid into its escrow.
+    #[action]
+    fn get_fees_owed(receiver: AccountNumber) -> Quantity {
         unimplemented!()
     }
 
@@ -261,51 +288,23 @@ mod service {
         unimplemented!()
     }
 
-    /// Reserves system tokens for future resource consumption by the specified user.
+    /// Tells the service that the fuel the running transaction is billed to
+    /// may have grown since the transaction started (a `tokens2` transfer
+    /// into it earlier in the same transaction), so that the transaction's
+    /// CPU limit is raised to what that fuel now affords.
     ///
-    /// The reserve is consumed when interacting with metered network functionality.
-    ///
-    /// The sender must have already credited the system tokens to this service.
-    ///
-    /// # Arguments
-    /// * `amount`   - The amount of systems tokens to reserve
-    /// * `for_user` - The user to reserve the system tokens for
-    /// * `memo`     - An optional memo to attach to the reservation, only used if the sender is not
-    ///                the resource recipient
+    /// Never needed for the purchase to count: fuel is read from its escrow
+    /// when the transaction is settled.
     #[action]
-    fn buy_res_for(amount: Quantity, for_user: AccountNumber, memo: Option<crate::Memo>) {
+    fn refresh_res() {
         unimplemented!()
     }
 
-    /// Reserves system tokens for future resource consumption by the specified sub-account.
-    ///
-    /// The sender must have already credited the system tokens to this service.
-    ///
-    /// The sender of this action owns the resources in the specified subaccount and is therefore able to specify
-    /// it as the billable account for a given transaction at any time.
-    ///
-    /// # Arguments
-    /// * `amount`      - The amount of systems tokens to reserve
-    /// * `sub_account` - The sub-account to reserve the system tokens for
-    #[action]
-    fn buy_res_sub(amount: Quantity, sub_account: String) {
-        unimplemented!()
-    }
-
-    /// Deletes the resource subaccount, returning the resources back to the caller's primary
-    /// resource balance.
+    /// Empties the sender's named reserve `sub_account`
+    /// (see [`super::fuel_address`]) into the
+    /// sender's main fuel.
     #[action]
     fn del_res_sub(sub_account: String) {
-        unimplemented!()
-    }
-
-    /// Reserves system tokens for future resource consumption by the sender
-    ///
-    /// The reserve is consumed when interacting with metered network functionality.
-    ///
-    /// The sender must have already credited the system tokens to this service.
-    #[action]
-    fn buy_res(amount: Quantity) {
         unimplemented!()
     }
 
@@ -397,7 +396,7 @@ mod service {
         unimplemented!()
     }
 
-    /// Returns the current cost (in system tokens) of consuming the specified amount of network
+    /// Returns the current cost (in billing tokens) of consuming the specified amount of network
     /// bandwidth
     #[action]
     fn get_net_cost(bytes: u64) -> Quantity {
@@ -450,7 +449,7 @@ mod service {
         unimplemented!()
     }
 
-    /// Returns the current cost (in system tokens) of consuming the specified amount of
+    /// Returns the current cost (in billing tokens) of consuming the specified amount of
     /// CPU time
     #[action]
     fn get_cpu_cost(ns: u64) -> Quantity {
@@ -459,7 +458,7 @@ mod service {
 
     /// Reduce the disk-pricing reserve budget by `delta_supply`.
     ///
-    /// The reserve budget caps the system tokens that may be sold into the disk-pricing
+    /// The reserve budget caps the billing tokens that may be sold into the disk-pricing
     /// relay. Reducing it lowers the spot price of disk.
     #[action]
     fn reduce_disk_budget(delta_supply: Quantity) {
@@ -563,16 +562,61 @@ mod service {
     fn consumed(account: AccountNumber, resource: u8, amount: i64, cost: i64) {}
 
     #[event(history)]
-    fn subsidized(
-        purchaser: AccountNumber,
-        recipient: AccountNumber,
-        amount: u64,
-        memo: crate::Memo,
-    ) {
-    }
-
-    #[event(history)]
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
+}
+
+/// The escrow type, of this service's own, of a named reserve of fuel
+/// (`vserver.<owner>.<KIND_RESERVE>.<tag>`). Unlike an account's main fuel
+/// (`tokens2::KIND_FUEL`), a reserve is not kept when it is empty: there is one
+/// per credential, and an emptied one leaves no row behind.
+pub const KIND_RESERVE: u8 = crate::services::tokens2::KIND_FIRST_FREE + 16;
+
+/// The escrow type, of this service's own, in which it holds the fees it has
+/// collected for the fee receiver (`vserver.<fee_receiver>.<KIND_FEES>`). The
+/// receiver withdraws from it to its own balance when it likes.
+pub const KIND_FEES: u8 = crate::services::tokens2::KIND_FIRST_FREE + 17;
+
+/// The tag of the named reserve `sub_account`: the 32 hex digits of the
+/// first 16 bytes of the sha-256 of the name.
+pub fn res_sub_tag(sub_account: &str) -> String {
+    let hash = crate::sha256(sub_account.as_bytes());
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(&hash[..16]);
+    // The token service reads an all-zero tag as "no tag".
+    if tag == [0u8; 16] {
+        tag[15] = 1;
+    }
+    tag.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Where an account's fuel is: `vserver.<account>.fuel`, or its named
+/// reserve `vserver.<account>.<KIND_RESERVE>.<tag>`. Buying fuel, for oneself
+/// or for anyone else, is a `tokens2` transfer to this address in the token
+/// `get_billing_token` names.
+pub fn fuel_address(
+    account: crate::AccountNumber,
+    sub_account: Option<&str>,
+) -> crate::services::tokens2::Address {
+    match sub_account {
+        None => crate::services::tokens2::Address::held(
+            SERVICE,
+            account,
+            crate::services::tokens2::KIND_FUEL,
+        ),
+        Some(name) => crate::services::tokens2::Address {
+            trustee: SERVICE,
+            beneficiary: account,
+            kind: KIND_RESERVE,
+            tag: res_sub_tag(name),
+        },
+    }
+}
+
+/// Where the fees collected for `fee_receiver` are held until it withdraws
+/// them: a `tokens2` transfer by the receiver from this address to its own
+/// balance, of any part.
+pub fn fees_address(fee_receiver: crate::AccountNumber) -> crate::services::tokens2::Address {
+    crate::services::tokens2::Address::held(SERVICE, fee_receiver, KIND_FEES)
 }
 
 #[test]

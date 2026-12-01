@@ -1,7 +1,8 @@
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
-use psibase::services::tokens::{Quantity, Wrapper as Tokens};
+use crate::fuel;
+use psibase::services::tokens::Quantity;
 use psibase::*;
 
 pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;
@@ -12,7 +13,7 @@ struct ResourceRequirement {
     cpu: u64,
 }
 
-// Manually measured - Resources required for a token credit action
+// Manually measured - Resources required for a simple token transfer
 const SIMPLE_ACTION_REQ: ResourceRequirement = ResourceRequirement {
     disk: 144,
     net: 113,
@@ -32,7 +33,7 @@ fn simple_action_cost() -> u64 {
 
 impl UserSettings {
     pub fn get(user: AccountNumber) -> Self {
-        UserSettingsTable::read()
+        crate::db::read::<UserSettingsTable, _>()
             .get_index_pk()
             .get(&user)
             .unwrap_or_else(|| UserSettings {
@@ -60,9 +61,9 @@ impl UserSettings {
 
             self.buffer_capacity = config.capacity;
             self.auto_fill_threshold_percent = config.threshold_percent;
-            UserSettingsTable::read_write().put(self).unwrap();
+            crate::db::write::<UserSettingsTable, _>().put(self).unwrap();
         } else {
-            UserSettingsTable::read_write().remove(self);
+            crate::db::write::<UserSettingsTable, _>().remove(self);
         }
     }
 
@@ -74,19 +75,14 @@ impl UserSettings {
         }
     }
 
+    /// What is in the account's fuel escrow, or in its reserve named
+    /// `sub_account`. An escrow nobody has paid into holds nothing.
     pub fn get_resource_balance(account: AccountNumber, sub_account: Option<String>) -> Quantity {
-        Self::get_resource_balance_opt(account, sub_account).unwrap_or(0.into())
+        let token = BillingConfig::get_assert().token;
+        Quantity::new(fuel::balance(token, fuel::fuel(account, &sub_account)))
     }
 
-    pub fn get_resource_balance_opt(
-        account: AccountNumber,
-        sub_account: Option<String>,
-    ) -> Option<Quantity> {
-        let sub_account_key = Self::to_sub_account_key(account, sub_account);
-        Tokens::call().getSubBal(BillingConfig::get_assert().sys, sub_account_key)
-    }
-
-    fn get_min_buffer_capacity() -> u64 {
+    pub fn get_min_buffer_capacity() -> u64 {
         // Ensures that the large tx could still be submitted when at the refill threshold
         let large_tx_cost = simple_action_cost() * LARGE_TX_MULTIPLIER as u64;
         large_tx_cost * 100 / (DEFAULT_AUTO_FILL_THRESHOLD_PERCENT as u64)

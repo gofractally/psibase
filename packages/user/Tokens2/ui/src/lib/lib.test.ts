@@ -12,7 +12,7 @@ import {
     sumAmounts,
     toUnits,
 } from "./decimal";
-import { activityChanged, mergeHead } from "./history-merge";
+import { activityChanged, mergeHead, readUntilAt } from "./history-merge";
 import {
     buildRequestLink,
     daysText,
@@ -239,6 +239,43 @@ describe("describeActivity", () => {
         );
         expect(title("recalled", ["exchange", "bob"], nowhere)).toBe(
             "Recalled from what exchange held for bob",
+        );
+    });
+
+    it("says fuel is fuel: bought, given, and paid from", () => {
+        const hers: Place = ["vserver", "alice"];
+        expect(say("fueled", "alice", hers, "outgoing")).toEqual({
+            title: "Bought fuel",
+            effect: "out",
+        });
+        expect(say("fueled", "genesis", hers)).toEqual({
+            title: "genesis gave you fuel",
+            effect: "none",
+        });
+        // Not from a balance: who paid is not known.
+        expect(title("fueled", ["exchange", "alice"], hers)).toBe(
+            "Fuel was added for you",
+        );
+        const bobs: Place = ["vserver", "bob"];
+        expect(title("fueled", "alice", bobs, "outgoing")).toBe(
+            "Bought fuel for bob",
+        );
+        expect(title("fueled", "carol", bobs)).toBe(
+            "carol bought fuel for bob",
+        );
+        expect(say("fuel-used", hers, "vserver")).toEqual({
+            title: "Paid from your fuel",
+            effect: "none",
+        });
+        expect(title("fuel-used", bobs, "vserver")).toBe(
+            "Paid from the fuel of bob",
+        );
+        expect(say("fuel-returned", "vserver", hers)).toEqual({
+            title: "vserver gave fuel back",
+            effect: "none",
+        });
+        expect(title("fuel-returned", "vserver", bobs)).toBe(
+            "vserver gave fuel back to bob",
         );
     });
 
@@ -708,5 +745,64 @@ describe("an app's request to take payments without asking", () => {
     it("writes a stretch of days as a person does", () => {
         expect(daysText(1)).toBe("1 day");
         expect(daysText(30)).toBe("30 days");
+    });
+});
+
+describe("a history list catching up with what the wallet showed", () => {
+    const WAITS = [400, 400, 600];
+    /** Reads that answer as of the given blocks, one after another. */
+    const run = async (
+        answers: (number | undefined)[],
+        block: number,
+        stillCurrent: () => boolean = () => true,
+    ) => {
+        const waited: number[] = [];
+        let i = 0;
+        const reads = await readUntilAt(
+            async () => answers[i++],
+            block,
+            stillCurrent,
+            WAITS,
+            async (ms) => void waited.push(ms),
+        );
+        return { reads, waited };
+    };
+
+    it("reads again while the answer is of a block before the one the wallet has come to, and no longer", async () => {
+        // The event came while block 12 was being built: the first answer
+        // is as of 11, the next as of 12.
+        expect(await run([11, 12], 12)).toEqual({ reads: 2, waited: [400] });
+        // Already there (the read came after the block was done): one read.
+        expect(await run([12], 12)).toEqual({ reads: 1, waited: [] });
+        expect(await run([15], 12)).toEqual({ reads: 1, waited: [] });
+        // A node that is slow to finish the block: it goes on asking.
+        expect(await run([11, 11, 11, 12], 12)).toEqual({
+            reads: 4,
+            waited: [400, 400, 600],
+        });
+    });
+
+    it("gives up after the last wait, and has nothing to wait for when no list is shown", async () => {
+        expect(await run([11, 11, 11, 11, 11], 12)).toEqual({
+            reads: 4,
+            waited: [400, 400, 600],
+        });
+        expect(await run([undefined], 12)).toEqual({ reads: 1, waited: [] });
+    });
+
+    it("stops when a later change has taken over", async () => {
+        let current = true;
+        const waited: number[] = [];
+        const reads = await readUntilAt(
+            async () => 11,
+            12,
+            () => current,
+            WAITS,
+            async (ms) => {
+                waited.push(ms);
+                current = false;
+            },
+        );
+        expect({ reads, waited }).toEqual({ reads: 1, waited: [400] });
     });
 });

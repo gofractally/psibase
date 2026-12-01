@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+import socket
 import struct
 from dataclasses import dataclass
 from typing import Optional
@@ -142,8 +143,17 @@ class TestUiEvents(unittest.TestCase):
         bob_token = transact.login('bob')
         url = websocket_url(a, '/subscribe', service='x-events')
         def connect(token=None):
-            headers = {'Authorization': 'Bearer ' + token} if token else {}
-            return websockets.unix_connect(a.socketpath, url, additional_headers=headers)
+            if not token:
+                return websockets.unix_connect(a.socketpath, url)
+            headers = {'Authorization': 'Bearer ' + token}
+            # The argument is `additional_headers` in the websockets
+            # package's newer client and `extra_headers` in its older one
+            import inspect
+            from websockets import connect as ws_connect
+            name = ('additional_headers'
+                    if 'additional_headers' in inspect.signature(ws_connect).parameters
+                    else 'extra_headers')
+            return websockets.unix_connect(a.socketpath, url, **{name: headers})
         def push(method, data, sender='alice'):
             return asyncio.to_thread(transact.push_action, sender, EMITTER, method, data)
 
@@ -281,6 +291,361 @@ class TestUiEvents(unittest.TestCase):
             await push('pub', {'bit': 0, 'text': 'after'})
             self.assertEqual([t[:2] for t in await alice.texts(1)], [('after', 1)])
             await anon.quiet()
+
+    @testutil.psinode_test
+    async def test_query_then_exactly_what_follows(self, cluster):
+        # A query over the socket is answered with the block B it was read
+        # at, and its subscription is then sent exactly what came after B:
+        # no events message of it has a block <= B, whether the query came
+        # while B+1 was being built (it is given B+1 from its first event)
+        # or B+1 was finished before the subscription was in place (it is
+        # replayed, in order). So the answer at B and the events after B up
+        # to a block N are what a query answered at N would say.
+        #
+        # The state here is the list of events so far: transactions are
+        # pushed all the while, each emitting one numbered event, and one
+        # socket that was there from the start says which block each was
+        # in. A query on a new socket, many times, must then be sent exactly
+        # the events of the blocks after its B, from the first, in order.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter, block_service = account_to_number(EMITTER), account_to_number('transact')
+        stop = False
+        async def pusher():
+            n = 0
+            while not stop:
+                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'pub',
+                                        {'bit': 0, 'text': 'n%d' % n})
+                n += 1
+                await asyncio.sleep(0.02)
+            return n
+        # Everything, from before the first transaction: (block, service, text)
+        everything = []
+        async def reference(ws):
+            while True:
+                kind, block, events = parse(await ws.recv())
+                assert kind == EVENTS, kind
+                for service, _, data in events:
+                    everything.append((block, service, data.decode() if service == emitter else ''))
+        rounds = []
+        async def one(sub):
+            async with websockets.unix_connect(a.socketpath, url) as ws:
+                await ws.send(request(query=Query(sub, emitter, target='/common/tapos/head',
+                                                  method='GET')))
+                message = await asyncio.wait_for(ws.recv(), 15)
+                kind, fixed, got, at, status, _ = struct.unpack_from('<BIIIHI', message, 0)
+                self.assertEqual((kind, fixed, got, status), (RESULT, 14, sub, 200))
+                seen = []
+                end = asyncio.get_running_loop().time() + 1.3
+                while True:
+                    left = end - asyncio.get_running_loop().time()
+                    if left <= 0:
+                        break
+                    try:
+                        message = await asyncio.wait_for(ws.recv(), left)
+                    except asyncio.TimeoutError:
+                        break
+                    kind, _, block, of = struct.unpack_from('<BIII', message, 0)
+                    self.assertEqual((kind, of), (EVENTS, sub))
+                    # Never a block the answer already has
+                    self.assertGreater(block, at)
+                    _, _, events = parse(message)
+                    self.assertTrue(events)
+                    for service, _, data in events:
+                        self.assertEqual(service, emitter)
+                        seen.append((block, data.decode()))
+                rounds.append((at, seen))
+
+        async with websockets.unix_connect(a.socketpath, url) as ws_ref:
+            await Listener(ws_ref).subscribe([{'service': EMITTER}, {'service': 'transact'}])
+            listening = asyncio.ensure_future(reference(ws_ref))
+            pushing = asyncio.ensure_future(pusher())
+            await asyncio.sleep(1)
+            for sub in range(1, 25):
+                await one(sub)
+                # Not always at the same place in a block
+                await asyncio.sleep(0.07 * (sub % 5))
+            stop = True
+            pushed = await pushing
+            # Until the block after the last transaction's is finished
+            a.wait(new_block())
+            a.wait(new_block())
+            await asyncio.sleep(0.5)
+            listening.cancel()
+
+        # The reference: every transaction's event once, in the order
+        # pushed; blocks in order; each block's own event once and last
+        mine = [(b, t) for b, s, t in everything if s == emitter]
+        self.assertEqual([t for _, t in mine], ['n%d' % i for i in range(pushed)])
+        self.assertEqual([b for b, _, _ in everything], sorted(b for b, _, _ in everything))
+        closed = set()
+        for block, service, _ in everything:
+            self.assertNotIn(block, closed)
+            if service == block_service:
+                closed.add(block)
+        # Several events to a block, or this shows nothing
+        self.assertGreater(pushed, 2 * len({b for b, _ in mine}))
+        # Each query: exactly the events of the blocks after its answer,
+        # from the first of them, in order, none twice and none missing
+        self.assertEqual(len(rounds), 24)
+        for at, seen in rounds:
+            expected = [e for e in mine if e[0] > at]
+            self.assertTrue(seen, 'a query at %d saw nothing in 1.3 s' % at)
+            self.assertEqual(seen, expected[:len(seen)])
+        # Some of them arrived while the block after their answer was
+        # already under way: its first events were sent before they asked
+        self.assertTrue(any(seen and seen[0][0] == at + 1 for at, seen in rounds))
+
+    @testutil.psinode_test
+    async def test_first_subscriber_reads_again_once(self, cluster):
+        # With no socket subscribed the node does not write UI events at
+        # all. The first socket to subscribe while a block that has already
+        # emitted some is being built cannot be given that block: it is
+        # sent nothing of it and, when the block ends, ONE EventsReset(that
+        # block). From the next block on it is sent everything, exactly.
+        # History events are always written (the indexer reads them), so a
+        # block with only those is whole and brings no reset.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        async def push(method, data):
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
+        async def attempt(n, method, data):
+            # Nobody is subscribed, and has not been for longer than the
+            # moment for which events are still written after the last
+            # subscriber has gone. A transaction emits; a socket
+            # subscribes at once, most often in the same block.
+            await asyncio.sleep(2.6)
+            await push(method, data)
+            async with websockets.unix_connect(a.socketpath, url) as ws:
+                listener = Listener(ws)
+                await listener.subscribe([{'service': EMITTER}])
+                messages = []
+                end = asyncio.get_running_loop().time() + 2.5
+                while True:
+                    left = end - asyncio.get_running_loop().time()
+                    if left <= 0:
+                        break
+                    try:
+                        messages.append(parse(await asyncio.wait_for(ws.recv(), left)))
+                    except asyncio.TimeoutError:
+                        break
+                # Whatever it was told, it is exact from here on
+                await push('pub', {'bit': 0, 'text': 'after %d' % n})
+                (text, _, block), = await listener.texts(1)
+                self.assertEqual(text, 'after %d' % n)
+                if messages:
+                    self.assertGreater(block, messages[-1][1])
+                self.assertTrue(await listener.quiet(2))
+                return listener.after, messages
+        # Until a subscription has landed in the block of the event before it
+        reset = None
+        for n in range(8):
+            after, messages = await attempt(n, 'pub', {'bit': 0, 'text': 'unseen %d' % n})
+            # Nothing of the incomplete block, and at most one message: the reset
+            self.assertLessEqual(len(messages), 1, messages)
+            for kind, block, _ in messages:
+                self.assertEqual((kind, block), (RESET, after + 1))
+                reset = block
+            if reset is not None:
+                break
+            await asyncio.sleep(0.13)
+        self.assertIsNotNone(reset, 'no subscription landed in the block of the event before it')
+        # A block that emitted only history before its first subscriber is
+        # whole: no reset, however the subscription falls
+        for n in range(3):
+            _, messages = await attempt(100 + n, 'hist',
+                                        {'bit': 0, 'audience': [], 'text': 'stored %d' % n})
+            self.assertEqual([m for m in messages if m[0] == RESET], [])
+            await asyncio.sleep(0.13)
+
+    @testutil.psinode_test
+    async def test_subscriber_limit(self, cluster):
+        # A node takes so many subscribed sockets (--max-websockets). One
+        # more is closed, and told why; the ones that are subscribed go on,
+        # and when one of them leaves there is room again.
+        (a,) = cluster.complete(*testutil.generate_names(1), extra_args=['--max-websockets', '2'])
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        async def push(text):
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'pub',
+                                    {'bit': 0, 'text': text})
+        async def refused(ws):
+            # Subscribes and is closed with the reason
+            await ws.send(request(subscribe=filters([{'service': EMITTER}])))
+            try:
+                while True:
+                    await asyncio.wait_for(ws.recv(), 10)
+            except websockets.exceptions.ConnectionClosed as e:
+                return (e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None
+        async with websockets.unix_connect(a.socketpath, url) as one, \
+                   websockets.unix_connect(a.socketpath, url) as two:
+            first, second = Listener(one), Listener(two)
+            await first.subscribe([{'service': EMITTER}])
+            await second.subscribe([{'service': EMITTER}])
+            async with websockets.unix_connect(a.socketpath, url) as three:
+                # 1013: try again later
+                self.assertEqual(await refused(three), (1013, 'too many subscribers'))
+            # A socket that does not subscribe is not counted or refused
+            async with websockets.unix_connect(a.socketpath, url) as idle:
+                await push('both')
+                self.assertEqual([t[0] for t in await first.texts(1)], ['both'])
+                self.assertEqual([t[0] for t in await second.texts(1)], ['both'])
+                await idle.ping()
+        # Both have left: two more may come
+        async with websockets.unix_connect(a.socketpath, url) as one, \
+                   websockets.unix_connect(a.socketpath, url) as two:
+            first, second = Listener(one), Listener(two)
+            await first.subscribe([{'service': EMITTER}])
+            await second.subscribe([{'service': EMITTER}])
+            # (the first subscriber after nobody may be told to read again)
+            await asyncio.sleep(1.5)
+            await push('again')
+            for listener in (first, second):
+                while True:
+                    kind, block, events = parse(await asyncio.wait_for(listener.websocket.recv(), 15))
+                    # (and a block still being built is given from its start)
+                    if kind == EVENTS:
+                        texts = [e[2] for e in events]
+                        self.assertTrue(set(texts) <= {b'both', b'again'}, texts)
+                        if b'again' in texts:
+                            break
+                    else:
+                        self.assertEqual(kind, RESET)
+
+    @testutil.psinode_test
+    async def test_slowest_is_shed(self, cluster):
+        # When the thread that serves subscriptions is behind the chain by
+        # its budget (--socket-lag-budget), the connections with the most
+        # waiting are closed, "too slow", and the others go on. With a
+        # budget of 0 it is behind whenever a transaction arrives, so the
+        # test does not depend on how fast the machine is: a socket that
+        # never reads is closed as soon as something waits for it in the
+        # node; one that reads has nothing waiting and stays.
+        (a,) = cluster.complete(*testutil.generate_names(1),
+                                extra_args=['--socket-lag-budget', '0'])
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        alice_token = transact.login('alice')
+        url = websocket_url(a, '/subscribe', service='x-events')
+        def shed():
+            with a.get('/native/admin/perf', service='x-admin') as reply:
+                reply.raise_for_status()
+                return reply.json()['events']['socketsShed']
+        async def push(method, data):
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
+        # The one that never reads. Its side of the connection takes as
+        # little as can be arranged, so that what the node sends it soon
+        # waits in the node, whatever the system's buffers are: a small
+        # receive buffer on its socket, and a queue of one message that
+        # nobody takes, which stops the library from reading the socket.
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.connect(a.socketpath)
+        sock.setblocking(False)
+        stalled = await websockets.unix_connect(None, url, sock=sock, max_queue=1, max_size=None)
+        await stalled.send(request(subscribe=filters([{'service': EMITTER}])))
+        def counts():
+            with a.get('/native/admin/perf', service='x-admin') as reply:
+                reply.raise_for_status()
+                events = reply.json()['events']
+                return events['socketsShed'], events['subscribers']
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            # The one that reads asks for events of type bit 1 only: the
+            # flood below (type bit 0) is not for it
+            reader = Listener(ws)
+            await reader.subscribe([{'service': EMITTER, 'mask': 2}])
+            # (past the block they subscribed in)
+            await asyncio.sleep(1.5)
+            self.assertEqual(await asyncio.to_thread(counts), (0, 2))
+            # About 2 MB of events a transaction, until they wait in the
+            # node for the socket that does not read: then the next
+            # transaction ends it. Bounded by bytes and by time.
+            pushed, start = 0, asyncio.get_running_loop().time()
+            while not await asyncio.to_thread(shed):
+                self.assertLess(pushed, 80 * 1000 * 2000,
+                                '%d bytes pushed, nothing shed' % pushed)
+                self.assertLess(asyncio.get_running_loop().time() - start, 120,
+                                '%d bytes pushed in two minutes, nothing shed' % pushed)
+                await push('many', {'count': 1000, 'size': 2000})
+                pushed += 1000 * 2000
+            # The node's own account, while the client is STILL not
+            # reading: one connection shed, and it is no subscriber
+            self.assertEqual(await asyncio.to_thread(counts), (1, 1))
+            # And the node does not wait for a peer that does not read to
+            # take its close: within its deadline (1 s) the connection is
+            # ended, whatever the peer does. So when the client reads at
+            # last, what was in its buffers is followed by the end, in a
+            # bounded time: a close frame (1008, "too slow") if that got
+            # through, otherwise a connection that is simply gone.
+            await asyncio.sleep(2.5)
+            end = asyncio.get_running_loop().time() + 30
+            ended = None
+            try:
+                while True:
+                    self.assertLess(asyncio.get_running_loop().time(), end,
+                                    'the node never ended the connection it shed')
+                    await asyncio.wait_for(stalled.recv(), 15)
+            except websockets.exceptions.ConnectionClosed as e:
+                ended = (e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None
+            self.assertIn(ended, (None, (1008, 'too slow')))
+            # The one that reads was sent none of that, had nothing
+            # waiting, and goes on
+            await push('pub', {'bit': 1, 'text': 'still here'})
+            texts = []
+            while 'still here' not in texts:
+                kind, _, events = parse(await asyncio.wait_for(ws.recv(), 15))
+                self.assertIn(kind, (EVENTS, RESET))
+                texts += [e[2].decode() for e in events]
+            await push('pub', {'bit': 1, 'text': 'and here'})
+            self.assertEqual([t[0] for t in await reader.texts(1)], ['and here'])
+            self.assertEqual(await asyncio.to_thread(counts), (1, 1))
+
+            # One that is behind but does read is told why: the close
+            # frame reaches it. It reads all the while, with a small
+            # receive buffer; two transactions of 1.6 MB each are sent at
+            # once, so that the first is still waiting for it when the
+            # second arrives.
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            sock.connect(a.socketpath)
+            sock.setblocking(False)
+            slow = await websockets.unix_connect(None, url, sock=sock, max_size=None)
+            await slow.send(request(subscribe=filters([{'service': EMITTER}])))
+            async def read_to_the_end():
+                try:
+                    while True:
+                        await asyncio.wait_for(slow.recv(), 30)
+                except websockets.exceptions.ConnectionClosed as e:
+                    return (e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None
+            reading = asyncio.ensure_future(read_to_the_end())
+            await asyncio.sleep(1.5)
+            for attempt in range(10):
+                await asyncio.gather(push('many', {'count': 800, 'size': 2000}),  # (not the same transaction twice)
+                                     push('many', {'count': 801, 'size': 2000}))
+                if (await asyncio.to_thread(shed)) == 2:
+                    break
+                await asyncio.sleep(0.3)
+            self.assertEqual(await asyncio.to_thread(shed), 2)
+            self.assertEqual(await asyncio.wait_for(reading, 30), (1008, 'too slow'))
+            self.assertEqual(await asyncio.to_thread(counts), (2, 1))
 
     @testutil.psinode_test
     async def test_block_in_parts(self, cluster):

@@ -45,6 +45,15 @@ namespace SystemService
    using PublicTable = psibase::Table<PublicRow, &PublicRow::account>;
    PSIO_REFLECT_TYPENAME(PublicTable)
 
+   // The app the network's bare name leads to (see `setFrontPage`).
+   struct FrontPageRow
+   {
+      psibase::AccountNumber app;
+   };
+   PSIO_REFLECT(FrontPageRow, app)
+   using FrontPageTable = psibase::Table<FrontPageRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(FrontPageTable)
+
    /// The `http-server` service routes HTTP requests to the appropriate service
    ///
    /// See [C++ Web Services](../development/services/cpp-service/reference/web-services.md) or
@@ -67,7 +76,7 @@ namespace SystemService
       static constexpr auto commonApiService = psibase::AccountNumber("common-api");
       static constexpr auto commonApiPrefix  = "/common/";
       static constexpr auto homepageService  = psibase::AccountNumber("homepage");
-      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable>;
+      using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable>;
 
@@ -171,6 +180,15 @@ namespace SystemService
 
       /// Whether `app` serves visitors who are not signed in.
       bool isPublic(psibase::AccountNumber app);
+
+      /// Sets the app that the network's bare name (the root host, with no
+      /// subdomain) leads to. Until it is set, that is `homepage`.
+      ///
+      /// This is the network's choice, not an app's: only this service may
+      /// set it (a boot package does, as this service). It moves the bare
+      /// name and nothing else: unlike a redirect an app sets on its own
+      /// subdomain, it leaves every app's own host serving that app.
+      void setFrontPage(psibase::AccountNumber app);
    };
    PSIO_REFLECT(HttpServer,
                 method(sendProds, action),
@@ -189,7 +207,8 @@ namespace SystemService
                 method(setRedirect, destination),
                 method(clearRedirect),
                 method(setPublic, isPublic),
-                method(isPublic, app))
+                method(isPublic, app),
+                method(setFrontPage, app))
 
    PSIBASE_REFLECT_TABLES(HttpServer, HttpServer::Tables, HttpServer::Session)
 }  // namespace SystemService

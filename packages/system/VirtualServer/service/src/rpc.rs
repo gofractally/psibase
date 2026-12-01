@@ -10,10 +10,10 @@ use crate::{
 
 use async_graphql::{connection::Connection, *};
 use psibase::{
-    AccountNumber, EventConnection, EventQuery, MethodNumber, RawKey, ServiceWrapper, Table,
+    AccountNumber, EventConnection, EventQuery, MethodNumber, RawKey, Table,
     TableQuery, is_auth,
     services::{
-        tokens::{Decimal, Quantity, Wrapper as Tokens},
+        tokens::{Decimal, Quantity},
         transact::ServiceMethod,
     },
 };
@@ -57,32 +57,12 @@ impl ConsumptionEvent {
         if BillingConfig::get().is_none() {
             return "0".to_string();
         }
-        let token = BillingConfig::get_sys_token();
-        let abs = Decimal::new(Quantity::new(self.cost.unsigned_abs()), token.precision);
+        let abs = Decimal::new(Quantity::new(self.cost.unsigned_abs()), BillingConfig::precision());
         if self.cost < 0 {
             format!("-{abs}")
         } else {
             abs.to_string()
         }
-    }
-}
-
-#[derive(Deserialize, SimpleObject)]
-#[graphql(complex)]
-pub struct SubsidyEvent {
-    purchaser: AccountNumber,
-    recipient: AccountNumber,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    #[graphql(skip)]
-    amount: u64,
-    memo: psibase::Memo,
-}
-
-#[ComplexObject]
-impl SubsidyEvent {
-    pub async fn amount(&self) -> Decimal {
-        let token = BillingConfig::get_sys_token();
-        Decimal::new(Quantity::from(self.amount), token.precision)
     }
 }
 
@@ -155,13 +135,6 @@ fn auth_err(user: AccountNumber) -> async_graphql::Result<()> {
     )))
 }
 
-fn auth_users_err(u1: AccountNumber, u2: AccountNumber) -> async_graphql::Result<()> {
-    Err(async_graphql::Error::new(format!(
-        "permission denied: either '{}' or '{}' must authorize your app to make this query.",
-        u1, u2
-    )))
-}
-
 fn serve_sys() -> ServiceMethod {
     ServiceMethod {
         service: crate::Wrapper::SERVICE,
@@ -178,26 +151,13 @@ impl Query {
             auth_err(user)
         }
     }
-
-    fn check_users_auth(&self, u1: AccountNumber, u2: AccountNumber) -> async_graphql::Result<()> {
-        let authorizers = self.user.map(|u| vec![u]).unwrap_or_default();
-        if self.user == Some(u1) || self.user == Some(u2) {
-            Ok(())
-        } else if is_auth(u1, Some(serve_sys()), authorizers.clone())
-            || is_auth(u2, Some(serve_sys()), authorizers)
-        {
-            Ok(())
-        } else {
-            auth_users_err(u1, u2)
-        }
-    }
 }
 
 #[Object]
 impl Query {
     /// Returns the current billing configuration
     async fn get_billing_config(&self) -> Option<BillingConfig> {
-        BillingConfigTable::read().get_index_pk().get(&())
+        crate::db::read::<BillingConfigTable, _>().get_index_pk().get(&())
     }
 
     /// Returns the current server specs.
@@ -232,7 +192,7 @@ impl Query {
     /// These are the specifications of the server as perceived by users of the network.
     /// These are therefore the specs that are relevant for metering/billing.
     async fn get_network_specs(&self) -> NetworkSpecs {
-        NetworkSpecsTable::read().get_index_pk().get(&()).unwrap()
+        crate::db::read::<NetworkSpecsTable, _>().get_index_pk().get(&()).unwrap()
     }
 
     /// Returns the data related to pricing of network bandwidth
@@ -260,8 +220,7 @@ impl Query {
         let cost = CapacityPricing::get(ResourceType::Disk)
             .map(|p| p.get_cost(bytes))
             .unwrap_or(Quantity::new(0));
-        let token = BillingConfig::get_sys_token();
-        Decimal::new(cost, token.precision)
+        Decimal::new(cost, BillingConfig::precision())
     }
 
     /// Returns the net refund (after fee) for freeing the specified number of bytes
@@ -269,8 +228,20 @@ impl Query {
         let refund = CapacityPricing::get(ResourceType::Disk)
             .map(|p| p.refund_quote(bytes))
             .unwrap_or(Quantity::new(0));
-        let token = BillingConfig::get_sys_token();
-        Decimal::new(refund, token.precision)
+        Decimal::new(refund, BillingConfig::precision())
+    }
+
+    /// What an account pays to give an account it creates enough fuel to act:
+    /// the smallest resource buffer, a fifth of a standard one, which is also
+    /// the level under which a buffer is refilled. None while billing is off:
+    /// then a new account needs no fuel.
+    async fn new_account_fuel(&self) -> Option<Decimal> {
+        let config = BillingConfig::get().filter(|c| c.enabled)?;
+        let _ = config;
+        Some(Decimal::new(
+            Quantity::from(UserSettings::get_min_buffer_capacity()),
+            BillingConfig::precision(),
+        ))
     }
 
     /// Returns information related to the account's resource buffer.
@@ -278,11 +249,10 @@ impl Query {
     async fn user_resources(&self, account: AccountNumber) -> async_graphql::Result<UserResources> {
         self.check_user_auth(account)?;
 
-        let config = BillingConfig::get();
-        if config.is_none() {
+        if BillingConfig::get().is_none() {
             return Err(async_graphql::Error::new("billing not initialized"));
         }
-        let p = Tokens::call().getToken(config.unwrap().sys).precision;
+        let p = BillingConfig::precision();
 
         let settings = UserSettings::get(account);
 
@@ -322,55 +292,6 @@ impl Query {
             .query()
     }
 
-    /// Returns the history of events related to subsidized resource buffering.
-    ///
-    /// Either 'purchaser' or 'recipient' (or both) must be specified.
-    /// If one of 'purchaser' or 'recipient' is set, that account must have authorized the query.
-    /// If both are set, then either account must have authorized the query.
-    async fn subsidy_history(
-        &self,
-        purchaser: Option<AccountNumber>,
-        recipient: Option<AccountNumber>,
-        first: Option<i32>,
-        last: Option<i32>,
-        before: Option<String>,
-        after: Option<String>,
-    ) -> async_graphql::Result<EventConnection<SubsidyEvent>> {
-        if purchaser.is_none() && recipient.is_none() {
-            return Err(async_graphql::Error::new(
-                "Either 'purchaser' or 'recipient' (or both) must be specified",
-            ));
-        }
-
-        match (purchaser.as_ref(), recipient.as_ref()) {
-            (Some(p), None) => self.check_user_auth(*p)?,
-            (None, Some(r)) => self.check_user_auth(*r)?,
-            (Some(p), Some(r)) => self.check_users_auth(*p, *r)?,
-            (None, None) => unreachable!(),
-        }
-
-        let mut conditions = Vec::new();
-        let mut params = Vec::new();
-
-        if let Some(purchaser) = purchaser {
-            conditions.push("purchaser = ?".to_string());
-            params.push(purchaser.to_string());
-        }
-
-        if let Some(recipient) = recipient {
-            conditions.push("recipient = ?".to_string());
-            params.push(recipient.to_string());
-        }
-
-        EventQuery::new("history.vserver.subsidized")
-            .condition_with_params(conditions.join(" AND "), params)
-            .first(first)
-            .last(last)
-            .before(before)
-            .after(after)
-            .query()
-    }
-
     /// Returns the history of block usage events
     ///
     /// This event is emitted at some interval (e.g. every 10 blocks). It contains a summary of the
@@ -398,7 +319,7 @@ impl Query {
         before: Option<String>,
         after: Option<String>,
     ) -> async_graphql::Result<Connection<RawKey, ResourceProvider>> {
-        TableQuery::new(ResourceProviderTable::read().get_index_pk())
+        TableQuery::new(crate::db::read::<ResourceProviderTable, _>().get_index_pk())
             .first(first)
             .last(last)
             .before(before)

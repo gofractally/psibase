@@ -7,7 +7,8 @@
 #include <services/system/Credentials.hpp>
 #include <services/test/CredResThief.hpp>
 #include <services/user/Invite.hpp>
-#include <services/user/Tokens.hpp>
+#include <services/system/VirtualServer.hpp>
+#include <services/user/Tokens2.hpp>
 
 using namespace SystemService;
 using namespace TestService;
@@ -29,8 +30,6 @@ TEST_CASE("Steal resources")
 
    auto alice  = AccountNumber{"alice"};
    auto bob    = AccountNumber{"bob"};
-   auto sys    = t.from(alice).to<Tokens>().getSysToken().returnVal().value().id;
-   auto faucet = AccountNumber{"faucet-tok"};
 
    auto alicePriv = PrivateKeyInfo::create();
    auto alicePub  = getSubjectPublicKeyInfo(alicePriv);
@@ -39,49 +38,59 @@ TEST_CASE("Steal resources")
    auto bobPriv = PrivateKeyInfo::create();
    auto bobPub  = getSubjectPublicKeyInfo(bobPriv);
 
-   t.from(alice).to<Tokens>().debit(sys, faucet, 100'000'0000, "");
    t.setAuth<AuthSig::AuthSig>(alice, alicePub);
 
-   t.from(bob).to<Tokens>().debit(sys, faucet, 100'000'0000, "");
-
-   REQUIRE(t.to<VirtualServer>().init_billing(Tokens::service).succeeded());
+   // Resources are billed in a token of tokens2: alice issues one here. Fuel is
+   // bought with a transfer into the account's fuel, or into a named reserve of it.
+   // (The most that may be issued sets the price of storage: it is the budget
+   // of the storage curve.)
+   auto fuelToken = t.from(alice)
+                        .with(aliceKeys)
+                        .to<Tokens2>()
+                        .create(Precision{4}, Quantity{std::uint64_t{1'000'000'000'0000}})
+                        .returnVal();
    REQUIRE(t.from(alice)
                .with(aliceKeys)
-               .to<Tokens>()
-               .credit(sys, VirtualServer::service, 100'0000, "")
+               .to<Tokens2>()
+               .mint(fuelToken, Quantity{std::uint64_t{1'000'000'0000}}, psibase::Memo{""})
                .succeeded());
-   REQUIRE(t.from(alice).with(aliceKeys).to<VirtualServer>().buy_res(100'0000).succeeded());
-   REQUIRE(t.from(bob).to<Tokens>().credit(sys, VirtualServer::service, 120'0000, "").succeeded());
-   REQUIRE(t.from(bob).to<VirtualServer>().buy_res(100'0000).succeeded());
-   REQUIRE(t.from(bob)
-               .to<VirtualServer>()
-               .buy_res_for(10'0000, VirtualServer::service, "")
-               .succeeded());
-   REQUIRE(t.from(bob)
-               .to<VirtualServer>()
-               .buy_res_for(10'0000, Credentials::CREDENTIAL_SENDER, "")
-               .succeeded());
-   REQUIRE(t.to<VirtualServer>().enable_billing().succeeded());
+   auto buyFuel = [&](Tokens2Address to, std::uint64_t amount)
+   {
+      return t.from(alice)
+          .with(aliceKeys)
+          .to<Tokens2>()
+          .transfer(fuelToken, Tokens2Address::own(alice), to, Quantity{amount}, psibase::Memo{""},
+                    std::vector<std::uint8_t>{}, false)
+          .succeeded();
+   };
 
+   REQUIRE(t.to<VirtualServer>().init_billing(bob, fuelToken).succeeded());
+   REQUIRE(buyFuel(VirtualServer::fuelAddress(alice), 100'0000));
+   REQUIRE(buyFuel(VirtualServer::fuelAddress(bob), 100'0000));
+   REQUIRE(buyFuel(VirtualServer::fuelAddress(VirtualServer::service), 10'0000));
+   REQUIRE(buyFuel(VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER), 10'0000));
+
+   // alice's helper credential is the first: its reserve is `cred-sys.0`
    REQUIRE(t.from(alice).with(aliceKeys).to<CredResThief>().create().succeeded());
-   REQUIRE(t.from(alice)
-               .with(aliceKeys)
-               .to<Tokens>()
-               .credit(sys, CredResThief::service, 1'0000, "")
-               .succeeded());
-   REQUIRE(t.from(alice).with(aliceKeys).to<CredResThief>().buyRes(1'0000).succeeded());
+   REQUIRE(buyFuel(VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, "0"), 1'0000));
 
-   // Create an invite using bobPub
+   // Create an invite using bobPub. Its credential is the second, and well
+   // funded: that is what the thief is after.
+   //
+   // The invite is made before billing is enabled, when an invite takes no
+   // payment, and its credential's reserve is paid into directly, as anybody may.
    auto invRes      = std::uint64_t{10'000'0000};
    auto fingerprint = bobPub.fingerprint();
    auto payload     = InvPayload{.fingerprint{fingerprint.begin(), fingerprint.end()}};
    auto payloadData = psio::to_pssz(payload);
-   REQUIRE(t.from(bob).to<Tokens>().credit(sys, Invite::service, invRes, "").succeeded());
    REQUIRE(t.from(bob)
                .to<Invite>()
                .createInvite(42, std::vector<std::uint8_t>{payloadData.begin(), payloadData.end()},
-                             1, false, invRes)
+                             1, false, 0)
                .succeeded());
+   REQUIRE(buyFuel(VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, "1"), invRes));
+
+   REQUIRE(t.to<VirtualServer>().enable_billing().succeeded());
 
    auto expensiveAction = transactor<CredResThief>().from(alice).useDisk(100'000);
 

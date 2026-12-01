@@ -191,14 +191,14 @@ namespace psibase
    {
       assert(blockContext.writer || dbMode.isReadOnly());
       eventStart      = blockContext.eventCount;
-      indexStart      = blockContext.indexedEvents();
+      streamStart     = blockContext.streamedEvents();
       uncaughtAtStart = std::uncaught_exceptions();
    }
 
    TransactionContext::~TransactionContext()
    {
       if (std::uncaught_exceptions() > uncaughtAtStart)
-         blockContext.rollbackEvents(eventStart, indexStart);
+         blockContext.rollbackEvents(eventStart, streamStart);
       if (blockContext.writer)
       {
          ownedSockets.close(*blockContext.writer, *blockContext.systemContext.sockets);

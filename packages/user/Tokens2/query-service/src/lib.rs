@@ -16,6 +16,29 @@ pub const OWNER_SCAN: usize = 500;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
 
+/// The header the node puts on a request it hands on from another app's
+/// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
+/// The node strips it from every request that did not come that way.
+pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// Whether the request was made by another app's page, through the node.
+pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
+    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+}
+
+/// Added to the history's condition to leave out the use of an account's
+/// own fuel. That is a movement out of what is held for the account as
+/// fuel (`b` is the beneficiary of where the funds were, type 2), unless
+/// it went to the account's own balance, which is the account taking its
+/// fuel out; and a movement into the account's fuel out of the balance of
+/// the service that holds it (`a`, `b` and `c` are then that service),
+/// which is the service giving part of a price back. Four parameters,
+/// each the account.
+pub const NOT_OWN_FUEL_USE: &str = concat!(
+    " AND NOT (from_kind = 2 AND b = ? AND NOT (c = ? AND d = ? AND to_kind = 0))",
+    " AND NOT (to_kind = 2 AND d = ? AND from_kind = 0 AND a = c AND b = c)",
+);
+
 /// A page size as asked for, held to what one query may return.
 pub fn page_size(asked: Option<i32>) -> Option<i32> {
     asked.map(|n| n.clamp(0, MAX_IDS as i32))
@@ -44,6 +67,17 @@ mod service {
             return Err(async_graphql::Error::new("at most 100 tokens may be watched"));
         }
         Ok(watch.into_iter().filter(|id| *id != 0).collect())
+    }
+
+    /// The head block's number, as of this request: what every read made
+    /// while answering it sees.
+    fn head_block() -> u32 {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        kv_get::<StatusRow, _>(&native, &status_key())
+            .ok()
+            .flatten()
+            .and_then(|status| status.head)
+            .map_or(0, |head| head.header.blockNum)
     }
 
     fn read_token(chain: &Chain, id: u32) -> Option<Token> {
@@ -155,15 +189,35 @@ mod service {
             found
         }
 
+        /// The block this answer was read at: the head block. `history`
+        /// is complete up to it and no further. A block's history can be
+        /// read once the block is the head, and the event that tells a
+        /// page of a movement is sent before that, while its block is
+        /// still being built. So a page that was told of a movement in
+        /// block N asks for this beside `history`, and asks again while
+        /// it is below N.
+        async fn headBlock(&self) -> u32 {
+            head_block()
+        }
+
         /// The stored history of `user`'s holdings: the events that name
         /// the account, optionally of one token. Edges are in the order
         /// the events happened; `last` and `before` page back from the
         /// newest, and with neither `first` nor `last` the newest 50 are
         /// returned. At most 100 a page. The user only.
+        ///
+        /// What `user`'s own fuel was used for is left out unless `fuelUse`
+        /// is true: on a network that bills, every transaction an account
+        /// sends takes its price out of the fuel held for the account,
+        /// which is one more movement for each thing the account does,
+        /// and one more when the service gives part of a price back.
+        /// (Fuel bought or given, and fuel the account takes out, are
+        /// always there.)
         async fn history(
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
+            fuelUse: Option<bool>,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
@@ -180,11 +234,16 @@ mod service {
             };
 
             let mut condition = String::from("(a = ? OR b = ? OR c = ? OR d = ?)");
+            let mut params = vec![user.to_string(); 4];
             if let Some(token) = tokenId {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
+            if !fuelUse.unwrap_or(false) {
+                condition.push_str(crate::NOT_OWN_FUEL_USE);
+                params.extend(vec![user.to_string(); 4]);
+            }
             EventQuery::new("history.tokens2.activity")
-                .condition_with_params(condition, vec![user.to_string(); 4])
+                .condition_with_params(condition, params)
                 .first(first)
                 .last(last)
                 .before(before)
@@ -210,8 +269,17 @@ mod service {
         // for that account's host must not open the private queries here.
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let user =
-            request.host.eq_ignore_ascii_case(&format!("tokens2.{root}")).then_some(user).flatten();
+        // Nor may a request that came through another app's host (the
+        // node's `/proxy/tokens2/...`, gofractally/psibase#2328). It is
+        // given to this service as a request to its own host with the
+        // session of the app's host, so `user` is the visitor of that app,
+        // and it is the app's page that asks. An app reads a user's wallet
+        // through this service's plugin, which asks the user first; here
+        // it is told what anybody is told.
+        let user = (!crate::came_through_another_app(&request)
+            && request.host.eq_ignore_ascii_case(&format!("tokens2.{root}")))
+        .then_some(user)
+        .flatten();
 
         None.or_else(|| serve_graphql(&request, Query { user }))
             .or_else(|| serve_graphiql(&request))
@@ -221,6 +289,32 @@ mod service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_through_another_apps_host_is_known_by_its_header() {
+        let request = |headers: Vec<psibase::HttpHeader>| psibase::HttpRequest {
+            host: "tokens2.psibase.io".into(),
+            method: "POST".into(),
+            target: "/graphql".into(),
+            contentType: "application/json".into(),
+            headers,
+            body: Vec::new().into(),
+        };
+        assert!(!came_through_another_app(&request(vec![])));
+        assert!(!came_through_another_app(&request(vec![psibase::HttpHeader::new("Accept", "*/*")])));
+        assert!(came_through_another_app(&request(vec![psibase::HttpHeader::new("X-Psibase-Via", "storeapp")])));
+        // A header's name is matched whatever its case.
+        assert!(came_through_another_app(&request(vec![psibase::HttpHeader::new("x-psibase-via", "storeapp")])));
+    }
+
+    #[test]
+    fn the_condition_that_leaves_fuel_use_out_takes_four_parameters_and_is_about_fuel() {
+        assert_eq!(NOT_OWN_FUEL_USE.matches('?').count(), 4);
+        // Type 2 is fuel, and 0 a balance (tokens2_core::kind).
+        assert_eq!(tokens2_core::kind::FUEL, 2);
+        assert_eq!(tokens2_core::kind::NONE, 0);
+        assert!(NOT_OWN_FUEL_USE.contains("from_kind = 2") && NOT_OWN_FUEL_USE.contains("to_kind = 0"));
+    }
 
     #[test]
     fn page_sizes_are_bounded() {

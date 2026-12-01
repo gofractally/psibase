@@ -138,6 +138,8 @@ def event_index(body):
 class Reader:
     '''One connection: who it is signed in as, and everything it was sent.'''
     next_sub = 100
+    # The connections that are subscribed
+    live = []
     def __init__(self, node, name, token, watch=()):
         self.node = node
         self.name = name
@@ -148,6 +150,7 @@ class Reader:
         self.first_block = None
         self.websocket = None
         self.task = None
+        self.was_reset = False
         Reader.next_sub += 1
         self.sub = Reader.next_sub
     def query_text(self):
@@ -160,14 +163,21 @@ class Reader:
         # signed in by its first message, and then sent ONE message: the
         # query, which is also the subscription. Nothing is read over HTTP
         # and nothing waits for a block.
+        # Whether anybody else is subscribed: if nobody is, the node was
+        # not writing UI events (gofractally/psibase#2311), and this
+        # connection may be told ONCE to read again.
+        # (Nobody: or nobody who has been sent anything yet. The ones that
+        # connect in the same block are told with the first.)
+        self.alone = all(r.alone and not r.blocks for r in Reader.live)
+        Reader.live.append(self)
         self.websocket = await connect()
         if self.token is not None:
             await self.websocket.send(request(token=self.token))
         await self.websocket.send(query(self.sub, self.query_text()))
-        answered = asyncio.get_running_loop().create_future()
-        self.task = asyncio.create_task(self.listen(answered))
-        await asyncio.wait_for(answered, 15)
-    async def listen(self, answered):
+        self.answered = asyncio.get_running_loop().create_future()
+        self.task = asyncio.create_task(self.listen())
+        await asyncio.wait_for(self.answered, 15)
+    async def listen(self):
         async for message in self.websocket:
             assert isinstance(message, bytes), message
             kind = message[0]
@@ -179,7 +189,26 @@ class Reader:
                 self.first = body.decode()
                 self.first_block = block
                 assert 'errors' not in json.loads(self.first), self.first
-                answered.set_result(None)
+                if not self.answered.done():
+                    self.answered.set_result(None)
+                continue
+            if kind == RESET:
+                # Allowed only as the first thing after the first answer of
+                # a connection made when nobody was subscribed: the block
+                # that was being built had emitted before the node began
+                # to write events. The query is made again, under a new
+                # number, and what follows THAT answer must be exact: no
+                # further reset. What is recorded starts from the second
+                # answer.
+                assert self.alone and not self.was_reset and not self.blocks and \
+                    self.first is not None, 'an unexpected EventsReset'
+                self.was_reset = True
+                self.first = None
+                self.first_block = None
+                # (A query replaces the socket's subscription to its service.)
+                Reader.next_sub += 1
+                self.sub = Reader.next_sub
+                await self.websocket.send(query(self.sub, self.query_text()))
                 continue
             assert kind == EVENTS, 'the chain did not fork and the node kept up: kind %d' % kind
             block, sub, bodies = parse_events(message)
@@ -197,6 +226,8 @@ class Reader:
             self.task.result()
         self.task.cancel()
         await self.websocket.close()
+        Reader.live.remove(self)
+        assert self.first is not None, 'a query made again after a reset was not answered'
         # Every block of events is after the block of the answer. (They may
         # arrive before the answer does; here none did, or the order above
         # would not have held.)

@@ -8,9 +8,7 @@
 //! collateralized.
 
 use super::is_system_user;
-use crate::Wrapper;
 use crate::resource_type::ResourceType;
-use crate::tables::capacity_limit_pricing::relay_sub_account;
 use crate::tables::tables::CapacityPricing;
 use crate::tx_cache::{balance_cache, drain_cache, with_cache};
 use psibase::AccountNumber;
@@ -32,11 +30,12 @@ fn with<R>(resource: ResourceType, f: impl FnOnce(&mut Accrual) -> R) -> R {
     with_cache(&STATE, |m| f(m.entry(resource).or_default()))
 }
 
+/// The relay's collateral: what its row says is held, which settlement alone
+/// changes, and what this transaction has accrued to it.
 pub fn get_collateral(resource: ResourceType) -> u64 {
-    let sub = relay_sub_account(resource);
-    let actual = balance_cache::get_available(Wrapper::SERVICE, sub).value as i128;
+    let actual = CapacityPricing::get_assert(resource).collateral;
     let pending = with(resource, |a| a.relay_delta);
-    (actual + pending).max(0) as u64
+    (actual as i128 + pending).max(0) as u64
 }
 
 pub fn consume(resource: ResourceType, user: AccountNumber, sub: Option<String>, cost: u64) {

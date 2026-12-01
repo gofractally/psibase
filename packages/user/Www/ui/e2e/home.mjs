@@ -16,6 +16,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { findCli } from "../../../Tokens2/ui/e2e/chain-cli.mjs";
+
 const pwHome =
     process.env.PLAYWRIGHT_CORE ??
     path.join(os.homedir(), "psibase-page-load/tools/page-load");
@@ -279,6 +281,13 @@ const mint = async (page, id, amount) => {
 const send = async (page, to, amount, memo) => {
     await nav(page, "Send");
     await see(page, "They may need to accept it");
+    // The form opens on the first token the sender holds, which on a
+    // network with a token of its own is that one: this script's is chosen.
+    const chosen = page.locator("#send-token");
+    if (!(await chosen.innerText()).includes(`Token #${token}`)) {
+        await chosen.click();
+        await page.getByRole("option", { name: new RegExp(`Token #${token}\\b`) }).click();
+    }
     await page.fill("#send-to", to);
     await page.fill("#send-amount", amount);
     await page.fill("#send-memo", memo);
@@ -319,6 +328,16 @@ if (
     console.log("Nobody can go on: stopping.");
     await browser.close();
     process.exit(1);
+}
+
+// On a network that bills from its boot, somebody who signs up starts with
+// 100.0000 of the network's token and a buffer of fuel. The two people of
+// this script are given more fuel from the treasury, so that it tests the
+// page and not what fuel costs (Tokens2/ui/e2e/chain-cli.mjs).
+const cli = findCli(port);
+if (cli?.networkToken()) {
+    cli.fuel(A);
+    cli.fuel(B);
 }
 
 await step("0c", "B has never opened the wallet on this device: the Tokens card fills in all the same (Tokens may know every user), with no prompt and no visit to the wallet", b, async (page) => {

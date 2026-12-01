@@ -36,4 +36,4 @@ world = "impl"
 "aes:plugin" = { path = "../../Aes/plugin/wit/world.wit" }
 "base64:plugin" = { path = "../../Base64/plugin/wit/world.wit" }
 "credentials:plugin" = { path = "../../../system/Credentials/plugin/wit/world.wit" }
-"tokens:plugin" = { path = "../../Tokens/plugin/wit/world.wit" }
+"tokens2:plugin" = { path = "../../Tokens2/plugin/wit/world.wit" }

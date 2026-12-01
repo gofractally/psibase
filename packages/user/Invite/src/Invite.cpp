@@ -11,7 +11,7 @@
 #include <services/user/Invite.hpp>
 #include <services/user/Nft.hpp>
 #include <services/user/REvents.hpp>
-#include <services/user/Tokens.hpp>
+#include <services/user/Tokens2.hpp>
 
 #include <psibase/Actor.hpp>
 #include "psibase/crypto.hpp"
@@ -69,9 +69,8 @@ void Invite::init()
    auto init      = (initTable.get({}));
    initTable.put(InitializedRecord{});
 
-   // Configure auto debit for self on Token and NFT
+   // Configure auto debit for self on NFT
    to<Nft>().setAutoDebit(false);
-   to<Tokens>().setUserConf(Tokens::autoDebit, false);
 
    // Register event indices
    to<EventConfig>().addIndex(EventDb::historyEvent, Invite::service, "updated"_m, 0);
@@ -121,11 +120,53 @@ Quantity Invite::getInvCost(uint16_t numAccounts)
    return reserve_per_account * numAccounts;
 }
 
-TID getSysToken()
+namespace
 {
-   auto sys_record = to<Tokens>().getSysToken();
-   check(sys_record.has_value(), systemTokenDNE.data());
-   return sys_record->id;
+   // The token resources are billed in: what an invite is paid for in.
+   std::uint32_t billingToken()
+   {
+      auto token = to<VirtualServer>().get_billing_token();
+      check(token.has_value(), billingTokenDNE.data());
+      return *token;
+   }
+
+   // The inviter's deposit with this service.
+   Tokens2Address depositOf(AccountNumber inviter)
+   {
+      return Tokens2Address::held(Invite::service, inviter, Invite::kindDeposit);
+   }
+
+   // What is held for the new accounts of one invite.
+   Tokens2Address heldFor(AccountNumber inviter, uint32_t inviteId)
+   {
+      auto address = Tokens2Address::held(Invite::service, inviter, Invite::kindHeld);
+      // A tag is 16 bytes and not all zero
+      address.tag = std::format("{:032x}", static_cast<uint64_t>(inviteId) + 1);
+      return address;
+   }
+
+   void moveFunds(std::uint32_t token, Tokens2Address from, Tokens2Address to_, Quantity amount,
+                  std::string_view memo)
+   {
+      if (amount.value > 0)
+         to<Tokens2>().transfer(token, std::move(from), std::move(to_), amount,
+                                psibase::Memo{std::string{memo}}, std::vector<std::uint8_t>{},
+                                false);
+   }
+}  // namespace
+
+void Invite::openDeposits()
+{
+   auto token = billingToken();
+   using Settings = Tokens2::Settings;
+   // A deposit: its owner pays in and may take it back out, in part.
+   to<Tokens2>().setOffer(
+       token, kindDeposit,
+       std::optional<std::uint8_t>{std::uint8_t(Settings::autoDeposit | Settings::partial)});
+   // What an invite holds: this service's alone to move, in part; gone when empty.
+   to<Tokens2>().setOffer(
+       token, kindHeld,
+       std::optional<std::uint8_t>{std::uint8_t(Settings::oneWay | Settings::partial)});
 }
 
 uint32_t Invite::createInvite(uint32_t             inviteId,
@@ -151,7 +192,7 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
 
    if (isBilling)
    {
-      auto sys                   = getSysToken();
+      auto token                 = billingToken();
       auto create_action_reserve = get_create_action_reserve();
       auto gas_tank_reserve      = get_std_buffer_reserve();
       auto sum                   = create_action_reserve + gas_tank_reserve;
@@ -166,18 +207,23 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
 
       if (needed > 0)
       {
-         to<Tokens>().debit(sys, sender, resources, "");
+         // The escrows opened below take their settings from these offers
+         openDeposits();
+         auto deposit = depositOf(sender);
+         check(to<Tokens2>().getEscrow(token, deposit) >= resources, notEnoughDeposited.data());
 
          // Reserve the exact amount needed for basic resource buffering for new accounts)
          auto resource_buffers_reserve =
              Quantity{gas_tank_reserve * static_cast<uint64_t>(numAccounts)};
-         to<Tokens>().toSub(sys, std::to_string(inviteId), resource_buffers_reserve);
+         moveFunds(token, deposit, heldFor(sender, inviteId), resource_buffers_reserve, "");
 
          // The rest of the resources go to the credential, to subsidize the `create` action,
          // which could (via hooks) require more resources than the simple default `createAccount` action.
+         // A credential's fuel is the reserve of `cred-sys` named by its id.
          auto credential_resources = resources - resource_buffers_reserve;
-         to<Tokens>().credit(sys, Credentials::service, credential_resources, "");
-         to<Credentials>().resource(cid, credential_resources);
+         moveFunds(token, deposit,
+              VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, std::to_string(cid)),
+              credential_resources, "");
       }
    }
 
@@ -227,33 +273,26 @@ void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
 
    if (to<VirtualServer>().is_billing_enabled())
    {
-      auto sys         = getSysToken();
-      auto sub_account = std::to_string(invite->id);
-
-      auto balance = to<Tokens>().getSubBal(sys, sub_account);
-      check(balance.has_value(), inviteCorrupted.data());
+      auto token   = billingToken();
+      auto held    = heldFor(invite->inviter, invite->id);
+      auto balance = to<Tokens2>().getEscrow(token, held);
 
       // If the amount needed to fill a standard buffer is less than the amount available
       // for the new account, only use what's needed - This leaves more resources available per
       // account for the rest.
-      auto     per_account     = (*balance) / (invite->numAccounts + 1);
-      auto     std_buffer_cost = to<VirtualServer>().std_buffer_cost().value;
+      uint64_t per_account     = balance.value / (invite->numAccounts + 1);
+      uint64_t std_buffer_cost = to<VirtualServer>().std_buffer_cost().value;
       uint64_t amount          = std::min(per_account, std_buffer_cost);
 
-      to<Tokens>().fromSub(sys, sub_account, amount);
-      to<Tokens>().credit(sys, VirtualServer::service, amount, "");
-      to<VirtualServer>().buy_res_for(amount, newAccount, "");
+      // The new account's fuel
+      moveFunds(token, held, VirtualServer::fuelAddress(newAccount), Quantity{amount}, "");
 
       if (invite->numAccounts == 0)
       {
-         // Refund when there is still excess after the invite cannot create any accounts
-         auto remainder = balance->value - amount;
-         if (remainder > 0)
-         {
-            to<Tokens>().fromSub(sys, sub_account, remainder);
-            to<Tokens>().credit(sys, invite->inviter, remainder,
-                                "Excess invite resources refunded");
-         }
+         // What is left when the invite can create no more accounts goes back to
+         // the inviter's deposit, which they withdraw from when they like.
+         moveFunds(token, held, depositOf(invite->inviter), Quantity{balance.value - amount},
+              "Excess invite resources returned");
       }
    }
 
@@ -284,23 +323,13 @@ Quantity Invite::delInvite(uint32_t inviteId)
    check(invite.has_value(), inviteDNE.data());
    check(invite->inviter == sender, unauthDelete.data());
 
-   Quantity refund    = 0;
-   auto     sysRecord = to<Tokens>().getSysToken();
-   if (sysRecord.has_value())
+   Quantity refund = 0;
+   if (auto token = to<VirtualServer>().get_billing_token())
    {
-      auto sys           = sysRecord->id;
-      auto sub_account   = std::to_string(invite->id);
-      auto balanceRecord = to<Tokens>().getSubBal(sys, sub_account);
-
-      if (balanceRecord.has_value())
-      {
-         if (balanceRecord->value > 0)
-         {
-            refund = *balanceRecord;
-            to<Tokens>().fromSub(sys, sub_account, refund);
-            to<Tokens>().credit(sys, invite->inviter, refund, "Unused invite tokens refunded");
-         }
-      }
+      // What the invite still holds goes back to the inviter's deposit
+      auto held = heldFor(invite->inviter, invite->id);
+      refund    = to<Tokens2>().getEscrow(*token, held);
+      moveFunds(*token, held, depositOf(invite->inviter), refund, "Unused invite resources returned");
    }
 
    inviteTable.remove(*invite);

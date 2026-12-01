@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::bindings::tokens::plugin as TokensPlugin;
+use crate::bindings::tokens2::plugin as TokensPlugin;
 use crate::errors::ErrorType;
 use psibase::services::tokens::Decimal;
 use psibase_plugin::host::server;
@@ -68,11 +68,14 @@ struct BillingConfigData {
 struct InternalBillingConfig {
     enabled: bool,
     fee_receiver: Option<String>,
+    token: Option<u32>,
 }
 
 pub struct BillingConfig {
     pub enabled: bool,
     pub fee_receiver: Option<String>,
+    /// The token resources are billed in; none before billing is initialized.
+    pub token: Option<u32>,
 }
 
 pub fn get_billing_config() -> Result<BillingConfig, Error> {
@@ -80,6 +83,7 @@ pub fn get_billing_config() -> Result<BillingConfig, Error> {
         getBillingConfig {
             enabled
             feeReceiver
+            token
         }
     }"#;
 
@@ -95,31 +99,56 @@ pub fn get_billing_config() -> Result<BillingConfig, Error> {
         .unwrap_or(InternalBillingConfig {
             enabled: false,
             fee_receiver: None,
+            token: None,
         });
 
     Ok(BillingConfig {
         enabled: config.enabled,
         fee_receiver: config.fee_receiver.filter(|s| !s.trim().is_empty()),
+        token: config.token,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewAccountFuelResponse {
+    data: NewAccountFuelData,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewAccountFuelData {
+    new_account_fuel: Option<Decimal>,
+}
+
+/// What the signed-in user pays to fuel an account they create, in the
+/// billing token's units; none while billing is off.
+pub fn new_account_fuel() -> Result<Option<Decimal>, Error> {
+    let response_str = server::post_graphql_get_json("query { newAccountFuel }")?;
+    let response: NewAccountFuelResponse =
+        serde_json::from_str(&response_str).map_err(|e| -> Error {
+            ErrorType::QueryError(format!("Failed to parse GraphQL response: {}", e)).into()
+        })?;
+    Ok(response.data.new_account_fuel)
 }
 
 pub fn billing_enabled() -> Result<bool, Error> {
     Ok(get_billing_config()?.enabled)
 }
 
-pub fn should_auto_refill_gas_tank(user: &str) -> Result<bool, Error> {
-    let Some(sys_id) = TokensPlugin::helpers::fetch_network_token()? else {
-        return Ok(false);
+/// How much of the billing token the signed-in user has to refill with.
+pub fn refill_funds() -> Result<u64, Error> {
+    let Some(token_id) = get_billing_config()?.token else {
+        return Ok(0);
     };
 
-    let balances = TokensPlugin::helpers::get_user_balances(user)?;
-    let Some(row) = balances.into_iter().find(|row| row.token_id == sys_id) else {
-        return Ok(false);
+    let balances = TokensPlugin::helpers::get_user_balances()?;
+    let Some(row) = balances.into_iter().find(|row| row.token_id == token_id) else {
+        return Ok(0);
     };
 
     Ok(Decimal::from_str(&row.balance)
         .map_err(|e| ErrorType::QueryError(format!("Failed to parse balance: {e}")))?
         .quantity
-        .value
-        > 0)
+        .value)
 }

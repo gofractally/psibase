@@ -6,6 +6,8 @@ pub mod tables;
 pub use crate::tables::DEFAULT_AUTO_FILL_THRESHOLD_PERCENT;
 
 mod billing;
+mod db;
+mod fuel;
 mod math_utils;
 mod tx_cache;
 
@@ -50,7 +52,7 @@ mod tx_cache;
 ///
 /// This service also manages monitoring all of the network's resource consumption, and exposes
 /// an interface that can be used to tune a billing system for rate-limiting per-account resource
-/// consumption. Users can send system tokens into a "reserve" that can be subsequently redeemed for
+/// consumption. Users can send billing tokens into a "reserve" that can be subsequently redeemed for
 /// resource consumption.
 ///
 /// As physical resources (CPU, disk space, network bandwidth, etc.) are consumed, the
@@ -58,17 +60,17 @@ mod tx_cache;
 /// tokens do not equate to any specific resource amounts, since it's dependent upon the spot
 /// price of the consumed resource at the time of consumption.
 ///
-/// Note that this service is unopinionated about how the user gets the system tokens with
-/// which to pay for the resources. This allows for networks wherein users' system token
-/// balances are distributed manually by a custodian, as well as networks wherein the system
+/// Note that this service is unopinionated about how the user gets the billing tokens with
+/// which to pay for the resources. This allows for networks wherein users' billing token
+/// balances are distributed manually by a custodian, as well as networks wherein the
 /// token is distributed by other means (e.g. proof of work, proof of stake, etc.).
 ///
 /// To use:
 /// 1 - Call `init`: Initialize the service. This will derive the network specs using the
 ///     default server specs.
-/// 2 - Call `init_billing`: Initializes the billing system. To call this, the system token
-///     must have already been set in the `Tokens` service. The specified `fee_receiver` will
-///     receive all of the system token fees paid for resources by users.
+/// 2 - Call `init_billing`: Initializes the billing system, naming the token (of the
+///     `tokens2` service) that resources are billed in. The specified `fee_receiver`
+///     will receive all of the fees paid in it for resources by users.
 /// 3 - Call `enable_billing`: When ready, calling this action enables the
 ///     billing system. The caller must have already filled their resource buffer because
 ///     this action is itself billed.
@@ -87,7 +89,8 @@ mod tx_cache;
 /// resource.
 ///
 /// This service attempts to balance the required collateral as reported by the state of the curve
-/// with the actual collateral as measured by the relay subaccount token balance. The curve for a
+/// with the actual collateral, which is counted in the resource's pricing row (the tokens rest in
+/// this service's own balance). The curve for a
 /// capacity-limited resource can be undercollateralized in certain well-defined scenarios (e.g.
 /// consumption before billing is enabled).
 ///
@@ -140,6 +143,7 @@ mod tx_cache;
 #[psibase::service(name = "vserver", recursive = "true", tables = "tables::tables")]
 mod service {
     use crate::billing;
+    use crate::fuel;
     use crate::tables::tables::{UserSettings, *};
     use crate::tx_cache;
     use crate::tx_cache::accrual;
@@ -149,7 +153,8 @@ mod service {
         accounts::Wrapper as Accounts,
         cpu_limit::Wrapper as CpuLimit,
         nft::Wrapper as Nft,
-        tokens::{BalanceFlags, Quantity, Wrapper as Tokens},
+        tokens::Quantity,
+        tokens2::Wrapper as Tokens2,
         transact::Wrapper as Transact,
     };
     use psibase::{abort_message, *};
@@ -200,24 +205,20 @@ mod service {
         }
 
         Nft::call().setAutoDebit(Some(false));
-        Tokens::call().setUserConf(BalanceFlags::AUTO_DEBIT.index(), false);
-        Tokens::call().setUserConf(BalanceFlags::KEEP_ZERO_BALANCE.index(), true);
 
         // Initialize network resource consumption tracking
         RateLimitPricing::initialize(Net, 5, 600, 1800, 8);
         RateLimitPricing::initialize(Cpu, 5, 600, 1800, 1_000_000);
 
-        // Create a few records before scanning for preallocated db usage
-        CapacityPricing::create_relay(Disk);
         Transact::call().resMonitoring(false);
 
         // `InitRow`, `NetworkSpecs`, and `CapacityPricing` are necessarily written
         // after the db scan, and before resMonitoring is enabled. Therefore we must
         // explicitly add their exact footprints into the prealloc.
         let prealloc = get_prealloc()
-            + row_size(&InitTable::new(), &InitRow::default())
-            + row_size(&NetworkSpecsTable::new(), &NetworkSpecs::default())
-            + row_size(&CapacityPricingTable::new(), &CapacityPricing::default());
+            + row_size(&crate::db::write::<InitTable, _>(), &InitRow::default())
+            + row_size(&crate::db::write::<NetworkSpecsTable, _>(), &NetworkSpecs::default())
+            + row_size(&crate::db::write::<CapacityPricingTable, _>(), &CapacityPricing::default());
 
         InitRow::init(prealloc);
 
@@ -238,8 +239,6 @@ mod service {
 
         // Event indexes
         events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("consumed"), 0);
-        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("subsidized"), 0);
-        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("subsidized"), 1);
 
         CapacityPricing::get_assert(Disk).consume(prealloc);
         Wrapper::emit().history().consumed(
@@ -257,18 +256,38 @@ mod service {
 
     /// Initializes the billing system
     ///
-    /// The `fee_receiver` account will receive all resource billing fees.
+    /// Resources are billed in `token`, a token of the `tokens2` service: there is
+    /// no token of the network's, so the one this service takes is named here.
+    /// This publishes the service's offers for it: fuel (`vserver.<account>.fuel`)
+    /// and named reserves of fuel, which anybody may then open and pay into for
+    /// anybody, and the escrow fees are paid into.
+    ///
+    /// The fees collected for `fee_receiver` are counted as owed to it, and paid
+    /// by `pay_fees` into an escrow this service holds for it
+    /// (`psibase::services::virtual_server::fees_address`), from which it
+    /// withdraws to its own balance when it likes, with a `tokens2` transfer of
+    /// its own, of any part. A deposit into an escrow by its trustee lands
+    /// whatever the beneficiary's state for the token is, so nothing is asked of
+    /// the receiver.
     ///
     /// After calling this action, the billing system is NOT yet enabled. The
     /// `enable_billing` action must be called explicitly to enable user billing.
     #[action]
-    fn init_billing(fee_receiver: AccountNumber) {
+    fn init_billing(fee_receiver: AccountNumber, token: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         assert!(Accounts::call().exists(fee_receiver), "Fee_receiver DNE");
+        let max_supply = Tokens2::call()
+            .getToken(token)
+            .expect("Billing token not found")
+            .max_issued;
 
-        BillingConfig::initialize(fee_receiver);
+        BillingConfig::initialize(fee_receiver, token);
 
-        let max_supply = BillingConfig::get_sys_token().max_issued_supply.value;
+        for (kind, settings) in fuel::offers() {
+            Tokens2::call().setOffer(token, kind, Some(settings));
+        }
+        // The row settlement adds this receiver's fees to
+        FeesOwed::open(fee_receiver);
 
         let pricing = CapacityPricing::get_assert(Disk);
         pricing.reduce_reserve_budget(pricing.max_reserve - max_supply);
@@ -278,6 +297,29 @@ mod service {
     #[action]
     fn get_fee_receiver() -> Option<AccountNumber> {
         BillingConfig::get().map(|c| c.fee_receiver)
+    }
+
+    /// The `tokens2` token resources are billed in; nothing before `init_billing`.
+    #[action]
+    fn get_billing_token() -> Option<u32> {
+        BillingConfig::get().map(|c| c.token)
+    }
+
+    /// Pays the fees collected since the last payment into the escrow held for
+    /// the account they were collected for: one `tokens2` transfer per account
+    /// owed. Anybody may call it, whenever they like; the fee receiver calls it
+    /// before withdrawing. Settling a transaction only adds to what is owed,
+    /// so that a transaction moves tokens once, for its payer, and not again
+    /// for the fees.
+    #[action]
+    fn pay_fees() {
+        FeesOwed::pay_all();
+    }
+
+    /// The fees collected for `receiver` and not yet paid into its escrow.
+    #[action]
+    fn get_fees_owed(receiver: AccountNumber) -> Quantity {
+        Quantity::new(FeesOwed::owed(receiver))
     }
 
     /// Set the virtual server specs
@@ -325,74 +367,42 @@ mod service {
         BillingConfig::get().map(|c| c.enabled).unwrap_or(false)
     }
 
-    /// Reserves system tokens for future resource consumption by the specified user.
+    // Fuel is bought with a `tokens2` transfer, by anybody for anybody, to
+    // `vserver.<account>.fuel` (or to a named reserve of it;
+    // `psibase::services::virtual_server::fuel_address`). This service
+    // takes no part in it and is not told: it reads the escrow when a balance is
+    // needed, and settles against it at the end of each transaction.
+
+    /// Tells the service that the fuel the running transaction is billed to may
+    /// have grown since the transaction started (a `tokens2` transfer into it
+    /// earlier in the same transaction), so that the transaction's CPU limit is
+    /// raised to what that fuel now affords.
     ///
-    /// The reserve is consumed when interacting with metered network functionality.
-    ///
-    /// The sender must have already credited the system tokens to this service.
-    ///
-    /// # Arguments
-    /// * `amount`   - The amount of systems tokens to reserve
-    /// * `for_user` - The user to reserve the system tokens for
-    /// * `memo`     - An optional memo to attach to the reservation, only used if the sender is not
-    ///                the resource recipient
+    /// Never needed for the purchase to count: fuel is read from its escrow when
+    /// the transaction is settled. The CPU limit is the one thing that is set
+    /// ahead of the work, from what the fuel held when the transaction started,
+    /// and nothing calls this service when a transfer lands.
     #[action]
-    fn buy_res_for(amount: Quantity, for_user: AccountNumber, memo: Option<psibase::Memo>) {
-        let sys = BillingConfig::get_assert().sys;
-        let buyer = get_sender();
-
-        Tokens::call().debit(sys, buyer, amount, "".into());
-        Tokens::call().toSub(sys, for_user.to_string(), amount);
-        balance_cache::update_balance(for_user, None, amount.value as i128);
-        refresh_cpu_limit(for_user, None);
-
-        if buyer != for_user {
-            // No need for a subsidy event if user == buyer because it's not a subsidy and the purchase
-            // can be reconstructed from the user's own token `balChanged` event history.
-            Wrapper::emit().history().subsidized(
-                buyer,
-                for_user,
-                amount.value,
-                memo.unwrap_or("".into()),
-            );
+    fn refresh_res() {
+        let Some((account, sub)) = tx_cache::billable::billed() else {
+            return;
+        };
+        if !is_billing_enabled() {
+            return;
         }
+        balance_cache::refresh(account, sub.clone());
+        CpuLimit::rpc().setCpuLimit(get_cpu_limit(account, sub));
     }
 
-    /// Reserves system tokens for future resource consumption by the specified sub-account.
-    ///
-    /// The sender must have already credited the system tokens to this service.
-    ///
-    /// The sender of this action owns the resources in the specified subaccount and is therefore able to specify
-    /// it as the billable account for a given transaction at any time.
-    ///
-    /// # Arguments
-    /// * `amount`      - The amount of systems tokens to reserve
-    /// * `sub_account` - The sub-account to reserve the system tokens for
-    #[action]
-    fn buy_res_sub(amount: Quantity, sub_account: String) {
-        let sys = BillingConfig::get_assert().sys;
-        let buyer = get_sender();
-
-        Tokens::call().debit(sys, buyer, amount, "".into());
-        Tokens::call().toSub(
-            sys,
-            UserSettings::to_sub_account_key(buyer, Some(sub_account.clone())),
-            amount,
-        );
-        balance_cache::update_balance(buyer, Some(sub_account.clone()), amount.value as i128);
-        refresh_cpu_limit(buyer, Some(sub_account));
-    }
-
-    /// Deletes the resource subaccount, returning the resources back to the caller's primary
-    /// resource balance.
+    /// Empties the sender's named reserve `sub_account` into the sender's main
+    /// fuel. An empty reserve is not kept: its row goes with its last unit.
     #[action]
     fn del_res_sub(sub_account: String) {
         let Some(config) = BillingConfig::get() else {
             return;
         };
-        let sys = config.sys;
-
         let sender = get_sender();
+        assert!(!sub_account.is_empty(), "Sub-account cannot be empty");
 
         // Cannot delete a sub-account that has pending billing
         assert_eq!(
@@ -401,30 +411,18 @@ mod service {
             "cannot delete a sub-account that has pending billing this transaction",
         );
 
-        let Some(balance) =
-            UserSettings::get_resource_balance_opt(sender, Some(sub_account.clone()))
-        else {
-            return;
-        };
-
-        if balance.value != 0u64 {
-            let sub_key = UserSettings::to_sub_account_key(sender, Some(sub_account.clone()));
-            Tokens::call().fromSub(sys, sub_key, balance);
-            Tokens::call().toSub(sys, sender.to_string(), balance);
-            balance_cache::update_balance(sender, Some(sub_account), -(balance.value as i128));
-            balance_cache::update_balance(sender, None, balance.value as i128);
+        let sub = Some(sub_account);
+        let balance = UserSettings::get_resource_balance(sender, sub.clone()).value;
+        if balance != 0 {
+            fuel::transfer(
+                config.token,
+                fuel::fuel(sender, &sub),
+                fuel::fuel(sender, &None),
+                balance,
+            );
+            balance_cache::moved(sender, None, balance as i128);
             refresh_cpu_limit(sender, None);
         }
-    }
-
-    /// Reserves system tokens for future resource consumption by the sender
-    ///
-    /// The reserve is consumed when interacting with metered network functionality.
-    ///
-    /// The sender must have already credited the system tokens to this service.
-    #[action]
-    fn buy_res(amount: Quantity) {
-        buy_res_for(amount, get_sender(), None);
     }
 
     /// Register or update the sender as a resource provider.
@@ -461,15 +459,14 @@ mod service {
 
         let sender = get_sender();
 
-        // Warning: This `get_resource_balance_opt` call calls into the tokens service. Therefore the
-        // tokens service is currently not allowed to use `bill_to_sub`` since it is not re-entrant.
-        assert!(
-            UserSettings::get_resource_balance_opt(sender, Some(sub_account.clone())).is_some(),
-            "Billable sub-account does not exist",
-        );
-
+        // A reserve is an escrow of the token service, which opens with the first
+        // transfer into it: one nobody has paid into holds nothing, and is billed
+        // like any other that holds too little.
         tx_cache::billable::set_sub(sender, sub_account.clone());
 
+        // Warning: reading the reserve for the CPU limit calls into the tokens2
+        // service, which is not re-entrant. Therefore tokens2 may not use
+        // `bill_to_sub`.
         if sender == billable_account {
             CpuLimit::rpc().setCpuLimit(get_cpu_limit(sender, Some(sub_account.clone())));
         }
@@ -544,7 +541,7 @@ mod service {
         RateLimitPricing::get_assert(Net).set_billable_unit(bits);
     }
 
-    /// Returns the current cost (in system tokens) of consuming the specified amount of network
+    /// Returns the current cost (in billing tokens) of consuming the specified amount of network
     /// bandwidth
     #[action]
     fn get_net_cost(bytes: u64) -> Quantity {
@@ -616,7 +613,7 @@ mod service {
         RateLimitPricing::get_assert(Cpu).set_billable_unit(ns);
     }
 
-    /// Returns the current cost (in system tokens) of consuming the specified amount of
+    /// Returns the current cost (in billing tokens) of consuming the specified amount of
     /// CPU time
     #[action]
     fn get_cpu_cost(ns: u64) -> Quantity {
@@ -640,7 +637,7 @@ mod service {
 
     /// Reduce the disk-pricing reserve budget by `delta_supply`.
     ///
-    /// The reserve budget caps the system tokens that may be sold into the disk-pricing
+    /// The reserve budget caps the billing tokens that may be sold into the disk-pricing
     /// relay. Reducing it lowers the spot price of disk.
     #[action]
     fn reduce_disk_budget(delta_supply: Quantity) {
@@ -745,9 +742,11 @@ mod service {
         // Therefore, we must be very careful if we are introducing inline action calls to other
         // services in this action.
         //
-        // Currently, the only potential foreign service call in this action is the call to
-        // `Tokens::getSubBal` on balance_cache cache misses. For that reason, billable resource
-        // token balances are pre-warmed during the pre-tx initialization.
+        // The service that is writing may be `tokens2` itself, which cannot be called from
+        // inside its own action. So nothing here reads a payer's fuel: a charge is added up,
+        // and whether the payer can pay it is checked where reading is safe (`useNetSys`,
+        // `useCpuSys`, settlement). A relay's collateral, which a free needs, is a
+        // number in this service's own pricing row.
 
         assert_eq!(get_sender(), Transact::SERVICE, "[useDiskSys] Unauthorized");
 
@@ -755,7 +754,14 @@ mod service {
             return;
         }
 
-        let billing = is_billing_enabled();
+        // A write is billed to an account only inside a transaction that has a
+        // billable account: one `Transact` runs with authorization, and settles
+        // (`finishTx`). The transactions of a boot have none and are never
+        // settled, whether or not billing has been enabled by then: what they
+        // write is accounted like everything written before billing, on the
+        // curve alone.
+        let billing =
+            is_billing_enabled() && tx_cache::billable::get_billable_account().is_some();
         let sub = tx_cache::billable::get_sub(user);
 
         let cost = match db_id {
@@ -801,11 +807,7 @@ mod service {
 
     #[action]
     fn get_resources(user: AccountNumber) -> Quantity {
-        let config = BillingConfig::get_assert();
-
-        Tokens::call()
-            .getSubBal(config.sys, user.to_string())
-            .unwrap_or(0.into())
+        UserSettings::get_resource_balance(user, None)
     }
 
     /// Whether the current block can hold another transaction
@@ -880,15 +882,11 @@ mod service {
     // any such queries during the tx to hit the cache instead of triggering an inline action
     // call.
     fn warm_billable_account_caches(user_account: AccountNumber) {
-        if !is_billing_enabled() {
+        if !BillingConfig::is_initialized() {
             return;
         }
 
         let _ = balance_cache::get_available(user_account, None);
-
-        for pricing in &CapacityPricingTable::read().get_index_pk() {
-            let _ = accrual::capacity_limited::get_collateral(pricing.resource());
-        }
     }
 
     /// A notification called before the start of a transaction that specifies the primary
@@ -934,15 +932,6 @@ mod service {
     // Negative values indicate free/refund
     #[event(history)]
     fn consumed(account: AccountNumber, resource: u8, amount: i64, cost: i64) {}
-
-    #[event(history)]
-    fn subsidized(
-        purchaser: AccountNumber,
-        recipient: AccountNumber,
-        amount: u64,
-        memo: psibase::Memo,
-    ) {
-    }
 
     #[event(history)]
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}

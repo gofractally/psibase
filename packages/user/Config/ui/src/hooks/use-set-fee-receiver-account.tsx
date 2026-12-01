@@ -6,7 +6,7 @@ import { queryClient } from "@shared/lib/query-client";
 import { usePluginMutation } from "./use-plugin-mutation";
 
 export const useSetFeeReceiverAccount = () =>
-    usePluginMutation<[string]>(
+    usePluginMutation<[string, number]>(
         {
             service: CONFIG,
             method: "initBilling",

@@ -291,11 +291,17 @@ namespace SystemService
       std::optional<psibase::AccountNumber> user;
       std::string                           guest;
       std::string                           visitor;
+      // The id of this browser while nobody is signed in on it (32 hex
+      // digits), from the cookie `__Secure-ANON`; empty if it has none. It
+      // says nothing about who the request is from or may be billed to:
+      // it only tells one unsigned browser from another, for the record of
+      // what each used (gofractally/psibase#2328, 4.1).
+      std::string                           anon;
       bool                                  bearer = false;
       bool identified() const { return user.has_value() || !guest.empty(); }
       bool billable() const { return identified() || !visitor.empty(); }
    };
-   PSIO_REFLECT(SessionInfo, user, attr(guest, utf8), attr(visitor, utf8), bearer)
+   PSIO_REFLECT(SessionInfo, user, attr(guest, utf8), attr(visitor, utf8), attr(anon, utf8), bearer)
 
    // Transactions enter this service through the push_transaction endpoint
    // or over p2p (recv). Speculative execution and signature verification
@@ -361,6 +367,11 @@ namespace SystemService
       /// from now on it names nobody. Called by the http service, which
       /// alone sees the token, for `POST /logout` on this service's host.
       void retireToken(psibase::HttpRequest request);
+      /// A token for a browser that is not signed in, carrying a new random
+      /// id, to be set as the cookie `__Secure-ANON` for the network's
+      /// hosts. The http service asks for one when it answers such a
+      /// browser that has none.
+      std::string newAnonToken(std::string rootHost);
    };
    PSIO_REFLECT(RTransact,
                 method(next),
@@ -376,7 +387,8 @@ namespace SystemService
                 method(login, rootHost),
                 method(getUser, request),
                 method(getSession, request),
-                method(retireToken, request))
+                method(retireToken, request),
+                method(newAnonToken, rootHost))
    PSIBASE_REFLECT_TABLES(RTransact,
                           RTransact::Subjective,
                           RTransact::Session,

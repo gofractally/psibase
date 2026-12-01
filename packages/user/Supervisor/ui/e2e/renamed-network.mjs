@@ -169,11 +169,26 @@ const entersHome = async (p, page, from, name, account) => {
     if (sub !== account) throw new Error(`the session at ${name}.${root} is ${sub}`);
     return `at ${at.host} as ${sub}`;
 };
+// The network's bare name is its front page, `www`, whatever the network
+// is called: the app that lives under the network's name is the older
+// homepage, reached by that name.
+const frontPage = async (page) => {
+    await page.goto(`${S}://${root}/`);
+    await page.waitForURL((u) => u.host === `www.${root}`, { timeout: 60000 });
+    return "the bare name leads to www";
+};
+// Renaming the network is the branding service acting as its own account
+// (governance, in a real network): on a network that bills it needs fuel
+// for that, which the script gives it. The helper is beside the wallet's
+// scripts; CHAIN_CLI names it when this one is run from a copy.
+const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
+findCli(port)?.fuel("branding");
 const a = await person("A");
 await signUp(a, A);
 try {
-    await step(a, "a network that was never named: the home page is entered at its host and stays entered", async (page) => {
-        return entersHome(a, page, `${S}://${root}/`, "network", A);
+    await step(a, "a network that was never named: the app under the network's name is entered at its host and stays entered", async (page) => {
+        const landed = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=network&path=/`, "network", A);
+        return `${landed}; ${await frontPage(page)}`;
     });
     await step(a, "named once: an old address signs the account in at the new host, where it stays; the old name leads to the new", async (page) => {
         const out = rename("renamed1");
@@ -182,13 +197,12 @@ try {
         const landed = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=network&path=/`, "renamed1", A);
         return `${landed}; homepage -> ${redirectOf("homepage")}; network -> ${redirectOf("network")}`;
     });
-    await step(a, "renamed again: the root address and the first new name lead to the newest host, entered as the account", async (page) => {
+    await step(a, "renamed again: the first new name leads to the newest host, entered as the account, and the bare name is still the front page", async (page) => {
         const out = rename("renamed2");
         if (out.startsWith("FAILED")) throw new Error(out);
         await page.waitForTimeout(2500);
-        const landed = await entersHome(a, page, `${S}://${root}/`, "renamed2", A);
         const old = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=renamed1&path=/`, "renamed2", A);
-        return `${landed}; by the first new name: ${old}; homepage -> ${redirectOf("homepage")}; renamed1 -> ${redirectOf("renamed1")}`;
+        return `by the first new name: ${old}; ${await frontPage(page)}; homepage -> ${redirectOf("homepage")}; renamed1 -> ${redirectOf("renamed1")}`;
     });
 } finally {
     // The name the chain started under cannot be given back: a name set

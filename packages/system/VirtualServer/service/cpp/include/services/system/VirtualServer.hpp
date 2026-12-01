@@ -3,8 +3,12 @@
 #include <psibase/Memo.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/Service.hpp>
+#include <psibase/crypto.hpp>
+#include <psio/to_hex.hpp>
+#include <services/user/Tokens2.hpp>
 #include <services/user/tokenTypes.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace SystemService
@@ -77,7 +81,7 @@ namespace SystemService
    ///
    /// This service also manages monitoring all of the network's resource consumption, and exposes
    /// an interface that can be used to tune a billing system for rate-limiting per-account resource
-   /// consumption. Users can send system tokens into a "reserve" that can be subsequently redeemed for
+   /// consumption. Users can send billing tokens into a "reserve" that can be subsequently redeemed for
    /// resource consumption.
    ///
    /// As physical resources (CPU, disk space, network bandwidth, etc.) are consumed, the
@@ -85,17 +89,17 @@ namespace SystemService
    /// tokens do not equate to any specific resource amounts, since it's dependent upon the spot
    /// price of the consumed resource at the time of consumption.
    ///
-   /// Note that this service is unopinionated about how the user gets the system tokens with
-   /// which to pay for the resources. This allows for networks wherein users' system token
-   /// balances are distributed manually by a custodian, as well as networks wherein the system
+   /// Note that this service is unopinionated about how the user gets the billing tokens with
+   /// which to pay for the resources. This allows for networks wherein users' billing token
+   /// balances are distributed manually by a custodian, as well as networks wherein the
    /// token is distributed by other means (e.g. proof of work, proof of stake, etc.).
    ///
    /// To use:
    /// 1 - Call `init`: Initialize the service. This will derive the network specs using the
    ///     default server specs.
-   /// 2 - Call `init_billing`: Initializes the billing system. To call this, the system token
-   ///     must have already been set in the `Tokens` service. The specified `fee_receiver` will
-   ///     receive all of the system token fees paid for resources by users.
+   /// 2 - Call `init_billing`: Initializes the billing system, naming the token (of the
+   ///     `tokens2` service) that resources are billed in. The specified `fee_receiver`
+   ///     will receive all of the fees paid in it for resources by users.
    /// 3 - Call `enable_billing`: When ready, calling this action enables the
    ///     billing system. The caller must have already filled their resource buffer because
    ///     this action is itself billed.
@@ -114,7 +118,7 @@ namespace SystemService
    /// resource.
    ///
    /// This service attempts to balance the required collateral as reported by the state of the curve
-   /// with the actual collateral as measured by the relay subaccount token balance. The curve for a
+   /// with the actual collateral as measured by the token balance of the relay's escrow. The curve for a
    /// capacity-limited resource can be undercollateralized in certain well-defined scenarios (e.g.
    /// consumption before billing is enabled).
    ///
@@ -171,14 +175,67 @@ namespace SystemService
 
       /// Initializes the billing system
       ///
-      /// The `fee_receiver` account will receive all resource billing fees.
+      /// Resources are billed in `token`, a token of the `tokens2` service: there is
+      /// no token of the network's, so the one this service takes is named here.
+      /// The fees are collected for `fee_receiver` in an escrow this service holds
+      /// for it (`feesAddress`), from which it withdraws to its own balance when it
+      /// likes; nothing is asked of it.
       ///
       /// After calling this action, the billing system is NOT yet enabled. The
       /// `enable_billing` action must be called explicitly to enable user billing.
-      void init_billing(psibase::AccountNumber fee_receiver);
+      void init_billing(psibase::AccountNumber fee_receiver, std::uint32_t token);
 
       /// Get the account that receives all resource billing fees
       std::optional<psibase::AccountNumber> get_fee_receiver();
+
+      /// The `tokens2` token resources are billed in; nothing before `init_billing`.
+      ///
+      /// Buying fuel, for oneself or for anyone else, is a `tokens2` transfer of
+      /// this token to `fuelAddress(account)`.
+      std::optional<std::uint32_t> get_billing_token();
+
+      /// Pays the fees collected since the last payment into the escrow held for the
+      /// account they were collected for (`feesAddress`): one `tokens2` transfer per
+      /// account owed. Anybody may call it. Settling a transaction only adds to what
+      /// is owed.
+      void pay_fees();
+
+      /// The fees collected for `receiver` and not yet paid into its escrow.
+      UserService::Quantity get_fees_owed(psibase::AccountNumber receiver);
+
+      /// The escrow type of a named reserve of fuel. Unlike an account's main
+      /// fuel, a reserve is not kept when it is empty.
+      static constexpr std::uint8_t kindReserve = UserService::Tokens2::Kind::firstFree + 16;
+      /// The escrow type in which the fees collected for the fee receiver are held.
+      static constexpr std::uint8_t kindFees = UserService::Tokens2::Kind::firstFree + 17;
+
+      /// Where an account's fuel is: `vserver.<account>.fuel`, or, with a
+      /// `subAccount`, the named reserve `vserver.<account>.<kindReserve>.<tag>`,
+      /// whose tag is the first 16 bytes of the sha-256 of the name.
+      static UserService::Tokens2Address fuelAddress(psibase::AccountNumber account,
+                                                     std::string_view       subAccount = {})
+      {
+         if (subAccount.empty())
+            return UserService::Tokens2Address::held(service, account,
+                                                     UserService::Tokens2::Kind::fuel);
+         auto address = UserService::Tokens2Address::held(service, account, kindReserve);
+         auto hash    = psibase::sha256(subAccount.data(), subAccount.size());
+         // The token service reads an all-zero tag as "no tag".
+         bool zero = true;
+         for (std::size_t i = 0; i < 16; ++i)
+            zero = zero && hash[i] == 0;
+         if (zero)
+            hash[15] = 1;
+         address.tag = psio::to_hex(hash.begin(), hash.begin() + 16);
+         return address;
+      }
+
+      /// Where the fees collected for `feeReceiver` are held until it withdraws
+      /// them to its own balance (a `tokens2` transfer of its own, of any part).
+      static UserService::Tokens2Address feesAddress(psibase::AccountNumber feeReceiver)
+      {
+         return UserService::Tokens2Address::held(service, feeReceiver, kindFees);
+      }
 
       /// Set the virtual server specs
       ///
@@ -202,43 +259,16 @@ namespace SystemService
       /// Returns whether the billing system has been enabled
       bool is_billing_enabled();
 
-      /// Reserves system tokens for future resource consumption by the specified user.
-      ///
-      /// The reserve is consumed when interacting with metered network functionality.
-      ///
-      /// The sender must have already credited the system tokens to this service.
-      ///
-      /// # Arguments
-      /// * `amount`   - The amount of systems tokens to reserve
-      /// * `for_user` - The user to reserve the system tokens for
-      /// * `memo`     - An optional memo to attach to the reservation, only used if the sender is not
-      ///                the resource recipient
-      void buy_res_for(UserService::Quantity        amount,
-                       psibase::AccountNumber       for_user,
-                       std::optional<psibase::Memo> memo);
-
-      /// Reserves system tokens for future resource consumption by the specified sub-account.
-      ///
-      /// The sender must have already credited the system tokens to this service.
-      ///
-      /// The sender of this action owns the resources in the specified subaccount and is therefore able to specify
-      /// it as the billable account for a given transaction at any time.
-      ///
-      /// # Arguments
-      /// * `amount`      - The amount of systems tokens to reserve
-      /// * `sub_account` - The sub-account to reserve the system tokens for
-      void buy_res_sub(UserService::Quantity amount, std::string sub_account);
-
-      /// Deletes the resource subaccount, returning the resources back to the caller's primary
-      /// resource balance.
+      /// Empties the sender's named reserve `sub_account` (`fuelAddress(sender,
+      /// sub_account)`) into the sender's main fuel.
       void del_res_sub(std::string sub_account);
 
-      /// Reserves system tokens for future resource consumption by the sender
-      ///
-      /// The reserve is consumed when interacting with metered network functionality.
-      ///
-      /// The sender must have already credited the system tokens to this service.
-      void buy_res(UserService::Quantity amount);
+      /// Tells the service that the fuel the running transaction is billed to may
+      /// have grown since the transaction started (a `tokens2` transfer into it
+      /// earlier in the same transaction), so that the transaction's CPU limit is
+      /// raised to what that fuel now affords. Never needed for the purchase to
+      /// count: fuel is read from its escrow when the transaction is settled.
+      void refresh_res();
 
       /// Register or update the sender as a resource provider.
       ///
@@ -301,7 +331,7 @@ namespace SystemService
       /// This unit is also the minimum amount billed for bandwidth in a single transaction.
       void net_min_unit(uint64_t bits);
 
-      /// Returns the current cost (in system tokens) of consuming the specified amount of network
+      /// Returns the current cost (in billing tokens) of consuming the specified amount of network
       /// bandwidth
       UserService::Quantity get_net_cost(uint64_t bytes);
 
@@ -339,13 +369,13 @@ namespace SystemService
       /// This unit is also the minimum amount billed for CPU in a single transaction.
       void cpu_min_unit(uint64_t ns);
 
-      /// Returns the current cost (in system tokens) of consuming the specified amount of
+      /// Returns the current cost (in billing tokens) of consuming the specified amount of
       /// CPU time
       UserService::Quantity get_cpu_cost(uint64_t ns);
 
       /// Reduce the disk-pricing reserve budget by `delta_supply`.
       ///
-      /// The reserve budget caps the system tokens that may be sold into the disk-pricing
+      /// The reserve budget caps the billing tokens that may be sold into the disk-pricing
       /// relay. Reducing it lowers the spot price of disk.
       void reduce_disk_budget(UserService::Quantity delta_supply);
 
@@ -412,10 +442,6 @@ namespace SystemService
                           uint8_t                resource,
                           int64_t                amount,
                           int64_t                cost);
-            void subsidized(psibase::AccountNumber purchaser,
-                            psibase::AccountNumber recipient,
-                            uint64_t               amount,
-                            psibase::Memo          memo);
             void block_summary(uint32_t net_usage_ppm,
                                uint32_t cpu_usage_ppm,
                                uint32_t disk_usage_ppm);
@@ -425,16 +451,17 @@ namespace SystemService
 
    PSIO_REFLECT(VirtualServer,
                 method(init),
-                method(init_billing, fee_receiver),
+                method(init_billing, fee_receiver, token),
                 method(get_fee_receiver),
+                method(get_billing_token),
+                method(pay_fees),
+                method(get_fees_owed, receiver),
                 method(set_specs, specs),
                 method(set_network_variables, variables),
                 method(enable_billing),
                 method(is_billing_enabled),
-                method(buy_res_for, amount, for_user, memo),
-                method(buy_res_sub, amount, attr(sub_account, utf8)),
+                method(refresh_res),
                 method(del_res_sub, attr(sub_account, utf8)),
-                method(buy_res, amount),
                 method(reg_res_provider, app, attr(accepted, element(utf8))),
                 method(unreg_res_provider),
                 method(bill_to_sub, attr(sub_account, utf8)),
@@ -467,7 +494,6 @@ namespace SystemService
    PSIBASE_REFLECT_HISTORY_EVENTS(
        VirtualServer,
        method(consumed, account, resource, amount, cost),
-       method(subsidized, purchaser, recipient, amount, memo),
        method(block_summary, net_usage_ppm, cpu_usage_ppm, disk_usage_ppm));
 
 }  // namespace SystemService

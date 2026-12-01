@@ -27,11 +27,21 @@ namespace SystemService
 
    namespace
    {
+      // Whether resource monitoring is on, as read once in this transaction: the
+      // node asks on every database write (kvNotify), and each reading is a call
+      // to open the table, which a traced transaction records. Only
+      // `resMonitoring` changes the row, and it sets this.
+      std::optional<bool> resMonitoringCache;
+
       bool resMonitoringEnabled()
       {
-         auto table  = Transact::Tables(Transact::service).open<ResMonitoringConfigTable>();
-         auto config = table.get({});
-         return config && config->enabled;
+         if (!resMonitoringCache)
+         {
+            auto table  = Transact::Tables(Transact::service).open<ResMonitoringConfigTable>();
+            auto config = table.get({});
+            resMonitoringCache = config && config->enabled;
+         }
+         return *resMonitoringCache;
       }
 
       // While nonzero, kv writes are attributed to the system account (`{}`) instead of
@@ -881,6 +891,7 @@ namespace SystemService
       Transact::Tables(Transact::service)
           .open<ResMonitoringConfigTable>()  //
           .put({.enabled = enable});
+      resMonitoringCache = enable;
    }
 
    bool Transact::isResMonitoring()
@@ -966,6 +977,10 @@ namespace SystemService
       check(psio::validate_strict<Transaction>(psio::pssz{}, t).ok(),
             "transaction has invalid format");
       trxData  = t;
+      // A reading kept from an earlier transaction is not this one's: every
+      // node must read the row at the same point, whether or not it runs
+      // transactions in one instance of this service.
+      resMonitoringCache.reset();
       auto trx = psio::pssz_view<Transaction>(t);
       auto id  = sha256(t.data(), t.size());
 

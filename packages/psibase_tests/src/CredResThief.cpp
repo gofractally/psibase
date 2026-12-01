@@ -4,7 +4,6 @@
 #include <services/system/Credentials.hpp>
 #include <services/system/RAuthSig.hpp>
 #include <psibase/verifier.hpp>
-#include <services/user/Tokens.hpp>
 
 using namespace psibase;
 using namespace SystemService;
@@ -54,17 +53,6 @@ void CredResThief::create()
    auto id = to<Credentials>().issue(keyFingerprint(ownerAccount->active.key), std::nullopt,
                                      std::vector{MethodNumber{"bill"}});
    open<CredIdTable>().put({owner, id});
-}
-
-void CredResThief::buyRes(Quantity amount)
-{
-   auto sender = getSender();
-   auto id     = open<CredIdTable>().get(sender).value().id;
-   auto sys    = to<Tokens>().getSysToken().value().id;
-
-   to<Tokens>().debit(sys, sender, amount, "");
-   to<Tokens>().credit(sys, Credentials::service, amount, "");
-   to<Credentials>().resource(id, amount);
 }
 
 void CredResThief::bill(SubjectPublicKeyInfo key, ServiceMethod method)

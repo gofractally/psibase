@@ -123,10 +123,23 @@ namespace psibase
          eventCount      = {};
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
-            // And one more, the node's own (addBlockEvent)
          {
-            uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1] + 1);
+            uiEvents = systemContext.uiEvents->open();
             streamTo = systemContext.uiEvents.get();
+            if (uiEvents)
+            {
+               uiEvents->blockNum = current.header.blockNum;
+               uiEvents->previous = current.header.previous;
+               // Said once for each limit the chain sets
+               if (auto need = streamTo->ringShortOf(std::uint64_t{maxEvents[0]} + maxEvents[1] + 1))
+                  PSIBASE_LOG(trxLogger, warning)
+                      << "The event ring (" << streamTo->ring().capacity()
+                      << " bytes) is smaller than is safe for the chain's event limits ("
+                      << maxEvents[0] << " UI and " << maxEvents[1]
+                      << " history events a block): " << need
+                      << " bytes would hold them. A transaction whose history events do not "
+                         "fit stops this node";
+            }
          }
          if (keepUiEvents)
             beginIndexing();
@@ -870,6 +883,10 @@ namespace psibase
       // thread wrote to that database itself goes on top of it.
       if (indexing)
       {
+         // What the block emitted outside a transaction is published
+         // first: the indexer has the block when it has read to there
+         if (uiEvents && streamTo)
+            streamTo->indexEnd(*uiEvents);
          auto index = systemContext.eventIndexer->finish(std::exchange(indexing, 0));
          if (index)
             db.adoptRoot(DbId::writeOnly, index);
@@ -1088,7 +1105,9 @@ namespace psibase
    void BlockContext::beginIndexing()
    {
       // (A tester gives the block its buffer itself and calls this then.)
-      if (indexing || (!keepUiEvents && !uiEvents) || !systemContext.eventIndexer || isReadOnly)
+      // The indexer reads the block's events out of the ring they are
+      // written into: no ring, no index
+      if (indexing || !uiEvents || !streamTo || !systemContext.eventIndexer || isReadOnly)
          return;
       // This thread's own changes to the history database stay aside until
       // the indexer's tree is there to put them on. (Not possible once
@@ -1101,15 +1120,14 @@ namespace psibase
       {
          return;
       }
-      indexing = systemContext.eventIndexer->begin(current.header.blockNum, db.getBaseRevision());
+      indexing = systemContext.eventIndexer->begin(current.header.blockNum, db.getBaseRevision(),
+                                                   *streamTo, *uiEvents);
    }
 
    void BlockContext::publishEvents()
    {
-      if (indexing)
-         systemContext.eventIndexer->publish(indexing);
-      // And the sockets': what the transaction added goes to its
-      // subscribers now. Nothing is waited for.
+      // One store, and a wake for whichever reader sleeps: the socket
+      // thread and the indexer both read from there
       if (uiEvents && streamTo)
       {
          uiEvents->blockNum = current.header.blockNum;
@@ -1163,33 +1181,24 @@ namespace psibase
          throw std::runtime_error("transaction exceeds the events a block may emit");
       }
       ++eventCount[k];
-      // A history event goes straight into the indexer's memory: one copy.
-      // A node that serves sockets keeps it for them as well.
-      if (indexing && kind == EventKind::history)
-         systemContext.eventIndexer->write(indexing, service, event);
+      // One copy, into the ring, if any reader wants this kind
       if (uiEvents)
          uiEvents->append(service, kind, event);
    }
 
-   std::uint64_t BlockContext::indexedEvents() const
+   UiEventBlock::Mark BlockContext::streamedEvents() const
    {
-      return indexing ? systemContext.eventIndexer->position(indexing) : 0;
+      return uiEvents ? uiEvents->mark() : UiEventBlock::Mark{};
    }
 
-   void BlockContext::rollbackEvents(const EventMark& mark, std::uint64_t indexed)
+   void BlockContext::rollbackEvents(const EventMark& mark, const UiEventBlock::Mark& streamed)
    {
-      // What the buffer holds is the events counted, of every kind
-      std::uint32_t kept = 0;
-      for (auto n : mark)
-         kept += n;
-      if (uiEvents && uiEvents->count() > kept)
-         uiEvents->rollbackTo(kept);
-      if (indexing)
-         systemContext.eventIndexer->rollback(indexing, indexed);
+      if (uiEvents)
+         uiEvents->rollback(streamed);
       eventCount = mark;
    }
 
-   void BlockContext::addBlockEvent(UiEventBlock& events, const BlockHeader& header)
+   std::vector<char> BlockContext::blockEvent(const BlockHeader& header, const Checksum256& blockId)
    {
       BlockEvent block{
           .blockNum  = header.blockNum,
@@ -1198,7 +1207,7 @@ namespace psibase
                            .count(),
           .producer  = header.producer,
           .commitNum = header.commitNum,
-          .blockId   = events.blockId,
+          .blockId   = blockId,
           .previous  = header.previous,
       };
       UiEvent event{
@@ -1206,7 +1215,12 @@ namespace psibase
           .body     = psio::nested<UiEventBody>::from(
               UiEventBody{blockEventService, blockEventBit, psio::to_pssz(block)}),
       };
-      events.append(blockEventService, EventKind::ui, psio::to_pssz(event));
+      return psio::to_pssz(event);
+   }
+
+   void BlockContext::addBlockEvent(UiEventBlock& events, const BlockHeader& header)
+   {
+      events.append(blockEventService, EventKind::ui, blockEvent(header, events.blockId));
    }
 
    std::unique_ptr<UiEventBlock> BlockContext::takeUiEvents(const Checksum256& blockId)

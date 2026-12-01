@@ -19,7 +19,7 @@ using namespace SystemService;
 namespace
 {
    constexpr UsageKind baseKinds[] = {UsageKind::local, UsageKind::ip, UsageKind::account,
-                                      UsageKind::peer, UsageKind::host};
+                                      UsageKind::peer, UsageKind::host, UsageKind::visitor};
    constexpr std::size_t defaultLimit = 20;
    constexpr std::size_t maxLimit     = 1000;
 

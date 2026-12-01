@@ -18,6 +18,7 @@ import { createDeviceStorage } from "./device-storage";
 import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
+import { chainMoved } from "./plugin/plugin-host";
 import { Supervisor } from "./supervisor";
 import { isEmbedded } from "./utils";
 import {
@@ -81,8 +82,11 @@ addCallHandler(callHandlers, isGetJsonRequest, (msg) =>
     supervisor.getJson(msg.origin, msg.data.id, msg.data.payload.plugin),
 );
 // STOPGAP (#2311 phase 4): a page's own service's events. See own-events.ts.
-registerOwnEvents(callHandlers, (origin) =>
-    supervisor.ownEventsIdentity(origin),
+registerOwnEvents(
+    callHandlers,
+    (origin) => supervisor.ownEventsIdentity(origin),
+    // What it relays means queries answer differently now.
+    chainMoved,
 );
 // The feed of the user's installed apps (#2311), for the home page and for
 // the apps the user granted it to. See live/home-page.ts.

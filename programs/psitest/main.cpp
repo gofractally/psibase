@@ -541,16 +541,23 @@ struct test_chain
 
       blockContext->start(time, producer, term, commitNum);
       // A test can read back what a block emitted (takeEvents). The
-      // events take the way they take on a node: after each transaction
-      // that succeeded they go into stream memory and are checked there
+      // events take the way they take on a node: the chain thread writes
+      // them into the ring and a dispatch thread checks them there
       // (gofractally/psibase#2311). The chain has a hub of its own, with
-      // no sockets, that runs the dispatch where it is told of the events.
+      // no sockets, that keeps every event; this thread waits for the
+      // dispatch thread where it reads what that was given (drain), so
+      // what a test sees does not depend on timing.
       if (!eventHub)
       {
-         // Address space only (memory is used as far as it is written):
-         // enough that one transaction's events never come round on
-         // themselves before they are read here
-         eventHub      = std::make_shared<psibase::UiEventHub>(std::size_t{256} << 20);
+         // Address space only (memory is used as far as it is written).
+         // Nothing expires and the dispatch thread is always waited for:
+         // a test loses no event, however slow the machine is.
+         const std::uint64_t forEver = std::uint64_t{24} * 60 * 60 * 1000;
+         eventHub = std::make_shared<psibase::UiEventHub>(std::size_t{1} << 30, forEver);
+         eventHub->keepAll     = true;
+         eventHub->lagBudgetMs = forEver;
+         // (but a mistake in the hand-off with the indexer stops the test)
+         eventHub->indexWaitLimitMs = 120 * 1000;
          eventHub->tap = [this](const psibase::StreamedBlock& part,
                                 const psibase::EventStream&  stream)
          {
@@ -564,12 +571,15 @@ struct test_chain
                       {part.blockNum, caller, static_cast<std::uint32_t>(kind), std::move(copy)});
             }
          };
-         eventHub->start([](std::function<void()> f) { f(); });
+         eventHub->start(psibase::UiEventHub::Mode::threaded);
       }
+      // (A block that was given up may have left some)
+      eventHub->drain();
       streamedEvents.clear();
-      const auto maxEvents   = blockContext->maxEvents[0] + blockContext->maxEvents[1] + 1;
-      blockContext->uiEvents = eventHub->open(maxEvents);
+      blockContext->uiEvents = eventHub->open();
       blockContext->streamTo = eventHub.get();
+      blockContext->uiEvents->blockNum = blockContext->current.header.blockNum;
+      blockContext->uiEvents->previous = blockContext->current.header.previous;
       blockContext->beginIndexing();
    }
 
@@ -598,6 +608,7 @@ struct test_chain
          if (auto events = blockContext->takeUiEvents(blockId))
          {
             eventHub->publish(std::move(events));
+            eventHub->drain();
             emittedEvents.insert(emittedEvents.end(),
                                  std::make_move_iterator(streamedEvents.begin()),
                                  std::make_move_iterator(streamedEvents.end()));

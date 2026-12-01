@@ -239,9 +239,10 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
         }
         args.push_str(&format!(", before: \"{after}\""));
     }
+    // `headBlock` beside it: the block both were read at.
     Ok(format!(
         "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         tokenId kind a b c d fromKind toKind tag amount memo }} }} pageInfo {{ hasPreviousPage }} }} }}"
+         tokenId kind a b c d fromKind toKind tag amount memo }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
     ))
 }
 
@@ -366,6 +367,7 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
     let mut view = View {
         me,
         block,
+        since: block,
         watched: watch.iter().copied().filter(|id| *id != 0).collect(),
         ..View::default()
     };
@@ -498,11 +500,17 @@ pub fn tokens_from_json(json: &str) -> Result<Vec<(u32, TokenInfo)>> {
 // ---------------------------------------------------------------------
 // Keeping the view current
 
-/// The events of this service among one block's bodies, in order. Bodies
-/// of other services, and bodies that are not an event of this one, are
-/// passed over. `None`: the view already covers `block`.
+/// The events of this service among the bodies of one message of a
+/// block's events, in order. Bodies of other services, and bodies that
+/// are not an event of this one, are passed over. `None`: the view
+/// already covers `block` (it was read at that block or a later one, or
+/// has moved on to a later block).
+///
+/// A block's events come in one message or in several, a transaction at
+/// a time: a later part of the block the view has come to is taken like
+/// the first.
 pub fn block_events(view: &View, block: u32, bodies: &[Vec<u8>]) -> Option<Vec<Event>> {
-    if block <= view.block {
+    if !view.takes(block) {
         return None;
     }
     let service = tokens2::SERVICE.value;
@@ -533,6 +541,14 @@ pub fn apply_bodies(view: &mut View, block: u32, bodies: &[Vec<u8>]) -> bool {
 /// without being asked about: the network's home page, the app `www`.
 /// This is the one place the name is written.
 pub const HOME_PAGE_APP: &str = "www";
+
+/// The app of the network's resource service, which sells the fuel a
+/// transaction runs on. Its plugin deposits for the user without the user
+/// being asked each time (it refills fuel as it runs low, and buys fuel
+/// for another account when the user says so in its own pages), as it
+/// could with the service this one replaces. An app of the network's is
+/// named here when it is moved over to this service.
+pub const RESOURCE_APP: &str = "vserver";
 
 /// Where a notice or the card leads: the wallet.
 const WALLET_PATH: &str = "/";
@@ -868,6 +884,10 @@ pub fn wallet(view: &View) -> WalletData {
 /// - `credited`: into a transfer that waits (its sender holds it for its
 ///   receiver); `debited`: out of one, to its receiver; `returned`: out
 ///   of one, back to its sender.
+/// - `fueled`: into the fuel a resource service holds for an account.
+///   `fuel-used`: out of it, to anywhere but that account's own balance.
+///   `fuel-returned`: into it from the service's own balance (the service
+///   gave back part of a price it took).
 /// - `held`: a balance to an escrow. `released`: an escrow to a balance
 ///   (a waiting transfer passed on to a third account is one of these).
 /// - `moved`: escrow to escrow.
@@ -875,12 +895,25 @@ pub fn wallet(view: &View) -> WalletData {
 pub fn describe(kind: u8, from: (&str, &str, u8), to: (&str, &str, u8)) -> Option<&'static str> {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
     let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
+    let fuel = |a: (&str, &str, u8)| a.2 == kind::FUEL;
     Some(match kind {
         2 => "minted",
         3 => "burned",
         4 => "recalled",
         5 => {
-            if pending(to) {
+            // Fuel is what a network's resource service holds for an
+            // account to pay for that account's transactions with. Into
+            // it, from anywhere else: fuel was bought or given. Out of it,
+            // other than back to the balance of the account it was held
+            // for: it was used (the service took its price). Into it out
+            // of the service's own balance: the service gave some back.
+            if fuel(to) && own(from) && from.0 == to.0 {
+                "fuel-returned"
+            } else if fuel(to) && !fuel(from) {
+                "fueled"
+            } else if fuel(from) && !(own(to) && to.0 == from.1) {
+                "fuel-used"
+            } else if pending(to) {
                 "credited"
             } else if pending(from) && own(to) && to.0 == from.1 {
                 "debited"
@@ -958,12 +991,15 @@ struct HistoryJson {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HistoryData {
     history: HistoryJson,
+    head_block: u32,
 }
 
-/// A page of history as the service answered: oldest first.
-pub struct RawHistory(HistoryJson);
+/// A page of history as the service answered: oldest first, and the
+/// block it was read at.
+pub struct RawHistory(HistoryJson, u32);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivityLine {
@@ -988,11 +1024,13 @@ pub struct ActivityLine {
 pub struct ActivityPageData {
     pub items: Vec<ActivityLine>,
     pub next: String,
+    /// The block the page was read at: the history is complete up to it.
+    pub block: u32,
 }
 
 pub fn history_from_json(json: &str) -> Result<RawHistory> {
     let data: HistoryData = data(json)?;
-    Ok(RawHistory(data.history))
+    Ok(RawHistory(data.history, data.head_block))
 }
 
 impl RawHistory {
@@ -1041,7 +1079,7 @@ impl RawHistory {
             Some(oldest) if self.0.page_info.has_previous_page => oldest.cursor.clone(),
             _ => String::new(),
         };
-        Ok(ActivityPageData { items, next })
+        Ok(ActivityPageData { items, next, block: self.1 })
     }
 }
 

@@ -7,13 +7,10 @@ pub mod service {
     use crate::tables::tables::*;
     use crate::CRED_SYS;
     use psibase::services::{
-        tokens::{Quantity, Wrapper as Tokens},
         transact::{ServiceMethod, Wrapper as Transact},
         virtual_server::Wrapper as VirtualServer,
     };
     use psibase::*;
-
-    const VSERVER: AccountNumber = VirtualServer::SERVICE;
 
     #[action]
     fn init() {
@@ -140,33 +137,12 @@ pub mod service {
         Credential::add(pubkey_fingerprint, expires, allowed_actions)
     }
 
-    /// Notifies the credentials service that tokens have been credited to a credential
-    ///
-    /// This notification must be called after crediting the credential's service, or else
-    /// the credited tokens will not be aplied to a particular credential.
-    #[action]
-    fn resource(id: u32, amount: Quantity) {
-        let credential = CredentialTable::read()
-            .get_index_pk()
-            .get(&id)
-            .expect("Credential not found");
-
-        assert_eq!(
-            credential.issuer,
-            get_sender(),
-            "Only the issuer can credit this credential",
-        );
-        let sys = Tokens::call()
-            .getSysToken()
-            .expect("System token not found")
-            .id;
-
-        Tokens::call().debit(sys, get_sender(), amount, "".into());
-        Tokens::call().credit(sys, CRED_SYS, amount, "".into());
-        Tokens::call_as(CRED_SYS).debit(sys, SERVICE, amount, "".into());
-        Tokens::call_as(CRED_SYS).credit(sys, VSERVER, amount, "".into());
-        VirtualServer::call_as(CRED_SYS).buy_res_sub(amount, id.to_string());
-    }
+    // A credential's fuel is the reserve of `cred-sys` named by the
+    // credential's id: the escrow `fuel_address(CRED_SYS, Some(id))` of
+    // `psibase::services::virtual_server`. Whoever funds a credential
+    // transfers into it, in the token resources are billed in; this service
+    // takes no part. A transaction signed by the credential is billed to it
+    // (`checkAuthSys`), and `consume` returns what is left to `cred-sys`.
 
     /// Gets the fingerprint of the specified credential pubkey
     #[allow(non_snake_case)]

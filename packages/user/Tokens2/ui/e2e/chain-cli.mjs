@@ -1,0 +1,124 @@
+// The command-line client for the browser scripts, pointed at the node a
+// script drives: for what no page does (a service acting on its own
+// account), and for the accounts and fuel a script needs on a chain that
+// bills from its boot.
+//
+//   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
+//   CHAIN_DIR  the node's directory, which holds its `socket` (default:
+//              the /tmp/tokens2-chain* whose psinode listens on the port)
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/** The client for the node behind `port`; `null` if it or the node's socket cannot be found. */
+export function findCli(port) {
+    const bin = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
+    let dir = process.env.CHAIN_DIR;
+    if (!dir) {
+        for (const name of fs.readdirSync("/tmp").filter((n) => n.startsWith("tokens2-chain"))) {
+            try {
+                const pid = fs.readFileSync(`/tmp/${name}/psinode.pid`, "utf8").trim();
+                const command = execFileSync("ps", ["-p", pid, "-o", "command="], { encoding: "utf8" });
+                if (command.includes(`:${port} `) || command.trim().endsWith(`:${port}`)) dir = `/tmp/${name}`;
+            } catch {
+                // Not a running node's directory.
+            }
+        }
+    }
+    if (!dir || !fs.existsSync(bin) || !fs.existsSync(`${dir}/socket`)) return null;
+    const run = (args, input) =>
+        execFileSync(bin, [...args, "-a", "http://psibase.localhost/", "--proxy", `unix:${dir}/socket`], {
+            input,
+            encoding: "utf8",
+            stdio: ["pipe", "pipe", "pipe"],
+            // A trace of a billed transaction is some hundreds of kilobytes
+            // an action; the default, 1 MB, is less than two actions' worth.
+            maxBuffer: 256 * 1024 * 1024,
+        });
+    const push = (actions) => run(["push", "-"], JSON.stringify(actions));
+    /**
+     * Pushes actions and gives what `service`'s `method` returned to the
+     * account that was pushed as its sender. (A trace has other calls of
+     * the same method in it: a network that bills reads the sender's fuel
+     * with the token service's own queries.)
+     */
+    const pushed = (actions, service, method) => {
+        const trace = JSON.parse(run(["push", "--trace", "json", "-"], JSON.stringify(actions)));
+        if (trace.error) throw new Error(trace.error);
+        const senders = new Set(actions.filter((a) => a.service === service && a.method === method).map((a) => a.sender));
+        let found;
+        const walk = (node) => {
+            if (Array.isArray(node)) return node.forEach(walk);
+            if (!node || typeof node !== "object") return;
+            const action = node.action;
+            if (senders.has(action?.sender) && action.service === service && action.method === method && node.retval !== undefined) found = node.retval;
+            Object.values(node).forEach(walk);
+        };
+        walk(trace);
+        return found;
+    };
+    const cli = { run, push, pushed };
+
+    // A chain that bills from its boot (the Genesis package): the network's
+    // token exists, `prod` holds its treasury, and an account without fuel
+    // can send nothing.
+    let networkToken;
+    /** The network's token, which fuel is bought in; 0 on a chain that has none. */
+    cli.networkToken = () => {
+        if (networkToken === undefined) {
+            try {
+                const got = pushed([{ sender: "prod", service: "genesis", method: "get_token", data: {} }], "genesis", "get_token");
+                networkToken = Number(got ?? 0) || 0;
+            } catch {
+                networkToken = 0; // No such service: a chain from before it.
+            }
+        }
+        return networkToken;
+    };
+    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
+    /**
+     * Fuel for an account a script drives, from the treasury: far more than
+     * the buffer a sign-up starts with, so that a script that sends hundreds
+     * of transactions from one account tests the page it is about and not
+     * what fuel costs. (What a new account can do on its own gift is the
+     * store walk's and the sign-up steps' to show; this is not how a person
+     * gets fuel.) `units` of the token's smallest unit; default 5,000.0000.
+     */
+    cli.fuel = (account, units = 50_000_000) => {
+        const token = cli.networkToken();
+        if (!token) return;
+        push([
+            {
+                sender: "prod",
+                service: "tokens2",
+                method: "transfer",
+                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: 2, tag: "" }, amount: { value: units }, memo: "fuel for a test", data: "", requireAck: false },
+            },
+        ]);
+    };
+    let sponsorNamed = false;
+    /**
+     * Funds an account that exists as a page sign-up is funded (100.0000
+     * of the network's token, accepted, and a buffer of fuel), and then
+     * gives it fuel for a script's worth of transactions. For an account
+     * the command line made: one that nobody signed up has nothing, and on
+     * a network that bills it can send nothing. Once for an account: the
+     * welcome is paid each time it is asked for.
+     */
+    cli.fund = (name) => {
+        if (!cli.networkToken()) return;
+        if (!sponsorNamed) {
+            push([{ sender: "prod", service: "genesis", method: "set_sponsor", data: { account: "prod", enabled: true } }]);
+            sponsorNamed = true;
+        }
+        push([{ sender: "prod", service: "genesis", method: "welcome", data: { account: name } }]);
+        cli.fuel(name);
+    };
+    /** Makes an account the command line acts as, and funds it. */
+    cli.account = (name) => {
+        run(["create", "-i", name]);
+        cli.fund(name);
+    };
+    return cli;
+}

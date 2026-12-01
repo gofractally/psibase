@@ -12,7 +12,6 @@
 //             second page (default 24; 0 skips the pagination check)
 //   CHROME    the browser to run (default: Chrome for Testing 1255)
 import fs from "node:fs";
-import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +19,8 @@ import path from "node:path";
 const pwHome =
     process.env.PLAYWRIGHT_CORE ??
     path.join(os.homedir(), "psibase-page-load/tools/page-load");
+import { findCli } from "./chain-cli.mjs";
+
 const { chromium, request } = createRequire(path.join(pwHome, "package.json"))(
     "playwright-core",
 );
@@ -39,6 +40,8 @@ const DESK = { width: 1280, height: 1000 };
 const PHONE = { width: 390, height: 844 };
 const VIEW = process.env.VIEW === "phone" ? PHONE : DESK;
 const root = `psibase.localhost:${port}`;
+// The command line, for what no page does; `null` if it cannot be found.
+const cli = findCli(port);
 const APP = `https://tokens2.${root}`;
 const shots = process.env.SHOTS ?? "/tmp/tokens2-shots";
 fs.mkdirSync(shots, { recursive: true });
@@ -65,38 +68,6 @@ const askService = async (query, cookies = []) => {
     });
     return { status: r.status(), body: (await r.text()).replace(/\s+/g, " ").slice(0, 200) };
 };
-
-/**
- * The command-line client, pointed at the node behind `port`, for what no
- * page does (a service acting on its own account). `null` if the client
- * or the node's socket cannot be found.
- *   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
- *   CHAIN_DIR  the node's directory, which holds its `socket` (default:
- *              the /tmp/tokens2-chain* whose psinode listens on the port)
- */
-function findCli() {
-    const bin = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
-    let dir = process.env.CHAIN_DIR;
-    if (!dir) {
-        for (const name of fs.readdirSync("/tmp").filter((n) => n.startsWith("tokens2-chain"))) {
-            try {
-                const pid = fs.readFileSync(`/tmp/${name}/psinode.pid`, "utf8").trim();
-                const command = execFileSync("ps", ["-p", pid, "-o", "command="], { encoding: "utf8" });
-                if (command.includes(`:${port} `) || command.trim().endsWith(`:${port}`)) dir = `/tmp/${name}`;
-            } catch {
-                // Not a running node's directory.
-            }
-        }
-    }
-    if (!dir || !fs.existsSync(bin) || !fs.existsSync(`${dir}/socket`)) return null;
-    const run = (args, input) =>
-        execFileSync(bin, [...args, "-a", "http://psibase.localhost/", "--proxy", `unix:${dir}/socket`], {
-            input,
-            encoding: "utf8",
-            stdio: ["pipe", "pipe", "pipe"],
-        });
-    return { run, push: (actions) => run(["push", "-"], JSON.stringify(actions)) };
-}
 
 // ---------------------------------------------------------------------
 // People
@@ -260,6 +231,14 @@ const PARTS = {
 const card = (page, title) => main(page).locator(`[data-testid="${PARTS[title]}"]`);
 /** That part is not on the screen (any more). */
 const none = (page, title, timeout = T) => card(page, title).waitFor({ state: "detached", timeout });
+/**
+ * "N tokens" as the home screen counts them: `own` of this script's, and
+ * the network's token on a chain that has one (a sign-up starts with it).
+ */
+const tokensText = (own) => {
+    const n = own + (PSI ? 1 : 0);
+    return n === 1 ? "1 token" : `${n} tokens`;
+};
 /** The banner of the home screen: the newest transfer that needs a decision. */
 const banner = (page) => main(page).locator('[data-testid="banner"]');
 /** A token's row on the home screen. */
@@ -336,7 +315,7 @@ const liveStep = async (id, label, p, fn) => {
     return step(`${id}-reloaded`, `the same after loading the page again (NOT live)`, p, async (page) => {
         try {
             await page.reload();
-            await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+            await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
             return await fn(page, { reloaded: true });
         } finally {
             p.loads = 0;
@@ -452,6 +431,28 @@ await step("0a", `A signs up as ${A} and lands on the wallet`, a, async () => {
 await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
     await signUp(b, B);
 });
+// On a network that bills from its boot, somebody who signs up starts
+// with 100.0000 of the network's token and a buffer of fuel.
+const PSI = cli?.networkToken() || 0;
+if (PSI) {
+    await step("0c", "a new account starts with 100.0000 of the network's token, accepted, with nothing waiting, and with fuel held for it", b, async (page) => {
+        const row = tokenRow(page, PSI);
+        await row.locator('[data-testid="token-name"]', { hasText: "PSI" }).waitFor({ timeout: 60000 });
+        await row.getByText("100.0000", { exact: true }).waitFor({ timeout: T });
+        if (await banner(page).count()) throw new Error("something waits to be accepted");
+        const held = (await row.innerText()).replace(/\s+/g, " ").match(/([\d,]+\.\d{4}) held by vserver/);
+        if (!held || !/[1-9]/.test(held[1])) throw new Error(`no fuel is shown as held for it: ${(await row.innerText()).replace(/\s+/g, " ")}`);
+        // This script sends hundreds of transactions from each of the two:
+        // they are given fuel from the treasury, so that what follows tests
+        // the wallet and not what fuel costs. The gift itself is not touched.
+        cli.fuel(A);
+        cli.fuel(B);
+        // And the symbol service, which this script acts as from the
+        // command line: a service's own transactions are paid for too.
+        cli.fuel("symbol");
+        return `fuel at sign-up: ${held[1]} PSI; ${await snap(b, "new-account")}`;
+    });
+}
 if (results.some((r) => !r.ok)) {
     console.log("Nobody can go on without a wallet: stopping.");
     // What the node was asked on the socket and what it answered.
@@ -471,7 +472,7 @@ countLoads(b);
 
 const pageOpened = (p) => p.opened.filter((o) => o.main && o.url.includes("x-events."));
 await step("4a", "the supervisor's frame, not the page, opens the socket to x-events, signs it in and sends one query, to tokens2 only; the wallet is not read over HTTP", a, async (page) => {
-    await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+    await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
     if (pageOpened(a).length) throw new Error("the page itself opened " + pageOpened(a)[0].url);
     const by = a.opened.filter((o) => o.url.includes("x-events."));
     if (!by.length) throw new Error("no socket to x-events was opened");
@@ -572,7 +573,7 @@ await step("3a.3", "A mints 1000 and the home screen lists the token with 1,000.
     await toast(page, "Minted into your balance");
     await nav(page, "Wallet");
     await tokenRow(page, token).getByText("1,000.0000", { exact: true }).waitFor({ timeout: T });
-    await see(page, "1 token");
+    await see(page, tokensText(1));
     await see(page, "Nothing is waiting for you");
     if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
     return await snap(a, "home-minted");
@@ -620,6 +621,10 @@ const amount = (units) => {
 await step("3b.1", "A sends 25.5 to B with a memo; A is taken to the token, where it shows as sent and waiting, with its memo", a, async (page) => {
     await nav(page, "Send");
     await see(page, "They may need to accept it");
+    // The form opens on the first token A holds, which on a network with
+    // a token of its own is that one.
+    if (!(await page.locator("#send-token").innerText()).includes(`Token #${token}`))
+        await chooseToken(page, page.locator("#send-token"), token);
     await page.fill("#send-to", B);
     await page.fill("#send-amount", "25.5");
     await page.fill("#send-memo", "lunch on friday");
@@ -757,7 +762,7 @@ if (HISTORY_N > 0) {
         // A list that was open while the entries came in already holds
         // them all; one read afresh shows a page at a time.
         await page.reload();
-        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
         b.loads = 0;
         await nav(page, "Activity");
         const list = card(page, "History");
@@ -769,8 +774,12 @@ if (HISTORY_N > 0) {
         await more.click();
         await list.getByText("lunch on friday").first().waitFor({ timeout: T });
         const after = await list.locator("li").count();
-        // 2 for the first transfer (sent, accepted), 1 for the second, and the rest.
-        if (after !== HISTORY_N + 3) throw new Error(`${after} entries after Load more, expected ${HISTORY_N + 3}`);
+        // 2 for the first transfer (sent, accepted), 1 for the second, and the
+        // rest. On a network that bills, three before them: the gift a new
+        // account starts with, its fuel, and the fuel this script added.
+        // (What the fuel paid for is not listed.)
+        const expected = HISTORY_N + 3 + (PSI ? 3 : 0);
+        if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected}`);
         if (await more.count()) throw new Error("Load more is still offered at the end");
         const texts = await list.locator('li [data-testid="memo"]').allInnerTexts();
         if (new Set(texts.filter((t) => /^n\d+$/.test(t))).size !== HISTORY_N) throw new Error("an entry is missing or shown twice");
@@ -853,7 +862,7 @@ await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: i
     const row = tokenRow(page, other);
     await row.getByText("+3 waiting").waitFor({ timeout: T });
     if ((await row.locator('[data-testid="token-amount"]').innerText()).trim() !== "0") throw new Error("the other token went straight into B's balance");
-    await see(page, "2 tokens");
+    await see(page, tokensText(2));
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     const file = await snap(b, "other-token-waits");
     await row.click();
@@ -873,7 +882,7 @@ await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: i
     await main(page).locator('[data-testid="rejected-tokens"]').getByRole("link", { name: `Token #${other}`, exact: true }).waitFor({ timeout: T });
     await nav(page, "Wallet");
     // A token B refuses, has none of, and of which nothing waits is not one of B's tokens.
-    await see(page, "1 token");
+    await see(page, tokensText(1));
     if (await tokenRow(page, other).count()) throw new Error("a token B refuses is listed among B's tokens");
     return file;
 });
@@ -944,7 +953,8 @@ await step("3f.1", "the wallet has four places and none of them is for holding t
         if (names.join(", ") !== "Wallet, Activity, Issue, Settings") throw new Error(`${p.label}: the tabs are ${names.join(", ")}`);
     }
     await nav(page, "Wallet");
-    if (await main(page).getByText("held", { exact: false }).count()) throw new Error("something is shown as held with nothing held");
+    // (The network's token, where there is one, says what fuel is held.)
+    if (await tokenRow(page, token).getByText("held", { exact: false }).count()) throw new Error("something is shown as held with nothing held");
     await openToken(page, token);
     if (await card(page, "Held for you").count()) throw new Error("Held for you is shown with nothing held");
     // The words of the ledger are not the wallet's.
@@ -1032,22 +1042,8 @@ const ONE_WAY = 1, AUTO_DEPOSIT = 2, THIRD_PARTY = 4, PARTIAL = 16;
 // the command-line client acts as: it is sent tokens by A and holds some
 // of them for B, in one escrow B may take from and in one B may not.
 const custodian = `tkc${rand()}`;
-const cli = findCli();
-/** Pushes actions and gives what `service`'s `method` returned. */
-const pushed = (actions, service, method) => {
-    const trace = JSON.parse(cli.run(["push", "--trace", "json", "-"], JSON.stringify(actions)));
-    if (trace.error) throw new Error(trace.error);
-    let found;
-    const walk = (node) => {
-        if (Array.isArray(node)) return node.forEach(walk);
-        if (!node || typeof node !== "object") return;
-        const action = node.action;
-        if (action?.sender && action.service === service && action.method === method && node.retval !== undefined) found = node.retval;
-        Object.values(node).forEach(walk);
-    };
-    walk(trace);
-    return found;
-};
+const pushed = (actions, service, method) => cli.pushed(actions, service, method);
+const cliAccount = (name) => cli.account(name);
 if (!cli) {
     console.log("SKIP 3f.2-3f.6, 3s.1-3s.9 a custodian holds tokens for B, and tokens with symbols: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
 } else {
@@ -1056,7 +1052,7 @@ if (!cli) {
         asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: "", requireAck: false });
     const held = (page) => card(page, "Held for you").locator('[data-testid="held"]');
     await step("3f.2", `a custodian, ${custodian}, says it accepts the token and is sent 11 by A, which lands`, a, async (page) => {
-        cli.run(["create", "-i", custodian]);
+        cliAccount(custodian);
         asCustodian("setState", { token_id: token, state: 1 });
         // What it will hold for B below: 5, then 3 and 1, then 2.
         await send(a, custodian, "11", "deposit");
@@ -1154,7 +1150,7 @@ if (!cli) {
     const NAME = symbol.toUpperCase();
     let sym = 0;
     await step("3s.1", `an issuer, ${issuer}, makes a token, puts the symbol ${symbol} on it and sends B 4.00`, b, async () => {
-        cli.run(["create", "-i", issuer]);
+        cliAccount(issuer);
         const as = (service, method, data) => ({ sender: issuer, service, method, data });
         sym = pushed([as("tokens2", "create", { precision: 2, max_issued: { value: 1000000 } })], "tokens2", "create");
         if (!sym) throw new Error("the new token's number was not returned");
@@ -1260,7 +1256,7 @@ if (!cli) {
         await waiting.getByRole("button", { name: "Cancel" }).click();
         await toast(page, "Cancelled");
         await none(page, "Awaiting acceptance");
-        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
         b.loads = 0;
         return file;
     });
@@ -1297,7 +1293,7 @@ if (!cli) {
             if (outcome === "done") return asked;
             if (outcome === "nothing") throw new Error(`"${button}" neither finished nor asked for permission`);
             asked.push(...(await throughPrompts(p)));
-            await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: 60000 });
+            await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 });
         }
         throw new Error("still being asked after five rounds: " + asked.join(", "));
     };
@@ -1325,19 +1321,31 @@ if (!cli) {
 
     // Buying a symbol where the token is. A symbol is paid for in the
     // token the symbol service names (the token service has no token of
-    // the network's: each service says which it takes). For this run the
-    // symbol service names A's first token, and puts seven-letter symbols
-    // on sale at 2.5000 of it. On a chain an earlier run left them on sale
-    // on, the price is whatever it has come to since (it moves with
-    // demand), so the price is read from what the wallet says.
+    // the network's: each service says which it takes). The boot names
+    // the network's token, PSI, of which A has had 100.0000 since signing
+    // up. Seven-letter symbols are put on sale here at 2.5000; on a chain
+    // an earlier run left them on sale on, the price is whatever it has
+    // come to since (it moves with demand), so the price is read from what
+    // the wallet says.
     {
+        const number = (value) => Number(typeof value === "object" && value !== null ? value.value : value);
+        const saleToken = number(pushed([{ sender: "symbol", service: "symbol", method: "getSaleToken", data: {} }], "symbol", "getSaleToken") ?? 0);
+        if (!saleToken) throw new Error("the symbol service has not been told which token it sells for: the boot names the network's");
         let price = 25000;
-        cli.push([{ sender: "symbol", service: "symbol", method: "setSaleToken", data: { token_id: token } }]);
         try {
             cli.push([{ sender: "symbol", service: "symbol", method: "sellLength", data: { length: 7, initial_price: { value: price }, target: 24, floor_price: { value: price } } }]);
         } catch {
             price = undefined;
         }
+        // What A has of it, read from A's list: fuel is bought from it as A's
+        // runs low, so it is not a round number by now.
+        const psi = async (page) => {
+            const text = (await tokenRow(page, saleToken).innerText()).replace(/,/g, "");
+            const found = text.match(/(\d+\.\d{4})/);
+            if (!found) throw new Error(`A's row of the token symbols are sold for says: ${text.replace(/\s+/g, " ")}`);
+            return Math.round(Number(found[1]) * 10000);
+        };
+        let has = 0;
         const bought = `s${rand()}`;
         const BOUGHT = bought.toUpperCase();
         const buyRow = (page) => main(page).locator(`[data-testid="owned-token"][data-token="${other}"] [data-testid="buy-symbol"]`);
@@ -1350,15 +1358,18 @@ if (!cli) {
             await entry.fill("ab");
             await says(page).getByText("A symbol is 3 to 7 letters.").waitFor({ timeout: T });
             if (!(await button.isDisabled())) throw new Error("two letters can be bought");
-            // Three letters are not on sale on this chain.
+            // Three letters: where the boot opened the sale they are quoted
+            // like any other length (or taken); on a chain where that
+            // length is not on sale the wallet says so.
             await entry.fill("abc");
-            await says(page).getByText("Symbols of 3 letters are not sold.").waitFor({ timeout: T });
+            await says(page).getByText(/^(Symbols of 3 letters are not sold\.|ABC is taken\.|ABC is free\. It costs [\d,]+\.\d{4} PSI\.)$/).waitFor({ timeout: T });
             // One that exists (the issuer's, from above).
             await entry.fill(symbol);
             await says(page).getByText(`${NAME} is taken.`).waitFor({ timeout: T });
             if (!(await button.isDisabled())) throw new Error("a symbol that is taken can be bought");
             await entry.fill(bought);
-            const quoted = says(page).getByText(new RegExp(`^${BOUGHT} is free\\. It costs [\\d,]+\\.\\d{4} Token #${token}\\.$`));
+            // In the network's token, called by its symbol.
+            const quoted = says(page).getByText(new RegExp(`^${BOUGHT} is free\\. It costs [\\d,]+\\.\\d{4} PSI\\.$`));
             await quoted.waitFor({ timeout: T });
             const costs = Number((await quoted.innerText()).match(/It costs ([\d,.]+) /)[1].replace(/[,.]/g, ""));
             if (price !== undefined && costs !== price) throw new Error(`put on sale at ${amount(price)}, and the wallet says ${amount(costs)}`);
@@ -1369,6 +1380,8 @@ if (!cli) {
         });
         await step("3s.9", `A buys it: the price leaves A's balance of the token symbols are sold for, and the token is called ${BOUGHT} at once, on Issue and on A's list`, a, async (page) => {
             const asked = [];
+            await nav(page, "Wallet");
+            has = await psi(page);
             for (let round = 0; ; round++) {
                 if (round === 4) throw new Error("still being asked after four rounds: " + asked.join(", "));
                 await nav(page, "Wallet");
@@ -1386,9 +1399,8 @@ if (!cli) {
                 if (outcome === "done") break;
                 if (outcome === "nothing") throw new Error("buying neither finished nor asked for permission");
                 asked.push(...(await throughPrompts(a)));
-                await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: 60000 });
+                await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 });
             }
-            bal.a -= price;
             const owned = main(page).locator(`[data-testid="owned-token"][data-token="${other}"]`);
             await owned.locator('[data-testid="token-symbol"]').getByText(BOUGHT, { exact: true }).waitFor({ timeout: T });
             await owned.locator('[data-testid="token-symbol"]').getByRole("button", { name: "Take it off" }).waitFor({ timeout: T });
@@ -1396,9 +1408,19 @@ if (!cli) {
             await nav(page, "Wallet");
             await tokenRow(page, other).locator('[data-testid="token-name"]', { hasText: BOUGHT }).waitFor({ timeout: T });
             // Paid in full: the price is gone from the balance and nothing
-            // is left held at the symbol service.
-            await tokenRow(page, token).getByText(amount(bal.a), { exact: true }).waitFor({ timeout: T });
-            if (await tokenRow(page, token).getByText("held", { exact: false }).count()) throw new Error("something of A's is still held by the symbol service");
+            // is left held at the symbol service. (More than the price may
+            // be gone: fuel is bought from the same balance as it runs low.)
+            const end = Date.now() + T;
+            let left = await psi(page);
+            while (left > has - price) {
+                if (Date.now() > end) throw new Error(`A had ${amount(has)} of the token symbols are sold for and has ${amount(left)}: the price, ${amount(price)}, did not leave`);
+                await page.waitForTimeout(300);
+                left = await psi(page);
+            }
+            if (has - left - price > 200000) throw new Error(`A had ${amount(has)} and has ${amount(left)}: far more than the price, ${amount(price)}, left`);
+            // (Fuel, on a network that bills, is held by its resource service.)
+            const row = (await tokenRow(page, saleToken).innerText()).replace(/\s+/g, " ");
+            if (/held/.test(row) && !(saleToken === PSI && /held by vserver/.test(row))) throw new Error(`something of A's is still held by the symbol service: ${row}`);
             a.loads = 0;
             return `${asked.length ? "A was asked: " + asked.join(", ") : "A was not asked for permission"}; ${file}`;
         });
@@ -1475,6 +1497,42 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
     if (got.tooFine === "accepted") throw new Error("an amount with more decimal places than the token has was converted");
     return `${got.balances.length} balance(s); 1.5 <-> 15000; too many places: "${got.tooFine.slice(0, 80)}"`;
 });
+
+// A deposit for somebody else: into what a custodian holds for another
+// account, where the custodian takes deposits from third parties (the
+// custodian of the steps above offers its locked holding so). It is how
+// one account buys another fuel.
+if (cli) {
+    await step("3j.2", `the plugin's deposit-for: B puts 0.25 into what ${custodian} holds for A; it leaves B's balance and is A's there; into a holding that takes no third-party deposits it is refused`, b, async (page) => {
+        const heldForA = () => Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, A, LOCKED) } }], "tokens2", "getEscrow")?.value ?? -1);
+        const before = heldForA();
+        const call = (kind) =>
+            page.evaluate(
+                async ([tokenId, custodian, beneficiary, kind]) => {
+                    const lib = await import("/common/common-lib.js");
+                    return lib
+                        .getSupervisor()
+                        .functionCall({ service: "tokens2", plugin: "plugin", intf: "transfer", method: "depositFor", params: [tokenId, custodian, beneficiary, kind, "0.25", "a gift"] })
+                        .then(() => "", (e) => String(e?.message ?? e));
+                },
+                [token, custodian, A, kind],
+            );
+        const refused = await call(SAVINGS);
+        if (!refused) throw new Error("a deposit for somebody else into a holding that takes none was made");
+        if (heldForA() !== before) throw new Error("the refused deposit moved something");
+        const failed = await call(LOCKED);
+        if (failed) throw new Error(`the deposit was refused: ${failed}`);
+        bal.b -= 2500;
+        await page.goto(`${APP}/token/${token}`);
+        await balanceIs(page, amount(bal.b), 60000);
+        const after = heldForA();
+        if (after !== before + 2500) throw new Error(`${custodian} held ${before} for ${A} and holds ${after}`);
+        // It is A's now, not B's to take back: nothing is shown as held for B.
+        await none(page, "Held for you");
+        b.loads = 0;
+        return `${custodian} holds ${after} units for ${A}; refused where not offered: "${refused.slice(0, 70)}"`;
+    });
+}
 
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {
     const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
@@ -1570,7 +1628,7 @@ await step("4.1", "loading the wallet again asks for no plugin file, and asks si
     page.on("request", seen);
     try {
         await page.reload();
-        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
         await page.waitForLoadState("networkidle");
     } finally {
         page.off("request", seen);

@@ -158,6 +158,8 @@ type Connection =
     | "connecting"
     | "live"
     | "lost"
+    // The node answered and sends no events: it has no place for more.
+    | "not-live"
     | "signed-out"
     | "refused"
     | "error";
@@ -175,7 +177,9 @@ const connection = (): Connection =>
               ? "live"
               : feed.connection === "lost"
                 ? "lost"
-                : "connecting";
+                : feed.connection === "full"
+                  ? "not-live"
+                  : "connecting";
 
 /** What the supervisor is doing for an app in each state that is not rest. */
 const BUSY: Partial<Record<LiveApp["state"], { verb: string; chip: string }>> =
@@ -196,6 +200,8 @@ const renderStatus = () => {
             : "Connecting…",
         live: "Live",
         lost: "Connection lost. Reconnecting…",
+        "not-live":
+            "Not live: the network is busy. This is read again about once a minute.",
         "signed-out": "Not signed in",
         refused:
             "This page has not been given access to your installed apps.",
@@ -216,7 +222,10 @@ const renderStatus = () => {
 
 /** The ticking parts: the block's age and each notice's. */
 const renderClock = () => {
-    const show = latest && (connection() === "live" || connection() === "lost");
+    const state = connection();
+    const show =
+        latest &&
+        (state === "live" || state === "lost" || state === "not-live");
     say(
         $("status-block"),
         show ? `block ${count(latest!.block)} · ${ago(latest!.time)}` : "",

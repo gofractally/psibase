@@ -12,11 +12,6 @@
 
 namespace psibase
 {
-   namespace
-   {
-      constexpr std::uint32_t recordHeader = 12;  // u32 size, u64 service
-   }
-
    EventIndexer::EventIndexer(MakeContext makeContext) : makeContext(std::move(makeContext))
    {
       start();
@@ -38,6 +33,8 @@ namespace psibase
          std::lock_guard l{mutex};
          stopping = true;
          wake.notify_all();
+         if (hub)
+            hub->indexWake();
       }
       thread.join();
    }
@@ -75,178 +72,81 @@ namespace psibase
       {
          // It is on this block: it lets go of it and says so
          wake.notify_all();
+         if (hub)
+            hub->indexWake();
          waitDone(l, block, what);
       }
       else
          // It never took the block up, and now never will
          completed = std::max(completed, block);
-      regionState.store(regionNone);
+      if (hub)
+         hub->indexStop();
+      hub  = nullptr;
       base = nullptr;
    }
 
-   std::uint64_t EventIndexer::begin(BlockNum num, ConstRevisionPtr baseRevision)
+   std::uint64_t EventIndexer::begin(BlockNum         num,
+                                     ConstRevisionPtr baseRevision,
+                                     UiEventHub&      ring,
+                                     UiEventBlock&    events)
    {
       std::unique_lock l{mutex};
       // A block that was neither completed nor abandoned is abandoned now
       if (current)
          drop(l, current, "begin");
-      current      = ++lastBlock;
-      blockNum     = num;
-      base         = std::move(baseRevision);
-      finishing    = false;
-      result       = nullptr;
-      region       = nullptr;
-      capacity     = 0;
-      committed    = 0;
-      epoch        = 0;
-      wantRoom     = false;
-      parked       = false;
-      written      = 0;
-      shifted      = 0;
-      committedOwn = 0;
-      spill.clear();
-      regionState.store(regionPending);
+      current   = ++lastBlock;
+      blockNum  = num;
+      base      = std::move(baseRevision);
+      finishing = false;
+      result    = nullptr;
+      hub       = &ring;
+      end       = 0;
+      // From here on the block's history events are written, and the
+      // indexer reads from where the ring's tail is now
+      ring.indexBegin(events);
       wake.notify_all();
       return current;
-   }
-
-   void EventIndexer::write(std::uint64_t block, AccountNumber service, std::span<const char> event)
-   {
-      if (block != current)
-         return;
-      if (regionState.load() == regionNone)
-         return;
-      std::unique_lock l{mutex};
-      // The indexer registers its region when it takes the block up
-      if (regionState.load() == regionPending)
-         waitFor(l, "region", [&] { return regionState.load() != regionPending; });
-      if (regionState.load() != regionReady)
-         return;
-      const auto need = recordHeader + static_cast<std::uint32_t>(event.size());
-      auto       put  = [&](char* to)
-      {
-         const auto size = static_cast<std::uint32_t>(event.size());
-         std::memcpy(to, &size, 4);
-         std::memcpy(to + 4, &service.value, 8);
-         std::memcpy(to + recordHeader, event.data(), event.size());
-      };
-      if (!spill.empty() || (written + need > capacity && (written - committedOwn) + need > capacity))
-      {
-         // The transaction has emitted more than the whole region holds.
-         // What is not the block's yet cannot be given to the indexer and
-         // cannot be dropped: the rest of the transaction's events wait
-         // here, on the node's side, and are given in parts once it has
-         // succeeded (publish). Rare, and the one case with a second copy.
-         if (spill.empty())
-            spillBase = shifted + written;
-         const auto at = spill.size();
-         spill.resize(at + need);
-         put(spill.data() + at);
-         return;
-      }
-      if (written + need > capacity && !makeRoom(l))
-         return;
-      put(region + written);
-      written += need;
-   }
-
-   bool EventIndexer::makeRoom(std::unique_lock<std::mutex>& l)
-   {
-      // Back-pressure inside the block: the indexer reads what is the
-      // block's, then what is not yet moves to the front
-      wantRoom = true;
-      wake.notify_all();
-      waitFor(l, "room", [&] { return parked || regionState.load() != regionReady; });
-      wantRoom = false;
-      if (regionState.load() != regionReady)
-         return false;
-      std::memmove(region, region + committed, written - committed);
-      written -= committed;
-      shifted += committed;
-      committedOwn = 0;
-      committed    = 0;
-      parked       = false;
-      ++epoch;
-      wake.notify_all();
-      return true;
-   }
-
-   void EventIndexer::drainSpill(std::unique_lock<std::mutex>& l)
-   {
-      // The transaction succeeded: its events that did not fit are the
-      // block's, and go through the region a part at a time
-      std::size_t at = 0;
-      while (at < spill.size() && regionState.load() == regionReady)
-      {
-         std::uint32_t size;
-         std::memcpy(&size, spill.data() + at, 4);
-         const auto need = recordHeader + size;
-         if (written + need > capacity)
-         {
-            committed    = written;
-            committedOwn = written;
-            if (!makeRoom(l))
-               break;
-            continue;
-         }
-         std::memcpy(region + written, spill.data() + at, need);
-         written += need;
-         at += need;
-      }
-      spill.clear();
-      committed    = written;
-      committedOwn = written;
-      wake.notify_all();
-   }
-
-   void EventIndexer::rollback(std::uint64_t block, std::uint64_t position)
-   {
-      if (block != current)
-         return;
-      if (!spill.empty())
-      {
-         if (position > spillBase)
-         {
-            spill.resize(std::min<std::size_t>(spill.size(), position - spillBase));
-            return;
-         }
-         spill.clear();
-      }
-      // Never behind what the indexer may already have read
-      const auto to = position > shifted ? position - shifted : 0;
-      if (to < written)
-         written = std::max<std::uint32_t>(static_cast<std::uint32_t>(to), committedOwn);
-   }
-
-   void EventIndexer::publish(std::uint64_t block)
-   {
-      // Only if the transaction emitted
-      if (block != current || (written == committedOwn && spill.empty()))
-         return;
-      std::unique_lock l{mutex};
-      committed    = written;
-      committedOwn = written;
-      wake.notify_all();
-      if (!spill.empty())
-         drainSpill(l);
    }
 
    ConstRevisionPtr EventIndexer::finish(std::uint64_t block)
    {
       if (block != current)
          return nullptr;
+      const auto       start = std::chrono::steady_clock::now();
       std::unique_lock l{mutex};
-      committed    = written;
-      committedOwn = written;
-      if (!spill.empty())
-         drainSpill(l);
-      finishing    = true;
+      // Everything of the block is published (the caller saw to it)
+      end       = hub->ring().published();
+      finishing = true;
       wake.notify_all();
-      // The indexer takes the block up if it has not yet, and completes it
+      hub->indexWake();
+      // The indexer takes the block up if it has not yet, and completes
+      // it: the block waits for its index, however long that takes
       waitDone(l, block, "finish");
+      const auto waited = static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+                                                                start)
+              .count());
+      auto& c = hub->counters;
+      c.indexEndWaits.store(c.indexEndWaits.load(std::memory_order_relaxed) + 1,
+                            std::memory_order_relaxed);
+      c.indexEndWaitMicros.store(c.indexEndWaitMicros.load(std::memory_order_relaxed) + waited,
+                                 std::memory_order_relaxed);
+      c.indexedBlocks.store(c.indexedBlocks.load(std::memory_order_relaxed) + 1,
+                            std::memory_order_relaxed);
+      // What the chain thread waited for this block's readers, in all
+      const auto lag  = c.indexLagWaitMicros.load(std::memory_order_relaxed);
+      const auto room = c.indexRoomWaitMicros.load(std::memory_order_relaxed);
+      const auto disp = c.lagWaitMicros.load(std::memory_order_relaxed);
+      PSIBASE_LOG(loggers::generic::get(), debug)
+          << "Events of block " << blockNum << ": the chain thread waited " << waited
+          << " us for the index at the block's end, " << (lag - said.lag)
+          << " us for the indexer between transactions, " << (room - said.room)
+          << " us for room in the ring, " << (disp - said.dispatch) << " us for the socket thread";
+      said = {lag, room, disp};
+      hub->indexStop();
+      hub     = nullptr;
       current = 0;
       base    = nullptr;
-      regionState.store(regionNone);
       return std::move(result);
    }
 
@@ -262,47 +162,57 @@ namespace psibase
    {
       std::lock_guard l{mutex};
       check(working != 0 && working == current, "No block is being indexed");
-      check(regionState.load() == regionPending, "The block's region is already registered");
+      check(region == nullptr, "The block's region is already registered");
       check(size >= 4096, "The region is too small");
       region   = data;
       capacity = size;
-      regionState.store(regionReady);
-      done.notify_all();
+      filled   = 0;
    }
 
    std::int64_t EventIndexer::waitEvents(const char* data, std::uint32_t consumed)
    {
-      std::unique_lock l{mutex};
       for (;;)
       {
-         if (stopping || working == 0 || current != working)
-            return abandoned;
-         // The chain thread writes where the region was registered: an
-         // instance whose memory moved cannot go on
-         check(data == region, "The indexer's region moved");
-         check(consumed <= committed, "The indexer read past the block's events");
-         if (committed > consumed)
-            return committed;
-         if (finishing)
-            return finished;
-         if (wantRoom)
+         UiEventHub*   ring;
+         std::uint64_t upTo;
+         bool          last;
          {
-            // Everything of the block has been read: the chain thread
-            // moves the rest to the front
-            parked           = true;
-            const auto moved = epoch;
-            done.notify_all();
-            wake.wait(l, [&]
-                      { return stopping || current != working || epoch != moved || !wantRoom; });
-            if (epoch != moved)
-               return restart;
-            continue;
+            std::lock_guard l{mutex};
+            if (stopping || working == 0 || current != working)
+               return abandoned;
+            // An instance whose memory moved cannot go on
+            check(data == region && region != nullptr, "The indexer's region moved");
+            check(consumed <= filled, "The indexer read past the block's events");
+            ring = hub;
+            last = finishing;
+            upTo = finishing ? end : ~std::uint64_t{0};
          }
-         wake.wait(l, [&]
-                   {
-                      return stopping || current != working || committed > consumed ||
-                             finishing || wantRoom;
-                   });
+         // (`ring` stays: the chain thread does not let go of the block
+         // before this thread has)
+         if (consumed == filled && filled != 0 && capacity - filled < 12 + maxUiEventSize)
+         {
+            // All of it was read and the next event may not fit: the
+            // region is filled again from its front
+            filled = 0;
+            return restart;
+         }
+         bool       full = false;
+         const auto got  = ring->indexRead(region + filled, capacity - filled, upTo, full);
+         filled += got;
+         if (filled > consumed)
+            return filled;
+         if (full)
+         {
+            filled = 0;
+            return restart;
+         }
+         if (last && ring->indexCursor() >= upTo)
+            return finished;
+         ring->indexWait([&]
+                         {
+                            std::lock_guard l{mutex};
+                            return stopping || current != working || finishing != last;
+                         });
       }
    }
 
@@ -311,10 +221,7 @@ namespace psibase
       std::lock_guard l{mutex};
       region   = nullptr;
       capacity = 0;
-      if (regionState.load() != regionNone)
-         regionState.store(regionNone);
-      // The chain thread may be waiting for the region or for room
-      done.notify_all();
+      filled   = 0;
    }
 
    void EventIndexer::setResult(ConstRevisionPtr built)
@@ -399,11 +306,15 @@ namespace psibase
                 << "History events of block " << num << " are not indexed: " << e.what();
          }
          l.lock();
-         // However the call ended, nothing is written into its memory now
+         // However the call ended, nothing is copied into its memory now
          region   = nullptr;
          capacity = 0;
-         if (current == block)
-            regionState.store(regionNone);
+         filled   = 0;
+         // If it ended before the block did (the indexer could not run),
+         // nobody reads the ring for this block: the chain thread is not
+         // to wait for a reader that is gone
+         if (current == block && hub)
+            hub->indexStop();
          working   = 0;
          completed = std::max(completed, block);
          done.notify_all();

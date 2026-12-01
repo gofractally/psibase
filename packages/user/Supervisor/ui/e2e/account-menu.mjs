@@ -70,7 +70,9 @@ const sessionSub = async (p, host = app) => {
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
 const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await page.waitForLoadState("networkidle"); await page.waitForTimeout(500); };
+// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
+const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
 const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
 const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
@@ -106,23 +108,16 @@ const signUp = async (p, name) => {
         const creds = (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials;
         return `short name: ${hint}; passkeys on the device: ${creds.length}`;
     });
-    await step(p, `${name}: verifies with the provider and the name is the one typed`, async (page) => {
+    await step(p, `${name}: verifies with the provider, and the account is created under the name typed without asking again, with owner and active keys`, async (page) => {
+        p.log.length = 0;
         await page.click("#acct-providers button >> nth=0");
         await provider(page, name);
-        await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-        const prefilled = await page.inputValue("#acct-name");
-        if (prefilled !== name) throw new Error(`name form holds "${prefilled}", expected the picked name`);
-        await page.waitForSelector("#acct-create:not([disabled])");
-        await snap(p, "name");
-        return "prefilled with the picked name";
-    });
-    await step(p, `${name}: account is created with owner and active keys`, async (page) => {
-        p.log.length = 0;
-        await page.click("#acct-create");
-        await onApp(page); await page.waitForLoadState("networkidle");
+        await onApp(page); await idle(page);
         const r = await record(p, name);
         const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
         const puts = p.log.filter((l) => l.includes("LIST_PUT")).length;
+        // What the passkey unlocked on the first screen is still held: no second prompt.
+        if (prompts !== 0) throw new Error(`the passkey was asked for ${prompts} more time(s)`);
         return `${await expectSub(p, name)}; state ${r.state}, partner ${r.partner}, seqs ${r.owner.seq}/${r.active.seq}; passkey prompts ${prompts}; writes to the node's list ${puts}`;
     });
 };
@@ -130,16 +125,24 @@ const signUp = async (p, name) => {
 
 const a = await person("A");
 await signUp(a, A);
+// The network's home page: the app the network's bare name leads to. (It
+// was the older `homepage` app, under the network's name; HOME_APP names
+// it on a chain where it still is.)
+const home = process.env.HOME_APP ?? "www";
 const enter = async (page, appName, host) => {
     await page.goto(`${S}://supervisor.${root}/sign-in.html?app=${appName}&path=/`);
-    await page.click(`text=Continue as ${A}`);
-    await page.waitForURL((u) => u.host.startsWith(host + "."), { timeout: 60000 });
-    await page.waitForLoadState("networkidle"); await page.waitForTimeout(2500);
+    // An app that is entered as whoever is signed in asks nothing.
+    const asked = page.locator(`text=Continue as ${A}`);
+    const there = (u) => u.host.startsWith(host + ".");
+    await Promise.race([asked.waitFor({ timeout: 60000 }), page.waitForURL(there, { timeout: 60000 })]).catch(() => {});
+    if (!there(new URL(page.url()))) await asked.click();
+    await page.waitForURL(there, { timeout: 60000 });
+    await idle(page); await page.waitForTimeout(2500);
 };
 const menuText = async (page) => (await page.locator('[role="menu"]').first().innerText()).replace(/\s+/g, " ").trim();
 
-await step(a, "home app: the standard menu opens from the top right", async (page) => {
-    await enter(page, "homepage", "network");
+await step(a, "home page: the standard menu opens from the top right", async (page) => {
+    await enter(page, home, home);
     await page.click('button[aria-label="Account menu"]');
     await page.waitForSelector('[role="menu"]');
     await snap(a, "menu-home");

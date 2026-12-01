@@ -368,6 +368,36 @@ namespace SystemService
          return false;
       }
 
+      // Who a request is from, as the transaction service reads its
+      // tokens (RTransact::getSession), or nobody if its answer cannot be
+      // read (gofractally/psibase#2338).
+      //
+      // Every request passes through here before anything else is looked
+      // at, and the answer is a record both services must agree on. They
+      // are separate packages: when only one of them has been upgraded and
+      // the record has changed, a typed call aborts, and with it every
+      // request to the chain, the transaction that would finish the upgrade
+      // included. So the answer is read by hand: one that does not decode
+      // as this service's SessionInfo is taken for "nobody". The node then
+      // behaves as for a signed-out visitor, and `/push_transaction`, which
+      // needs no session, still gets through.
+      //
+      // `reentry` is the caller's `recurse()`: it lets the transaction
+      // service call back into this one while it lives.
+      template <typename Guard>
+      SessionInfo sessionOf(const HttpRequest& req, const Guard& /*reentry*/)
+      {
+         // One buffer, as a typed call makes it: a request can carry a body
+         // of megabytes, and a second copy of it does not fit in memory.
+         auto action = psio::reflect<RTransact>::proxy<ActionViewProxy>{HttpServer::service,
+                                                                        RTransact::service}
+                           .getSession(req);
+         auto bytes = psibase::call(action.bytes());
+         if (!psio::validate_pssz<SessionInfo>(bytes).ok())
+            return {};
+         return psio::from_pssz<SessionInfo>(bytes);
+      }
+
       // Whether `app` made itself public (setPublic): it serves someone who
       // is not signed in to an account, and is who such a request is
       // charged to (gofractally/psibase#2329, #2328).
@@ -530,7 +560,7 @@ namespace SystemService
       std::erase_if(req.headers,
                     [](const auto& header) { return header.matches(XHttp::gateHeader); });
 
-      auto session = recurse().to<RTransact>().getSession(req);
+      auto session = sessionOf(req, recurse());
       auto user    = session.user;
 
       // A page of one app asking another app's host. Browsers send this
@@ -555,6 +585,28 @@ namespace SystemService
       // Extract subdomain
       auto root        = to<XHttp>().rootHost(req.host);
       auto service_opt = getTargetService(req, root);
+
+      // A browser that nobody is signed in on is given an id of its own
+      // (gofractally/psibase#2328, 4.1): a cookie for all of the network's
+      // hosts, which no page and no app is shown, carrying a random id
+      // this node signed. An address is shared by everyone behind one
+      // router; this is what tells one of them from another, so that what
+      // a visitor used before signing up can be charged to the account
+      // they make. It is set only on answers that are never cached (the
+      // way to the sign-in page, and "nobody" to whoami), and only when
+      // the browser sent none.
+      auto withAnonCookie = [&](std::vector<HttpHeader> hdrs)
+      {
+         if (session.identified() || !session.anon.empty() || root.empty())
+            return hdrs;
+         std::string domain{root};
+         domain     = domain.substr(0, domain.find(':'));
+         auto token = recurse().to<RTransact>().newAnonToken(std::string{root});
+         hdrs.push_back({"Set-Cookie",
+                         "__Secure-ANON=" + token + "; Domain=" + domain +
+                             "; Path=/; SameSite=Lax; Secure; HttpOnly; Max-Age=31536000"});
+         return hdrs;
+      };
 
       if (givenUp && service_opt && *service_opt == Transact::service)
          recurse().to<RTransact>().retireToken(std::move(*givenUp));
@@ -600,7 +652,10 @@ namespace SystemService
       // If the root host is requested directly, redirect to the homepage
       if (!service_opt)
       {
-         redirect(homepageService);
+         // To the app the network chose for its bare name (setFrontPage)
+         auto front =
+             Tables(HttpServer::service, KvMode::read).open<FrontPageTable>().get({});
+         redirect(front ? front->app : homepageService);
          return;
       }
 
@@ -658,7 +713,7 @@ namespace SystemService
             sendReplyImpl(HttpServer::service, sock,
                           {.status      = HttpStatus::found,
                            .contentType = "text/html",
-                           .headers     = std::move(hdrs)});
+                           .headers     = withAnonCookie(std::move(hdrs))});
          }
          else
          {
@@ -690,18 +745,25 @@ namespace SystemService
                        {.status      = HttpStatus::ok,
                         .contentType = "application/json",
                         .body        = std::vector(body.begin(), body.end()),
-                        .headers     = std::move(hdrs)});
+                        .headers     = user ? std::move(hdrs) : withAnonCookie(std::move(hdrs))});
          return;
       }
 
       // `/proxy/<other>/<path>`: another service, asked through this app's
       // own host (gofractally/psibase#2328, 4.3). The request has passed
       // everything above as a request to this app, so it carries this
-      // app's session and is this app's user's. It is handed to <other> as
-      // a request to <other>'s host for <path>, with that user and with
-      // the app it came through (viaHeader); <other> decides what that app
-      // may have. What the request is, is not looked at: a service
-      // answering a request cannot change chain state.
+      // app's session, and its use is this app's user's. It is handed to
+      // <other> as a request to <other>'s host for <path>, from NOBODY,
+      // with the app it came through (viaHeader).
+      //
+      // From nobody, because the one asking is this app's page, not the
+      // user: services answer a user's private queries to "the user
+      // themselves" (the caller's account equals the account asked about),
+      // and given the user here every app could read its user's data at
+      // every other service without the user being asked. That question
+      // is what the other service's plugin is for. So <other> answers
+      // what it answers anyone. What the request is, is not looked at: a
+      // service answering a request cannot change chain state.
       bool                       proxied     = false;
       constexpr std::string_view proxyPrefix = "/proxy/";
       if (std::string_view{req.target}.starts_with(proxyPrefix))
@@ -756,7 +818,8 @@ namespace SystemService
          owned.put({.socket  = sock,
                     .owner   = server,
                     .proxied = proxied ? std::optional{true} : std::nullopt});
-         return recurse().to<ServerInterface>(server).serveSys(req, std::optional{sock}, user);
+         return recurse().to<ServerInterface>(server).serveSys(
+             req, std::optional{sock}, proxied ? std::optional<AccountNumber>{} : user);
       };
 
       if (registered)
@@ -806,7 +869,7 @@ namespace SystemService
 
       // Who is asking: the token the query was sent with, or nobody. (A
       // page's cookie is never here: the socket's owner attaches a token.)
-      auto session = recurse().to<RTransact>().getSession(req);
+      auto session = sessionOf(req, recurse());
       auto user    = session.user;
       http_detail::stripAuthenticationHeaders(req);
 
@@ -900,6 +963,13 @@ namespace SystemService
    bool HttpServer::isPublic(AccountNumber app)
    {
       return isPublicApp(app);
+   }
+
+   void HttpServer::setFrontPage(AccountNumber app)
+   {
+      check(getSender() == getReceiver(), "Only the http service sets the network's front page");
+      check(!app.subaccount() && app != AccountNumber{}, "Not an app with a domain name");
+      Tables{getReceiver()}.open<FrontPageTable>().put(FrontPageRow{.app = app});
    }
 
    void HttpServer::clearRedirect()

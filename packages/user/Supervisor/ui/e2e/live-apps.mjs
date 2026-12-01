@@ -21,6 +21,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { findCli } from "../../../Tokens2/ui/e2e/chain-cli.mjs";
+
 const pwHome =
     process.env.PLAYWRIGHT_CORE ??
     path.join(os.homedir(), "psibase-page-load/tools/page-load");
@@ -274,6 +276,16 @@ if (
     process.exit(1);
 }
 
+// On a network that bills from its boot, somebody who signs up starts with
+// 100.0000 of the network's token and a buffer of fuel. The two people of
+// this script are given more fuel from the treasury, so that it tests the
+// page and not what fuel costs (Tokens2/ui/e2e/chain-cli.mjs).
+const cli = findCli(port);
+if (cli?.networkToken()) {
+    cli.fuel(A);
+    cli.fuel(B);
+}
+
 let home;
 await step("1", "the installed list starts as [tokens2]; asking for it opens no socket", a, async () => {
     const before = a.opened.length;
@@ -319,10 +331,12 @@ await step("3", "the page is told once per block, with the block's number and ti
     return `blocks ${numbers.join(", ")}; the last at ${new Date(blocks.at(-1)[1]).toISOString()}`;
 });
 
+// (Where the network's name is pointed at the home page itself, the older
+// homepage has no origin of its own to try from.)
 for (const [id, what, origin] of [
     ["4a", "the token wallet's origin", WALLET],
     ["4b", `the older homepage's origin, ${OLD_HOME}`, OLD_HOME],
-])
+].filter(([, , origin]) => origin !== HOME))
   await step(id, `a page of another app (${what}) is refused everything`, a, async () => {
     const other = await harness(a, origin);
     const outcome = await other.evaluate(async () => {

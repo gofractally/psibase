@@ -24,7 +24,9 @@ pub fn consume(resource: ResourceType, user: AccountNumber, sub: Option<String>,
     if is_system_user(user) {
         psibase::abort_message("System user consumes rate-limited resources!");
     }
-    balance_cache::charge(user, sub, cost);
+    // Network and CPU are billed between actions, where the payer's fuel
+    // can be read: a payer who cannot pay is stopped here.
+    balance_cache::charge_checked(user, sub, cost);
     with_cache(&STATE, |m| m.entry(resource).or_default().fee += cost);
 }
 

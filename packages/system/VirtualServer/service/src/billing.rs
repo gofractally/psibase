@@ -1,51 +1,94 @@
+use crate::fuel;
 use crate::resource_type::ResourceType;
-use crate::tables::tables::{BillingConfig, CapacityPricing, CapacityPricingTable, UserSettings};
+use crate::tables::tables::{
+    BillingConfig, CapacityPricing, CapacityPricingTable, FeesOwed, FeesOwedTable, UserSettings,
+};
 use crate::tx_cache::{accrual, balance_cache};
 use psibase::{
     AccountNumber, ServiceWrapper, Table,
-    services::tokens::{Quantity, Wrapper as Tokens},
     services::transact::Wrapper as Transact,
 };
 use std::collections::HashMap;
 
-/// Upper bound on the bytes written when crediting the fee receiver during
-/// settlement.
-/// Includes keys and values for two pending-balance records (2 * 53), the
-/// SharedBalance secondary index (40), the SharedBalance primary record (63),
-/// and a new receiver primary balance when auto-debit is enabled (53).
-/// Transact also consumes the allowance for the two history-event writes:
-/// debited (at most 123) and credited (at most 124). Decimal quantities use at
-/// most 21 characters (u64 digits plus a decimal point); the memo is empty.
-/// Freed records do not replenish the system-write allowance. Requalify these
-/// wire-layout sizes when changing Tokens tables or the serialization format.
-const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 = 262 + 123 + 124;
+/// The allowance under which a payer's named reserve is charged. Charging
+/// allocates nothing, so this is the smallest allowance there is: it is there
+/// because a named reserve is not kept when it is empty, so charging one its
+/// last unit frees its row (106 bytes, measured in tests/chain.rs
+/// `settlement_empties_a_named_reserve`), and what is freed during settlement
+/// has to be the system account's as well (user billing is over).
+const PAYER_CHARGE_MAX_BYTES: u64 = 1;
 
-/// `fromSub` cannot allocate service records here: vserver keeps its primary
-/// balance, and the payer's subaccount balance already exists. It can delete
-/// an automatically created subaccount when its balance reaches zero. Keep
-/// those frees attributed to the system until the final history-event write,
-/// whose key and value use at most 123 bytes plus a 4-byte nonempty-memo
-/// length and the 80-byte subaccount memo.
-/// Requalify this bound when changing Tokens or the serialization format.
-const PAYER_CHARGE_MAX_BYTES: u64 = 123 + 4 + 80;
+impl FeesOwed {
+    /// The row of fees owed to `receiver`, created empty. `init_billing` does
+    /// this for the fee receiver, so that adding to it in settlement rewrites a
+    /// row that exists.
+    pub fn open(receiver: AccountNumber) {
+        let table = crate::db::write::<FeesOwedTable, _>();
+        if table.get_index_pk().get(&receiver).is_none() {
+            table.put(&FeesOwed { receiver, amount: 0 }).unwrap();
+        }
+    }
 
-/// Pays fees out to the configured `fee_receiver`.
-pub fn credit_fee_receiver(amount: u64) {
-    if amount > 0 {
-        // [DB WRITE] Possible allocation - Therefore must be attributed to the system account.
-        // Consider finding a way to guarantee avoiding this allocation, which would avoid the need to
-        // attribute it to the system account.
-        Transact::call().systemWrite(FEE_RECEIVER_CREDIT_MAX_BYTES);
-        let c = BillingConfig::get_assert();
-        Tokens::call().credit(c.sys, c.fee_receiver, amount.into(), "".into());
-        Transact::call().systemWrite(0);
+    pub fn owed(receiver: AccountNumber) -> u64 {
+        crate::db::read::<FeesOwedTable, _>()
+            .get_index_pk()
+            .get(&receiver)
+            .map_or(0, |row| row.amount)
+    }
+
+    /// Adds what one transaction collected for the fee receiver.
+    ///
+    /// [DB WRITE] No allocation: the receiver's row exists since `init_billing`
+    /// and its fields are fixed-size.
+    fn add(receiver: AccountNumber, amount: u64) {
+        if amount == 0 {
+            return;
+        }
+        let table = crate::db::write::<FeesOwedTable, _>();
+        let mut row = table
+            .get_index_pk()
+            .get(&receiver)
+            .unwrap_or(FeesOwed { receiver, amount: 0 });
+        row.amount = row
+            .amount
+            .checked_add(amount)
+            .unwrap_or_else(|| psibase::abort_message("fees owed overflow"));
+        table.put(&row).unwrap();
+    }
+
+    /// Pays every account what is owed to it, into the escrow held for it: one
+    /// transfer each. The row of an account that is no longer the fee receiver
+    /// goes once it is paid.
+    pub fn pay_all() {
+        let Some(config) = BillingConfig::get() else {
+            return;
+        };
+        let table = crate::db::write::<FeesOwedTable, _>();
+        let index = table.get_index_pk();
+        let rows: Vec<FeesOwed> = (&index).into_iter().collect();
+        for mut row in rows {
+            if row.amount > 0 {
+                fuel::transfer(config.token, fuel::own(), fuel::fees(row.receiver), row.amount);
+            }
+            if row.receiver == config.fee_receiver {
+                if row.amount > 0 {
+                    row.amount = 0;
+                    table.put(&row).unwrap();
+                }
+            } else {
+                table.remove(&row);
+            }
+        }
     }
 }
 
-/// End-of-tx settlement:
-/// * one per-payer settlement
-/// * one per-relay settlement
-/// * one fee-receiver credit
+/// End-of-tx settlement: ONE token movement per payer, between the payer's fuel
+/// and this service's own balance, in whichever direction the transaction's net
+/// goes. Everything else is bookkeeping in this service's own rows, because the
+/// tokens it concerns stay where that movement puts them, in this service's
+/// balance: how much of it is each relay's collateral (a number in the
+/// resource's pricing row) and how much is owed to the fee receiver (a number
+/// in its `FeesOwed` row, paid out by `pay_fees`).
 ///
 /// [DB_WRITE] WARNING:
 /// As of this point in the lifecycle of the transaction, we can no longer service subsequent user billing events.
@@ -60,49 +103,59 @@ pub fn reconcile() {
     let Some(config) = BillingConfig::get().filter(|c| c.enabled) else {
         return;
     };
-    let sys = config.sys;
-    let key = |account: &AccountNumber, sub: &Option<String>| {
-        UserSettings::to_sub_account_key(*account, sub.clone())
-    };
+    let token = config.token;
 
-    // 1. Charge payers first so the service balance funds the relay/fee payouts below.
-    for ((account, sub), net) in &payer_accruals {
+    // 1. Each payer's net, in one movement.
+    for ((account, sub), net, covered) in &payer_accruals {
         if *net < 0 {
-            // Empty automatically created resource subaccounts are deleted by
-            // fromSub. User billing cannot run recursively after cache drain.
-            Transact::call().systemWrite(PAYER_CHARGE_MAX_BYTES);
-            Tokens::call().fromSub(sys, key(account, sub), Quantity::new((-net) as u64));
-            Transact::call().systemWrite(0);
+            let cost = (-net) as u64;
+            // What was last read of the payer's fuel may be older than a transfer
+            // into it, and disk is charged without reading at all: read it now
+            // before refusing.
+            if !covered
+                && UserSettings::get_resource_balance(*account, sub.clone()).value < cost
+            {
+                balance_cache::insufficient(*account, sub.clone());
+            }
+            // [DB WRITE] No allocation: the payer's escrow exists (it holds at
+            // least `cost`), and this service's balance record exists since
+            // `init_billing`, which stored its offers in it. Both keep their size.
+            // An account's main fuel is kept when it reaches zero; a named reserve
+            // is not, and its row is freed here on the system account.
+            if sub.is_some() {
+                Transact::call().systemWrite(PAYER_CHARGE_MAX_BYTES);
+            }
+            fuel::transfer(token, fuel::fuel(*account, sub), fuel::own(), cost);
+            if sub.is_some() {
+                Transact::call().systemWrite(0);
+            }
+        } else if *net > 0 {
+            // [DB WRITE] No allocation: a payer is refunded for bytes freed in a
+            // transaction whose bandwidth it was charged for first, out of an
+            // escrow that therefore exists and holds something; the refund is
+            // added to it. It is paid from this service's balance, where the
+            // relays' collateral rests.
+            fuel::transfer(token, fuel::own(), fuel::fuel(*account, sub), *net as u64);
         }
     }
 
     // 2. Rate-limited resources: entire fee goes to the fee receiver.
     let mut to_fee_receiver: u64 = rate_accruals.iter().map(|(_, r)| r.fee).sum();
 
-    // 3. Capacity-limited resources
+    // 3. Capacity-limited resources: the relay's collateral follows what was
+    //    charged and refunded; its drift is settled out of the relay's own
+    //    fee, and the leftovers go to the fee receiver.
     let accrued: HashMap<ResourceType, (i128, u64)> = capacity_accruals
         .into_iter()
         .map(|(r, c)| (r, (c.relay_delta, c.fee)))
         .collect();
-    let table = CapacityPricingTable::read();
+    let table = crate::db::read::<CapacityPricingTable, _>();
     for pricing in &table.get_index_pk() {
         let resource = pricing.resource();
         let (relay_delta, fee) = accrued.get(&resource).copied().unwrap_or((0, 0));
-        CapacityPricing::settle_relay(resource, relay_delta);
-
-        // Settle drift with relay's own generated fee, leftovers go to the fee receiver
-        to_fee_receiver += CapacityPricing::settle_drift(resource, fee);
+        to_fee_receiver += CapacityPricing::settle(resource, relay_delta, fee);
     }
 
-    // 4. Process payer resource refunds
-    for ((account, sub), net) in &payer_accruals {
-        if *net > 0 {
-            // [DB WRITE] No allocation - primary balance record for vserver already exists, it is created
-            // by the first resource purchase, which must be done before billing is enabled.
-            Tokens::call().toSub(sys, key(account, sub), Quantity::new(*net as u64));
-        }
-    }
-
-    // 5. Credit the fee receiver
-    credit_fee_receiver(to_fee_receiver);
+    // 4. What is owed to the fee receiver grows; `pay_fees` pays it out.
+    FeesOwed::add(config.fee_receiver, to_fee_receiver);
 }
