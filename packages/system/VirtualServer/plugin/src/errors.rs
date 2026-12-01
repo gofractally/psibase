@@ -3,8 +3,6 @@
 pub enum ErrorType {
     #[error("Billing is not initialized: no billing token")]
     BillingTokenNotFound,
-    #[error("Not available: {0}")]
-    NotAvailable(String),
     #[error("No user logged in")]
     NotLoggedIn,
     #[error("Conversion error: {0}")]
