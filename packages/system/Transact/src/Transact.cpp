@@ -977,6 +977,10 @@ namespace SystemService
       check(psio::validate_strict<Transaction>(psio::pssz{}, t).ok(),
             "transaction has invalid format");
       trxData  = t;
+      // A reading kept from an earlier transaction is not this one's: every
+      // node must read the row at the same point, whether or not it runs
+      // transactions in one instance of this service.
+      resMonitoringCache.reset();
       auto trx = psio::pssz_view<Transaction>(t);
       auto id  = sha256(t.data(), t.size());
 
