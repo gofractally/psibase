@@ -1,0 +1,357 @@
+// The vault's page for a passkey (gofractally/psibase#2334, section 8).
+//
+// A passkey is made for the vault's host and used only on the vault's
+// origin. Most uses happen unseen, in the frame Supervisor's sign-in page
+// holds (ops.ts). This page is for what a frame cannot do:
+//
+//   ?do=create&account=<name>[&new=1][&fresh=1]&return=<sign-in page>
+//        Makes the passkey for an account. For a NEW account (`new`) the
+//        account's vault is made too, and its two public keys are part of
+//        what the sign-in page is told (wire.ts `made`): all that creating
+//        the account needs. `fresh`: a passkey to take an existing account
+//        over, which replaces no other.
+//   ?do=get[&credential=<id>][&account=<name>][&ask=1]&return=<sign-in page>
+//        Uses a passkey where the browser would not let the frame, or the
+//        passkey works with a password, which is typed here and nowhere
+//        else.
+//   ?do=vault&account=<name>[&fresh=1]&return=<a page of this network>
+//        Opens the account's vault with its passkey, for the vault's own
+//        page or an app that found it locked. `fresh`: the passkey is used
+//        anew for one action on the vault's page.
+//
+// For `create` and `get` the visitor is sent back to Supervisor's sign-in
+// page with `pk=<handle>`: the name under which what the passkey unlocked
+// is kept here (held.ts). It means nothing to anyone but this origin, and
+// only Supervisor's own page can ask anything with it. A failure goes back
+// as `pk_error`.
+import { rootHost } from "../session";
+import * as store from "../store";
+import { idOf } from "../session";
+import { bytesToHex } from "./account-keys";
+import { looksLikeWif, wifDecode } from "./common-lib";
+import { fromB64Url, accountOfUserId, userIdFor } from "./labels";
+import { holdAndDescribe, openVaultWith } from "./ops";
+import {
+    Cancelled,
+    type PrfResult,
+    Unsupported,
+    type Unlocked,
+    createPasskey,
+    fetchChainId,
+    onPasskeyWithoutSecret,
+    readPasskey,
+    unlockWith,
+} from "./passkey";
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const query = new URLSearchParams(location.search);
+const what = query.get("do");
+const account = query.get("account") ?? "";
+const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const rootName = rootHost().replace(/:\d+$/, "");
+
+/** Where to go back to: Supervisor's sign-in page, or for `vault` any page of this network. */
+const back = ((): URL | undefined => {
+    try {
+        const url = new URL(query.get("return") ?? "");
+        const root = rootHost();
+        if (url.protocol !== location.protocol) return undefined;
+        if (what === "vault") return url.host === root || url.host.endsWith("." + root) ? url : undefined;
+        return url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
+    } catch {
+        return undefined;
+    }
+})();
+
+// ---------------------------------------------------------------- screens
+
+const screen = (title: string, lede: string, busy = false) => {
+    $("title").textContent = title;
+    $("lede").textContent = lede;
+    $("busy").hidden = !busy;
+    $("notice").hidden = true;
+    $("act").hidden = true;
+    $("cancel").hidden = true;
+    $("fb-keep").hidden = true;
+    $("fb-ask").hidden = true;
+};
+
+/** One button, and optionally a way out. Resolves when the button is pressed. */
+const button = (label: string, cancel?: () => void) =>
+    new Promise<void>((resolve) => {
+        const act = $<HTMLButtonElement>("act");
+        act.textContent = label;
+        act.hidden = false;
+        act.onclick = () => resolve();
+        $("cancel").hidden = !cancel;
+        $("cancel").onclick = () => cancel?.();
+        act.focus();
+    });
+
+const say = (message: string) => {
+    $("notice").textContent = message;
+    $("notice").hidden = !message;
+};
+
+// ------------------------------------------ passkeys that give no secret
+//
+// Some passkey providers sign but derive no secret (fallback.ts). The vault
+// then makes a password that the password manager keeps, and asks for it at
+// each use. These are the two screens for that. The password is half of
+// what the keys are made from: it is typed here and nowhere else.
+
+let passwordUsed = false;
+
+// Password managers decide a form was submitted successfully when, after its
+// submit event, the page moves on (a navigation within the document) and the
+// fields are gone from view. The page does move on, so it says so; the field
+// keeps its value a little longer for managers that read it late.
+const submittedToPasswordManager = (field: HTMLInputElement) => {
+    history.replaceState(history.state, "", location.href);
+    setTimeout(() => (field.value = ""), 5000);
+};
+
+onPasskeyWithoutSecret(async (evidence) => {
+    const { secretWithoutPrf } = await import("./fallback");
+    passwordUsed = true;
+    return secretWithoutPrf(evidence, {
+        keep: ({ wif, account: name }) =>
+            new Promise<void>((resolve) => {
+                screen(
+                    "Save your passkey's password",
+                    "Your passkey works together with this password: you need both to sign in. Make sure your password manager saves it.",
+                );
+                const form = $<HTMLFormElement>("fb-keep");
+                const key = $<HTMLInputElement>("fb-key");
+                const show = $<HTMLButtonElement>("fb-show");
+                const copy = $<HTMLButtonElement>("fb-copy");
+                $<HTMLInputElement>("fb-keep-name").value = name;
+                key.type = "password";
+                key.value = wif;
+                // Not read-only (some password managers skip read-only
+                // fields), but not editable either.
+                key.oninput = () => (key.value = wif);
+                show.textContent = "Show";
+                show.onclick = () => {
+                    const hidden = key.type === "password";
+                    key.type = hidden ? "text" : "password";
+                    show.textContent = hidden ? "Hide" : "Show";
+                };
+                copy.textContent = "Copy";
+                copy.onclick = () =>
+                    void navigator.clipboard.writeText(wif).then(
+                        () => (copy.textContent = "Copied"),
+                        () => (copy.textContent = "Could not copy"),
+                    );
+                form.onsubmit = (e) => {
+                    e.preventDefault();
+                    key.type = "password";
+                    submittedToPasswordManager(key);
+                    screen("One moment", "Making your keys on this device.", true);
+                    resolve();
+                };
+                form.hidden = false;
+            }),
+        ask: () =>
+            new Promise<string>((resolve, reject) => {
+                const lede = `This passkey works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${location.hostname} under your name. It is 52 characters and starts with K or L.`;
+                screen("Enter your passkey's password", lede);
+                const form = $<HTMLFormElement>("fb-form");
+                const input = $<HTMLInputElement>("fb-input");
+                const name = $<HTMLInputElement>("fb-name");
+                // Filled in when it is known, so a password manager matches
+                // its entry and never saves one without a name.
+                name.value = ACCOUNT_NAME.test(account) ? account : "";
+                input.value = "";
+                form.onsubmit = (e) => {
+                    e.preventDefault();
+                    const text = input.value;
+                    // The password is one that was made here: 52 characters
+                    // that check themselves. Anything else is a slip (a
+                    // wrong entry filled in, a character lost in a copy),
+                    // said here, where it can be put right.
+                    let wellFormed = looksLikeWif(text.trim());
+                    try {
+                        if (wellFormed) wifDecode(text.trim());
+                    } catch {
+                        wellFormed = false;
+                    }
+                    if (!wellFormed) {
+                        say(
+                            `That is not the password this site made for ${name.value || "this passkey"}. It is 52 characters and starts with K or L. Check the entry for ${name.value || location.hostname} in your password manager.`,
+                        );
+                        input.focus();
+                        input.select();
+                        return;
+                    }
+                    submittedToPasswordManager(input);
+                    screen("One moment", "Making your keys on this device.", true);
+                    resolve(text);
+                };
+                $("fb-cancel").onclick = () => reject(new Cancelled());
+                $("fb-ask").hidden = false;
+                (name.value ? input : name).focus();
+            }),
+    });
+});
+
+// --------------------------------------------------------------- leaving
+
+const leave = (extra: Record<string, string>) => {
+    if (!back) return;
+    for (const [name, value] of Object.entries(extra)) back.searchParams.set(name, value);
+    location.replace(back.href);
+};
+
+const fail = (e: unknown) => {
+    if (e instanceof Cancelled) return leave({ pk_error: "cancelled" });
+    console.error(e);
+    leave({
+        pk_error: e instanceof Unsupported ? "unsupported" : "failed",
+        pk_message: e instanceof Error ? e.message : String(e),
+    });
+};
+
+/**
+ * A passkey request, made at once. A browser that wants the visitor's
+ * touch first refuses at once: then one button is shown and the request is
+ * made from it. A refusal after the browser's own dialog was up is the
+ * visitor's.
+ */
+const withGesture = async <T>(label: string, request: () => Promise<T>, askFirst = false): Promise<T> => {
+    for (let pressed = false; ; pressed = true) {
+        if (askFirst && !pressed) {
+            await button(label, () => fail(new Cancelled()));
+            $("act").hidden = true;
+            $("cancel").hidden = true;
+            continue;
+        }
+        const began = Date.now();
+        try {
+            return await request();
+        } catch (e) {
+            if (!(e instanceof Cancelled) || pressed || Date.now() - began > 400) throw e;
+            await button(label, () => fail(new Cancelled()));
+            $("act").hidden = true;
+            $("cancel").hidden = true;
+        }
+    }
+};
+
+// ----------------------------------------------------------------- flows
+
+const create = async () => {
+    const isNew = query.get("new") === "1";
+    screen("Creating your passkey", "Follow the prompt from your device.", true);
+    $("who").textContent = `For ${account} on ${rootName}`;
+    const chain = bytesToHex(await fetchChainId());
+    const prf = await withGesture("Create the passkey", () =>
+        createPasskey(
+            rootName,
+            { name: account, displayName: account },
+            () => screen("One more touch", "Confirm once more to finish setting up.", true),
+            // The passkey says which account it is for. One made to take an
+            // account over never replaces a passkey that may still open it.
+            userIdFor(account, chain, query.get("fresh") === "1"),
+        ),
+    );
+    screen("One moment", "Making your keys on this device.", true);
+    const unlocked = await unlockWith(prf);
+    // A new account's vault is made with its passkey, before the account
+    // itself: it is there, unlocked, when the account first reaches an app.
+    if (isNew) await openVaultWith(unlocked, account, false, true).catch((e) => console.warn("The vault was not made:", e));
+    const described = await holdAndDescribe(unlocked, { passwordUsed, made: isNew ? account : undefined });
+    leave({ pk: described.handle });
+};
+
+const withExisting = async () => {
+    screen("Checking your passkey", "Follow the prompt from your device.", true);
+    const credential = query.get("credential");
+    const prf: PrfResult = await withGesture(
+        "Use your passkey",
+        () => readPasskey(credential ? fromB64Url(credential) : undefined),
+        query.get("ask") === "1",
+    );
+    screen("One moment", "Making your keys on this device.", true);
+    const described = await holdAndDescribe(await unlockWith(prf), { passwordUsed });
+    leave({ pk: described.handle });
+};
+
+/** The vault's own unlock: nothing goes back but the visitor. */
+const openVault = async () => {
+    const fresh = query.get("fresh") === "1";
+    const done = back?.href ?? `/?${new URLSearchParams({ account })}`;
+    $("who").textContent = `${account} on ${rootName}`;
+    const stop = async (title: string, detail: string, again: boolean) => {
+        screen(title, detail);
+        if (again) {
+            await button("Use your passkey", back ? () => location.replace(back.href) : undefined);
+            return attempt();
+        }
+        if (back) {
+            await button("Back");
+            location.replace(back.href);
+        }
+    };
+    const attempt = async (): Promise<void> => {
+        let unlocked: Unlocked | undefined;
+        try {
+            screen("Opening your vault", `Confirm with the passkey for ${account}.`, true);
+            const record = await store.load(await idOf(account));
+            // The passkeys this vault is wrapped for, where there is one.
+            const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
+            unlocked = await unlockWith(await withGesture("Use your passkey", () => readPasskey(known)));
+            if (!record) {
+                // No vault here yet (a new browser, or one being restored
+                // from its file): it is made for the passkey that says it
+                // is this account's. An existing vault needs no such word:
+                // only its own passkey opens it.
+                const says = accountOfUserId(unlocked.userId, bytesToHex(unlocked.chainId));
+                if (!says || says.account !== account)
+                    return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, true);
+            }
+            try {
+                await openVaultWith(unlocked, account, fresh);
+            } catch (e) {
+                if (e instanceof Error && e.message === "wrong-passkey")
+                    return await stop(
+                        "The vault was not opened",
+                        `${account}'s vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file.`,
+                        false,
+                    );
+                throw e;
+            }
+            location.replace(done);
+        } catch (e) {
+            if (e instanceof Cancelled) return stop("Open your vault", `Your passkey for ${account} opens it.`, true);
+            console.error(e);
+            return stop("The vault was not opened", e instanceof Error ? e.message : String(e), true);
+        } finally {
+            unlocked?.wipe();
+        }
+    };
+    await attempt();
+};
+
+const start = async () => {
+    $("host").textContent = location.hostname;
+    $("brand-host").textContent = location.hostname;
+    document.title = `Vault · ${rootName}`;
+    const nothing = () => screen("Nothing to do here", "This page is reached from signing in, from the vault or from an app.");
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+        if (back && what !== "vault")
+            return leave({ pk_error: "unsupported", pk_message: "Signing in here uses a passkey, and this browser doesn't offer them." });
+        return screen("This browser has no passkeys", "Current versions of Safari, Chrome and Edge work, on a device with a screen lock.");
+    }
+    if (what === "vault") return ACCOUNT_NAME.test(account) ? openVault() : nothing();
+    if (!back) return nothing();
+    try {
+        if (what === "create" && ACCOUNT_NAME.test(account)) await create();
+        else if (what === "get") await withExisting();
+        else nothing();
+    } catch (e) {
+        fail(e);
+    }
+};
+
+void start();

@@ -1,0 +1,72 @@
+<!doctype html>
+<!--
+    Where the account's passkey is used (gofractally/psibase#2334, section
+    8): made, used when a frame cannot, and used for the vault's own page.
+    It is on the vault's origin, which the passkey belongs to; no app and no
+    plugin runs here (src/passkey/page.ts).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f172a'/%3E%3Cpath d='M10 15v-3a6 6 0 0 1 12 0v3' fill='none' stroke='%2336d6c3' stroke-width='2.4'/%3E%3Crect x='8' y='15' width='16' height='11' rx='3' fill='%2336d6c3'/%3E%3C/svg%3E" />
+        <title>Vault</title>
+        <link rel="stylesheet" href="/src/vault.css" />
+        <script type="module" src="/src/passkey/page.ts"></script>
+    </head>
+    <body>
+        <main>
+            <div class="brand">
+                <div class="lock" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" /><path d="M12 14.5v2" /></svg>
+                </div>
+                <div class="brand-text"><span class="brand-name">Vault</span><span class="brand-host" id="brand-host"></span></div>
+            </div>
+            <h1 id="title">Your passkey</h1>
+            <p class="who" id="who"></p>
+            <div class="spinner" id="busy" aria-hidden="true" hidden></div>
+            <p id="lede"></p>
+            <p class="notice" id="notice" role="alert" hidden></p>
+            <button class="primary" id="act" hidden></button>
+            <button id="cancel" hidden>Cancel</button>
+
+            <!-- A passkey that gives no secret works together with a password that
+                 is made here. A real form with a name and a password field, really
+                 submitted: that is what every password manager recognises and
+                 offers to save. -->
+            <form id="fb-keep" autocomplete="on" hidden>
+                <label for="fb-keep-name">Username</label>
+                <input id="fb-keep-name" name="username" type="text" autocomplete="username" readonly />
+                <label for="fb-key">Password</label>
+                <input id="fb-key" name="password" type="password" autocomplete="new-password" spellcheck="false" />
+                <p class="row">
+                    <button class="link" id="fb-show" type="button">Show</button>
+                    <button class="link" id="fb-copy" type="button">Copy</button>
+                </p>
+                <p class="small">Make sure your password manager saves this password. It is not an account's signing key, and it only works together with your passkey.</p>
+                <button class="primary" id="fb-kept" type="submit">Log in or sign up</button>
+            </form>
+            <div id="fb-ask" hidden>
+                <form id="fb-form" autocomplete="on">
+                    <label for="fb-name">Username</label>
+                    <input id="fb-name" name="username" type="text" autocomplete="username" spellcheck="false" />
+                    <label for="fb-input">Password</label>
+                    <input id="fb-input" name="password" type="password" autocomplete="current-password" spellcheck="false" placeholder="K… or L…" />
+                    <button class="primary" type="submit">Continue</button>
+                </form>
+                <details>
+                    <summary>I never saved a password</summary>
+                    <p>Then nothing was ever stored under this passkey that it could open, and it cannot be used here. Cancel, delete this passkey in your password manager, and create a new one: you will be shown its password to save.</p>
+                </details>
+                <button id="fb-cancel" type="button">Cancel</button>
+            </div>
+
+            <ul>
+                <li>Your passkey belongs to <span id="host"></span>, and is only ever used here.</li>
+                <li>Its secret never leaves this page. The page you came from is told only that the passkey was used, and is given public keys and signatures.</li>
+            </ul>
+        </main>
+    </body>
+</html>

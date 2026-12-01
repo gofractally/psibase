@@ -3,10 +3,14 @@
 // returned to the page they asked for as one of their accounts. Nobody
 // goes on to an app without an account.
 //
-// This page runs on the supervisor origin, the only origin allowed to use the
-// passkey. The passkey secret, the root derived from it and every owner key
-// stay in this page for the length of one action: they are never stored,
-// never posted, and never handed to an app (gofractally/psibase#2275).
+// This page runs on the supervisor origin, which holds sessions and the
+// accounts this browser lists. The passkey is the vault's (gofractally/
+// psibase#2334, section 8): it is made for the vault's host and used only
+// on the vault's origin, and its secret, the root derived from it, the
+// guest key and every owner key never come to this page. This page holds a
+// handle for what a passkey unlocked and asks the vault for public keys
+// and signatures (passkey.ts), and is handed one private key, the
+// account's active key, for the supervisor's key store.
 import {
     type GuestSession,
     clearGuestSession,
@@ -14,9 +18,6 @@ import {
     rootHost,
     saveGuestSession,
 } from "../guest-session";
-import { looksLikeWif, wifDecode } from "@psibase/common-lib";
-
-import { signText } from "./account-keys";
 import {
     ANY_NAME_RULE,
     NAME_RULE,
@@ -25,7 +26,7 @@ import {
     type StartedOver,
     type View,
 } from "./context";
-import { dropHeld, holdRoot, sweepHeld, takeHeldRoot } from "./held-root";
+import { dropHeld, holdRoot, takeHeldRoot } from "./held-root";
 import {
     NETWORK_KEY,
     type Network,
@@ -50,20 +51,19 @@ import {
 import {
     Cancelled,
     type PasskeyLabel,
-    type PrfResult,
+    type Resume,
+    type Returned,
     Unsupported,
     type Unlocked,
     accountOfUserId,
     canDiscardPasskey,
     canLookUpSilently,
-    createPasskey,
     fetchChainId,
-    onPasskeyWithoutSecret,
     discardPasskey,
     fromB64Url,
-    unlockWith,
+    makePasskey,
+    takeReturn,
     readPasskey,
-    userIdFor,
 } from "./passkey";
 
 // ---------------------------------------------------------------- helpers
@@ -127,7 +127,6 @@ const go: PageContext["go"] = (next, extra = {}) => {
 
 const views: View[] = [
     "welcome",
-    "fallback",
     "account",
     "manage",
     "working",
@@ -265,7 +264,6 @@ const renderWelcome = () => {
         "Enter your username. New here? Pick one, and a passkey makes it yours.";
     const name = $<HTMLInputElement>("start-name");
     if (!name.value && holder.name) name.value = holder.name;
-    showPasswordField(passkeyNeedsPassword());
     setButton(NEUTRAL_BUTTON);
     void labelButtonForName();
     if (accountStep) {
@@ -318,10 +316,8 @@ interface GuestLoginReply {
 
 const guestLogin = async (unlocked: Unlocked): Promise<GuestSession> => {
     const exp = Math.floor(Date.now() / 1000) + 60;
-    const proof = signText(
-        `psibase guest login\n${rootName}\n${exp}`,
-        unlocked.guest.secret,
-    );
+    // Signed by the guest key, in the vault.
+    const proof = await unlocked.guest.sign(`psibase guest login\n${rootName}\n${exp}`);
     const res = await fetch(`${siblingOrigin("transact")}/guest-login`, {
         method: "POST",
         headers: {
@@ -613,17 +609,16 @@ let chosenLabel:
 const bytesHex = (bytes: Uint8Array) =>
     Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
-const newPasskey = async () => {
+/**
+ * A new passkey is made on the vault's page: this page is left, and comes
+ * back to `resume` with what the passkey unlocked. For a new account
+ * (`isNew`) the vault also makes the account's vault and says its public
+ * keys, which is all that creating the account needs.
+ */
+const newPasskey = async (resume: Resume, isNew: boolean): Promise<never> => {
     if (!chosenLabel) throw new Error("Enter a username first.");
     working("Creating your passkey", "Follow the prompt from your device.");
-    return createPasskey(
-        rootName,
-        chosenLabel,
-        () => working("One more touch", "Confirm once more to finish setting up."),
-        // The passkey says which account it is for. One made to take an
-        // account over never replaces a passkey that may still open it.
-        userIdFor(chosenLabel.account, bytesHex(await fetchChainId()), chosenLabel.fresh === true),
-    );
+    return makePasskey(chosenLabel.account, { isNew, fresh: chosenLabel.fresh === true }, resume);
 };
 
 class NoPasskeyChosen extends Error {}
@@ -642,216 +637,53 @@ class NoPasskeyChosen extends Error {}
  *   one, otherwise create one.
  * - Otherwise ask the browser for an existing passkey first. If none is
  *   chosen, the button becomes "Create a passkey".
+ *
+ * A passkey is used in the vault's frame, or on the vault's page where the
+ * browser will not let a frame; it is made on the vault's page. Where the
+ * visitor is sent there this does not return: the page is loaded again
+ * with what the passkey unlocked, and `resume` says what was being done.
  */
-const obtainPasskey = async (mode: Mode, credential?: Uint8Array): Promise<PrfResult> => {
-    if (mode === "create") return newPasskey();
+const obtainPasskey = async (
+    mode: Mode,
+    resume: Resume,
+    credential?: Uint8Array,
+    isNew = false,
+): Promise<Unlocked> => {
+    const account = chosenLabel?.account;
+    if (mode === "create") return newPasskey(resume, isNew);
     if (mode === "existing") {
         // `credential` is the account's passkey if it is known; without
-        // it the device offers the passkeys it has for this site.
+        // it the device offers the passkeys it has for this network.
         working("Checking your passkey", "Follow the prompt from your device.");
-        return readPasskey(credential);
+        return readPasskey(credential, resume, false, account);
     }
     const remembered = loadRememberedCredential();
     if (remembered) {
         working("Checking your passkey", "Follow the prompt from your device.");
-        return readPasskey(remembered);
+        return readPasskey(remembered, resume, false, account);
     }
     if (await canLookUpSilently()) {
         working("Looking for your passkey");
         try {
-            return await readPasskey(undefined, true);
+            return await readPasskey(undefined, resume, true);
         } catch (e) {
             if (!(e instanceof Cancelled)) throw e;
         }
-        return newPasskey();
+        return newPasskey(resume, isNew);
     }
     working("Checking for a passkey", "Follow the prompt from your device.");
     try {
-        return await readPasskey();
+        return await readPasskey(undefined, resume, false, account);
     } catch (e) {
         if (e instanceof Cancelled) throw new NoPasskeyChosen();
         throw e;
     }
 };
 
-// ------------------------------------------ passkeys that give no secret
-//
-// Some passkey providers sign but derive no secret (fallback.ts). The page
-// then keeps a recovery key in the password manager and asks for it at each
-// sign-in. These are the two screens for that.
-
-const fallbackShow = (mode: "keep" | "ask") => {
-    $("fb-keep").hidden = mode !== "keep";
-    $("fb-ask").hidden = mode !== "ask";
-    $("fb-title").textContent =
-        mode === "keep"
-            ? "Please confirm that your passkey's password is saved"
-            : "Enter your passkey's password";
-    $("fb-lede").textContent =
-        mode === "keep"
-            ? "Your passkey works together with this password: you need both to sign in. Make sure your password manager saves it."
-            : `This passkey works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under your name. It is 52 characters and starts with K or L.`;
-    $("fb-lede").classList.remove("si-bad");
-    show("fallback");
-};
-
-// Password managers decide a form was submitted successfully when, after its
-// submit event, the page moves on (a navigation within the document) and the
-// fields are gone from view. The page does move on, so it says so; the field
-// keeps its value a little longer for managers that read it late.
-const submittedToPasswordManager = (field: HTMLInputElement) => {
-    window.history.replaceState(window.history.state, "", window.location.href);
-    window.setTimeout(() => (field.value = ""), 5000);
-};
-
-onPasskeyWithoutSecret(async (evidence) => {
-    const { secretWithoutPrf } = await import("./fallback");
-    return secretWithoutPrf(evidence, {
-        keep: ({ wif, account }) =>
-            new Promise<void>((resolve) => {
-                const form = $<HTMLFormElement>("fb-keep");
-                const key = $<HTMLInputElement>("fb-key");
-                const show = $<HTMLButtonElement>("fb-show");
-                const copy = $<HTMLButtonElement>("fb-copy");
-                $<HTMLInputElement>("fb-keep-name").value = account;
-                key.type = "password";
-                key.value = wif;
-                // Not read-only (some password managers skip read-only
-                // fields), but not editable either.
-                key.oninput = () => (key.value = wif);
-                show.textContent = "Show";
-                show.onclick = () => {
-                    const hidden = key.type === "password";
-                    key.type = hidden ? "text" : "password";
-                    show.textContent = hidden ? "Hide" : "Show";
-                };
-                copy.textContent = "Copy";
-                copy.onclick = () =>
-                    void navigator.clipboard.writeText(wif).then(
-                        () => (copy.textContent = "Copied"),
-                        () => (copy.textContent = "Could not copy"),
-                    );
-                form.onsubmit = (e) => {
-                    e.preventDefault();
-                    key.type = "password";
-                    submittedToPasswordManager(key);
-                    working("Signing you in", "Deriving your keys on this device.");
-                    resolve();
-                };
-                fallbackShow("keep");
-            }),
-        ask: () =>
-            new Promise<string>((resolve, reject) => {
-                passwordWasUsed = true;
-                // What the first screen's field held is a hint: used once,
-                // and if it turns out wrong the visible field asks again.
-                if (suppliedPassword) {
-                    const hint = suppliedPassword;
-                    suppliedPassword = undefined;
-                    resolve(hint);
-                    return;
-                }
-                const form = $<HTMLFormElement>("fb-form");
-                const input = $<HTMLInputElement>("fb-input");
-                const name = $<HTMLInputElement>("fb-name");
-                const device = loadDevice();
-                // Filled in when this device knows it, so a password manager
-                // matches its entry and never saves one without a name.
-                name.value =
-                    wanted?.name ?? device.current ?? device.accounts[0]?.name ?? device.pendingName ?? "";
-                input.value = "";
-                form.onsubmit = (e) => {
-                    e.preventDefault();
-                    const text = input.value;
-                    // The password is one this site made: 52 characters
-                    // that check themselves. Anything else is a slip (a
-                    // wrong entry filled in, a character lost in a copy),
-                    // said here, where it can be put right.
-                    let wellFormed = looksLikeWif(text.trim());
-                    try {
-                        if (wellFormed) wifDecode(text.trim());
-                    } catch {
-                        wellFormed = false;
-                    }
-                    if (!wellFormed) {
-                        const lede = $("fb-lede");
-                        lede.textContent = `That is not the password this site made for ${name.value || "this passkey"}. It is 52 characters and starts with K or L. Check the entry for ${name.value || window.location.hostname} in your password manager.`;
-                        lede.classList.add("si-bad");
-                        input.focus();
-                        input.select();
-                        return;
-                    }
-                    $("fb-lede").classList.remove("si-bad");
-                    submittedToPasswordManager(input);
-                    working("Signing you in", "Deriving your keys on this device.");
-                    resolve(text);
-                };
-                $("fb-cancel").onclick = () => reject(new Cancelled());
-                fallbackShow("ask");
-                (name.value ? input : name).focus();
-            }),
-    });
-});
-
 // ------------------------------------------------------- the first screen
 
 // The name typed on the first screen, and whether an account has it.
 let wanted: { name: string; exists: boolean } | undefined;
-// What the first screen's password field held, if it looked like a password
-// of ours. A hint only: a manager may have filled another name's entry.
-let suppliedPassword: string | undefined;
-// Whether this sign-in needed the passkey's password (a passkey that gives
-// no secret).
-let passwordWasUsed = false;
-
-// The first screen's password field belongs to passkeys that work with a
-// password, and is in the page only when this browser knows its passkey is
-// one. A password field anywhere in a form makes a password manager offer
-// to fill it, so for everyone else it is taken out of the document: they
-// are asked for a passkey and nothing more (gofractally/psibase#2316). A
-// passkey that turns out to need its password asks for it on its own screen
-// after the passkey prompt.
-let passField:
-    | { wrap: HTMLElement; input: HTMLInputElement; parent: HTMLElement; before: Element | null }
-    | undefined;
-
-const passwordField = () => {
-    if (!passField) {
-        const wrap = $("start-pass-wrap");
-        passField = {
-            wrap,
-            input: $<HTMLInputElement>("start-pass"),
-            parent: wrap.parentElement as HTMLElement,
-            before: wrap.nextElementSibling,
-        };
-    }
-    return passField;
-};
-
-const showPasswordField = (visible: boolean) => {
-    const field = passwordField();
-    if (visible) {
-        if (!field.wrap.isConnected) field.parent.insertBefore(field.wrap, field.before);
-    } else {
-        field.input.value = "";
-        field.wrap.remove();
-    }
-};
-
-/** Whether this device has used a passkey here that works with a password. */
-const passkeyNeedsPassword = (): boolean => {
-    const id = loadRememberedCredential();
-    if (!id) return false;
-    try {
-        const hints = JSON.parse(
-            window.localStorage.getItem("psibase.passkey-fallback.v1") ?? "{}",
-        ) as Record<string, unknown>;
-        return Array.from(id, (b) => b.toString(16).padStart(2, "0")).join("") in hints;
-    } catch {
-        return false;
-    }
-};
-
 /** Whether an account of this name exists, and if not whether it could be made. */
 const lookUpName = async (
     name: string,
@@ -891,9 +723,6 @@ const readStart = async (): Promise<{ name: string; exists: boolean } | undefine
         );
         return undefined;
     }
-    const typed = passwordField().input.value.trim();
-    suppliedPassword = looksLikeWif(typed) ? typed : undefined;
-    passwordWasUsed = false;
     return { name, exists: found.exists };
 };
 
@@ -902,12 +731,18 @@ const network = (session: GuestSession): Network => ({
     token: session.token,
 });
 
-const signIn = async () => {
+/**
+ * `back`: the visitor was sent to the vault's page for the passkey and has
+ * come back; what was typed on the first screen is in it, and the sign-in
+ * carries on from where the passkey was asked for.
+ */
+const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
-        const start = await readStart();
+        const start = back ? { name: back.resume.name, exists: back.resume.exists } : await readStart();
         if (!start) return;
+        if (back) $<HTMLInputElement>("start-name").value = start.name;
         wanted = start;
         const name = start.name;
         // A new passkey is made under the name, so the password manager
@@ -922,14 +757,19 @@ const signIn = async () => {
         // exception is a name carried over from a chain that was started
         // again, whose passkey this browser still has and uses once more.
         const carried = loadDevice();
-        const reuse = !start.exists && carried.carriedPasskey === true && carried.pendingName === name;
-        const prf = start.exists
-            ? await obtainPasskey("existing", credentialFor(name))
-            : reuse
-              ? await obtainPasskey("existing", loadRememberedCredential())
-              : await obtainPasskey("create");
-        working("Signing you in", "Deriving your keys on this device.");
-        unlocked = await unlockWith(prf);
+        const reuse = back
+            ? back.resume.reuse
+            : !start.exists && carried.carriedPasskey === true && carried.pendingName === name;
+        const resume: Resume = { kind: "signin", name, exists: start.exists, reuse };
+        if (back?.error) throw back.error;
+        unlocked =
+            back?.unlocked ??
+            (start.exists
+                ? await obtainPasskey("existing", resume, credentialFor(name))
+                : reuse
+                  ? await obtainPasskey("existing", resume, loadRememberedCredential())
+                  : await obtainPasskey("create", resume, undefined, true));
+        working("Signing you in", "Checking your keys with the network.");
         // A sign-in that opens nothing leaves this browser as it was: with
         // the session it had, if it had one, and never with a session for
         // a passkey that proved nothing.
@@ -1007,11 +847,10 @@ const signIn = async () => {
             // An account, but not one these keys open.
             putBack();
             renderWelcome();
-            if (passwordWasUsed) {
+            if (unlocked.passwordUsed) {
                 // The password is half of the keys: a wrong one derives
-                // keys that match nothing. Ask for it in plain sight.
-                showPasswordField(true);
-                passwordField().input.value = "";
+                // keys that match nothing. It is asked for again, on the
+                // vault's page, at the next try.
                 setNotice(
                     `That password does not open ${name} with this passkey. Check the entry for ${name} in your password manager.`,
                 );
@@ -1034,7 +873,7 @@ const signIn = async () => {
                 );
                 if (record) {
                     const removed =
-                        canDiscardPasskey() &&
+                        (await canDiscardPasskey()) &&
                         (await discardPasskey(session.credentialId).then(
                             () => true,
                             () => false,
@@ -1128,29 +967,35 @@ const offerOwnAccount = (name: string) =>
         { label: "Sign in with a key file", run: () => void takeOverWith(name, "import") },
     );
 
-const takeOverWith = async (name: string, intent: "recover" | "import") => {
+const takeOverWith = async (
+    name: string,
+    intent: "recover" | "import",
+    back?: Returned,
+) => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
+        const resume: Resume = { kind: "takeover", name, intent };
+        if (back?.error) throw back.error;
         // Recovering an account is for someone whose passkey for it is
         // gone: a new passkey is made for the account, one that replaces
         // no other (`fresh`), and the recovery installs its keys. A key
         // file needs no passkey of the account's: the passkey this browser
         // last used gives the session, and one is made only if there is none.
         chosenLabel = { account: name, name, displayName: name, fresh: true };
-        let prf: PrfResult;
-        if (intent === "recover") {
-            prf = await newPasskey();
+        if (back?.unlocked) {
+            unlocked = back.unlocked;
+        } else if (intent === "recover") {
+            unlocked = await newPasskey(resume, false);
         } else {
             try {
-                prf = await obtainPasskey("auto");
+                unlocked = await obtainPasskey("auto", resume);
             } catch (e) {
                 if (!(e instanceof NoPasskeyChosen)) throw e;
-                prf = await newPasskey();
+                unlocked = await newPasskey(resume, false);
             }
         }
-        working("Signing you in", "Deriving your keys on this device.");
-        unlocked = await unlockWith(prf);
+        working("Signing you in", "Checking your keys with the network.");
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
         await nameForPlugins(session);
@@ -1169,6 +1014,16 @@ const takeOverWith = async (name: string, intent: "recover" | "import") => {
     }
 };
 
+// What a passkey unlocked on the vault's page, for an owner action on one
+// of this page's steps (see `unlock` below).
+let returnedForUnlock: Unlocked | undefined;
+
+const bytesToB64Url = (bytes: Uint8Array) =>
+    btoa(String.fromCharCode(...bytes))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+
 const pageContext = (session: GuestSession): PageContext => ({
     session,
     app: destination.app,
@@ -1182,7 +1037,7 @@ const pageContext = (session: GuestSession): PageContext => ({
         if (creating) {
             // Creating the account the visitor just asked for: what their
             // passkey unlocked a page ago is still here (held-root.ts).
-            const kept = await takeHeldRoot(session.credentialId, await fetchChainId());
+            const kept = await takeHeldRoot(session.credentialId);
             if (kept) {
                 if (kept.guest.publicKey === session.publicKey) return kept;
                 kept.wipe();
@@ -1203,9 +1058,18 @@ const pageContext = (session: GuestSession): PageContext => ({
         // is being created and the one an account is being moved to when it
         // is recovered or converted.
         const known = !creating && account ? credentialFor(account) : undefined;
-        const unlocked = await unlockWith(
-            await readPasskey(known ?? loadRememberedCredential()),
-        );
+        const wantedId = known ?? loadRememberedCredential();
+        // The visitor was sent to the vault's page for this (the browser
+        // would not let the frame ask, or the passkey works with a
+        // password) and chose the action again: what the passkey unlocked
+        // there is used, once, if it is the passkey that is wanted.
+        let unlocked = returnedForUnlock;
+        returnedForUnlock = undefined;
+        if (unlocked && wantedId && unlocked.credentialId !== bytesToB64Url(wantedId)) {
+            unlocked.wipe();
+            unlocked = undefined;
+        }
+        unlocked ??= await readPasskey(wantedId, { kind: "unlock" }, false, account);
         if (!known && unlocked.guest.publicKey !== session.publicKey) {
             unlocked.wipe();
             throw new Error(
@@ -1305,8 +1169,20 @@ const start = async () => {
     $("network").textContent = rootName;
     // The network's name is the way home from any step of this page.
     $<HTMLAnchorElement>("network").href = `${window.location.protocol}//${root}/`;
+    // "step=vault": the account's passkey for its vault. That is the
+    // vault's own page now; links that still come here are sent on.
+    if (step === "vault") {
+        const to = new URLSearchParams({ do: "vault" });
+        for (const name of ["account", "return", "fresh"]) {
+            const value = query.get(name);
+            if (value) to.set(name, value);
+        }
+        window.location.replace(`${siblingOrigin("vault")}/passkey.html?${to}`);
+        return;
+    }
+    // Back from the vault's page, where a passkey was made or used.
+    const back = await takeReturn();
     await forgetOtherNetwork();
-    await sweepHeld();
     // The manage step has more to show than a sign-in card holds.
     if (step === "manage") document.body.dataset.layout = "wide";
 
@@ -1376,14 +1252,13 @@ const start = async () => {
         forget.hidden = true;
         $("foot-id").textContent = "";
         $<HTMLInputElement>("start-name").value = "";
-        passwordField().input.value = "";
         verifiedHolder = {};
         wanted = undefined;
         chosenLabel = undefined;
         renderWelcome();
         // A passkey that never became an account is only clutter in the
         // password manager; offer to take it out.
-        if (unused && credentialId && canDiscardPasskey()) {
+        if (unused && credentialId && (await canDiscardPasskey())) {
             setBelow("Signed out. This passkey has no accounts.", {
                 label: "Remove it from your password manager",
                 run: async () => {
@@ -1395,6 +1270,25 @@ const start = async () => {
             });
         }
     });
+
+    // The visitor is back from the vault's page: what they started on this
+    // page carries on with what the passkey unlocked there.
+    if (back?.resume.kind === "signin") {
+        renderWelcome();
+        await signIn(back as Returned & { resume: { kind: "signin" } });
+        return;
+    }
+    if (back?.resume.kind === "takeover") {
+        renderWelcome();
+        await takeOverWith(back.resume.name, back.resume.intent, back);
+        return;
+    }
+    if (back?.resume.kind === "unlock") {
+        // An owner action on a step of this page. The step is shown again
+        // and the visitor chooses the action again; the passkey is not
+        // asked for a second time.
+        if (back.unlocked) returnedForUnlock = back.unlocked;
+    }
 
     // "intent=guest": an app's Log out. The account leaves this app, and
     // the visitor goes back to it. An app that serves visitors who are not
@@ -1425,11 +1319,6 @@ const start = async () => {
                 "Pick a name for it. It gets a passkey of its own. Or enter the name of an account you already have, to sign in to it here.";
             setButton(NEUTRAL_BUTTON);
             setBelow("", { label: "Back", run: () => window.history.back() });
-            return;
-        }
-        if (step === "vault") {
-            const { runVaultStep } = await import("./vault");
-            await runVaultStep(pageContext(session));
             return;
         }
         if (step === "manage") {

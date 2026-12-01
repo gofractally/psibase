@@ -1,12 +1,15 @@
 // Transactions signed by an account's owner key.
 //
-// The owner key exists only on this page, for a moment after a passkey
-// prompt, so the actions that only it may authorise (changing keys, the
-// recovery partner, pausing, freezing) are packed, signed and submitted from
-// here instead of through the supervisor's key store.
+// The owner key exists only on the vault's origin, for a moment after a
+// passkey prompt. The actions that only it may authorise (changing keys,
+// the recovery partner, pausing, freezing) are packed and submitted from
+// here, and the vault signs the transaction's digest (gofractally/
+// psibase#2334): the key never comes to this page or the supervisor's key
+// store.
 import { sha256 } from "@noble/hashes/sha256";
 
-import { bytesToHex, hexToBytes, publicKeyHex, signDigest } from "./account-keys";
+import { bytesToHex, hexToBytes } from "./key-format";
+import type { AccountKeys } from "./passkey";
 
 const VERIFIER_K1 = "verify-k1";
 const AUTH_SERVICE = "auth-sig";
@@ -46,7 +49,7 @@ export interface TxSigner {
     /** The public key exactly as the chain stores it, hex DER. */
     claimHex: string;
     /** Signs the transaction digest; hex r || s, low-S. */
-    sign(digest: Uint8Array): string;
+    sign(digest: Uint8Array): string | Promise<string>;
 }
 
 /**
@@ -90,7 +93,7 @@ export const pushSigned = async (
         claims: [{ service: signer.verifier, rawData: signer.claimHex }],
     };
     const packed = await postForBytes("/common/pack/Transaction", transaction);
-    const proof = signer.sign(sha256(packed));
+    const proof = await signer.sign(sha256(packed));
     const signed = await postForBytes("/common/pack/SignedTransaction", {
         transaction,
         proofs: [proof],
@@ -112,11 +115,11 @@ export const pushSigned = async (
     if (trace.error) throw new Error(trace.error);
 };
 
-/** `pushSigned` with an owner key derived from the passkey. */
+/** `pushSigned` with the account's owner key, which signs in the vault. */
 export const pushAsOwner = (
     net: { siblingOrigin: (service: string) => string; token: string },
     account: string,
-    ownerSecret: Uint8Array,
+    keys: AccountKeys,
     actions: OwnerAction[],
 ): Promise<void> =>
     pushSigned(
@@ -124,8 +127,8 @@ export const pushAsOwner = (
         account,
         {
             verifier: VERIFIER_K1,
-            claimHex: publicKeyHex(ownerSecret),
-            sign: (digest) => signDigest(digest, ownerSecret),
+            claimHex: keys.owner.key,
+            sign: (digest) => keys.signAsOwner(digest),
         },
         actions,
     );

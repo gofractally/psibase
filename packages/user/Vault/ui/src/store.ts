@@ -5,8 +5,8 @@
 //
 // - the header: one wrapper of V per passkey (V encrypted under that
 //   passkey's wrap key). Not secret; useless without the passkey. The wrap
-//   key is made from the account's passkey where that passkey is used, at
-//   sign-in, and handed to the vault; the vault never sees the passkey.
+//   key is made from the account's passkey where that passkey is used,
+//   which is on this origin too (passkey/).
 // - the cache: V itself, encrypted under an AES-GCM key that the browser
 //   will not export, so that a page load does not ask for the passkey. It
 //   has an end, and it is gone at lock.
@@ -52,10 +52,19 @@ export interface VaultRecord {
     cache?: Cache;
     /**
      * Until when the account's passkey counts as just used: set when
-     * sign-in hands over the wrap key after a prompt made for the vault,
+     * the passkey was used for the vault's own page (passkey/page.ts),
      * and spent by the one action that asked for it.
      */
     proved?: number;
+    /**
+     * Made when a passkey was made for a NEW account, before the account
+     * exists: nothing can have been kept in it yet. If that sign-up is
+     * given up and the name is asked for again with a new passkey, this
+     * vault is made anew for that passkey. The mark goes the first time the
+     * vault is opened for the account once it exists (`confirm`); a vault
+     * without the mark is never replaced.
+     */
+    provisional?: boolean;
 }
 
 /** What the encrypted state holds. */
@@ -121,9 +130,20 @@ export const unwrap = async (id: string, wrapKey: Uint8Array, wrapper: Wrapper):
     );
 
 /** A new vault: its first wrapper, and its state if it is being restored. Never over one that exists. */
-export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"]) => {
-    if (await load(id)) throw new Error("This account already has a vault in this browser.");
-    await save({ id, revision: 1, wrappers: [wrapper], state });
+export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"], provisional = false) => {
+    const there = await load(id);
+    // Only over one that was made for an account that never came to be.
+    if (there && !(there.provisional && provisional)) throw new Error("This account already has a vault in this browser.");
+    await save({ id, revision: 1, wrappers: [wrapper], state, ...(provisional ? { provisional } : {}) });
+};
+
+/** The account exists and its passkey opened this vault: it is the account's from now on. */
+export const confirm = async (id: string) => {
+    const record = await load(id);
+    if (record?.provisional) {
+        delete record.provisional;
+        await save(record);
+    }
 };
 
 export const readContents = async (id: string, stateKey: Uint8Array): Promise<Contents> => {

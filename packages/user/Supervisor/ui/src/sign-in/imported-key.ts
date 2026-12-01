@@ -12,7 +12,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 
 import { WifError, looksLikeWif, wifDecode } from "@psibase/common-lib";
 
-import { hexToBytes, privateKeyPem } from "./account-keys";
+import { hexToBytes, privateKeyPem } from "./key-format";
 
 export type Curve = "secp256k1" | "secp256r1";
 

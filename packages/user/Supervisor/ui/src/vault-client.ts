@@ -36,6 +36,11 @@ const open = (): Promise<Window> =>
         el.hidden = true;
         el.title = "";
         el.setAttribute("aria-hidden", "true");
+        // The account's passkey is the vault's. Where this page is one of
+        // Supervisor's own (sign-in), the vault's frame may use it; inside
+        // an app Supervisor has no such permission to pass on, and the
+        // vault takes no passkey request there (Vault frame.ts).
+        el.allow = "publickey-credentials-get";
         const fail = (why: string) => {
             window.removeEventListener("message", ready);
             el.remove();
@@ -70,6 +75,8 @@ export const vaultRequest = async (
     service: string,
     account: string,
     request: unknown,
+    /** How long to wait: longer for what a person has to answer. */
+    answerMs = ANSWER_MS,
 ): Promise<VaultAnswer> => {
     let target: Window;
     try {
@@ -86,7 +93,7 @@ export const vaultRequest = async (
         };
         const timer = window.setTimeout(
             () => done({ ok: false, code: "unavailable", message: "the vault did not answer" }),
-            ANSWER_MS,
+            answerMs,
         );
         const heard = (event: MessageEvent) => {
             if (

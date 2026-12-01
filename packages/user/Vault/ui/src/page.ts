@@ -7,8 +7,9 @@
 //   /?account=<name>&destroy=<ticket>&return=<url>
 //
 // The vault has no passkey of its own: it is opened by the account's
-// passkey, which is used on the network's sign-in page. Where this page
-// needs the passkey it sends the visitor there and is come back to
+// passkey, which is used on the vault's passkey page (passkey/page.ts).
+// Where this page needs the passkey it sends the visitor there and is come
+// back to
 // (`go` names what to carry on with).
 import { accountNumber } from "./derive";
 import {
@@ -23,7 +24,6 @@ import {
     restoreVault,
     rootHost,
     stateOf,
-    supervisorOrigin,
 } from "./session";
 import { type Ticket, dropTicket, readTicket } from "./store";
 
@@ -56,9 +56,9 @@ const say = (id: string, text: string) => {
  * passkey is asked for whatever the vault's state, for one action here.
  */
 const toPasskey = (back: string, fresh: boolean) => {
-    const params = new URLSearchParams({ step: "vault", account, return: back });
+    const params = new URLSearchParams({ do: "vault", account, return: back });
     if (fresh) params.set("fresh", "1");
-    location.assign(`${supervisorOrigin()}/sign-in.html?${params}`);
+    location.assign(`/passkey.html?${params}`);
 };
 
 /** This page again, to carry on with `go` once the passkey has been used. */
@@ -101,6 +101,7 @@ const finished = async () => {
 
 const render = async () => {
     $("host").textContent = location.hostname;
+    $("brand-host").textContent = location.hostname;
     if (accountNumber(account) === 0n) {
         say("who", "");
         say("lede", "This page is opened by an app, for the account you are signed in as. Open it from the app.");

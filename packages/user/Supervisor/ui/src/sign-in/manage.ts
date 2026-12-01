@@ -4,18 +4,7 @@
 // Every action here asks for the passkey, derives the account's owner key,
 // signs one transaction with it and wipes it (gofractally/psibase#2275,
 // sections 4 and 5).
-import { wifEncode } from "@psibase/common-lib";
-
-import {
-    type KeySpec,
-    accountKeys,
-    accountNumber,
-    activeSecret,
-    exportedKeyPem,
-    privateKeyPem,
-    publicKeyHex,
-    publicKeyPem,
-} from "./account-keys";
+import { type KeySpec, publicKeyPem } from "./key-format";
 import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./context";
 import {
     type ChainRecord,
@@ -28,7 +17,7 @@ import {
     rememberOnDevice,
 } from "./device";
 import { pushAsOwner } from "./owner-tx";
-import { type Unlocked } from "./passkey";
+import { type AccountKeys, type Unlocked, accountKeys, activeKeyFromVault } from "./passkey";
 
 // What x-usage reports for the caller (packages/local/XUsage). The node
 // measures by connection identity: the account a login token names,
@@ -91,13 +80,12 @@ export const runManageStep = async (ctx: PageContext) => {
         why: string,
         run: (
             unlocked: Unlocked,
-            keys: ReturnType<typeof accountKeys>,
+            keys: AccountKeys,
             record: ChainRecord,
         ) => Promise<string | void>,
     ) => {
         notice();
         let unlocked: Unlocked | undefined;
-        let ownerSecret: Uint8Array | undefined;
         let message: string | void = undefined;
         try {
             unlocked = await ctx.unlock("Confirm with your passkey", why, name);
@@ -107,7 +95,6 @@ export const runManageStep = async (ctx: PageContext) => {
                     `This passkey does not hold the owner key of ${name}. Whoever holds it makes this change.`,
                 );
             }
-            ownerSecret = found.keys.ownerSecret;
             ctx.working("Working", why);
             message = await run(unlocked, found.keys, found.record);
             // Queries can trail the transaction by a block.
@@ -117,15 +104,14 @@ export const runManageStep = async (ctx: PageContext) => {
                 message = e instanceof Error ? e.message : "Something went wrong.";
             }
         } finally {
-            ownerSecret?.fill(0);
             unlocked?.wipe();
         }
         await render();
         notice(message || undefined);
     };
 
-    const owner = (name: string, keys: ReturnType<typeof accountKeys>, method: string, data: unknown) =>
-        pushAsOwner(net, name, keys.ownerSecret, [{ method, data }]);
+    const owner = (name: string, keys: AccountKeys, method: string, data: unknown) =>
+        pushAsOwner(net, name, keys, [{ method, data }]);
 
     // The auth service reads a key in an action's JSON as PEM text.
     const spec = (k: KeySpec) => ({ key: publicKeyPem(k.key), seq: k.seq });
@@ -135,18 +121,12 @@ export const runManageStep = async (ctx: PageContext) => {
     const rotateActive = (name: string) =>
         asOwner(name, "Replacing the key your devices sign with.", async (unlocked, keys, record) => {
             const seq = record.active.seq + 1n;
-            const next = activeSecret(unlocked.chainId, keys.ownerSecret, accountNumber(name), seq);
-            try {
-                await owner(name, keys, "setActive", {
-                    active: spec({ key: publicKeyHex(next), seq: seq.toString() }),
-                });
-                await new Promise((r) => setTimeout(r, 1200));
-                const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
-                await adoptFor("supervisor", name, privateKeyPem(next));
-                rememberOnDevice(entry, false);
-            } finally {
-                next.fill(0);
-            }
+            const next = await accountKeys(unlocked, name, record.owner.seq, seq);
+            await owner(name, keys, "setActive", { active: spec(next.active) });
+            await new Promise((r) => setTimeout(r, 1200));
+            const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
+            await adoptFor("supervisor", name, (await activeKeyFromVault(unlocked, name, record.owner.seq, seq)).pem);
+            rememberOnDevice(entry, false);
             return `Other devices can no longer sign as ${name}. They get the new key the next time they sign in with your passkey.`;
         });
 
@@ -171,8 +151,7 @@ export const runManageStep = async (ctx: PageContext) => {
 
     const proposeKeys = (name: string) =>
         asOwner(name, `Sending new keys for ${name} to its recovery partner.`, async (unlocked, keys, record) => {
-            const fresh = accountKeys(unlocked.chainId, unlocked.root, name, record.owner.seq + 1n, 0n);
-            fresh.ownerSecret.fill(0);
+            const fresh = await accountKeys(unlocked, name, record.owner.seq + 1n, 0n);
             await owner(name, keys, "proposeRecovery", {
                 owner: spec(fresh.owner),
                 active: spec(fresh.active),
@@ -191,8 +170,10 @@ export const runManageStep = async (ctx: PageContext) => {
     //
     // The account's signing (active) key as an ordinary key file, for the
     // command-line tool, a bot, or signing when no browser is at hand
-    // (gofractally/psibase#2275, use case U10). It is derived again from the
-    // passkey, held in this page while the panel is open, and never stored.
+    // (gofractally/psibase#2275, use case U10). The vault derives it again
+    // from the passkey and hands it over (passkey.ts `activeKeyFromVault`:
+    // the active key is the one private key that comes to this origin); it
+    // is held in this page while the panel is open, and never stored.
     // The owner key is not exported: a copy of it in a file would outlive
     // the moment the passkey was used, which is the one thing it must not do.
     let exported: { name: string; pem: string; wif: string; seq: string } | undefined;
@@ -217,22 +198,8 @@ export const runManageStep = async (ctx: PageContext) => {
                     `This passkey does not hold the owner key of ${name}, so it cannot export its signing key.`,
                 );
             }
-            // The signing key is derived from the owner secret, which is
-            // wiped as soon as the file's contents are made.
-            const active = activeSecret(
-                unlocked.chainId,
-                found.keys.ownerSecret,
-                accountNumber(name),
-                found.record.active.seq,
-            );
-            found.keys.ownerSecret.fill(0);
-            exported = {
-                name,
-                pem: exportedKeyPem(active),
-                wif: wifEncode(active),
-                seq: found.keys.active.seq,
-            };
-            active.fill(0);
+            const active = await activeKeyFromVault(unlocked, name, found.record.owner.seq, found.record.active.seq);
+            exported = { name, pem: active.filePem, wif: active.wif, seq: active.seq };
             await render();
         } catch (e) {
             await render();

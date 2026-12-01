@@ -632,7 +632,9 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
             // A frame with no storage of its own.
         }
     });
-    await page.goto(`${S}://supervisor.${root}/common/chainid`);
+    // (The mark is read where the passkey is used and its password manager
+    // is told things: on the vault's origin, gofractally/psibase#2334.)
+    await page.goto(`${S}://vault.${root}/common/chainid`);
     await page.evaluate(() => localStorage.setItem("test.no-signal", "1"));
     await toFirstScreen(page);
     await page.fill("#start-name", H);
@@ -663,6 +665,7 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
     check((await passkeys(h)).some((k) => k.says === says(H)), "the passkey is gone from a device that was never told to drop it");
     // Later, on a browser that can, the same person tries the name again.
     // The device offers what it has: that passkey.
+    await page.goto(`${S}://vault.${root}/common/chainid`);
     await page.evaluate(() => localStorage.removeItem("test.no-signal"));
     await toFirstScreen(page);
     await page.fill("#start-name", H);
@@ -727,8 +730,9 @@ await step(c, `a mistyped password for ${C} is said to be wrong in plain words, 
     // One character lost in a copy.
     await page.fill("#fb-input", c.password.slice(0, -1));
     await page.click('#fb-form button[type="submit"]');
-    await page.waitForFunction(() => document.getElementById("fb-lede")?.classList.contains("si-bad"), null, { timeout: T });
-    const said = (await page.locator("#fb-lede").innerText()).trim();
+    // (The password is asked for on the vault's page, which says so in its notice.)
+    await page.waitForSelector("#notice:not([hidden])", { timeout: T });
+    const said = (await page.locator("#notice").innerText()).trim();
     check(said.includes(`not the password this site made for ${C}`), `the page said: "${said}"`);
     check(!/WIF|check digits|private key/i.test(said), `the page said: "${said}"`);
     check(await visible(page, "#fb-ask:not([hidden]) #fb-input"), "the password screen went away");

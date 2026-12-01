@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { noteFor, notesOnChain } from "./passkey";
+import { noteFor, notesOnChain } from "./labels";
 
 const A = "00".repeat(31) + "0a";
 const B = "00".repeat(31) + "0b";

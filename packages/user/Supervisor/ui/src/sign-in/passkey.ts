@@ -1,456 +1,309 @@
-// The passkey, and what is derived from it for the length of one action.
+// The account's passkey, as Supervisor's sign-in page uses it (gofractally/
+// psibase#2334, section 8).
 //
-// Only this page, on the supervisor origin, may use the passkey. Its secret,
-// the root derived from it and every owner key exist in memory while one
-// action is carried out and are wiped afterwards; none of them is stored.
-import {
-    guestSecret,
-    hexToBytes,
-    prfInput,
-    publicKeyHex,
-    rootFrom,
-} from "./account-keys";
+// The passkey is the vault's: it is made for the vault's host, and its
+// secret, the root made from it, the guest key and an account's owner key
+// exist only on the vault's origin. This page never has them. It has a
+// HANDLE for what a passkey unlocked, and asks the vault, by that handle,
+// for public keys, for signatures, and for the vault to be opened (the
+// requests are in Vault passkey/wire.ts).
+//
+// A passkey is used in the vault's frame where the browser lets a frame use
+// one, and otherwise on the vault's own page, which the visitor is sent to
+// and comes back from with the handle (`resume`). A passkey is always MADE
+// on the vault's page: browsers want the visitor's own click for that.
+//
+// One private key comes to this origin, in one function here:
+// `activeKeyFromVault`.
+import { siblingUrl } from "@psibase/common-lib";
 
-import type { Assertion, NoPrfEvidence } from "./fallback";
+import {
+    type PasskeyLabel,
+    type PasskeyNotes,
+    accountOfUserId,
+    fromB64Url,
+    noteFor,
+    notesOnChain,
+    toB64Url,
+} from "../../../../Vault/ui/src/passkey/labels";
+import {
+    type ActiveKey,
+    type Capabilities,
+    type Described,
+    type KeySpec,
+    type ListedAccount,
+    PASSKEY_PAGE,
+    type PasskeyOp,
+} from "../../../../Vault/ui/src/passkey/wire";
+import { vaultRequest } from "../vault-client";
+import { bytesToHex, hexToBytes } from "./key-format";
+
+export {
+    type PasskeyLabel,
+    type PasskeyNotes,
+    accountOfUserId,
+    fromB64Url,
+    noteFor,
+    notesOnChain,
+    toB64Url,
+};
 
 export class Unsupported extends Error {}
-
-// What to do with a passkey that signs but gives no secret (no PRF). The
-// page installs this; without it such a passkey is refused.
-let noPrf: ((evidence: NoPrfEvidence) => Promise<Uint8Array>) | undefined;
-export const onPasskeyWithoutSecret = (handler: typeof noPrf) => {
-    noPrf = handler;
-};
 export class Cancelled extends Error {}
+/** What was kept for the passkey is gone (ten minutes, or released): it is asked for again. */
+export class Gone extends Error {}
 
-type ExtensionResults = {
-    prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } };
-    largeBlob?: { supported?: boolean; blob?: ArrayBuffer; written?: boolean };
+/** How long a person may take over a passkey prompt. */
+const PROMPT_MS = 5 * 60 * 1000;
+
+const ask = async <T>(request: PasskeyOp, waitMs?: number): Promise<T> => {
+    // "supervisor": the vault takes these from Supervisor's own page only.
+    const answer = await vaultRequest("supervisor", "supervisor", request, waitMs);
+    if (answer.ok) return answer.value as T;
+    const message = answer.message ?? "The vault did not answer.";
+    if (answer.code === "cancelled") throw new Cancelled(message);
+    if (answer.code === "unsupported") throw new Unsupported(message);
+    if (answer.code === "gone") throw new Gone(message);
+    if (answer.code === "needs-page") throw new NeedsPage();
+    throw new Error(message);
 };
 
-const randomBytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
+class NeedsPage extends Error {}
 
-// The browser allows one credential request at a time, and refuses a new one
-// ("A request is already pending") while the dialog of the last is still
-// closing or a password chooser is open. A real passkey provider is slower
-// to let go than a test authenticator, so every request on this page goes
-// through here: one after another, and tried again for a few seconds if the
-// browser says it is still busy.
-const isStillBusy = (e: unknown) =>
-    e instanceof DOMException && /already pending/i.test(e.message);
-
-export class Busy extends Error {
-    constructor() {
-        super("The browser is still finishing an earlier passkey request. Wait a moment and try again.");
-    }
-}
-
-let lastRequest: Promise<unknown> = Promise.resolve();
-
-export const credentialRequest = <T>(request: () => Promise<T>): Promise<T> => {
-    const run = async (): Promise<T> => {
-        for (let attempt = 0; ; attempt++) {
-            try {
-                return await request();
-            } catch (e) {
-                if (!isStillBusy(e)) throw e;
-                if (attempt >= 6) throw new Busy();
-                await new Promise((r) => setTimeout(r, 500));
-            }
-        }
-    };
-    const next = lastRequest.then(run, run);
-    lastRequest = next.catch(() => undefined);
-    return next;
-};
-
-const asCancelled = (e: unknown): never => {
-    if (e instanceof DOMException && e.name === "NotAllowedError" && !isStillBusy(e)) {
-        throw new Cancelled();
-    }
-    throw e;
-};
-
-export const toB64Url = (bytes: Uint8Array): string =>
-    btoa(String.fromCharCode(...bytes))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-
-export const fromB64Url = (text: string): Uint8Array => {
-    const b64 = text.replace(/-/g, "+").replace(/_/g, "/");
-    return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-};
-
-// ------------------------------------------------ what the passkey carries
-//
-// Besides the secret, a passkey can carry a small blob that travels with it
-// to every device it syncs to (the largeBlob extension). The names of the
-// accounts this passkey has been used with are kept there, so a new device
-// needs nothing from any node to find them. Where the passkey's provider has
-// no such blob, this browser's storage and then the node's encrypted list
-// (account-list.ts) are used instead.
-//
-// The blob is only readable by this site after the passkey is confirmed. It
-// can be written only while the passkey is being used, so it is written in
-// the same prompt as the action that changes the list.
-
-export interface PasskeyNotes {
-    /** A name the holder chose to be shown by; optional. */
-    displayName?: string;
-    /**
-     * The accounts this passkey has been used with, each written as
-     * `name@chain`, where `chain` is the chain's id in hex. A name means
-     * nothing without its chain: the same passkey is used on every chain
-     * served under this site's name, a chain that is started again is
-     * another chain, and one account may come to span several.
-     */
-    accounts: string[];
-}
-
-const hex = (bytes: Uint8Array) =>
-    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-
-/** How an account on a chain is written in a passkey's notes. */
-export const noteFor = (name: string, chainId: Uint8Array | string) =>
-    `${name}@${typeof chainId === "string" ? chainId : hex(chainId)}`;
+// ----------------------------------------------------- what was unlocked
 
 /**
- * Splits what a passkey carries into the account names noted for this
- * chain and the notes for other chains, which are kept as they are. An
- * entry that names no chain says nothing about this one and is not used.
+ * What a passkey prompt unlocked, as this page holds it: a handle, and
+ * what is public about it. Call wipe() as soon as the action that needed
+ * it is finished; the vault then forgets it.
  */
-export const notesOnChain = (
-    notes: PasskeyNotes | undefined,
-    chainId: Uint8Array | string,
-): { names: string[]; elsewhere: string[] } => {
-    const suffix = noteFor("", chainId);
-    const names: string[] = [];
-    const elsewhere: string[] = [];
-    for (const entry of notes?.accounts ?? []) {
-        if (entry.endsWith(suffix)) names.push(entry.slice(0, -suffix.length));
-        else if (/^[^@]+@[0-9a-f]+$/.test(entry)) elsewhere.push(entry);
-    }
-    return { names: names.filter((n) => n.length > 0), elsewhere };
+export interface Unlocked {
+    handle: string;
+    chainId: Uint8Array;
+    guest: {
+        publicKey: string;
+        /** Signs a guest login or an account-list write, in the vault. */
+        sign(text: string): Promise<string>;
+    };
+    /** Base64url id of the passkey that was used. */
+    credentialId: string;
+    /** Base64url user id of the passkey, when the browser reported it. */
+    userId?: string;
+    /** What the passkey carried when it was read. */
+    notes?: PasskeyNotes;
+    /** True when this use stored new notes in the passkey. */
+    notesWritten?: boolean;
+    /** The passkey gives no secret and was used with its password. */
+    passwordUsed?: boolean;
+    /** Set when the passkey was just made for a new account: its public keys. */
+    made?: { account: string; owner: KeySpec; active: KeySpec };
+    /** Set by `keep`: wipe() then leaves it for a later page. */
+    kept?: boolean;
+    wipe(): void;
+}
+
+const unlockedFrom = (d: Described): Unlocked => {
+    const unlocked: Unlocked = {
+        handle: d.handle,
+        chainId: hexToBytes(d.chainId),
+        guest: {
+            publicKey: d.guestPublicKey,
+            sign: async (text) =>
+                (await ask<{ signature: string }>({ op: "pk/sign-guest", handle: d.handle, text })).signature,
+        },
+        credentialId: d.credentialId,
+        userId: d.userId,
+        notes: d.notes,
+        notesWritten: d.notesWritten,
+        passwordUsed: d.passwordUsed,
+        made: d.made,
+        wipe: () => {
+            if (!unlocked.kept) void ask({ op: "pk/release", handle: d.handle }).catch(() => undefined);
+        },
+    };
+    return unlocked;
 };
 
-export const encodeNotes = (notes: PasskeyNotes): Uint8Array =>
-    new TextEncoder().encode(
-        JSON.stringify({
-            v: 1,
-            ...(notes.displayName ? { displayName: notes.displayName } : {}),
-            accounts: [...new Set(notes.accounts)],
-        }),
-    );
-
-const decodeNotes = (blob: ArrayBuffer | undefined): PasskeyNotes | undefined => {
-    if (!blob || blob.byteLength === 0) return undefined;
+/** What the vault still keeps under `handle`, or nothing. */
+export const unlockedByHandle = async (handle: string): Promise<Unlocked | undefined> => {
     try {
-        const parsed = JSON.parse(new TextDecoder().decode(blob)) as {
-            displayName?: unknown;
-            accounts?: unknown;
-        };
-        return {
-            displayName:
-                typeof parsed.displayName === "string" ? parsed.displayName : undefined,
-            accounts: Array.isArray(parsed.accounts)
-                ? parsed.accounts.filter((a): a is string => typeof a === "string")
-                : [],
-        };
+        return unlockedFrom(await ask<Described>({ op: "pk/describe", handle }));
     } catch {
         return undefined;
     }
 };
 
-export interface PrfResult {
-    credentialId: Uint8Array;
-    secret: Uint8Array;
-    /** The passkey's fixed user id, which the password manager knows it by. */
-    userId?: Uint8Array;
-    /** What the passkey carries, if it carries anything. */
-    notes?: PasskeyNotes;
-    /** True when `write` was stored in the passkey by this use. */
-    notesWritten?: boolean;
+export const releaseHandle = (handle: string) =>
+    ask({ op: "pk/release", handle }).then(
+        () => undefined,
+        () => undefined,
+    );
+
+// ------------------------------------------------- the vault's own page
+
+const HOP_KEY = "psibase.sign-in.passkey-hop.v1";
+
+/** What the page was doing when it sent the visitor to the vault's page. */
+export type Resume =
+    | { kind: "signin"; name: string; exists: boolean; reuse: boolean }
+    | { kind: "takeover"; name: string; intent: "recover" | "import" }
+    /** An owner action on a step of this page: the visitor chooses it again. */
+    | { kind: "unlock" };
+
+interface Hop {
+    state: string;
+    resume: Resume;
 }
 
-const prfExtension = () => ({ prf: { eval: { first: prfInput() } } });
+/**
+ * Sends the visitor to the vault's page and never returns. What the page
+ * was doing is kept for this tab, under a value the return must carry: a
+ * link from elsewhere cannot make this page carry anything on.
+ */
+const toVaultPage = (params: Record<string, string>, resume: Resume): Promise<never> => {
+    const state = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume } satisfies Hop));
+    const back = new URL(window.location.href);
+    for (const name of ["pk", "pk_error", "pk_message"]) back.searchParams.delete(name);
+    back.searchParams.set("pk_state", state);
+    window.location.assign(
+        `${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams({ ...params, return: back.href })}`,
+    );
+    return new Promise<never>(() => undefined);
+};
+
+export interface Returned {
+    resume: Resume;
+    unlocked?: Unlocked;
+    /** Why there is nothing unlocked: Cancelled, Unsupported or another error. */
+    error?: Error;
+}
 
 /**
- * Uses a passkey this visitor already has. With `write` (and a known
- * passkey) the notes are replaced in the same prompt; otherwise they are read.
+ * At page load: whether the visitor has just come back from the vault's
+ * page, and with what. The marks are taken out of the address.
+ */
+export const takeReturn = async (): Promise<Returned | undefined> => {
+    const here = new URL(window.location.href);
+    const state = here.searchParams.get("pk_state");
+    if (!state) return undefined;
+    const handle = here.searchParams.get("pk");
+    const error = here.searchParams.get("pk_error");
+    const message = here.searchParams.get("pk_message") ?? "";
+    for (const name of ["pk", "pk_error", "pk_message", "pk_state"]) here.searchParams.delete(name);
+    window.history.replaceState(window.history.state, "", here.href);
+    let hop: Hop | undefined;
+    try {
+        hop = JSON.parse(window.sessionStorage.getItem(HOP_KEY) ?? "null") as Hop;
+    } catch {
+        hop = undefined;
+    }
+    window.sessionStorage.removeItem(HOP_KEY);
+    if (!hop || hop.state !== state) {
+        // Not something this tab asked for.
+        if (handle) void releaseHandle(handle);
+        return undefined;
+    }
+    if (handle) {
+        const unlocked = await unlockedByHandle(handle);
+        return unlocked
+            ? { resume: hop.resume, unlocked }
+            : { resume: hop.resume, error: new Error("The passkey has to be used again.") };
+    }
+    return {
+        resume: hop.resume,
+        error:
+            error === "cancelled"
+                ? new Cancelled()
+                : error === "unsupported"
+                  ? new Unsupported(message)
+                  : new Error(message || "Something went wrong. Try again."),
+    };
+};
+
+// --------------------------------------------------------------- passkeys
+
+let capabilities: Promise<Capabilities> | undefined;
+const caps = () =>
+    (capabilities ??= ask<Capabilities>({ op: "pk/capabilities" }).catch(() => {
+        capabilities = undefined;
+        // The vault could not be asked: its page will say what is wrong.
+        return { supported: true, silent: false, discard: false };
+    }));
+
+/** Whether this browser has passkeys at all, as the vault's origin sees it. */
+export const passkeysSupported = async () => (await caps()).supported;
+/** Whether the browser can look for a passkey without showing a dialog. */
+export const canLookUpSilently = async () => (await caps()).silent;
+/** Whether the password manager can be told to drop a passkey. */
+export const canDiscardPasskey = async () => (await caps()).discard;
+
+/**
+ * Makes a passkey for `account`, on the vault's page: this page is left,
+ * and `resume` says what to carry on with when the visitor is back.
+ * `isNew`: the account does not exist yet; the vault makes its vault and
+ * says its public keys. `fresh`: a passkey to take an account over.
+ */
+export const makePasskey = (
+    account: string,
+    options: { isNew: boolean; fresh: boolean },
+    resume: Resume,
+): Promise<never> =>
+    toVaultPage(
+        {
+            do: "create",
+            account,
+            ...(options.isNew ? { new: "1" } : {}),
+            ...(options.fresh ? { fresh: "1" } : {}),
+        },
+        resume,
+    );
+
+/**
+ * Uses a passkey the visitor already has: `credentialId` if it is known,
+ * otherwise whichever they pick. In the vault's frame where that works;
+ * where it does not, the visitor is sent to the vault's page and this
+ * never returns (`resume`). `silent`: only if the device has one, with no
+ * dialog; never leaves the page.
  */
 export const readPasskey = async (
-    credentialId?: Uint8Array,
-    immediate = false,
-    write?: PasskeyNotes,
-): Promise<PrfResult> => {
-    const writing = !!write && !!credentialId;
-    const credential = (await credentialRequest(() =>
-        navigator.credentials
-        .get({
-            // "immediate": show the chooser only if this device already has
-            // a passkey for this site; otherwise fail at once, with no dialog.
-            ...(immediate ? { uiMode: "immediate" } : {}),
-            publicKey: {
-                challenge: randomBytes(32),
-                userVerification: "required",
-                allowCredentials: credentialId
-                    ? [{ type: "public-key", id: credentialId }]
-                    : [],
-                extensions: {
-                    ...prfExtension(),
-                    largeBlob: writing ? { write: encodeNotes(write!) } : { read: true },
-                },
-            } as PublicKeyCredentialRequestOptions,
-        } as CredentialRequestOptions)
-        ).catch(asCancelled)) as PublicKeyCredential | null;
-    if (!credential) throw new Cancelled();
-    const ext = credential.getClientExtensionResults() as ExtensionResults;
-    const first = ext.prf?.results?.first;
-    const response = credential.response as AuthenticatorAssertionResponse;
-    let secret: Uint8Array;
-    if (first) {
-        secret = new Uint8Array(first);
-    } else if (noPrf) {
-        const id = new Uint8Array(credential.rawId);
-        secret = await noPrf({
-            credentialId: id,
-            assertion: assertionOf(response),
-            again: () => signOnce(id),
-        });
-    } else {
-        throw new Unsupported(
-            "That passkey can't produce the secret this network derives your keys from.",
+    credentialId: Uint8Array | undefined,
+    resume: Resume,
+    silent = false,
+    /** The account it is for, where that is known: the vault's page names it. */
+    account?: string,
+): Promise<Unlocked> => {
+    const id = credentialId ? toB64Url(credentialId) : undefined;
+    try {
+        return unlockedFrom(
+            await ask<Described>({ op: "pk/get", ...(id ? { credentialId: id } : {}), ...(silent ? { silent } : {}) }, PROMPT_MS),
+        );
+    } catch (e) {
+        if (!(e instanceof NeedsPage)) throw e;
+        if (silent) throw new Cancelled();
+        // The browser refused the frame without a word from the visitor,
+        // so the vault's page asks with a button; a passkey that works
+        // with a password is asked for at once.
+        return toVaultPage(
+            { do: "get", ...(id ? { credential: id } : {}), ...(account ? { account } : {}) },
+            resume,
         );
     }
-    const handle = response.userHandle;
-    return {
-        credentialId: new Uint8Array(credential.rawId),
-        secret,
-        userId: handle && handle.byteLength ? new Uint8Array(handle) : undefined,
-        notes: writing ? undefined : decodeNotes(ext.largeBlob?.blob),
-        notesWritten: writing ? ext.largeBlob?.written === true : undefined,
-    };
 };
-
-const assertionOf = (r: AuthenticatorAssertionResponse): Assertion => ({
-    authenticatorData: new Uint8Array(r.authenticatorData),
-    clientDataJSON: new Uint8Array(r.clientDataJSON),
-    signature: new Uint8Array(r.signature),
-});
-
-/** One more signature from a known passkey, with nothing asked of it. */
-const signOnce = async (credentialId: Uint8Array): Promise<Assertion> => {
-    const credential = (await credentialRequest(() =>
-        navigator.credentials
-        .get({
-            publicKey: {
-                challenge: randomBytes(32),
-                userVerification: "required",
-                allowCredentials: [{ type: "public-key", id: credentialId }],
-            } as PublicKeyCredentialRequestOptions,
-        })
-        ).catch(asCancelled)) as PublicKeyCredential | null;
-    if (!credential) throw new Cancelled();
-    return assertionOf(credential.response as AuthenticatorAssertionResponse);
-};
-
-/** How a passkey is shown in the password manager. */
-export interface PasskeyLabel {
-    name: string;
-    displayName: string;
-}
-
-// A passkey is for one account, and says which: its user id, which comes
-// back whenever the passkey is used, is the account's name and the chain it
-// is on ("alice@<first 16 bytes of the chain id, hex>"). So a passkey chosen
-// for the wrong name can be named, and one left over from a chain that was
-// started again is recognisable as such.
-//
-// A provider keeps one passkey per user id, so making a passkey for a name
-// that already has one REPLACES it. That is wanted when signing up (a name
-// that is free has at most an abandoned passkey) and never when taking an
-// account over: `fresh` gives that passkey a user id of its own, so the one
-// that may still open the account is left alone.
-const CHAIN_PART = 32;
-const USER_ID = new RegExp(`^([a-z][a-z0-9-]{0,17})@([0-9a-f]{${CHAIN_PART}})(/[0-9a-f]{8})?$`);
-
-export const userIdFor = (account: string, chainIdHex: string, fresh = false): Uint8Array =>
-    new TextEncoder().encode(
-        `${account}@${chainIdHex.slice(0, CHAIN_PART)}` +
-            (fresh ? "/" + Array.from(randomBytes(4), (b) => b.toString(16).padStart(2, "0")).join("") : ""),
-    );
-
-/**
- * The account a passkey says it is for; whether that is on this chain
- * (`here`); and whether it is the passkey that was made for the name at
- * sign-up (`own`) rather than one made later to take the account over,
- * which has a user id of its own and may still be waiting for the
- * account's owner or recovery partner to give it the keys.
- *
- * What a passkey says is a label, never the test of whose it is: that is
- * whether it derives the account's key on the chain. In particular a
- * passkey carried over from before a chain was started again keeps its old
- * user id, so afterwards it says `name@<old chain>` while it opens `name`
- * on the new chain, and `here` is false for the account's real passkey.
- * Use this only to describe a passkey that failed that test.
- */
-export const accountOfUserId = (
-    userId: Uint8Array | string | undefined,
-    chainIdHex: string,
-): { account: string; here: boolean; own: boolean } | undefined => {
-    if (!userId) return undefined;
-    let text: string;
-    try {
-        text =
-            typeof userId === "string"
-                ? new TextDecoder().decode(fromB64Url(userId))
-                : new TextDecoder().decode(userId);
-    } catch {
-        return undefined;
-    }
-    const found = USER_ID.exec(text);
-    return found
-        ? {
-              account: found[1],
-              here: found[2] === chainIdHex.slice(0, CHAIN_PART),
-              own: found[3] === undefined,
-          }
-        : undefined;
-};
-
-/** Creates a new passkey, then reads its secret. */
-export const createPasskey = async (
-    rootName: string,
-    label: PasskeyLabel,
-    onSecondTouch: () => void,
-    /** `userIdFor` the account; random where the account is not known. */
-    userId: Uint8Array = randomBytes(16),
-): Promise<PrfResult> => {
-    const credential = (await credentialRequest(() =>
-        navigator.credentials
-        .create({
-            publicKey: {
-                rp: { name: rootName },
-                user: {
-                    id: userId,
-                    name: label.name,
-                    displayName: label.displayName,
-                },
-                challenge: randomBytes(32),
-                pubKeyCredParams: [
-                    { type: "public-key", alg: -7 },
-                    { type: "public-key", alg: -257 },
-                ],
-                authenticatorSelection: {
-                    residentKey: "required",
-                    userVerification: "required",
-                },
-                extensions: {
-                    ...prfExtension(),
-                    largeBlob: { support: "preferred" },
-                },
-            } as PublicKeyCredentialCreationOptions,
-        })
-        ).catch(asCancelled)) as PublicKeyCredential | null;
-    if (!credential) throw new Cancelled();
-
-    const ext = credential.getClientExtensionResults() as ExtensionResults;
-    const credentialId = new Uint8Array(credential.rawId);
-    const first = ext.prf?.results?.first;
-    if (first) return { credentialId, secret: new Uint8Array(first), userId };
-    if (ext.prf?.enabled === false || !ext.prf) {
-        if (!noPrf) {
-            throw new Unsupported(
-                "This device made a passkey, but it can't produce the secret this network derives your keys from.",
-            );
-        }
-        const made = credential.response as AuthenticatorAttestationResponse;
-        const spki = made.getPublicKey?.();
-        try {
-            const secret = await noPrf({
-                credentialId,
-                registration: {
-                    publicKey: spki ? new Uint8Array(spki) : undefined,
-                    algorithm: made.getPublicKeyAlgorithm?.(),
-                    label: label.name,
-                },
-                again: () => signOnce(credentialId),
-            });
-            return { credentialId, secret, userId };
-        } catch (e) {
-            // No recovery key was kept for this passkey, so nothing could
-            // ever be opened with it. Leaving it in the password manager
-            // would have the next sign-in ask for a key that was never made.
-            await discardPasskey(toB64Url(credentialId));
-            throw e;
-        }
-    }
-    // Some devices only release the secret when the passkey is used, not when
-    // it is created. That takes one more confirmation.
-    onSecondTouch();
-    return { ...(await readPasskey(credentialId)), userId };
-};
-
-// ------------------------------------------------- the password manager
-//
-// Where the browser offers it, the password manager is told when a passkey's
-// label changes and when a passkey is no longer of use. Where it does not,
-// nothing happens: these are courtesies, not requirements.
-
-type Signals = {
-    signalCurrentUserDetails?: (o: {
-        rpId: string;
-        userId: string;
-        name: string;
-        displayName: string;
-    }) => Promise<void>;
-    signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void>;
-};
-
-const signals = () => window.PublicKeyCredential as unknown as Signals;
 
 /** Shows the passkey under `label` in the password manager. */
-export const relabelPasskey = async (userId: string, label: PasskeyLabel) => {
-    try {
-        await signals().signalCurrentUserDetails?.({
-            rpId: window.location.hostname,
-            userId,
-            ...label,
-        });
-    } catch (e) {
-        console.warn("Could not rename the passkey", e);
-    }
-};
-
-/** Whether the password manager can be told to drop a passkey. */
-export const canDiscardPasskey = () => !!signals().signalUnknownCredential;
+export const relabelPasskey = (userId: string, label: PasskeyLabel) =>
+    ask({ op: "pk/relabel", userId, label }).then(
+        () => undefined,
+        (e) => console.warn("Could not rename the passkey", e),
+    );
 
 /** Tells the password manager this passkey is of no further use. */
-export const discardPasskey = async (credentialId: string) => {
-    try {
-        await signals().signalUnknownCredential?.({
-            rpId: window.location.hostname,
-            credentialId,
-        });
-    } catch (e) {
-        console.warn("Could not remove the passkey", e);
-    }
-};
-
-/** Whether the browser can look for a passkey without showing a dialog. */
-export const canLookUpSilently = async (): Promise<boolean> => {
-    try {
-        const caps = await (
-            PublicKeyCredential as unknown as {
-                getClientCapabilities?: () => Promise<Record<string, boolean>>;
-            }
-        ).getClientCapabilities?.();
-        return caps?.immediateGet === true;
-    } catch {
-        return false;
-    }
-};
+export const discardPasskey = (credentialId: string) =>
+    ask({ op: "pk/discard", credentialId }).then(
+        () => undefined,
+        (e) => console.warn("Could not remove the passkey", e),
+    );
 
 export const fetchChainId = async (): Promise<Uint8Array> => {
     const res = await fetch("/common/chainid");
@@ -460,42 +313,103 @@ export const fetchChainId = async (): Promise<Uint8Array> => {
     return id;
 };
 
-/**
- * What a passkey prompt unlocks: the root every key of this passkey is
- * derived from, and the guest key. Call wipe() as soon as the action that
- * needed it is finished.
- */
-export interface Unlocked {
-    chainId: Uint8Array;
-    root: Uint8Array;
-    guest: { publicKey: string; secret: Uint8Array };
-    /** Base64url id of the passkey that was used. */
-    credentialId: string;
-    /** Base64url user id of the passkey, when the browser reported it. */
-    userId?: string;
-    /** What the passkey carried when it was read. */
-    notes?: PasskeyNotes;
-    /** True when this use stored new notes in the passkey. */
-    notesWritten?: boolean;
-    wipe(): void;
+// ------------------------------------------------------- an account's keys
+
+/** The keys of one account under a passkey: public, with what the vault does with the private ones. */
+export interface AccountKeys {
+    owner: KeySpec;
+    active: KeySpec;
+    /** Signs a transaction's digest with the owner key, in the vault; hex r || s, low-S. */
+    signAsOwner(digest: Uint8Array): Promise<string>;
 }
 
-export const unlockWith = async (prf: PrfResult): Promise<Unlocked> => {
-    const chainId = await fetchChainId();
-    const root = rootFrom(chainId, prf.secret);
-    prf.secret.fill(0);
-    const secret = guestSecret(chainId, root);
+/** Both public keys of `name` under what `unlocked` holds. */
+export const accountKeys = async (
+    unlocked: Unlocked,
+    name: string,
+    ownerSeq: bigint,
+    activeSeq: bigint,
+): Promise<AccountKeys> => {
+    const made = unlocked.made;
+    const keys =
+        made && made.account === name && ownerSeq === 0n && activeSeq === 0n
+            ? { owner: made.owner, active: made.active }
+            : await ask<{ owner: KeySpec; active: KeySpec }>({
+                  op: "pk/account-keys",
+                  handle: unlocked.handle,
+                  account: name,
+                  ownerSeq: ownerSeq.toString(),
+                  activeSeq: activeSeq.toString(),
+              });
     return {
-        chainId,
-        root,
-        guest: { publicKey: publicKeyHex(secret), secret },
-        credentialId: toB64Url(prf.credentialId),
-        userId: prf.userId ? toB64Url(prf.userId) : undefined,
-        notes: prf.notes,
-        notesWritten: prf.notesWritten,
-        wipe: () => {
-            root.fill(0);
-            secret.fill(0);
-        },
+        ...keys,
+        signAsOwner: async (digest) =>
+            (
+                await ask<{ signature: string }>({
+                    op: "pk/sign-owner",
+                    handle: unlocked.handle,
+                    account: name,
+                    ownerSeq: ownerSeq.toString(),
+                    digest: bytesToHex(digest),
+                })
+            ).signature,
     };
+};
+
+/**
+ * THE ONE PRIVATE KEY THAT COMES TO SUPERVISOR'S ORIGIN.
+ *
+ * An account's ACTIVE key, from the vault: for the plugins' key store,
+ * which still signs the account's transactions (device.ts `adoptFor`), and
+ * for the key file its holder may export (manage.ts). This is the interim
+ * of #2334: it ends when the account's own keys become vault objects
+ * (section 3) and signing is asked of the vault. Nothing else private is
+ * asked of the vault by this page, and the vault gives nothing else.
+ */
+export const activeKeyFromVault = (
+    unlocked: Unlocked,
+    name: string,
+    ownerSeq: bigint | string,
+    activeSeq: bigint | string,
+): Promise<ActiveKey> =>
+    ask<ActiveKey>({
+        op: "pk/active-key",
+        handle: unlocked.handle,
+        account: name,
+        ownerSeq: ownerSeq.toString(),
+        activeSeq: activeSeq.toString(),
+    });
+
+// ---------------------------------------------- the passkey's account list
+
+export const listLocator = async (unlocked: Unlocked) =>
+    (await ask<{ locator: string }>({ op: "pk/list-locator", handle: unlocked.handle })).locator;
+export const openList = async (unlocked: Unlocked, blobHex: string) =>
+    (await ask<{ accounts: ListedAccount[] }>({ op: "pk/list-open", handle: unlocked.handle, blob: blobHex })).accounts;
+export const sealList = async (unlocked: Unlocked, accounts: ListedAccount[]) =>
+    (await ask<{ blob: string }>({ op: "pk/list-seal", handle: unlocked.handle, accounts })).blob;
+
+// ---------------------------------------------------------------- the vault
+
+/**
+ * Opens (or makes) `account`'s vault with what its passkey unlocked. The
+ * caller has checked that the passkey is the account's. Signing in never
+ * fails for the vault's sake: what happened is returned.
+ */
+export const openVault = async (
+    unlocked: Unlocked,
+    account: string,
+): Promise<"created" | "restored" | "unlocked" | "wrong-passkey" | "unavailable"> => {
+    try {
+        return (
+            await ask<{ outcome: "created" | "restored" | "unlocked" | "wrong-passkey" }>({
+                op: "pk/open-vault",
+                handle: unlocked.handle,
+                account,
+            })
+        ).outcome;
+    } catch (e) {
+        console.warn("The vault was not opened:", e);
+        return "unavailable";
+    }
 };

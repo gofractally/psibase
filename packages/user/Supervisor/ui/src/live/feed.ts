@@ -112,11 +112,11 @@ const begin = async (to: Asked, asGranted: AsPage) => {
     }));
     // Nobody is signed in: there is nothing to show and nothing to connect.
     if (!user) return tell(mine);
-    // Loaded only when a feed is asked for: psio, and the key code that
+    // Loaded only when a feed is asked for: psio, and the code that
     // has the account numbers.
     const [codec, { accountNumber }] = await Promise.all([
         liveCodec(),
-        import("../sign-in/account-keys"),
+        import("../account-number"),
     ]);
     // Stopped, or asked again, in the meantime.
     if (feed !== mine) return;

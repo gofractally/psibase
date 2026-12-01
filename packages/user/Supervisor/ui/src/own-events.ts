@@ -339,8 +339,8 @@ export const registerOwnEvents = (
         live = mine;
         try {
             const { app, origin, token } = await identify(msg.origin);
-            // Loaded only when a page asks: it brings the key code with it.
-            const { accountNumber } = await import("./sign-in/account-keys");
+            // Loaded only when a page asks.
+            const { accountNumber } = await import("./account-number");
             const service = accountNumber(app);
             if (service === 0n) throw new Error(`${app} is not an account`);
             const codec = await ownEventsCodec();

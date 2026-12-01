@@ -5,7 +5,6 @@ import { type Unlocked } from "./passkey";
 
 export type View =
     | "welcome"
-    | "fallback"
     | "account"
     | "manage"
     | "working"

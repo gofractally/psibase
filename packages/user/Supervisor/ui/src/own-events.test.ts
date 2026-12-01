@@ -7,7 +7,7 @@ import {
     ownEventsTokenIs,
     registerOwnEvents,
 } from "./own-events";
-import { accountNumber } from "./sign-in/account-keys";
+import { accountNumber } from "./account-number";
 import { type CallHandler } from "./window-messaging";
 
 const MINE = accountNumber("myapp");

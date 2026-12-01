@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { accountOfUserId, toB64Url, userIdFor } from "./passkey";
+import { accountOfUserId, toB64Url, userIdFor } from "./labels";
 
 const CHAIN = "00000002e6f59c720aa59533677bb8b1c0ffee00c0ffee00c0ffee00c0ffee00";
 const OTHER = "11111111e6f59c720aa59533677bb8b1c0ffee00c0ffee00c0ffee00c0ffee00";

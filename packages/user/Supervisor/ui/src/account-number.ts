@@ -1,0 +1,46 @@
+// An account name as its binary number. Supervisor needs this and nothing
+// else of the key code, which lives on the vault's origin
+// (gofractally/psibase#2334).
+// ------------------------------------------------- account name -> number
+// As psibase::AccountNumber (NameEncoder<u64, 10>{36}): at most 10 characters.
+
+const MAX_LEN = 10;
+const REGULAR = 36n;
+const tail = (() => {
+    const t = [{ withSep: 1n, withoutSep: 0n }];
+    for (let i = 1; i < MAX_LEN; ++i) {
+        const withoutSep = REGULAR * t[i - 1].withSep;
+        t.push({ withoutSep, withSep: t[i - 1].withoutSep + withoutSep + 1n });
+    }
+    return t;
+})();
+const charIndex = (ch: string): bigint => {
+    if (ch === "-") return 0n;
+    if (ch >= "0" && ch <= "9") return BigInt(ch.charCodeAt(0) - 48 + 1);
+    if (ch >= "a" && ch <= "z") return BigInt(ch.charCodeAt(0) - 97 + 11);
+    return -1n;
+};
+
+/** The account's binary number, or 0n if the name is not valid. */
+export const accountNumber = (name: string): bigint => {
+    let result = 0n;
+    let maxlen = MAX_LEN;
+    let allowsSep = false;
+    let allowsEnd = true;
+    for (const ch of name) {
+        const idx = charIndex(ch);
+        if (maxlen === 0 || idx < 0n || (idx === 0n && !allowsSep)) return 0n;
+        if (allowsEnd) result += 1n;
+        if (idx === 0n) {
+            // A separator contributes nothing beyond its position.
+        } else {
+            result += (idx - 1n) * tail[maxlen - 1].withSep;
+            if (allowsSep) result += tail[maxlen - 1].withoutSep;
+        }
+        allowsEnd = allowsSep = idx !== 0n;
+        --maxlen;
+    }
+    if (!allowsEnd) return 0n;
+    return result << 8n;
+};
+

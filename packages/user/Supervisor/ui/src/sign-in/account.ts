@@ -13,9 +13,8 @@
 //
 // The active key then goes into the supervisor's key store, the account is
 // added to the passkey's encrypted account list, and the owner key is wiped.
-import { openVault } from "./vault";
 import { clearGuestSession, rootHost } from "../guest-session";
-import { accountKeys, publicKeyPem, sha256Hex } from "./account-keys";
+import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
     NAME_RULE,
@@ -28,6 +27,7 @@ import {
 import {
     type ChainRecord,
     adoptFor,
+    adoptFromVault,
     claimByName,
     connectedAccounts,
     fetchRecord,
@@ -49,7 +49,14 @@ import {
 import { derHex, parsePrivateKey, signWith } from "./imported-key";
 import { pushSigned } from "./owner-tx";
 import { dropHeld } from "./held-root";
-import { type Unlocked, canDiscardPasskey, discardPasskey } from "./passkey";
+import {
+    type AccountKeys,
+    type Unlocked,
+    accountKeys,
+    canDiscardPasskey,
+    discardPasskey,
+    openVault,
+} from "./passkey";
 
 interface LinkInfo {
     provider: string;
@@ -339,7 +346,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         }
         const removed =
             !!orphan &&
-            canDiscardPasskey() &&
+            (await canDiscardPasskey()) &&
             (await discardPasskey(orphan).then(
                 () => true,
                 (e) => {
@@ -413,7 +420,6 @@ export const runAccountStep = async (ctx: PageContext) => {
             );
             const found = await keysFor(net, unlocked, picked);
             if (!found) return await startOver({ name: picked, problem }, true);
-            found.keys.ownerSecret.fill(0);
             if (found.record.state !== "normal") {
                 // Theirs, but paused or frozen: the manage step says what
                 // can be done.
@@ -642,12 +648,12 @@ export const runAccountStep = async (ctx: PageContext) => {
     const settle = async (
         unlocked: Unlocked,
         name: string,
-        keys: ReturnType<typeof accountKeys>,
+        keys: Pick<AccountKeys, "owner" | "active">,
     ) => {
         ctx.working("Signing you in", `as ${name}`);
         const entry = { name, ownerSeq: keys.owner.seq, activeSeq: keys.active.seq };
         try {
-            await adoptFor(ctx.app, name, keys.activePem);
+            await adoptFromVault(ctx.app, unlocked, name, keys);
         } catch (e) {
             console.error(e);
             throw new Error(
@@ -672,7 +678,6 @@ export const runAccountStep = async (ctx: PageContext) => {
     const create = async (name: string) => {
         notice();
         let unlocked: Unlocked | undefined;
-        let keys: ReturnType<typeof accountKeys> | undefined;
         try {
             unlocked = await ctx.unlock(
                 "Confirm with your passkey",
@@ -680,7 +685,10 @@ export const runAccountStep = async (ctx: PageContext) => {
                 name,
                 true,
             );
-            keys = accountKeys(unlocked.chainId, unlocked.root, name, 0n, 0n);
+            // The account's two public keys, as the vault said them when
+            // it made the passkey (or says them now): all that creating
+            // the account needs.
+            const keys = await accountKeys(unlocked, name, 0n, 0n);
             ctx.working("Creating your account", `Reserving ${name}`);
             try {
                 if (creator) {
@@ -713,7 +721,6 @@ export const runAccountStep = async (ctx: PageContext) => {
             await refresh();
             report(e);
         } finally {
-            keys?.ownerSecret.fill(0);
             unlocked?.wipe();
         }
     };
@@ -935,7 +942,6 @@ export const runAccountStep = async (ctx: PageContext) => {
             for (let i = 0; i < 20; ++i) {
                 const found = await keysFor(net, unlocked, name).catch(() => undefined);
                 if (found) {
-                    found.keys.ownerSecret.fill(0);
                     await settle(unlocked, name, found.keys);
                     return;
                 }
@@ -989,7 +995,6 @@ export const runAccountStep = async (ctx: PageContext) => {
                 );
                 const found = await keysFor(net, unlocked, name);
                 if (found) {
-                    found.keys.ownerSecret.fill(0);
                     await settle(unlocked, name, found.keys);
                     return;
                 }
@@ -1030,26 +1035,16 @@ export const runAccountStep = async (ctx: PageContext) => {
                 );
                 // A sequence value the account has not used, so the keys are
                 // new even under the passkey it had before.
-                const keys = accountKeys(
-                    unlocked.chainId,
-                    unlocked.root,
-                    name,
-                    record.owner.seq + 1n,
-                    0n,
-                );
-                try {
-                    ctx.working("Releasing " + name, "Installing your new keys");
-                    const reply = await api<{ transaction: string }>("/partner/unfreeze", {
-                        account: name,
-                        owner: keys.owner,
-                        active: keys.active,
-                    });
-                    await pushPrepared(transact, reply.transaction);
-                    await untilVisible(name, keys.owner.key);
-                    await settle(unlocked, name, keys);
-                } finally {
-                    keys.ownerSecret.fill(0);
-                }
+                const keys = await accountKeys(unlocked, name, record.owner.seq + 1n, 0n);
+                ctx.working("Releasing " + name, "Installing your new keys");
+                const reply = await api<{ transaction: string }>("/partner/unfreeze", {
+                    account: name,
+                    owner: keys.owner,
+                    active: keys.active,
+                });
+                await pushPrepared(transact, reply.transaction);
+                await untilVisible(name, keys.owner.key);
+                await settle(unlocked, name, keys);
                 return;
             }
 

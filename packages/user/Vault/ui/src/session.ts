@@ -9,7 +9,6 @@ import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
 export const rootHost = () => location.host.slice(location.host.indexOf(".") + 1);
-export const supervisorOrigin = () => `${location.protocol}//supervisor.${rootHost()}`;
 
 let chain: Promise<Uint8Array> | undefined;
 /** The network's id, asked of this host once. */
@@ -105,8 +104,8 @@ export class NeedsPasskey extends Error {
 /**
  * Opens the account's vault with a wrap key (gofractally/psibase#2334,
  * sections 2 and 8). The key is made from the account's passkey where the
- * passkey is used, at sign-in, and comes here through Supervisor's origin;
- * the vault never sees the passkey or its root.
+ * passkey is used, which is on this origin (passkey/); it is never on any
+ * other.
  *
  * - No vault yet: one is made, with a new secret (or the one just read
  *   from a backup file), wrapped under this key.
@@ -122,15 +121,24 @@ export const openWith = async (
     key: Uint8Array,
     credentialId: Uint8Array,
     fresh: boolean,
+    /**
+     * The passkey was just made for an account that does not exist yet
+     * (store.ts `provisional`). Otherwise the account exists and the
+     * passkey is known to be its own.
+     */
+    forNewAccount = false,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
-    const record = await store.load(id);
+    let record = await store.load(id);
+    // A vault left by a sign-up that was given up holds nothing and was
+    // wrapped for a passkey that is gone: a new sign-up starts it again.
+    if (record?.provisional && forNewAccount) record = undefined;
     let outcome: "created" | "restored" | "unlocked" = "unlocked";
     let v: Uint8Array | undefined;
     if (!record) {
-        const restoring = await store.takeRestore(id);
+        const restoring = forNewAccount ? undefined : await store.takeRestore(id);
         v = restoring?.v ?? crypto.getRandomValues(new Uint8Array(32));
-        await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state);
+        await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount);
         outcome = restoring ? "restored" : "created";
     } else {
         for (const wrapper of record.wrappers) {
@@ -143,6 +151,7 @@ export const openWith = async (
         }
         if (!v) throw new Error("wrong-passkey");
     }
+    if (!forNewAccount) await store.confirm(id);
     await store.remember(id, v);
     v.fill(0);
     if (fresh) await store.markProved(id);

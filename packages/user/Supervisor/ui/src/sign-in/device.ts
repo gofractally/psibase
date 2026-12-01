@@ -4,18 +4,10 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the supervisor's
 // key store; owner keys are nowhere.
-import { openVault } from "./vault";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import {
-    type AccountKeys,
-    accountKeys,
-    bytesToHex,
-    hexToBytes,
-    listKey,
-    listLocator,
-} from "./account-keys";
+import { bytesToHex, hexToBytes } from "./key-format";
 import {
     type ListedAccount,
     type ListStore,
@@ -24,10 +16,14 @@ import {
     withAccount,
 } from "./account-list";
 import {
+    type AccountKeys,
     type PasskeyLabel,
     type PasskeyNotes,
+    accountKeys,
+    activeKeyFromVault,
     noteFor,
     notesOnChain,
+    openVault,
     type Unlocked,
     fromB64Url,
     relabelPasskey,
@@ -329,14 +325,13 @@ export const claimByName = async (
 ): Promise<"held" | "not-usable" | "not-ours"> => {
     const found = await keysFor(net, unlocked, name);
     if (!found) return "not-ours";
-    found.keys.ownerSecret.fill(0);
     const entry = { name, ownerSeq: found.keys.owner.seq, activeSeq: found.keys.active.seq };
     if (found.record.state !== "normal") {
         rememberOnDevice(entry, false, false);
         noteCredential(name, unlocked.credentialId);
         return "not-usable";
     }
-    await adoptFor("supervisor", name, found.keys.activePem);
+    await adoptFromVault("supervisor", unlocked, name, found.keys);
     rememberOnDevice(entry, false);
     noteCredential(name, unlocked.credentialId);
     // The same use of the passkey opens the account's vault.
@@ -418,6 +413,18 @@ export const adoptFor = async (app: string, account: string, activePem: string) 
     }
     throw lastError;
 };
+
+/**
+ * `adoptFor` with the account's active key under a passkey, which the vault
+ * hands over for this (passkey.ts `activeKeyFromVault`: the one private key
+ * that comes to this origin).
+ */
+export const adoptFromVault = async (
+    app: string,
+    unlocked: Unlocked,
+    account: string,
+    keys: Pick<AccountKeys, "owner" | "active">,
+) => adoptFor(app, account, (await activeKeyFromVault(unlocked, account, keys.owner.seq, keys.active.seq)).pem);
 
 export const loginFor = (app: string, account: string) =>
     callPlugin(accountsAdmin("loginFor", app, account));
@@ -558,8 +565,7 @@ export interface Network {
 
 export const listStore = (net: Network, unlocked: Unlocked): ListStore => ({
     origin: net.siblingOrigin("x-signup"),
-    locator: listLocator(unlocked.chainId, unlocked.root),
-    key: listKey(unlocked.chainId, unlocked.root),
+    unlocked,
     token: net.token,
 });
 
@@ -575,20 +581,13 @@ export const keysFor = async (
 ): Promise<{ keys: AccountKeys; record: ChainRecord; ownsIt: boolean } | undefined> => {
     const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token);
     if (!record) return undefined;
-    const keys = accountKeys(
-        unlocked.chainId,
-        unlocked.root,
-        name,
-        record.owner.seq,
-        record.active.seq,
-    );
+    const keys = await accountKeys(unlocked, name, record.owner.seq, record.active.seq);
     if (sameKey(keys.owner.key, record.owner.key)) {
         return { keys, record, ownsIt: true };
     }
     // The owner key is someone else's (a key file kept offline, say), but
     // the account's signing key is this passkey's: its owner gave this
     // passkey the right to sign, and nothing more.
-    keys.ownerSecret.fill(0);
     if (sameKey(keys.active.key, record.active.key)) {
         return { keys, record, ownsIt: false };
     }
@@ -608,9 +607,7 @@ export const signingKeyOffer = async (
     const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token);
     if (!record) return undefined;
     const seq = record.active.seq + 1n;
-    const keys = accountKeys(unlocked.chainId, unlocked.root, name, record.owner.seq, seq);
-    keys.ownerSecret.fill(0);
-    return keys.active;
+    return (await accountKeys(unlocked, name, record.owner.seq, seq)).active;
 };
 
 /**
@@ -625,7 +622,7 @@ export const recordAccount = async (
     entry: ListedAccount,
 ) => {
     if (unlocked.notesWritten) return;
-    await updateList(listStore(net, unlocked), unlocked.guest, (accounts) =>
+    await updateList(listStore(net, unlocked), (accounts) =>
         withAccount(accounts, entry),
     );
 };
@@ -658,7 +655,6 @@ export const syncAccounts = async (
     for (const entry of names.map((name) => ({ name }))) {
         const found = await keysFor(net, unlocked, entry.name).catch(() => undefined);
         if (!found) continue; // No longer this passkey's account.
-        found.keys.ownerSecret.fill(0);
         const here = device.accounts.find((a) => a.name === entry.name);
         const upToDate =
             here &&
@@ -678,7 +674,7 @@ export const syncAccounts = async (
             }
             // Signed in to the supervisor only: no app learns of an account
             // until the visitor chooses it for that app.
-            await adoptFor("supervisor", entry.name, found.keys.activePem);
+            await adoptFromVault("supervisor", unlocked, entry.name, found.keys);
             rememberOnDevice(
                 { name: entry.name, ownerSeq: found.keys.owner.seq, activeSeq: found.keys.active.seq },
                 false,
@@ -701,8 +697,7 @@ export const syncAccounts = async (
         }
         const still = await keysFor(net, unlocked, entry.name).catch(() => "unknown" as const);
         if (still === "unknown") continue; // Could not ask; leave it.
-        if (still) still.keys.ownerSecret.fill(0);
-        else dropFromDevice(entry.name);
+        if (!still) dropFromDevice(entry.name);
     }
     return loadDevice().accounts.map((a) => a.name);
 };

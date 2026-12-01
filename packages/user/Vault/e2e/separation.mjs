@@ -13,10 +13,15 @@
 //   - an app's page that messages the vault directly gets no answer;
 //   - the same key reference is another key for another app;
 //   - a page load asks for no passkey, and loads no vault frame until a key
-//     is asked for; a locked vault signs nothing.
+//     is asked for; a locked vault signs nothing;
+//   - signing in is on the vault's origin: the passkey is made for the
+//     vault's host and never asked for anywhere else, and of what it gives
+//     and what is made from it only the account's active key is on
+//     Supervisor's origin (the interim of #2334: the plugins' key store).
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
 import { chromium } from "playwright-core";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -48,14 +53,41 @@ await context.addInitScript(() => {
         const orig = navigator.credentials[m].bind(navigator.credentials);
         navigator.credentials[m] = (o) => {
             if (o && o.publicKey && o.uiMode !== "immediate") console.log(`PASSKEY_PROMPT ${m} ${location.host}`);
-            return orig(o);
+            // What the passkey gives is told to the test (and to nothing
+            // else), so that it can look for it, and for what is made of
+            // it, where it must never be.
+            return orig(o).then((made) => {
+                try {
+                    const first = made?.getClientExtensionResults?.().prf?.results?.first;
+                    if (first)
+                        console.log(
+                            "PASSKEY_SECRET " +
+                                Array.from(new Uint8Array(first.slice(0)), (b) => b.toString(16).padStart(2, "0")).join(""),
+                        );
+                } catch {
+                    // Not a passkey.
+                }
+                return made;
+            });
         };
     }
 });
 const page = await context.newPage();
 const log = [];
 const frames = [];
-page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+/** Every host a passkey was asked for on, in the whole run. */
+const promptedAt = [];
+/** What the passkey gave (hex), as the page that used it received it. */
+const passkeySecrets = new Set();
+page.on("console", (m) => {
+    const said = m.text();
+    if (said.startsWith("PASSKEY_SECRET ")) {
+        passkeySecrets.add(said.split(" ")[1]);
+        return;
+    }
+    if (said.startsWith("PASSKEY_PROMPT ")) promptedAt.push(said.split(" ")[2]);
+    log.push(`[console.${m.type()}] ${said.slice(0, 300)}`);
+});
 page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
 page.on("request", (r) => r.url().startsWith(`${VAULT}/frame.html`) && frames.push(r.url()));
 const cdp = await context.newCDPSession(page);
@@ -102,8 +134,12 @@ const T = 30000;
 const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
 const text = async (sel) => ((await page.locator(sel).innerText()) ?? "").trim();
 const prompts = (host) => log.filter((l) => l.includes("PASSKEY_PROMPT") && (!host || l.includes(host))).length;
-/** The passkey was asked for once, on the sign-in page, and nowhere else. */
-const once = () => prompts() === 1 && prompts(`supervisor.${root}`) === 1;
+/**
+ * The passkey was asked for once, on the sign-in page, and nowhere else.
+ * The sign-in page is the vault's: the passkey is never asked for on
+ * Supervisor's origin.
+ */
+const once = () => prompts() === 1 && prompts(`vault.${root}`) === 1;
 const stateIs = (want) =>
     page.waitForFunction((w) => document.getElementById("state")?.textContent === w, want, { timeout: T });
 
@@ -145,9 +181,11 @@ await step(`${A} signs up and opens the demo app: the one passkey made the accou
     await stateIs("unlocked");
     check((await text("#account")) === A, `signed in as ${await text("#account")}`);
     await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
-    check(prompts(`vault.${root}`) === 0 && prompts(`vaultdemo.${root}`) === 0, "a passkey was asked for outside the sign-in page");
+    check(prompts(`supervisor.${root}`) === 0 && prompts(`vaultdemo.${root}`) === 0, "a passkey was asked for outside the sign-in page");
+    check(prompts(`vault.${root}`) >= 1, "no passkey was asked for on the vault's host");
     const held = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
     check(held.length === 1, `the device holds ${held.length} passkeys: ${held.map((c) => c.rpId)}`);
+    check(held[0].rpId === `vault.${root}`.replace(/:\d+$/, ""), `the passkey was made for ${held[0].rpId}`);
     return `one passkey (${held[0].rpId}); public key ${(await text("#pub")).slice(0, 18)}…`;
 });
 
@@ -170,6 +208,160 @@ await step("the app's page cannot reach the vault itself", async () => {
     await page.waitForFunction(() => document.getElementById("s-direct")?.textContent !== "…", null, { timeout: T });
     check(!log.some((l) => l.includes("frame-src")), "the page's own policy stopped the frame, so the vault was not tried");
     check((await text("#s-direct")) === "refused: no answer to this page", `the page says: ${await text("#s-direct")}`);
+});
+
+// The derivations of #2275 and #2334 (sign-in/account-keys.ts), to know
+// what must not be found outside the vault's origin.
+const sha256 = (...parts) => {
+    const h = crypto.createHash("sha256");
+    for (const p of parts) h.update(p);
+    return h.digest();
+};
+const u64le = (v) => {
+    const b = Buffer.alloc(8);
+    b.writeBigUInt64LE(v);
+    return b;
+};
+const H = (chainId, purpose, ...fields) => sha256(Buffer.from([2, 0, 0, 0, purpose]), chainId, ...fields);
+/** As psibase::AccountNumber. */
+const accountNumber = (name) => {
+    const tail = [{ withSep: 1n, withoutSep: 0n }];
+    for (let i = 1; i < 10; ++i) {
+        const withoutSep = 36n * tail[i - 1].withSep;
+        tail.push({ withoutSep, withSep: tail[i - 1].withoutSep + withoutSep + 1n });
+    }
+    let result = 0n;
+    let maxlen = 10;
+    let allowsSep = false;
+    let allowsEnd = true;
+    for (const ch of name) {
+        const idx = ch === "-" ? 0n : ch <= "9" ? BigInt(ch.charCodeAt(0) - 48 + 1) : BigInt(ch.charCodeAt(0) - 97 + 11);
+        if (allowsEnd) result += 1n;
+        if (idx !== 0n) {
+            result += (idx - 1n) * tail[maxlen - 1].withSep;
+            if (allowsSep) result += tail[maxlen - 1].withoutSep;
+        }
+        allowsEnd = allowsSep = idx !== 0n;
+        --maxlen;
+    }
+    return result << 8n;
+};
+
+await step("nothing the passkey gave or made can be read on Supervisor's origin or the app's: not its secret, the root, the guest key, the owner key or the vault's wrap key (the active key is Supervisor's to hold, in the plugins' encrypted store)", async () => {
+    check(passkeySecrets.size === 1, `the passkey gave ${passkeySecrets.size} secrets`);
+    const chainId = Buffer.from(await (await context.request.get(`${SUPERVISOR}/common/chainid`)).json(), "hex");
+    const account = u64le(accountNumber(A));
+    const secret = Buffer.from([...passkeySecrets][0], "hex");
+    const rootKey = H(chainId, 1, secret);
+    const guest = H(chainId, 2, rootKey, Buffer.from([0]));
+    const owner = H(chainId, 3, rootKey, account, u64le(0n), Buffer.from([0]));
+    const active = H(chainId, 4, owner, account, u64le(0n), Buffer.from([0]));
+    const wrap = H(chainId, 7, rootKey, account);
+    // Something the test puts there itself, to know that the search finds
+    // a key where there is one: inside a key file's text.
+    const control = crypto.randomBytes(32);
+    const planted = `-----BEGIN PRIVATE KEY-----\n${Buffer.concat([Buffer.from("303e020100301006072a8648ce3d020106052b8104000a042730250201010420", "hex"), control]).toString("base64")}\n-----END PRIVATE KEY-----\n`;
+    const needles = Object.entries({ "passkey secret": secret, root: rootKey, "guest key": guest, "owner key": owner, "active key": active, "wrap key": wrap, control }).map(
+        ([name, bytes]) => ({ name, hex: bytes.toString("hex") }),
+    );
+    // Everything script on an origin can read back: its local storage and
+    // every record of every database. A value is searched as it is, as the
+    // bytes it holds, and as the bytes any base64 or hex in it stands for.
+    const search = async (origin, at, plant) => {
+        const p = await context.newPage();
+        await p.goto(`${origin}${at}`);
+        if (plant) await p.evaluate((text) => localStorage.setItem("test.control", JSON.stringify({ key: text })), plant);
+        const found = await p.evaluate(async (needles) => {
+            // Bytes as text, one character each (what atob gives; a
+            // TextDecoder's "latin1" is not that).
+            const latin1 = {
+                decode: (bytes) => {
+                    const u8 = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                    let out = "";
+                    for (let i = 0; i < u8.length; i += 8192) out += String.fromCharCode(...u8.subarray(i, i + 8192));
+                    return out;
+                },
+            };
+            const raw = needles.map((n) => ({ name: n.name, hex: n.hex, bin: latin1.decode(Uint8Array.from(n.hex.match(/../g), (x) => parseInt(x, 16))) }));
+            const hits = [];
+            const files = [];
+            let values = 0;
+            const inBinary = (where, text) => {
+                for (const n of raw) if (text.includes(n.bin)) hits.push([n.name, where]);
+            };
+            const inText = (where, text) => {
+                ++values;
+                const lower = text.toLowerCase();
+                for (const n of raw) if (lower.includes(n.hex)) hits.push([n.name, where]);
+                inBinary(where, text);
+                // Base64 and base64url, wherever a run of it starts (a key
+                // inside a PEM file is not at the start of its run).
+                for (const run of text.replace(/-----[A-Z ]+-----/g, " ").replace(/[\r\n]/g, "").match(/[A-Za-z0-9+/_-]{40,}={0,2}/g) ?? []) {
+                    for (let skip = 0; skip < 4; ++skip) {
+                        try {
+                            let b64 = run.slice(skip).replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+                            if (b64.length % 4 === 1) b64 = b64.slice(0, -1);
+                            inBinary(where, atob(b64));
+                        } catch {
+                            // Not base64 from here.
+                        }
+                    }
+                }
+            };
+            const walk = (where, v, depth = 0) => {
+                if (v === null || v === undefined || depth > 12) return;
+                if (typeof v === "string") inText(where, v);
+                else if (v instanceof ArrayBuffer) (++values, inBinary(where, latin1.decode(v)));
+                else if (ArrayBuffer.isView(v)) (++values, inBinary(where, latin1.decode(v)));
+                else if (v instanceof CryptoKey) ++values;
+                else if (v instanceof Blob) (++values, files.push(v.arrayBuffer().then((b) => inBinary(where, latin1.decode(b)))));
+                else if (typeof v === "object") for (const [k, x] of Object.entries(v)) (inText(`${where} (a name)`, k), walk(`${where}.${k}`.slice(0, 160), x, depth + 1));
+                else inText(where, String(v));
+            };
+            for (const k of Object.keys(localStorage)) walk(`localStorage ${k}`, localStorage.getItem(k));
+            const dbs = (await indexedDB.databases()).map((d) => d.name);
+            for (const name of dbs) {
+                const db = await new Promise((ok, no) => {
+                    const r = indexedDB.open(name);
+                    r.onsuccess = () => ok(r.result);
+                    r.onerror = () => no(r.error);
+                });
+                for (const store of db.objectStoreNames) {
+                    const [keys, all] = await new Promise((ok, no) => {
+                        const tx = db.transaction(store, "readonly");
+                        const k = tx.objectStore(store).getAllKeys();
+                        const v = tx.objectStore(store).getAll();
+                        tx.oncomplete = () => ok([k.result, v.result]);
+                        tx.onerror = () => no(tx.error);
+                    });
+                    all.forEach((v, i) => (walk(`${name}/${store} key`, keys[i]), walk(`${name}/${store}/${String(keys[i]).slice(0, 60)}`, v)));
+                }
+                db.close();
+            }
+            await Promise.all(files);
+            return { dbs, local: Object.keys(localStorage), hits, values };
+        }, needles);
+        if (plant) await p.evaluate(() => localStorage.removeItem("test.control"));
+        await p.close();
+        return found;
+    };
+    const supervisor = await search(SUPERVISOR, "/signed-in.html", planted);
+    const app = await search(DEMO, "/");
+    const vault = await search(VAULT, "/frame.html");
+    check(supervisor.values > 5, `only ${supervisor.values} values were read on Supervisor's origin`);
+    const elsewhere = [...supervisor.hits.map((h) => [...h, "supervisor"]), ...app.hits.map((h) => [...h, "the app"])];
+    check(supervisor.hits.some(([what, where]) => what === "control" && where.startsWith("localStorage test.control")), "the search did not find the key the test put there itself");
+    // The active key is the one thing Supervisor is given; it keeps it in
+    // the plugins' store, which is encrypted where it rests.
+    const wrong = elsewhere.filter(([what]) => what !== "active key" && what !== "control");
+    check(wrong.length === 0, `found outside the vault's origin: ${wrong.map(([what, where, who]) => `${what} at ${who}'s ${where}`).join("; ")}`);
+    const activeAt = [...new Set(supervisor.hits.filter(([what]) => what === "active key").map(([, where]) => where))];
+    check(!app.hits.length, `the app's storage holds ${app.hits}`);
+    check(!supervisor.dbs.includes("psibase-sign-in") && !supervisor.dbs.includes("psibase-vault"), `Supervisor's origin has ${supervisor.dbs}`);
+    // And on the vault's own origin none of it is kept in the clear: what
+    // is kept there is under keys the browser will not export.
+    check(!vault.hits.length, `readable in the vault's own storage: ${vault.hits}`);
+    return `searched ${supervisor.values} values on Supervisor's origin (${supervisor.dbs}; ${supervisor.local.length} local keys) and ${app.values} on the app's: the test's own key was found, none of the passkey's${activeAt.length ? `; the active key in the clear at ${activeAt.join(", ")}` : ""}`;
 });
 
 await step("the secret is in the vault origin's storage and in no other", async () => {
@@ -364,6 +556,14 @@ await step("with the browser's copy of the vault gone, the file and its password
     fs.rmSync(file);
     const held = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
     check(held.length === 1, `the device holds ${held.length} passkeys at the end`);
+});
+
+await step("in the whole run the passkey was asked for on the vault's host only: never on Supervisor's, never on an app's", async () => {
+    log.push(...promptedAt.map((host) => `PASSKEY_PROMPT at ${host}`));
+    check(promptedAt.length > 0, "no passkey was ever asked for");
+    const elsewhere = promptedAt.filter((host) => host !== `vault.${root}`);
+    check(elsewhere.length === 0, `asked for at ${[...new Set(elsewhere)]}`);
+    return `${promptedAt.length} prompts, all at vault.${root}`;
 });
 
 console.log(`\n${passed} passed, 0 failed`);

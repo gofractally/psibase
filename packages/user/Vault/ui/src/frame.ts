@@ -10,6 +10,9 @@
 // - It holds no key itself. Each request goes to the vault's worker
 //   (worker.ts), where the secret is used, and the worker's answer goes
 //   back: a public key, a signature or derived bytes.
+// - The exception is what Supervisor's sign-in page asks about a passkey:
+//   a passkey can only be used from a page, so those requests are answered
+//   here (passkey/ops.ts).
 
 /** Supervisor's origin: this page's host with its first label replaced. */
 const supervisor = `${location.protocol}//supervisor.${location.host.slice(location.host.indexOf(".") + 1)}`;
@@ -24,6 +27,29 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (event.origin !== supervisor || event.source !== window.parent) return;
     const message = event.data;
     if (message?.type !== "vault-request" || typeof message.id !== "string") return;
+    // What Supervisor's own sign-in page asks about a passkey (passkey/
+    // wire.ts) is answered in this page, where a passkey can be used: only
+    // for Supervisor itself, and only when its page is the one at the top
+    // (not Supervisor inside an app, which passes on an app's calls).
+    if (typeof message.request?.op === "string" && message.request.op.startsWith("pk/")) {
+        const reply = (answer: object) => window.parent.postMessage({ type: "vault-reply", id: message.id, ...answer }, supervisor);
+        if (message.service !== "supervisor" || window.parent !== window.top) {
+            reply({ ok: false, code: "invalid-input", message: "not a request an app can make" });
+            return;
+        }
+        void import("./passkey/ops").then(({ PasskeyError, passkeyOp }) =>
+            passkeyOp(message.request).then(
+                (value) => reply({ ok: true, value }),
+                (e) =>
+                    reply({
+                        ok: false,
+                        code: e instanceof PasskeyError ? e.code : "failed",
+                        message: e instanceof Error ? e.message : String(e),
+                    }),
+            ),
+        );
+        return;
+    }
     core.postMessage({
         id: message.id,
         service: message.service,

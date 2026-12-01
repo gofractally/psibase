@@ -11,9 +11,11 @@
 #
 # What it does, each through the account's own actions:
 #   - builds host:vault and uploads it to `host` as /vault.wasm;
-#   - builds and uploads Supervisor's files (the vault bridge);
+#   - builds and uploads Supervisor's files (its side of the vault, and the
+#     sign-in page, which uses the account's passkey through the vault);
 #   - creates `vault`, uploads its site, sets its content policy and makes
-#     it public (its frame is fetched with no session);
+#     it public (its frame and its passkey page are fetched with no
+#     session);
 #   - creates `vaultdemo` and `vaultdemo2` with the demo page;
 #   - creates `btcwallet` with the wallet, if its front end is there.
 # It changes nothing else, and it is safe to run again.

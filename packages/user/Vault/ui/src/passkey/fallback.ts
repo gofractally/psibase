@@ -34,15 +34,16 @@ import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
+// From the shared library's source, as common-lib.ts takes the key format.
 import {
     WebauthnSignatureError,
     pickP256PublicKey,
     recoverP256PublicKeys,
-    wifDecode,
-    wifEncode,
-} from "@psibase/common-lib";
+} from "../../../../CommonApi/common/packages/common-lib/src/webauthn-recover";
+import { wifDecode, wifEncode } from "./common-lib";
+import { type FallbackKind, fingerprint, loadHint, saveHint } from "./hints";
 
-export type FallbackKind = "es256" | "credential-id";
+export type { FallbackKind };
 
 const TAG: Record<FallbackKind, Uint8Array> = {
     es256: utf8ToBytes("psibase/passkey-fallback/es256/v1"),
@@ -97,37 +98,6 @@ const WHICH_TAG = utf8ToBytes("psibase/passkey-fallback/which/v1");
 const marksAsReal = (recoveryKey: Uint8Array, key: Uint8Array) => {
     const h = hmac(sha256, recoveryKey, concatBytes(WHICH_TAG, key));
     return h[0] === 0 && h[1] === 0;
-};
-
-// This device also remembers the real key by 16 bits of its hash, which
-// saves the tie-break prompt for a key made before keys carried the mark.
-const fingerprint = (key: Uint8Array) => bytesToHex(sha256(key)).slice(0, 4);
-
-const HINT_KEY = "psibase.passkey-fallback.v1";
-
-interface Hint {
-    kind: FallbackKind;
-    /** Fingerprint of the passkey's real key, for an es256 passkey. */
-    mark?: string;
-}
-
-const loadHint = (credentialId: Uint8Array): Hint | undefined => {
-    try {
-        const all = JSON.parse(window.localStorage.getItem(HINT_KEY) ?? "{}") as Record<string, Hint>;
-        return all[bytesToHex(credentialId)];
-    } catch {
-        return undefined;
-    }
-};
-
-const saveHint = (credentialId: Uint8Array, hint: Hint) => {
-    try {
-        const all = JSON.parse(window.localStorage.getItem(HINT_KEY) ?? "{}") as Record<string, Hint>;
-        all[bytesToHex(credentialId)] = hint;
-        window.localStorage.setItem(HINT_KEY, JSON.stringify(all));
-    } catch {
-        // Only a convenience.
-    }
 };
 
 // --------------------------------------------------------------- the secret
