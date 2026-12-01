@@ -242,6 +242,43 @@ describe("describeActivity", () => {
         );
     });
 
+    it("says fuel is fuel: bought, given, and paid from", () => {
+        const hers: Place = ["vserver", "alice"];
+        expect(say("fueled", "alice", hers, "outgoing")).toEqual({
+            title: "Bought fuel",
+            effect: "out",
+        });
+        expect(say("fueled", "genesis", hers)).toEqual({
+            title: "genesis gave you fuel",
+            effect: "none",
+        });
+        // Not from a balance: who paid is not known.
+        expect(title("fueled", ["exchange", "alice"], hers)).toBe(
+            "Fuel was added for you",
+        );
+        const bobs: Place = ["vserver", "bob"];
+        expect(title("fueled", "alice", bobs, "outgoing")).toBe(
+            "Bought fuel for bob",
+        );
+        expect(title("fueled", "carol", bobs)).toBe(
+            "carol bought fuel for bob",
+        );
+        expect(say("fuel-used", hers, "vserver")).toEqual({
+            title: "Paid from your fuel",
+            effect: "none",
+        });
+        expect(title("fuel-used", bobs, "vserver")).toBe(
+            "Paid from the fuel of bob",
+        );
+        expect(say("fuel-returned", "vserver", hers)).toEqual({
+            title: "vserver gave fuel back",
+            effect: "none",
+        });
+        expect(title("fuel-returned", "vserver", bobs)).toBe(
+            "vserver gave fuel back to bob",
+        );
+    });
+
     it("tells a deposit from each side", () => {
         const hers: Place = ["exchange", "alice"];
         // alice deposits her own with the exchange.

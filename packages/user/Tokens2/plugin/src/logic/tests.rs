@@ -347,6 +347,24 @@ fn history_names_each_movement_by_where_it_went() {
     assert_eq!(describe(5, at_exchange, ("exchange", "bob", TRADING)), Some("moved"));
     assert_eq!(describe(5, waiting, ("exchange", "bob", TRADING)), Some("moved"));
     assert_eq!(describe(9, own("alice"), own("bob")), None);
+    // Fuel: what a resource service holds for an account to pay for the
+    // account's transactions. Into it, from a balance (bought, or given
+    // by somebody else) or from another escrow; out of it to the service
+    // itself or to what it holds for whoever is paid the fees is fuel
+    // used; back to the account's own balance is an ordinary release.
+    let fuel = ("vserver", "alice", kind::FUEL);
+    assert_eq!(describe(5, own("alice"), fuel), Some("fueled"));
+    assert_eq!(describe(5, own("genesis"), fuel), Some("fueled"));
+    assert_eq!(describe(5, at_exchange, fuel), Some("fueled"));
+    assert_eq!(describe(5, fuel, own("vserver")), Some("fuel-used"));
+    assert_eq!(describe(5, fuel, ("vserver", "prod", 33)), Some("fuel-used"));
+    assert_eq!(describe(5, fuel, own("alice")), Some("released"));
+    // The service gives part of a price back (for what a transaction freed).
+    assert_eq!(describe(5, own("vserver"), fuel), Some("fuel-returned"));
+    assert_eq!(effect_on("alice", own("vserver"), fuel), "neither");
+    // Using fuel moves nobody's balance but the service's.
+    assert_eq!(effect_on("alice", fuel, own("vserver")), "neither");
+    assert_eq!(effect_on("alice", own("alice"), fuel), "outgoing");
 
     // What each did to one person's own balance: only what arrives in
     // it or leaves it counts.

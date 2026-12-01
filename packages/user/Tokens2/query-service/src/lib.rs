@@ -26,6 +26,19 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
     request.headers.iter().any(|header| header.matches(VIA_HEADER))
 }
 
+/// Added to the history's condition to leave out the use of an account's
+/// own fuel. That is a movement out of what is held for the account as
+/// fuel (`b` is the beneficiary of where the funds were, type 2), unless
+/// it went to the account's own balance, which is the account taking its
+/// fuel out; and a movement into the account's fuel out of the balance of
+/// the service that holds it (`a`, `b` and `c` are then that service),
+/// which is the service giving part of a price back. Four parameters,
+/// each the account.
+pub const NOT_OWN_FUEL_USE: &str = concat!(
+    " AND NOT (from_kind = 2 AND b = ? AND NOT (c = ? AND d = ? AND to_kind = 0))",
+    " AND NOT (to_kind = 2 AND d = ? AND from_kind = 0 AND a = c AND b = c)",
+);
+
 /// A page size as asked for, held to what one query may return.
 pub fn page_size(asked: Option<i32>) -> Option<i32> {
     asked.map(|n| n.clamp(0, MAX_IDS as i32))
@@ -170,10 +183,19 @@ mod service {
         /// the events happened; `last` and `before` page back from the
         /// newest, and with neither `first` nor `last` the newest 50 are
         /// returned. At most 100 a page. The user only.
+        ///
+        /// What `user`'s own fuel was used for is left out unless `fuelUse`
+        /// is true: on a network that bills, every transaction an account
+        /// sends takes its price out of the fuel held for the account,
+        /// which is one more movement for each thing the account does,
+        /// and one more when the service gives part of a price back.
+        /// (Fuel bought or given, and fuel the account takes out, are
+        /// always there.)
         async fn history(
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
+            fuelUse: Option<bool>,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
@@ -190,11 +212,16 @@ mod service {
             };
 
             let mut condition = String::from("(a = ? OR b = ? OR c = ? OR d = ?)");
+            let mut params = vec![user.to_string(); 4];
             if let Some(token) = tokenId {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
+            if !fuelUse.unwrap_or(false) {
+                condition.push_str(crate::NOT_OWN_FUEL_USE);
+                params.extend(vec![user.to_string(); 4]);
+            }
             EventQuery::new("history.tokens2.activity")
-                .condition_with_params(condition, vec![user.to_string(); 4])
+                .condition_with_params(condition, params)
                 .first(first)
                 .last(last)
                 .before(before)
@@ -256,6 +283,15 @@ mod tests {
         assert!(came_through_another_app(&request(vec![psibase::HttpHeader::new("X-Psibase-Via", "storeapp")])));
         // A header's name is matched whatever its case.
         assert!(came_through_another_app(&request(vec![psibase::HttpHeader::new("x-psibase-via", "storeapp")])));
+    }
+
+    #[test]
+    fn the_condition_that_leaves_fuel_use_out_takes_four_parameters_and_is_about_fuel() {
+        assert_eq!(NOT_OWN_FUEL_USE.matches('?').count(), 4);
+        // Type 2 is fuel, and 0 a balance (tokens2_core::kind).
+        assert_eq!(tokens2_core::kind::FUEL, 2);
+        assert_eq!(tokens2_core::kind::NONE, 0);
+        assert!(NOT_OWN_FUEL_USE.contains("from_kind = 2") && NOT_OWN_FUEL_USE.contains("to_kind = 0"));
     }
 
     #[test]

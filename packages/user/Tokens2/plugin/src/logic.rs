@@ -883,6 +883,10 @@ pub fn wallet(view: &View) -> WalletData {
 /// - `credited`: into a transfer that waits (its sender holds it for its
 ///   receiver); `debited`: out of one, to its receiver; `returned`: out
 ///   of one, back to its sender.
+/// - `fueled`: into the fuel a resource service holds for an account.
+///   `fuel-used`: out of it, to anywhere but that account's own balance.
+///   `fuel-returned`: into it from the service's own balance (the service
+///   gave back part of a price it took).
 /// - `held`: a balance to an escrow. `released`: an escrow to a balance
 ///   (a waiting transfer passed on to a third account is one of these).
 /// - `moved`: escrow to escrow.
@@ -890,12 +894,25 @@ pub fn wallet(view: &View) -> WalletData {
 pub fn describe(kind: u8, from: (&str, &str, u8), to: (&str, &str, u8)) -> Option<&'static str> {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
     let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
+    let fuel = |a: (&str, &str, u8)| a.2 == kind::FUEL;
     Some(match kind {
         2 => "minted",
         3 => "burned",
         4 => "recalled",
         5 => {
-            if pending(to) {
+            // Fuel is what a network's resource service holds for an
+            // account to pay for that account's transactions with. Into
+            // it, from anywhere else: fuel was bought or given. Out of it,
+            // other than back to the balance of the account it was held
+            // for: it was used (the service took its price). Into it out
+            // of the service's own balance: the service gave some back.
+            if fuel(to) && own(from) && from.0 == to.0 {
+                "fuel-returned"
+            } else if fuel(to) && !fuel(from) {
+                "fueled"
+            } else if fuel(from) && !(own(to) && to.0 == from.1) {
+                "fuel-used"
+            } else if pending(to) {
                 "credited"
             } else if pending(from) && own(to) && to.0 == from.1 {
                 "debited"

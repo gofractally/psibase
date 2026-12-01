@@ -174,7 +174,10 @@ interface types {
         /// minted, burned, recalled; transferred (balance to balance);
         /// credited (into a transfer that waits: its sender holds it for
         /// its receiver); debited (out of one, to its receiver); returned
-        /// (out of one, back to its sender); held (a balance to an
+        /// (out of one, back to its sender); fueled (into the fuel a
+        /// resource service holds for an account), fuel-used (out of it,
+        /// other than to that account's balance) and fuel-returned (into
+        /// it from the service's own balance); held (a balance to an
         /// escrow); released (an escrow to a balance); moved (escrow to
         /// escrow).
         kind: string,
