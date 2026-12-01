@@ -16,6 +16,16 @@ pub const OWNER_SCAN: usize = 500;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
 
+/// The header the node puts on a request it hands on from another app's
+/// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
+/// The node strips it from every request that did not come that way.
+pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// Whether the request was made by another app's page, through the node.
+pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
+    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+}
+
 /// A page size as asked for, held to what one query may return.
 pub fn page_size(asked: Option<i32>) -> Option<i32> {
     asked.map(|n| n.clamp(0, MAX_IDS as i32))
@@ -210,8 +220,17 @@ mod service {
         // for that account's host must not open the private queries here.
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let user =
-            request.host.eq_ignore_ascii_case(&format!("tokens2.{root}")).then_some(user).flatten();
+        // Nor may a request that came through another app's host (the
+        // node's `/proxy/tokens2/...`, gofractally/psibase#2328). It is
+        // given to this service as a request to its own host with the
+        // session of the app's host, so `user` is the visitor of that app,
+        // and it is the app's page that asks. An app reads a user's wallet
+        // through this service's plugin, which asks the user first; here
+        // it is told what anybody is told.
+        let user = (!crate::came_through_another_app(&request)
+            && request.host.eq_ignore_ascii_case(&format!("tokens2.{root}")))
+        .then_some(user)
+        .flatten();
 
         None.or_else(|| serve_graphql(&request, Query { user }))
             .or_else(|| serve_graphiql(&request))
@@ -221,6 +240,23 @@ mod service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_through_another_apps_host_is_known_by_its_header() {
+        let request = |headers: Vec<psibase::HttpHeader>| psibase::HttpRequest {
+            host: "tokens2.psibase.io".into(),
+            method: "POST".into(),
+            target: "/graphql".into(),
+            contentType: "application/json".into(),
+            headers,
+            body: Vec::new().into(),
+        };
+        assert!(!came_through_another_app(&request(vec![])));
+        assert!(!came_through_another_app(&request(vec![psibase::HttpHeader::new("Accept", "*/*")])));
+        assert!(came_through_another_app(&request(vec![psibase::HttpHeader::new("X-Psibase-Via", "storeapp")])));
+        // A header's name is matched whatever its case.
+        assert!(came_through_another_app(&request(vec![psibase::HttpHeader::new("x-psibase-via", "storeapp")])));
+    }
 
     #[test]
     fn page_sizes_are_bounded() {
