@@ -8,7 +8,7 @@ use psibase::{
         invite::{self, InvPayload},
         tokens::{Decimal, Quantity},
         tokens2::{Address, KIND_FIRST_FREE},
-        virtual_server::fuel_address,
+        virtual_server::{fees_address, fuel_address},
     },
     *,
 };
@@ -21,8 +21,8 @@ use crate::tables::capacity_limit_pricing::Curve;
 use super::utils::{fmt_mb, fmt_num, fmt_sys};
 
 use super::helpers::{
-    FEES, Tokens2, assert_error, buy_fuel, check_balance, own_balance,
-    enable_billing as setup_enable_billing, initial_setup, send, system_bytes, system_writes,
+    FEES, Tokens2, assert_error, buy_fuel, check_balance, escrow_balance, fees_held, own_balance,
+    enable_billing as setup_enable_billing, initial_setup, send, system_writes,
 };
 use super::query::{
     DiskPricingState, get_billing_config, get_disk_state, get_invite_cost, get_network_vars,
@@ -390,29 +390,38 @@ fn system_writes_accumulate_shortfall(chain: psibase::Chain) -> Result<(), psiba
 // What settlement writes on the system account, measured: these are the bounds
 // given to `Transact::systemWrite`.
 //
-// A fee receiver that accepts the token is paid into a balance record it
-// already has (its accepting is stored there): nothing is allocated. The
-// relay's escrow is opened by the first settlement that moves anything into
-// it, in this service's own balance record, and never again.
+// Fees are paid into an escrow the resource service holds for the receiver.
+// The first settlement opens it, and the relay's; both are kept when empty,
+// so no settlement after that allocates anything. The receiver withdraws to
+// its own balance when it likes.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn settlement_pays_an_accepting_fee_receiver(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn settlement_pays_fees_into_the_receivers_escrow(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use crate::billing::FEES_OPEN_INLINE_BYTES;
     use crate::tables::capacity_limit_pricing::RELAY_OPEN_INLINE_BYTES;
 
     let token = initial_setup(&chain)?;
     let alice = account!("alice");
     let bob = account!("bob");
-    assert_eq!(own_balance(&chain, token, FEES), 0);
+    assert_eq!(fees_held(&chain, token, FEES), 0);
 
     // The transaction that enables billing is the first to be settled: the
-    // relay's escrow opens, and that is all that is allocated.
+    // relay's escrow opens, in the resource service's record, and the fee
+    // escrow, in the receiver's (which exists: it has accepted the token).
     let enabling = setup_enable_billing(&chain, token)?;
-    assert_eq!(enabling, vec![RELAY_OPEN_INLINE_BYTES as i64]);
-    let fees = own_balance(&chain, token, FEES);
+    assert_eq!(
+        enabling,
+        vec![RELAY_OPEN_INLINE_BYTES as i64, FEES_OPEN_INLINE_BYTES as i64]
+    );
+    let fees = fees_held(&chain, token, FEES);
     assert!(fees > 0);
+    assert_eq!(own_balance(&chain, token, FEES), 0);
 
     // After that settlement allocates nothing at all: not when it only pays
     // fees, and not when it moves funds into the relay again.
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, FEES, 1_000_0000).get()?;
     let transfer = send(&chain, token, alice, bob, 1);
     transfer.get()?;
     assert_eq!(system_writes(&transfer.trace), Vec::<i64>::new());
@@ -424,63 +433,98 @@ fn settlement_pays_an_accepting_fee_receiver(chain: psibase::Chain) -> Result<()
     ));
     writes_disk.get()?;
     assert_eq!(system_writes(&writes_disk.trace), Vec::<i64>::new());
-    assert!(own_balance(&chain, token, FEES) > fees);
+    let collected = fees_held(&chain, token, FEES);
+    assert!(collected > fees);
+
+    // The receiver takes part of what was collected, then the rest (its own
+    // transaction's fees arrive in the escrow as it is settled). Nobody else can.
+    let withdraw = |who: AccountNumber, amount: u64| {
+        Tokens2::push_from(&chain, who).transfer(
+            token,
+            fees_address(FEES),
+            Address::own(who),
+            amount.into(),
+            "".into(),
+            vec![],
+            false,
+        )
+    };
+    assert_error(withdraw(alice, 1), "");
+    let part = withdraw(FEES, 1);
+    part.get()?;
+    assert_eq!(system_writes(&part.trace), Vec::<i64>::new());
+    assert_eq!(own_balance(&chain, token, FEES), 1);
+    withdraw(FEES, collected - 1).get()?;
+    assert_eq!(own_balance(&chain, token, FEES), collected);
+
+    // An emptied escrow is kept, so the next payment into it allocates nothing.
+    let after = send(&chain, token, alice, bob, 1);
+    after.get()?;
+    assert_eq!(system_writes(&after.trace), Vec::<i64>::new());
 
     chain.finish_block();
-    assert!(check_disk_invariant("accepting fee receiver", &chain));
+    assert!(check_disk_invariant("fees into the receiver's escrow", &chain));
     Ok(())
 }
 
-// A fee receiver that has not accepted the token is not paid into its
-// balance: each transaction's fees wait for it, as a transfer it can accept.
-// That is a row and an index entry per transaction, written on the system
-// account, and the receiver's balance record the first time.
+// Nothing is asked of the fee receiver. One that has never had anything of
+// the token has no balance record: the first payment creates it, which is one
+// of the cases the fee allowance covers. One that rejects the token is paid
+// all the same: what its trustee puts in an escrow lands whatever its state.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn settlement_fees_wait_for_a_receiver_that_only_asks(
+fn settlement_pays_a_receiver_that_rejects_the_token(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    use crate::billing::{
-        FEE_RECEIVER_CREDIT_MAX_BYTES, FEE_RECEIVER_RECORD_BYTES, FEE_WAITING_TRANSFER_BYTES,
-    };
+    use crate::billing::FEES_OPEN_NEW_RECORD_BYTES;
     use crate::tables::capacity_limit_pricing::RELAY_OPEN_INLINE_BYTES;
 
-    let token = initial_setup(&chain)?;
     let alice = account!("alice");
     let bob = account!("bob");
-    let receiver = account!("asks");
-    chain.new_account(receiver)?;
 
-    // The first settlement: the relay opens, and the receiver's first waiting
-    // transfer brings its balance record with it. This is the most a fee
-    // payment allocates.
-    let enabling = super::helpers::enable_billing_with_receiver(&chain, token, receiver)?;
-    println!("system writes, first fees wait: {enabling:?}");
-    assert_eq!(enabling[0], RELAY_OPEN_INLINE_BYTES as i64);
+    // A receiver with no record of the token.
+    let token = initial_setup(&chain)?;
+    let stranger = account!("stranger");
+    chain.new_account(stranger)?;
+    let enabling = super::helpers::enable_billing_with_receiver(&chain, token, stranger)?;
+    println!("system writes, receiver with no record: {enabling:?}");
     assert_eq!(
-        enabling[1..].iter().sum::<i64>() as u64,
-        FEE_RECEIVER_CREDIT_MAX_BYTES
+        enabling,
+        vec![
+            RELAY_OPEN_INLINE_BYTES as i64,
+            FEES_OPEN_NEW_RECORD_BYTES as i64
+        ]
     );
-    assert!(enabling[1..].contains(&(FEE_RECEIVER_RECORD_BYTES as i64)));
-
-    // Every one after it: the waiting transfer alone.
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
-    let waiting = send(&chain, token, alice, bob, 1);
-    waiting.get()?;
-    println!("system writes, fees wait: {:?}", system_writes(&waiting.trace));
-    assert_eq!(system_bytes(&waiting.trace) as u64, FEE_WAITING_TRANSFER_BYTES);
-    assert_eq!(own_balance(&chain, token, receiver), 0);
+    let next = send(&chain, token, alice, bob, 1);
+    next.get()?;
+    assert_eq!(system_writes(&next.trace), Vec::<i64>::new());
+    let fees = fees_held(&chain, token, stranger);
+    assert!(fees > 0);
+
+    // It turns the token away: transfers to its balance now fail, and
+    // settlement goes on paying its escrow.
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, stranger, 1_000_0000).get()?;
+    Tokens2::push_from(&chain, stranger)
+        .setState(token, psibase::services::tokens2::STATE_REJECT)
+        .get()?;
+    assert_error(send(&chain, token, alice, stranger, 1), "");
+    send(&chain, token, alice, bob, 1).get()?;
+    assert!(fees_held(&chain, token, stranger) > fees);
 
     chain.finish_block();
-    assert!(check_disk_invariant("fee receiver that asks", &chain));
+    assert!(check_disk_invariant("receiver that rejects the token", &chain));
     Ok(())
 }
 
-// The relay's escrow is kept in this service's balance record while that
-// record has room for it. Anybody can open escrows in another account's name,
-// so the record can be full when the relay is first paid into: the relay then
-// has a row of its own, which is the most its opening can allocate.
+// An escrow its beneficiary may withdraw from is listed in the beneficiary's
+// balance record while that record has room. Anybody can open escrows in
+// another account's name, so a record can be full when the relay's escrow (in
+// the resource service's record) or the fee escrow (in the receiver's) is
+// first paid into: it then has a row of its own, which is the most its
+// opening can allocate.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn settlement_opens_the_relay_in_a_full_record(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn settlement_opens_escrows_in_full_records(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use crate::billing::{FEES_OPEN_ROW_BYTES, FEE_RECEIVER_CREDIT_MAX_BYTES};
     use crate::tables::capacity_limit_pricing::RELAY_OPEN_MAX_BYTES;
 
     let token = initial_setup(&chain)?;
@@ -492,19 +536,22 @@ fn settlement_opens_the_relay_in_a_full_record(chain: psibase::Chain) -> Result<
         .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
         .init_billing(FEES, token)
         .get()?;
-    // Bob holds sixteen escrows for the resource service: its record is full.
-    for kind in 0..16u8 {
-        Tokens2::push_from(&chain, bob)
-            .transfer(
-                token,
-                Address::own(bob),
-                Address::held(bob, Wrapper::SERVICE, KIND_FIRST_FREE + kind),
-                1u64.into(),
-                "".into(),
-                vec![],
-                false,
-            )
-            .get()?;
+    // Bob holds sixteen escrows for the resource service and sixteen for the
+    // fee receiver: their records are full.
+    for beneficiary in [Wrapper::SERVICE, FEES] {
+        for kind in 0..16u8 {
+            Tokens2::push_from(&chain, bob)
+                .transfer(
+                    token,
+                    Address::own(bob),
+                    Address::held(bob, beneficiary, KIND_FIRST_FREE + kind),
+                    1u64.into(),
+                    "".into(),
+                    vec![],
+                    false,
+                )
+                .get()?;
+        }
     }
     send(&chain, token, bob, PRODUCER_ACCOUNT, 50_000_0000).get()?;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, 10_000_0000).get()?;
@@ -513,8 +560,12 @@ fn settlement_opens_the_relay_in_a_full_record(chain: psibase::Chain) -> Result<
         .enable_billing();
     enabling.get()?;
     let opened = system_writes(&enabling.trace);
-    println!("system writes, relay opened as a row: {opened:?}");
-    assert_eq!(opened, vec![RELAY_OPEN_MAX_BYTES as i64]);
+    println!("system writes, escrows opened as rows: {opened:?}");
+    assert_eq!(
+        opened,
+        vec![RELAY_OPEN_MAX_BYTES as i64, FEES_OPEN_ROW_BYTES as i64]
+    );
+    assert_eq!(FEES_OPEN_ROW_BYTES, FEE_RECEIVER_CREDIT_MAX_BYTES);
 
     // And never again.
     let next = Wrapper::push_from(&chain, PRODUCER_ACCOUNT).conf_buffer(Some(
@@ -527,7 +578,75 @@ fn settlement_opens_the_relay_in_a_full_record(chain: psibase::Chain) -> Result<
     assert_eq!(system_writes(&next.trace), Vec::<i64>::new());
 
     chain.finish_block();
-    assert!(check_disk_invariant("relay in a full record", &chain));
+    assert!(check_disk_invariant("escrows in full records", &chain));
+    Ok(())
+}
+
+// A named reserve is not kept when it is empty. A transaction billed to one
+// that costs exactly what it holds takes its last unit at settlement, when
+// user billing is over: the row is freed on the system account.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn settlement_empties_a_named_reserve(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let token = initial_setup(&chain)?;
+    let alice = account!("alice");
+    setup_enable_billing(&chain, token)?;
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
+
+    let games = fuel_address(alice, Some("games"));
+    let top_up = |amount: u64| {
+        Tokens2::push_from(&chain, PRODUCER_ACCOUNT)
+            .transfer(
+                token,
+                Address::own(PRODUCER_ACCOUNT),
+                games.clone(),
+                amount.into(),
+                "".into(),
+                vec![],
+                false,
+            )
+            .get()
+    };
+
+    // Alice moves the billing of her transaction to the reserve: what it
+    // costs from then on (the record of the transaction, its CPU time) is
+    // charged there. What that comes to is found by trying: the reserve is
+    // set to a guess, and the guess corrected by what was left over, or raised
+    // when it was not enough, until a transaction takes exactly what is there.
+    let quote = |bytes: u64| -> Result<u64, psibase::Error> {
+        let vserver = Wrapper::push_from(&chain, PRODUCER_ACCOUNT);
+        Ok(vserver.get_disk_cost(bytes).get()?.value + vserver.get_cpu_cost(1).get()?.value)
+    };
+    let mut guess = quote(92)?;
+    let mut emptied = None;
+    for _ in 0..30 {
+        Wrapper::push_from(&chain, alice)
+            .del_res_sub("games".to_string())
+            .get()?;
+        top_up(guess)?;
+        let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
+        if billed.trace.error.is_some() {
+            assert_error(billed, "alice.games has insufficient resource balance");
+            guess += (guess / 50).max(1);
+            continue;
+        }
+        let left = escrow_balance(&chain, token, games.clone());
+        if left == 0 {
+            emptied = Some(system_writes(&billed.trace));
+            break;
+        }
+        guess -= left;
+    }
+    let freed = emptied.expect("no transaction took exactly what the reserve held");
+    println!("system writes, reserve emptied: {freed:?}");
+    assert_eq!(freed.len(), 1);
+    assert!(freed[0] < 0, "the reserve's row was not freed: {freed:?}");
+
+    // The next deposit opens it again, paid for by whoever makes it.
+    top_up(7)?;
+    assert_eq!(escrow_balance(&chain, token, games), 7);
+
+    chain.finish_block();
+    assert!(check_disk_invariant("emptied reserve", &chain));
     Ok(())
 }
 

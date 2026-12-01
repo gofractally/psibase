@@ -214,10 +214,9 @@ mod service {
     ///
     /// Resources are billed in `token`, a token of the `tokens2` service:
     /// there is no token of the network's, so the one this service takes is
-    /// named here. The `fee_receiver` account will receive all resource
-    /// billing fees, in that token; it should accept the token
-    /// (`tokens2::setState(token, accept)`), or its fees wait for it as
-    /// pending transfers.
+    /// named here. The fees are collected for `fee_receiver` in an escrow
+    /// this service holds for it ([`super::fees_address`]), from which it
+    /// withdraws to its own balance when it likes; nothing is asked of it.
     ///
     /// After calling this action, the billing system is NOT yet enabled. The
     /// `enable_billing` action must be called explicitly to enable user billing.
@@ -286,7 +285,7 @@ mod service {
     }
 
     /// Empties the sender's named reserve `sub_account`
-    /// (`vserver.<sender>.fuel.<tag>`, see [`super::res_sub_tag`]) into the
+    /// (see [`super::fuel_address`]) into the
     /// sender's main fuel.
     #[action]
     fn del_res_sub(sub_account: String) {
@@ -550,9 +549,19 @@ mod service {
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
 }
 
+/// The escrow type, of this service's own, of a named reserve of fuel
+/// (`vserver.<owner>.<KIND_RESERVE>.<tag>`). Unlike an account's main fuel
+/// (`tokens2::KIND_FUEL`), a reserve is not kept when it is empty: there is one
+/// per credential, and an emptied one leaves no row behind.
+pub const KIND_RESERVE: u8 = crate::services::tokens2::KIND_FIRST_FREE + 16;
+
+/// The escrow type, of this service's own, in which it holds the fees it has
+/// collected for the fee receiver (`vserver.<fee_receiver>.<KIND_FEES>`). The
+/// receiver withdraws from it to its own balance when it likes.
+pub const KIND_FEES: u8 = crate::services::tokens2::KIND_FIRST_FREE + 17;
+
 /// The tag of the named reserve `sub_account`: the 32 hex digits of the
-/// first 16 bytes of the sha-256 of the name. The reserve is the `tokens2`
-/// escrow `vserver.<owner>.fuel.<tag>`.
+/// first 16 bytes of the sha-256 of the name.
 pub fn res_sub_tag(sub_account: &str) -> String {
     let hash = crate::sha256(sub_account.as_bytes());
     let mut tag = [0u8; 16];
@@ -564,20 +573,34 @@ pub fn res_sub_tag(sub_account: &str) -> String {
     tag.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Where an account's fuel is: `vserver.<account>.fuel`, or the named
-/// reserve `vserver.<account>.fuel.<tag>`. Buying fuel, for oneself or for
-/// anyone else, is a `tokens2` transfer to this address in the token
+/// Where an account's fuel is: `vserver.<account>.fuel`, or its named
+/// reserve `vserver.<account>.<KIND_RESERVE>.<tag>`. Buying fuel, for oneself
+/// or for anyone else, is a `tokens2` transfer to this address in the token
 /// `get_billing_token` names.
 pub fn fuel_address(
     account: crate::AccountNumber,
     sub_account: Option<&str>,
 ) -> crate::services::tokens2::Address {
-    crate::services::tokens2::Address {
-        trustee: SERVICE,
-        beneficiary: account,
-        kind: crate::services::tokens2::KIND_FUEL,
-        tag: sub_account.map(res_sub_tag).unwrap_or_default(),
+    match sub_account {
+        None => crate::services::tokens2::Address::held(
+            SERVICE,
+            account,
+            crate::services::tokens2::KIND_FUEL,
+        ),
+        Some(name) => crate::services::tokens2::Address {
+            trustee: SERVICE,
+            beneficiary: account,
+            kind: KIND_RESERVE,
+            tag: res_sub_tag(name),
+        },
     }
+}
+
+/// Where the fees collected for `fee_receiver` are held until it withdraws
+/// them: a `tokens2` transfer by the receiver from this address to its own
+/// balance, of any part.
+pub fn fees_address(fee_receiver: crate::AccountNumber) -> crate::services::tokens2::Address {
+    crate::services::tokens2::Address::held(SERVICE, fee_receiver, KIND_FEES)
 }
 
 #[test]

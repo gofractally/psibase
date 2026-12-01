@@ -142,9 +142,9 @@ interface billing {
 
     /// Purchases the specified amount of resources for the specified user.
     ///
-    /// Not available: it is a transfer into the user's fuel, and the token
-    /// service's plugin has no call that pays into an escrow held for someone
-    /// else. Always an error until it has one.
+    /// Not available yet: it is a transfer into the user's fuel, which waits for
+    /// `transfer.deposit-for` in the token service's plugin. Always an error
+    /// until then.
     donate-gas: func(user: string, amount: string) -> result<_, error>;
 }
 

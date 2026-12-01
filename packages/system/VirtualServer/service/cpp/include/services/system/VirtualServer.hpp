@@ -177,9 +177,9 @@ namespace SystemService
       ///
       /// Resources are billed in `token`, a token of the `tokens2` service: there is
       /// no token of the network's, so the one this service takes is named here.
-      /// The `fee_receiver` account will receive all resource billing fees, in that
-      /// token; it should accept the token (`tokens2::setState(token, accept)`), or
-      /// its fees wait for it as pending transfers.
+      /// The fees are collected for `fee_receiver` in an escrow this service holds
+      /// for it (`feesAddress`), from which it withdraws to its own balance when it
+      /// likes; nothing is asked of it.
       ///
       /// After calling this action, the billing system is NOT yet enabled. The
       /// `enable_billing` action must be called explicitly to enable user billing.
@@ -194,26 +194,38 @@ namespace SystemService
       /// this token to `fuelAddress(account)`.
       std::optional<std::uint32_t> get_billing_token();
 
+      /// The escrow type of a named reserve of fuel. Unlike an account's main
+      /// fuel, a reserve is not kept when it is empty.
+      static constexpr std::uint8_t kindReserve = UserService::Tokens2::Kind::firstFree + 16;
+      /// The escrow type in which the fees collected for the fee receiver are held.
+      static constexpr std::uint8_t kindFees = UserService::Tokens2::Kind::firstFree + 17;
+
       /// Where an account's fuel is: `vserver.<account>.fuel`, or, with a
-      /// `subAccount`, the named reserve `vserver.<account>.fuel.<tag>`, whose tag
-      /// is the first 16 bytes of the sha-256 of the name.
+      /// `subAccount`, the named reserve `vserver.<account>.<kindReserve>.<tag>`,
+      /// whose tag is the first 16 bytes of the sha-256 of the name.
       static UserService::Tokens2Address fuelAddress(psibase::AccountNumber account,
                                                      std::string_view       subAccount = {})
       {
-         auto address = UserService::Tokens2Address::held(service, account,
-                                                          UserService::Tokens2::Kind::fuel);
-         if (!subAccount.empty())
-         {
-            auto hash = psibase::sha256(subAccount.data(), subAccount.size());
-            // The token service reads an all-zero tag as "no tag".
-            bool zero = true;
-            for (std::size_t i = 0; i < 16; ++i)
-               zero = zero && hash[i] == 0;
-            if (zero)
-               hash[15] = 1;
-            address.tag = psio::to_hex(hash.begin(), hash.begin() + 16);
-         }
+         if (subAccount.empty())
+            return UserService::Tokens2Address::held(service, account,
+                                                     UserService::Tokens2::Kind::fuel);
+         auto address = UserService::Tokens2Address::held(service, account, kindReserve);
+         auto hash    = psibase::sha256(subAccount.data(), subAccount.size());
+         // The token service reads an all-zero tag as "no tag".
+         bool zero = true;
+         for (std::size_t i = 0; i < 16; ++i)
+            zero = zero && hash[i] == 0;
+         if (zero)
+            hash[15] = 1;
+         address.tag = psio::to_hex(hash.begin(), hash.begin() + 16);
          return address;
+      }
+
+      /// Where the fees collected for `feeReceiver` are held until it withdraws
+      /// them to its own balance (a `tokens2` transfer of its own, of any part).
+      static UserService::Tokens2Address feesAddress(psibase::AccountNumber feeReceiver)
+      {
+         return UserService::Tokens2Address::held(service, feeReceiver, kindFees);
       }
 
       /// Set the virtual server specs
@@ -238,9 +250,8 @@ namespace SystemService
       /// Returns whether the billing system has been enabled
       bool is_billing_enabled();
 
-      /// Empties the sender's named reserve `sub_account` (the `tokens2` escrow
-      /// `vserver.<sender>.fuel.<tag>`, the tag being the first 16 bytes of the
-      /// sha-256 of the name) into the sender's main fuel.
+      /// Empties the sender's named reserve `sub_account` (`fuelAddress(sender,
+      /// sub_account)`) into the sender's main fuel.
       void del_res_sub(std::string sub_account);
 
       /// Tells the service that the fuel the running transaction is billed to may

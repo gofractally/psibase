@@ -4,55 +4,59 @@ use crate::tables::tables::{BillingConfig, CapacityPricing, CapacityPricingTable
 use crate::tx_cache::{accrual, balance_cache};
 use psibase::{
     ServiceWrapper, Table,
-    services::tokens2::Address,
     services::transact::Wrapper as Transact,
 };
 use std::collections::HashMap;
 
-/// What a fee transfer that has to wait writes in `tokens2`: the row of the
-/// pending transfer `vserver.<fee_receiver>.pending.<tag>` (key and value 103
-/// bytes: its memo and data are empty) and its entry in the by-sender index
-/// (84 bytes).
-pub(crate) const FEE_WAITING_TRANSFER_BYTES: u64 = 103 + 84;
-
-/// The fee receiver's balance record for the token, key and value, when the
-/// waiting transfer is the first thing it has of the token: the record is
-/// created to count what is held for it. It has no escrows listed in it and no
-/// offers.
-pub(crate) const FEE_RECEIVER_RECORD_BYTES: u64 = 72;
-
-/// Upper bound on the bytes of objective state allocated when the fee receiver
-/// is paid during settlement.
+/// Upper bound on the bytes of objective state allocated when fees are paid
+/// into the fee receiver's escrow during settlement.
 ///
-/// * A receiver that accepts the token: 0. Its balance record exists (its
-///   accepting is stored in it) and keeps its size, as does this service's.
-/// * A receiver that only asks: the fees wait, which allocates
-///   `FEE_WAITING_TRANSFER_BYTES`, and `FEE_RECEIVER_RECORD_BYTES` more
-///   whenever the receiver has nothing else of the token.
+/// Only the first payment to a receiver allocates: the escrow cannot be opened
+/// ahead of it (`tokens2` moves no zero amounts, and this service holds nothing
+/// when billing is initialized), and it is kept when empty, so every payment
+/// after the first rewrites rows that keep their size. What the first one
+/// allocates depends on the receiver's balance record for the token, where an
+/// escrow it may withdraw from is listed while there is room:
 ///
-/// The allowance counts state rows only. `tokens2`'s history and UI events
-/// are handed to the node with `emitEvent`, which is not a database write and
-/// takes nothing from it.
+/// * the receiver has a record: it grows by one entry, `FEES_OPEN_INLINE_BYTES`;
+/// * it has none (it has never had anything of the token): the record is
+///   created with that entry in it, `FEES_OPEN_NEW_RECORD_BYTES`;
+/// * its record is full (16 escrows listed): the escrow is a row of its own,
+///   `FEES_OPEN_ROW_BYTES`.
 ///
-/// Measured, not estimated: tests/chain.rs asserts each of these numbers
-/// against what `Transact` attributed to the system account
-/// (`settlement_fees_wait_for_a_receiver_that_only_asks`,
-/// `settlement_pays_an_accepting_fee_receiver`). Requalify them when the rows
-/// of `tokens2` (its `RecordTable` and `PendingTable`) or the serialization
-/// format change.
-pub(crate) const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 =
-    FEE_WAITING_TRANSFER_BYTES + FEE_RECEIVER_RECORD_BYTES;
+/// The bound is the largest of the three. The allowance counts state rows
+/// only: `tokens2`'s events are handed to the node with `emitEvent`, which is
+/// not a database write.
+///
+/// Measured, not estimated: tests/chain.rs asserts each number against what
+/// `Transact` attributed to the system account (`settlement_pays_fees_into_the_
+/// receivers_escrow`, `settlement_opens_escrows_in_full_records`). Requalify
+/// them when the rows of `tokens2` (its `RecordTable` and `EscrowTable`) or the
+/// serialization format change.
+pub(crate) const FEE_RECEIVER_CREDIT_MAX_BYTES: u64 = 106;
+#[cfg(test)]
+pub(crate) const FEES_OPEN_INLINE_BYTES: u64 = 23;
+#[cfg(test)]
+pub(crate) const FEES_OPEN_NEW_RECORD_BYTES: u64 = 95;
+#[cfg(test)]
+pub(crate) const FEES_OPEN_ROW_BYTES: u64 = 106;
 
-/// Pays fees out to the configured `fee_receiver`: a transfer from this
-/// service's balance to the receiver's.
+/// The allowance under which a payer is charged. Charging allocates nothing,
+/// so this is the smallest allowance there is: it is there because a named
+/// reserve is not kept when it is empty, so charging one its last unit frees
+/// its row, and what is freed during settlement has to be the system
+/// account's as well (user billing is over).
+const PAYER_CHARGE_MAX_BYTES: u64 = 1;
+
+/// Pays the fees collected into the escrow held for the `fee_receiver`.
 pub fn credit_fee_receiver(amount: u64) {
     if amount > 0 {
         let c = BillingConfig::get_assert();
-        // [DB WRITE] Allocates when the receiver has not accepted the token (the
-        // fees then wait for it). User billing is over by now, so it is attributed
-        // to the system account.
+        // [DB WRITE] The first payment to a receiver opens its escrow, which
+        // allocates. User billing is over by now, so it is attributed to the
+        // system account.
         Transact::call().systemWrite(FEE_RECEIVER_CREDIT_MAX_BYTES);
-        fuel::transfer(c.token, fuel::own(), Address::own(c.fee_receiver), amount);
+        fuel::transfer(c.token, fuel::own(), fuel::fees(c.fee_receiver), amount);
         Transact::call().systemWrite(0);
     }
 }
@@ -89,11 +93,18 @@ pub fn reconcile() {
             {
                 balance_cache::insufficient(*account, sub.clone());
             }
-            // [DB WRITE] No allocation and nothing freed: the payer's fuel escrow
-            // exists (it holds at least `cost`) and is kept when it reaches zero;
-            // this service's balance record exists since `init_billing`, which
-            // stored its offers in it. Both rows keep their size.
+            // [DB WRITE] No allocation: the payer's escrow exists (it holds at
+            // least `cost`), and this service's balance record exists since
+            // `init_billing`, which stored its offers in it. Both keep their size.
+            // An account's main fuel is kept when it reaches zero; a named reserve
+            // is not, and its row is freed here on the system account.
+            if sub.is_some() {
+                Transact::call().systemWrite(PAYER_CHARGE_MAX_BYTES);
+            }
             fuel::transfer(token, fuel::fuel(*account, sub), fuel::own(), cost);
+            if sub.is_some() {
+                Transact::call().systemWrite(0);
+            }
         }
     }
 
@@ -119,8 +130,9 @@ pub fn reconcile() {
     for ((account, sub), net, _) in &payer_accruals {
         if *net > 0 {
             // [DB WRITE] No allocation: a payer is refunded for bytes freed in a
-            // transaction whose bandwidth it was charged for first, out of a fuel
-            // escrow that therefore exists; the escrow is kept when empty.
+            // transaction whose bandwidth it was charged for first, out of an
+            // escrow that therefore exists and holds something; the refund is
+            // added to it.
             fuel::transfer(token, fuel::own(), fuel::fuel(*account, sub), *net as u64);
         }
     }

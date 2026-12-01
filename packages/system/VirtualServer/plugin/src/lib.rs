@@ -211,9 +211,11 @@ impl Billing for VirtualServerPlugin {
         );
 
         // Fuel for someone else is one transfer, from the donor's balance to
-        // `vserver.<user>.fuel`. The token service's plugin can pay into an
-        // escrow held for the signed-in user only (`transfer.deposit`), and a
-        // plugin can add actions on its own service only.
+        // `vserver.<user>.fuel`. The token service's plugin can so far pay into
+        // an escrow held for the signed-in user only (`transfer.deposit`), and a
+        // plugin can add actions on its own service only. This becomes a call to
+        // tokens2's `transfer.deposit-for(token, custodian, beneficiary, kind,
+        // amount, memo)` once the token service's plugin has it.
         Err(ErrorType::NotAvailable(format!(
             "the token service's plugin cannot yet pay into the fuel of another account ({user})"
         ))

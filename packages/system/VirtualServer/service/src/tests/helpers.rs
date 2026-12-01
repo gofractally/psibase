@@ -3,7 +3,7 @@ use psibase::{
     AccountNumber, ChainEmptyResult, InnerTraceEnum, Push, ServiceWrapper, account,
     services::tokens::{Precision, Quantity, TID},
     services::tokens2::{self, Address, STATE_ACCEPT},
-    services::virtual_server::fuel_address,
+    services::virtual_server::{fees_address, fuel_address},
     tester::PRODUCER_ACCOUNT,
 };
 
@@ -13,7 +13,8 @@ pub(super) type Tokens2 = tokens2::Wrapper;
 
 /// The account that issues the billing token in these tests.
 pub(super) const ISSUER: AccountNumber = account!("issuer");
-/// The fee receiver the tests use unless they name another: it accepts the token.
+/// The fee receiver the tests use unless they name another. It has accepted
+/// the token, so it has a balance record for it.
 pub(super) const FEES: AccountNumber = account!("fees");
 
 pub(super) fn assert_error(result: ChainEmptyResult, message: &str) {
@@ -201,7 +202,21 @@ pub(super) fn system_writes(trace: &psibase::TransactionTrace) -> Vec<i64> {
     writes
 }
 
-/// Their total.
-pub(super) fn system_bytes(trace: &psibase::TransactionTrace) -> i64 {
-    system_writes(trace).iter().sum()
+/// What is in an escrow, asked by its beneficiary. Asked as a query, which is
+/// not billed.
+pub(super) fn escrow_balance(chain: &psibase::Chain, token_id: TID, address: Address) -> u64 {
+    let trace = chain.run_action(
+        psibase::RunMode::RPC,
+        false,
+        Tokens2::pack_from(address.beneficiary).getEscrow(token_id, address),
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error_text());
+    psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval)
+        .unwrap()
+        .value
+}
+
+/// The fees collected for `receiver` and not yet withdrawn.
+pub(super) fn fees_held(chain: &psibase::Chain, token_id: TID, receiver: AccountNumber) -> u64 {
+    escrow_balance(chain, token_id, fees_address(receiver))
 }

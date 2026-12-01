@@ -256,21 +256,18 @@ mod service {
     ///
     /// Resources are billed in `token`, a token of the `tokens2` service: there is
     /// no token of the network's, so the one this service takes is named here.
-    /// This publishes the service's offers for it: fuel (`vserver.<account>.fuel`),
-    /// which anybody may then open and pay into for anybody, and the reserve of
-    /// each capacity-priced resource.
+    /// This publishes the service's offers for it: fuel (`vserver.<account>.fuel`)
+    /// and named reserves of fuel, which anybody may then open and pay into for
+    /// anybody; the reserve of each capacity-priced resource; and the escrow the
+    /// fees are collected in.
     ///
-    /// The `fee_receiver` account will receive all resource billing fees, as
-    /// transfers of `token` to its balance. It should accept the token
-    /// (`tokens2::setState(token, accept)`) before billing is enabled:
-    /// * if it accepts, its fees land in its balance;
-    /// * if it only asks (the default), each transaction's fees wait for it as a
-    ///   pending transfer `vserver.<fee_receiver>.pending.<tag>`, which it accepts
-    ///   later; settlement allows for the row that takes;
-    /// * if it rejects the token, the fee transfer fails and with it every billed
-    ///   transaction that owes a fee.
-    /// `tokens2` tells nobody an account's state for a token, so this cannot be
-    /// checked here.
+    /// The fees are collected for `fee_receiver` in an escrow this service holds
+    /// for it (`psibase::services::virtual_server::fees_address`). A deposit into
+    /// an escrow by its trustee lands whatever the beneficiary's state for the
+    /// token is, so nothing is asked of the receiver and nothing it does can stop
+    /// a settlement. It withdraws to its own balance when it likes, with a
+    /// `tokens2` transfer of its own, of any part; that stays true of an escrow
+    /// whose beneficiary is no longer the fee receiver.
     ///
     /// After calling this action, the billing system is NOT yet enabled. The
     /// `enable_billing` action must be called explicitly to enable user billing.
@@ -285,13 +282,13 @@ mod service {
 
         BillingConfig::initialize(fee_receiver, token);
 
-        Tokens2::call().setOffer(token, psibase::services::tokens2::KIND_FUEL, Some(fuel::FUEL_SETTINGS));
-        for pricing in &CapacityPricingTable::read().get_index_pk() {
-            Tokens2::call().setOffer(
-                token,
-                fuel::relay_kind(pricing.resource()),
-                Some(fuel::RELAY_SETTINGS),
-            );
+        let pricing_index = CapacityPricingTable::read().get_index_pk();
+        let relays: Vec<_> = (&pricing_index)
+            .into_iter()
+            .map(|pricing| pricing.resource())
+            .collect();
+        for (kind, settings) in fuel::offers(relays.into_iter()) {
+            Tokens2::call().setOffer(token, kind, Some(settings));
         }
 
         let pricing = CapacityPricing::get_assert(Disk);
@@ -356,8 +353,8 @@ mod service {
     }
 
     // Fuel is bought with a `tokens2` transfer, by anybody for anybody, to
-    // `vserver.<account>.fuel` (or `vserver.<account>.fuel.<tag>` for a named
-    // reserve; `psibase::services::virtual_server::fuel_address`). This service
+    // `vserver.<account>.fuel` (or to a named reserve of it;
+    // `psibase::services::virtual_server::fuel_address`). This service
     // takes no part in it and is not told: it reads the escrow when a balance is
     // needed, and settles against it at the end of each transaction.
 
@@ -382,11 +379,8 @@ mod service {
         CpuLimit::rpc().setCpuLimit(get_cpu_limit(account, sub));
     }
 
-    /// Empties the sender's named reserve `sub_account`
-    /// (`vserver.<sender>.fuel.<tag>`) into the sender's main fuel.
-    ///
-    /// The reserve's escrow itself stays, empty: the token service keeps a fuel
-    /// escrow when it reaches zero.
+    /// Empties the sender's named reserve `sub_account` into the sender's main
+    /// fuel. An empty reserve is not kept: its row goes with its last unit.
     #[action]
     fn del_res_sub(sub_account: String) {
         let Some(config) = BillingConfig::get() else {
