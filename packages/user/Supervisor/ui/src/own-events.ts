@@ -208,6 +208,8 @@ type Socket = { socket: WebSocket; codec: Codec; token: string; ready: boolean }
 
 let live: Live | undefined;
 let wire: Socket | undefined;
+// What to do when the node says something changed (see registerOwnEvents).
+let chainMoved: () => void = () => {};
 // The node wants a number used once per socket; these are used once at all.
 let lastSub = 0;
 
@@ -266,6 +268,9 @@ const received = (from: Socket, data: ArrayBuffer) => {
     if (!message || (read.sub !== undefined && read.sub !== to.sub)) return;
     if (message.kind === "result" || message.kind === "events")
         to.block = Math.max(to.block, message.block);
+    // Events, a reset, a gap: something changed, and the page will ask its
+    // service again because of it. It is not to be answered from memory.
+    if (message.kind !== "result") chainMoved();
     if (message.kind === "result") {
         tell(to, message);
         to.held?.forEach((events) => tell(to, events));
@@ -326,8 +331,16 @@ export const ownEventsTokenIs = (token: string | undefined) => {
 export const registerOwnEvents = (
     handlers: CallHandler[],
     identify: (callerOrigin: string) => Promise<OwnEventsIdentity>,
-) =>
-    addCallHandler(handlers, isOwnEventsRequest, async (msg) => {
+    /**
+     * Called when the node's word that something changed is passed on to
+     * the page (events, a reset, a gap): the supervisor forgets the query
+     * answers it remembers, since the page asks again because of it
+     * (plugin-host.ts `chainMoved`).
+     */
+    moved: () => void = () => {},
+) => {
+    chainMoved = moved;
+    return addCallHandler(handlers, isOwnEventsRequest, async (msg) => {
         const request = msg.data;
         if (request.action === "stop") {
             if (live?.id === request.id) end();
@@ -363,3 +376,4 @@ export const registerOwnEvents = (
             tell(mine, { kind: "closed" });
         }
     });
+};

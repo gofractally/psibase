@@ -242,10 +242,17 @@ describe("the relay", () => {
         const handlers: CallHandler[] = [];
         const asked: string[] = [];
         let token: string | undefined = "tok";
-        registerOwnEvents(handlers, async (origin) => {
-            asked.push(origin);
-            return { app: "myapp", origin, token };
-        });
+        // How often the supervisor was told that the chain moved (it
+        // forgets the query answers it remembers then).
+        let moved = 0;
+        registerOwnEvents(
+            handlers,
+            async (origin) => {
+                asked.push(origin);
+                return { app: "myapp", origin, token };
+            },
+            () => moved++,
+        );
         const ask = (id: string, query?: string) =>
             handlers[0].dispatch({
                 // A page cannot choose the service or give a token: anything
@@ -298,8 +305,13 @@ describe("the relay", () => {
         expect(posted).toEqual([]);
 
         say(first, result(sub, 5, 200, '{"data":1}'));
+        // An answer is no news of a change; events are, each time they
+        // are passed on, and the page will ask its service again for them.
+        const before = moved;
         say(first, events(7, sub, mine, empty));
+        expect(moved).toBe(before + 1);
         say(first, events(7, sub + 1, mine));
+        expect(moved).toBe(before + 1); // another subscription's: not passed on
         expect(payloads(0)).toEqual([
             { kind: "result", block: 5, status: 200, body: '{"data":1}' },
             { kind: "events", block: 6, bodies: [new Uint8Array(mine)] },
@@ -315,6 +327,7 @@ describe("the relay", () => {
         // A reset is the whole socket's; a gap is this subscription's.
         say(first, reset(8));
         say(first, gap(sub, 4));
+        expect(moved).toBe(before + 3);
         expect(payloads(3)).toEqual([
             { kind: "reset", block: 8 },
             { kind: "gap", block: 4 },

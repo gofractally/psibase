@@ -102,6 +102,17 @@ const forgetAnswers = () => {
     pausedUntil = Date.now() + PAUSE_AFTER_WRITE_MS;
 };
 
+/**
+ * The node told this supervisor that something changed on the chain: an
+ * event it relays to a page. What is remembered may be older than that,
+ * and the page is about to ask again because of it, so the memory is
+ * emptied and paused as after a write of this supervisor's own. (It is
+ * paused and not only emptied: an event is sent when its transaction runs,
+ * and what a query answers changes when the block is done, so the page's
+ * first read may come too soon and its next must reach the node too.)
+ */
+export const chainMoved = () => forgetAnswers();
+
 export class PluginHost implements HostInterface {
     private supervisor: Supervisor;
 
