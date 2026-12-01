@@ -368,18 +368,30 @@ namespace SystemService
          return false;
       }
 
-      // Whether this node serves `app`'s pages to someone who is not signed
-      // in to an account. The one place that decides it.
+      // Whether this node answers a request to `app`'s host from someone
+      // who is not signed in to an account. The one place that decides it.
       //
-      // The rule (gofractally/psibase#2285): this is each node operator's
-      // decision, not chain state. An operator may list apps it serves to
-      // signed-out visitors, whose requests are then charged to the app;
-      // for every other app the visitor is told to sign in and pays for
-      // their own use. The operator's list does not exist yet, so today no
-      // app is served signed out.
-      bool servedSignedOut(AccountNumber /*app*/)
+      // The rule (gofractally/psibase#2285, gofractally/psibase#2328
+      // section 2): this is each node operator's decision, not chain
+      // state. A request with no session is the app's own: it is counted
+      // against the app's host (usage identity `host:<app>`) and answered
+      // while that account is in credit with the operator. For every
+      // other app the visitor is told to sign in and pays for their own
+      // use.
+      //
+      // INTERIM: the operator's list and the credit do not exist yet. Until
+      // they do, one app is served signed out on every node: the network's
+      // front page, `www`, which is what a visitor is shown before there is
+      // anything to sign in to. Only its pages and files are (GET and
+      // HEAD); what it asks of other services through `/proxy/` is not, so
+      // being served signed out opens nothing but the app's own content.
+      bool servedSignedOut(AccountNumber app, const HttpRequest& req)
       {
-         return false;
+         if (app != AccountNumber{"www"})
+            return false;
+         if (req.method != "GET" && req.method != "HEAD")
+            return false;
+         return !req.path().starts_with("/proxy/");
       }
 
       // True for a top-level page load, where a redirect is the right answer.
@@ -626,9 +638,9 @@ namespace SystemService
       // (guestMayRequest).
       bool navigation = isNavigation(req);
       bool guestOnly  = !session.user && !session.guest.empty();
-      if (requireIdentity && !gateExempt(service, req) &&
-          (!session.billable() ||
-           (navigation && !session.user && !servedSignedOut(*service_opt)) ||
+      bool signedOutApp = !session.user && servedSignedOut(*service_opt, req);
+      if (requireIdentity && !gateExempt(service, req) && !signedOutApp &&
+          (!session.billable() || (navigation && !session.user) ||
            (!navigation && guestOnly && !guestMayRequest(*service_opt, req))))
       {
          if (navigation)
