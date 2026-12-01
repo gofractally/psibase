@@ -270,6 +270,8 @@ await step("the wallet shows a native SegWit testnet address made from the vault
     await page.goto(`${WALLET}/`);
     await page.getByTestId("balance").getByText("0.0015").waitFor({ timeout: T });
     check(prompts() === 0, "looking at the wallet asked for the passkey");
+    // Funds have arrived: the wallet says to write the recovery phrase down.
+    await page.getByTestId("backup-reminder").waitFor({ timeout: T });
     await shot("4-funded");
     return segwit;
 });

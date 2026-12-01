@@ -1,4 +1,5 @@
 import { Activity } from "@/components/activity";
+import { BackupReminder } from "@/components/backup-reminder";
 import { Overview } from "@/components/overview";
 
 import { useIsDesktop } from "@/hooks/use-is-desktop";
@@ -17,6 +18,7 @@ export const Home = () => {
                     <Overview />
                 </div>
             )}
+            <BackupReminder />
             <Activity />
         </div>
     );
