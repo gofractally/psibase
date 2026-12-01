@@ -708,6 +708,61 @@ void to_openmetrics_text(const Perf& perf, S& stream)
 // Usage metering (gofractally/psibase#2270): totals per kind of identity.
 // No per-identity labels: their number is not bounded by anything the
 // operator controls, and client addresses would leave the node.
+// The event ring's counters (gofractally/psibase#2311): what the chain
+// thread wrote, and how long it waited for the ring's two readers
+void write_om_events(const Perf& perf, auto& stream)
+{
+   if (!perf.events)
+      return;
+   const auto& e       = *perf.events;
+   auto        counter = [&](std::string_view name, std::string_view unit, std::string_view help,
+                      const std::string& value)
+   {
+      write_om_descriptor(name, "counter", unit, help, stream);
+      std::string line{name};
+      line += "_total ";
+      line += value;
+      line += '\n';
+      stream.write(line.data(), line.size());
+   };
+   auto count   = [](std::uint64_t n) { return std::to_string(n); };
+   auto seconds = [](std::uint64_t us) { return std::to_string(us) + "e-6"; };
+   counter("psinode_events_written", "", "Events copied into the event ring", count(e.written));
+   counter("psinode_events_skipped", "", "Events no reader wanted", count(e.skipped));
+   counter("psinode_events_published", "", "Transactions and block ends published to the ring",
+           count(e.published));
+   counter("psinode_events_dispatch_waits", "",
+           "Times the chain thread waited for the socket dispatch thread", count(e.dispatchWaits));
+   counter("psinode_events_dispatch_wait_seconds", "seconds",
+           "Time the chain thread waited for the socket dispatch thread",
+           seconds(e.dispatchWaitMicros));
+   counter("psinode_events_dispatch_late", "",
+           "Times the chain thread went on without the socket dispatch thread",
+           count(e.dispatchLate));
+   counter("psinode_events_dispatch_lapped", "",
+           "Times the socket dispatch thread was written over", count(e.dispatchLapped));
+   counter("psinode_events_indexed_blocks", "", "Blocks whose history was indexed",
+           count(e.indexedBlocks));
+   counter("psinode_events_index_lag_waits", "",
+           "Times the chain thread waited for the history indexer between transactions",
+           count(e.indexLagWaits));
+   counter("psinode_events_index_lag_wait_seconds", "seconds",
+           "Time the chain thread waited for the history indexer between transactions",
+           seconds(e.indexLagWaitMicros));
+   counter("psinode_events_index_late", "",
+           "Times the chain thread went on within a block without the history indexer",
+           count(e.indexLate));
+   counter("psinode_events_index_room_waits", "",
+           "Times the chain thread waited rather than write over unread history",
+           count(e.indexRoomWaits));
+   counter("psinode_events_index_room_wait_seconds", "seconds",
+           "Time the chain thread waited rather than write over unread history",
+           seconds(e.indexRoomWaitMicros));
+   counter("psinode_events_index_end_wait_seconds", "seconds",
+           "Time the chain thread waited for the history index at the end of a block",
+           seconds(e.indexEndWaitMicros));
+}
+
 void write_om_usage(const std::vector<psibase::UsageMeter::KindTotal>& totals, auto& stream)
 {
    if (totals.empty())
@@ -2044,6 +2099,7 @@ void run(const std::string&              db_path,
                 TextWriter        stream{data};
                 write_om_mem(result, stream);
                 write_om_tasks(result, stream);
+                write_om_events(result, stream);
                 write_om_usage(usage, stream);
                 stream.write("# EOF\n", 6);
                 return data;
