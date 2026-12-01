@@ -1,0 +1,356 @@
+//! Drawing: the wallet's state as a frame. Nothing here changes anything.
+
+use crate::{Mode, Tab, Wallet, FORM_LABELS, TABS};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState};
+use ratatui::Frame;
+use tokens2_client_api::{self as api, sync};
+
+const DIM: Style = Style::new().fg(Color::DarkGray);
+const HEAD: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+const PICK: Style = Style::new().add_modifier(Modifier::REVERSED);
+
+fn tab_title(w: &Wallet, tab: Tab) -> String {
+    let summary = w.summary.as_ref();
+    match tab {
+        Tab::Balances => " 1 Balances ".to_string(),
+        Tab::Waiting => match summary.map_or(0, |s| s.waiting_for_me + s.waiting_from_me) {
+            0 => " 2 Waiting ".to_string(),
+            n => format!(" 2 Waiting ({n}) "),
+        },
+        Tab::Activity => " 3 Activity ".to_string(),
+        Tab::Requests => match summary.map_or(0, |s| s.open_requests) {
+            0 => " 4 Requests ".to_string(),
+            n => format!(" 4 Requests ({n}) "),
+        },
+    }
+}
+
+/// The tab drawn at column `x` of the first row.
+pub fn tab_at(w: &Wallet, x: u16) -> Option<Tab> {
+    let mut start = 0u16;
+    for tab in TABS {
+        let width = tab_title(w, tab).chars().count() as u16;
+        if x >= start && x < start + width {
+            return Some(tab);
+        }
+        start += width + 1;
+    }
+    None
+}
+
+/// The first row of the shown list that is on screen (lists start at the
+/// top until the selection passes the bottom).
+pub fn first_row(_w: &Wallet) -> usize {
+    0
+}
+
+fn state_words(state: &str) -> &'static str {
+    match state {
+        api::state::ACCEPT => "arrive",
+        api::state::REJECT => "refused",
+        _ => "wait for you",
+    }
+}
+
+fn table<'a>(header: &[&'a str], rows: Vec<Row<'a>>, widths: &[Constraint]) -> Table<'a> {
+    Table::new(rows, widths.to_vec())
+        .header(Row::new(header.iter().map(|h| Cell::from(*h)).collect::<Vec<_>>()).style(HEAD))
+        .row_highlight_style(PICK)
+        .column_spacing(2)
+}
+
+fn right(text: &str) -> Cell<'static> {
+    Cell::from(Line::from(text.to_string()).right_aligned())
+}
+
+fn list<T>(
+    frame: &mut Frame,
+    area: Rect,
+    list: &crate::List<T>,
+    empty: &str,
+    table: Table,
+) {
+    if !list.loaded {
+        frame.render_widget(Paragraph::new("  …").style(DIM), area);
+        return;
+    }
+    if list.rows.is_empty() {
+        frame.render_widget(Paragraph::new(format!("\n  {empty}")).style(DIM), area);
+        return;
+    }
+    let mut state = TableState::default().with_selected(Some(list.selected));
+    frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn more<T>(list: &crate::List<T>) -> &'static str {
+    if list.loading {
+        "loading more…"
+    } else if list.info.has_next_page {
+        "↓ more below"
+    } else {
+        ""
+    }
+}
+
+fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
+    let rows = w
+        .balances
+        .rows
+        .iter()
+        .map(|b| {
+            Row::new(vec![
+                Cell::from(b.token.label()).style(Style::new().add_modifier(Modifier::BOLD)),
+                right(&b.amount),
+                right(&b.held_for_me),
+                right(&b.held_for_others),
+                Cell::from(state_words(&b.state)),
+            ])
+        })
+        .collect();
+    let widths = [
+        Constraint::Length(10),
+        Constraint::Length(20),
+        Constraint::Length(18),
+        Constraint::Length(18),
+        Constraint::Min(8),
+    ];
+    let header = ["TOKEN", "         SPENDABLE", "     HELD FOR YOU", "  YOU HOLD FOR OTHERS", "DEPOSITS"];
+    list(frame, area, &w.balances, "You hold no tokens yet.", table(&header, rows, &widths));
+}
+
+fn waiting(frame: &mut Frame, area: Rect, w: &Wallet) {
+    let rows = w
+        .waiting
+        .rows
+        .iter()
+        .map(|t| {
+            let (way, who) = if t.incoming { ("for you, from", &t.creditor) } else { ("you sent to", &t.debitor) };
+            Row::new(vec![
+                Cell::from(way),
+                Cell::from(who.clone()),
+                right(&t.amount),
+                Cell::from(t.token.clone()),
+                Cell::from(t.memo.clone()),
+            ])
+        })
+        .collect();
+    let widths = [
+        Constraint::Length(14),
+        Constraint::Length(14),
+        Constraint::Length(18),
+        Constraint::Length(8),
+        Constraint::Min(4),
+    ];
+    let header = ["WAITS", "ACCOUNT", "            AMOUNT", "TOKEN", "MEMO"];
+    list(frame, area, &w.waiting, "Nothing waits: no transfer to accept, none of yours unaccepted.", table(&header, rows, &widths));
+}
+
+fn activity(frame: &mut Frame, area: Rect, w: &Wallet) {
+    let rows = w
+        .activity
+        .rows
+        .iter()
+        .map(|a| {
+            let (sign, colour) = match a.effect.as_str() {
+                "incoming" => ("+", Color::Green),
+                "outgoing" => ("-", Color::Red),
+                _ => (" ", Color::Gray),
+            };
+            let with = match a.effect.as_str() {
+                "incoming" => &a.from_holder,
+                _ => &a.to_holder,
+            };
+            Row::new(vec![
+                Cell::from(a.time.chars().take(19).collect::<String>().replace('T', " ")),
+                Cell::from(a.kind.clone()),
+                Cell::from(Line::from(format!("{sign}{}", a.amount)).right_aligned()).style(Style::new().fg(colour)),
+                Cell::from(a.token.clone()),
+                Cell::from(with.clone()),
+                Cell::from(a.memo.clone()),
+            ])
+        })
+        .collect();
+    let widths = [
+        Constraint::Length(19),
+        Constraint::Length(13),
+        Constraint::Length(18),
+        Constraint::Length(8),
+        Constraint::Length(14),
+        Constraint::Min(4),
+    ];
+    let header = ["WHEN", "WHAT", "            AMOUNT", "TOKEN", "WITH", "MEMO"];
+    list(frame, area, &w.activity, "Nothing has happened yet.", table(&header, rows, &widths));
+}
+
+fn requests(frame: &mut Frame, area: Rect, w: &Wallet) {
+    let rows = w
+        .requests
+        .rows
+        .iter()
+        .map(|r| {
+            let colour = match r.status.as_str() {
+                api::status::CONFIRMED => Color::Green,
+                api::status::FAILED => Color::Red,
+                _ => Color::Yellow,
+            };
+            let outcome = if r.error.is_empty() { r.transaction.chars().take(16).collect() } else { r.error.clone() };
+            Row::new(vec![
+                Cell::from(format!("{}", r.id)),
+                Cell::from(r.status.clone()).style(Style::new().fg(colour)),
+                Cell::from(r.what.clone()),
+                Cell::from(outcome),
+            ])
+        })
+        .collect();
+    let widths = [Constraint::Length(4), Constraint::Length(10), Constraint::Length(34), Constraint::Min(8)];
+    let header = ["#", "STATUS", "WHAT YOU ASKED", "TRANSACTION, OR WHY NOT"];
+    list(frame, area, &w.requests, "You have asked for nothing in this session.", table(&header, rows, &widths));
+}
+
+fn popup(frame: &mut Frame, area: Rect, width: u16, height: u16, title: &str) -> Rect {
+    let width = width.min(area.width.saturating_sub(2));
+    let height = height.min(area.height);
+    let rect = Rect::new(
+        area.x + (area.width.saturating_sub(width)) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+    let block = Block::default().borders(Borders::ALL).title(title.to_string()).border_style(Style::new().fg(Color::Cyan));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    inner
+}
+
+fn form(frame: &mut Frame, area: Rect, form: &crate::Form) {
+    let inner = popup(frame, area, 56, 8, " Send ");
+    for (i, label) in FORM_LABELS.iter().enumerate() {
+        if i as u16 >= inner.height {
+            break;
+        }
+        let focused = i == form.focus;
+        let line = Line::from(vec![
+            Span::styled(format!("{label:>7}  "), if focused { HEAD } else { DIM }),
+            Span::raw(form.fields[i].clone()),
+        ]);
+        frame.render_widget(Paragraph::new(line), Rect::new(inner.x, inner.y + i as u16, inner.width, 1));
+        if focused {
+            frame.set_cursor_position((inner.x + 9 + form.fields[i].chars().count() as u16, inner.y + i as u16));
+        }
+    }
+    if inner.height > 5 {
+        let note = Paragraph::new("clpsi will ask you to confirm before anything is signed.").style(DIM);
+        frame.render_widget(note, Rect::new(inner.x, inner.y + 5, inner.width, 1));
+    }
+}
+
+fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
+    let inner = popup(frame, area, 60, 12, &format!(" Token {} ", token.label()));
+    let balance = w.balances.rows.iter().find(|b| b.token.id == token.id);
+    let mut lines = vec![
+        Line::from(format!("  number        #{}", token.id)),
+        Line::from(format!("  symbol        {}", if token.symbol.is_empty() { "(none)" } else { &token.symbol })),
+        Line::from(format!("  decimals      {}", token.precision)),
+        Line::from(format!("  issued        {}", token.issued)),
+        Line::from(format!("  burned        {}", token.burned)),
+        Line::from(format!("  at most       {}", token.max_issued)),
+        Line::from(format!("  recallable    {}", if token.unrecallable { "no" } else { "yes, by its issuer" })),
+    ];
+    if let Some(balance) = balance {
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("  you can spend {}", balance.amount)));
+        lines.push(Line::from(format!("  deposits      {}", state_words(&balance.state))));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+pub fn wallet(frame: &mut Frame, w: &Wallet) {
+    let area = frame.area();
+    if area.height < 4 || area.width < 30 {
+        frame.render_widget(Paragraph::new("too small"), area);
+        return;
+    }
+    let [tabs, status, body, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    // The tabs.
+    let mut spans = Vec::new();
+    for tab in TABS {
+        let style = if tab == w.tab {
+            Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(Color::Gray)
+        };
+        spans.push(Span::styled(tab_title(w, tab), style));
+        spans.push(Span::raw(" "));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), tabs);
+
+    // Whether what is shown is current.
+    let line = match &w.summary {
+        None => Line::styled("  reading your wallet from the network…", DIM),
+        Some(s) => {
+            let who = if s.user.is_empty() { "not signed in: only what is public".to_string() } else { s.user.clone() };
+            let state = match s.status.as_str() {
+                sync::LIVE => Span::styled(format!("current as of block {}", s.block), Style::new().fg(Color::Green)),
+                sync::STALE => Span::styled(
+                    format!("as of block {}, NOT current: {}", s.block, s.reason),
+                    Style::new().fg(Color::LightRed),
+                ),
+                _ => Span::styled("starting", DIM),
+            };
+            Line::from(vec![Span::styled(format!("  {who}  ·  "), DIM), state])
+        }
+    };
+    frame.render_widget(Paragraph::new(line), status);
+
+    match w.tab {
+        Tab::Balances => balances(frame, body, w),
+        Tab::Waiting => waiting(frame, body, w),
+        Tab::Activity => activity(frame, body, w),
+        Tab::Requests => requests(frame, body, w),
+    }
+
+    // The foot: the command line, or what the last command came to.
+    let below = match w.tab {
+        Tab::Balances => more(&w.balances),
+        Tab::Waiting => more(&w.waiting),
+        Tab::Activity => more(&w.activity),
+        Tab::Requests => more(&w.requests),
+    };
+    match &w.mode {
+        Mode::Command(text) => {
+            frame.render_widget(Paragraph::new(format!(":{text}")), foot);
+            frame.set_cursor_position((foot.x + 1 + text.chars().count() as u16, foot.y));
+        }
+        _ => {
+            let style = if w.failed {
+                Style::new().fg(Color::LightRed)
+            } else if w.busy {
+                Style::new().fg(Color::Yellow)
+            } else {
+                Style::new().fg(Color::Green)
+            };
+            let mut spans = vec![Span::styled(format!(" {}", w.message), style)];
+            if !below.is_empty() {
+                spans.push(Span::styled(format!("   {below}"), DIM));
+            }
+            frame.render_widget(Paragraph::new(Line::from(spans)), foot);
+        }
+    }
+
+    match &w.mode {
+        Mode::Form(f) => form(frame, body, f),
+        Mode::Token(t) => token(frame, body, w, t),
+        _ => {}
+    }
+}

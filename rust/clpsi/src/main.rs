@@ -1,0 +1,349 @@
+//! clpsi: the interactive terminal client for psibase.
+//!
+//! It is the second host of an app's client side (the first is a browser):
+//! it loads the app's client plugin and its terminal view, both plain wasm
+//! modules, carries every message between them as a broker, and gives them
+//! the network, the user's keys and the terminal.
+//!
+//! ```text
+//! clpsi -a https://psibase.example key import alice.pem --name alice
+//! clpsi -a https://psibase.example login alice
+//! clpsi tokens2                                   the wallet, full screen
+//! clpsi describe tokens2                          its client plugin's methods, events, tables
+//! clpsi call tokens2 balances '{"page":{"first":10}}'
+//! clpsi call tokens2 send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
+//! ```
+
+mod apps;
+mod broker;
+mod config;
+mod driver;
+mod events;
+mod node;
+mod reflect;
+mod screen;
+mod tui;
+mod vault;
+mod wasm;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use config::{Home, Session};
+use driver::{Driver, Unattended};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use vault::Vault;
+
+/// A line for the developer: what modules log, what the broker refused.
+/// To the file `$CLPSI_LOG`, if it is set (the terminal is the app's).
+pub fn dev_log(line: &str) {
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("CLPSI_LOG") {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+#[derive(Parser)]
+#[command(name = "clpsi", version, about = "The interactive terminal client for psibase")]
+struct Cli {
+    #[command(flatten)]
+    node: NodeOptions,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args, Clone)]
+struct NodeOptions {
+    /// The node: https://psibase.example. Remembered by `login`.
+    #[arg(short = 'a', long, global = true)]
+    api: Option<String>,
+    /// Reach the node through a local socket: unix:/path/to/socket
+    #[arg(long, global = true)]
+    proxy: Option<String>,
+    /// A certificate authority to trust besides the system's (a PEM file)
+    #[arg(long, global = true)]
+    cacert: Option<String>,
+    /// An operator's allowance: say `x-psibase-local` to a node on this machine
+    #[arg(long, global = true)]
+    local: bool,
+    /// Load an app's modules (client-plugin.wasm, cli.view.wasm) from a directory: tokens2=./dir
+    #[arg(long, global = true, value_name = "SERVICE=DIR")]
+    dev: Vec<String>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Sign in as an account whose key is in the vault
+    Login {
+        account: String,
+        /// The key's name in the vault (default: the account's name)
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Forget who is signed in
+    Logout,
+    /// Who is signed in, and where
+    Whoami,
+    /// The vault's keys
+    Key {
+        #[command(subcommand)]
+        command: KeyCommand,
+    },
+    /// Call a method of an app's client plugin; arguments and result are JSON
+    Call {
+        service: String,
+        method: String,
+        /// The arguments: {"name": value, ...} or [value, ...]
+        json: Option<String>,
+        /// Approve the transactions the call makes
+        #[arg(long)]
+        yes: bool,
+    },
+    /// An app's client plugin, driven by lines on standard input (for scripts)
+    Session {
+        service: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// The methods, events and tables of an app's client plugin
+    Describe {
+        service: String,
+        /// The schema itself, as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open an app, full screen
+    Open(OpenArgs),
+    /// `clpsi <app>` opens the app
+    #[command(external_subcommand)]
+    App(Vec<String>),
+}
+
+#[derive(Args)]
+struct OpenArgs {
+    app: String,
+    /// No terminal: play `--keys` and write the screen as text
+    #[arg(long)]
+    headless: bool,
+    /// Keys and waits for --headless, separated by spaces (see the README)
+    #[arg(long, default_value = "")]
+    keys: String,
+    /// The screen's size for --headless
+    #[arg(long, default_value = "100x30")]
+    size: String,
+    /// Approve transactions without the question (for --headless tests of other things)
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Subcommand)]
+enum KeyCommand {
+    /// Make a key
+    Generate { name: String },
+    /// Take in a key file (PEM) or a WIF key
+    Import {
+        file: PathBuf,
+        /// The key's name in the vault (default: the file's name)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Write a key out, as a key file
+    Export { name: String },
+    /// A key's public key
+    Public { name: String },
+    /// The keys in the vault
+    List,
+}
+
+/// The vault's passphrase: `$CLPSI_PASSPHRASE`, or asked for on the terminal.
+fn passphrase(prompt: &str) -> Result<String> {
+    if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
+        return Ok(passphrase);
+    }
+    Ok(rpassword::prompt_password(prompt)?)
+}
+
+struct Context_ {
+    home: Home,
+    session: Session,
+    args: apps::NodeArgs,
+    dev: HashMap<String, PathBuf>,
+}
+
+fn context(options: &NodeOptions) -> Result<Context_> {
+    let home = Home::locate()?;
+    let mut session = Session::load(&home);
+    // Another node than the one signed in to: nobody is signed in there.
+    if options.api.is_some() && options.api != session.api {
+        session = Session { api: options.api.clone(), ..Session::default() };
+    }
+    if options.proxy.is_some() {
+        session.proxy = options.proxy.clone();
+    }
+    if options.cacert.is_some() {
+        session.cacert = options.cacert.clone();
+    }
+    let api = session.api.clone().ok_or_else(|| anyhow!("which node? give -a https://<node>"))?;
+    let mut dev = HashMap::new();
+    for entry in &options.dev {
+        let (service, dir) = entry.split_once('=').ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
+        dev.insert(service.to_string(), PathBuf::from(dir));
+    }
+    let args = apps::NodeArgs {
+        api,
+        proxy: session.proxy.clone(),
+        cacert: session.cacert.clone(),
+        local: options.local,
+        token: session.token.clone(),
+    };
+    Ok(Context_ { home, session, args, dev })
+}
+
+async fn driver(context: &mut Context_) -> Result<Driver> {
+    let node = context.args.node()?;
+    let chain = match &context.session.chain {
+        Some(chain) => chain.clone(),
+        None => node.chain_id().await.context("asking the node which network it is")?,
+    };
+    let apps = apps::Apps {
+        engine: wasm::engine()?,
+        dev: context.dev.clone(),
+        node: context.args.clone(),
+        home: context.home.clone(),
+    };
+    let user = context.session.user.clone().unwrap_or_default();
+    Ok(Driver::new(apps, node, context.home.clone(), &user, &chain, context.session.key.clone()))
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Command::Key { command } => {
+            let home = Home::locate()?;
+            let mut vault = vault::FileVault::new(&home);
+            match command {
+                KeyCommand::Generate { name } => {
+                    println!("{}", vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?);
+                }
+                KeyCommand::Import { file, name } => {
+                    let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+                    let name = match name {
+                        Some(name) => name,
+                        None => file.file_stem().and_then(|s| s.to_str()).unwrap_or("key").to_string(),
+                    };
+                    let public = vault.import(&name, &text, &passphrase("A passphrase to keep the key under: ")?)?;
+                    eprintln!("the key `{name}` is in the vault; its public key:");
+                    println!("{public}");
+                }
+                KeyCommand::Export { name } => {
+                    println!("{}", vault.export(&name, &passphrase("The key's passphrase: ")?)?);
+                }
+                KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?),
+                KeyCommand::List => {
+                    for name in vault.names()? {
+                        println!("{name}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        Command::Login { account, key } => {
+            let mut context = context(&cli.node)?;
+            let key = key.unwrap_or_else(|| account.clone());
+            let mut vault = vault::FileVault::new(&context.home);
+            vault.public_key(&key).with_context(|| format!("`clpsi key import <file> --name {key}` first"))?;
+            vault.unlock(&key, &passphrase(&format!("The passphrase of the key `{key}`: "))?)?;
+            let user = psibase::AccountNumber::from_exact(&account).map_err(|_| anyhow!("not an account name: {account}"))?;
+            context.args.token = None;
+            let node = context.args.node()?;
+            let chain = node.chain_id().await.context("asking the node which network it is")?;
+            let token = node.login(user, |transaction| Ok(psio::to_pssz(&vault.sign(&key, transaction)?))).await?;
+            context.session.chain = Some(chain.clone());
+            context.session.user = Some(account.clone());
+            context.session.token = Some(token);
+            context.session.key = Some(key);
+            context.session.save(&context.home)?;
+            println!("signed in as {account} on {} (network {}…)", context.args.api, &chain[..chain.len().min(16)]);
+            Ok(())
+        }
+        Command::Logout => {
+            let home = Home::locate()?;
+            let mut session = Session::load(&home);
+            session.user = None;
+            session.token = None;
+            session.key = None;
+            session.save(&home)?;
+            Ok(())
+        }
+        Command::Whoami => {
+            let session = Session::load(&Home::locate()?);
+            match (&session.user, &session.api) {
+                (Some(user), Some(api)) => println!("{user} on {api}"),
+                (None, Some(api)) => println!("nobody on {api}"),
+                _ => println!("not signed in anywhere"),
+            }
+            Ok(())
+        }
+        Command::Describe { service, json } => {
+            let mut context = context(&cli.node)?;
+            let mut driver = driver(&mut context).await?;
+            let plugin = reflect::Plugin::start(&mut driver, &service)?;
+            if json {
+                println!("{}", psio::to_json(&plugin.schema));
+            } else {
+                print!("{}", reflect::describe(&service, &plugin.schema));
+            }
+            Ok(())
+        }
+        Command::Call { service, method, json, yes } => {
+            let mut context = context(&cli.node)?;
+            let mut driver = driver(&mut context).await?;
+            driver.unattended = Some(Unattended { approve: yes });
+            let plugin = reflect::Plugin::start(&mut driver, &service)?;
+            let result = plugin.call(&mut driver, &method, json.as_deref().unwrap_or(""), &mut VecDeque::new()).await?;
+            println!("{result}");
+            Ok(())
+        }
+        Command::Session { service, yes } => {
+            let mut context = context(&cli.node)?;
+            let mut driver = driver(&mut context).await?;
+            driver.unattended = Some(Unattended { approve: yes });
+            let plugin = reflect::Plugin::start(&mut driver, &service)?;
+            reflect::session(&mut driver, &plugin).await
+        }
+        Command::Open(args) => open(&cli.node, args).await,
+        Command::App(words) => {
+            let Some(app) = words.first() else { bail!("which app?") };
+            if words.len() > 1 {
+                bail!("`clpsi {app}` opens the app; for one command use `clpsi call {app} <method> [json]`");
+            }
+            let args = OpenArgs { app: app.clone(), headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+            open(&cli.node, args).await
+        }
+    }
+}
+
+async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
+    let mut context = context(options)?;
+    let mut driver = driver(&mut context).await?;
+    let network = context.args.node()?.root_host().to_string();
+    if args.yes {
+        driver.unattended = Some(Unattended { approve: true });
+    }
+    if args.headless {
+        let (cols, rows) = args.size.split_once('x').ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
+        tui::headless(driver, &args.app, &network, (cols.parse()?, rows.parse()?), &args.keys).await
+    } else {
+        tui::interactive(driver, &args.app, &network).await
+    }
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    if let Err(error) = runtime.block_on(run(cli)) {
+        eprintln!("clpsi: {error:#}");
+        std::process::exit(1);
+    }
+}
