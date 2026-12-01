@@ -13,7 +13,7 @@ namespace psibase
    namespace
    {
       constexpr UsageKind baseKinds[] = {UsageKind::local, UsageKind::ip, UsageKind::account,
-                                         UsageKind::peer};
+                                         UsageKind::peer, UsageKind::host};
 
       // Rows written under one acquisition of the node-local write lock.
       constexpr std::size_t flushBatch = 128;
@@ -91,9 +91,27 @@ namespace psibase
 
    UsageHandle UsageMeter::find(const UsageIdentity& identity, const UsageHandle& cached)
    {
-      if (cached && !cached->detached() && cached->identity == identity)
+      if (cached && !cached->detached() && !cached->combined() && cached->identity == identity)
          return cached;
       return find(identity);
+   }
+
+   UsageHandle UsageMeter::together(const UsageHandle& first, const UsageHandle& second)
+   {
+      if (!first || !second || first == second)
+         return first;
+      auto result = std::make_shared<UsageRecord>(first->identity);
+      // Flattened, so that a count is one step from every record it goes to
+      auto take = [&](const UsageHandle& record)
+      {
+         if (record->also.empty())
+            result->also.push_back(record);
+         else
+            result->also.insert(result->also.end(), record->also.begin(), record->also.end());
+      };
+      take(first);
+      take(second);
+      return result;
    }
 
    void UsageMeter::setRunOrigin(std::uint64_t run, const UsageHandle& origin)

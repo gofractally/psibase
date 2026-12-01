@@ -273,6 +273,49 @@ TEST_CASE("usage meter: attribution")
    CHECK(disabled.collect().rows.empty());
 }
 
+TEST_CASE("usage meter: a request with no session is counted against its address and its host")
+{
+   TestMeter t;
+   auto      addr  = t.meter.find(id("ip:203.0.113.7"));
+   auto      host  = t.meter.find(id("host:tokens"));
+   auto      alice = t.meter.find(id("account:tokens"));
+   REQUIRE(host);
+   CHECK(host != alice);
+   auto both = t.meter.together(addr, host);
+   REQUIRE(both);
+   CHECK(both != addr);
+   CHECK(both->combined());
+   CHECK(!addr->combined());
+   CHECK(both->identity == id("ip:203.0.113.7"));
+   // It is not one of the meter's records
+   CHECK(t.meter.find(id("ip:203.0.113.7")) == addr);
+   CHECK(t.meter.find(id("ip:203.0.113.7"), both) == addr);
+   // Nothing to combine: the record itself
+   CHECK(t.meter.together(addr, nullptr) == addr);
+   CHECK(t.meter.together(addr, addr) == addr);
+
+   both->add(UsageField::requests, 3);
+   both->add(UsageField::bytesIn, 70);
+   addr->add(UsageField::requests, 1);
+   // Combined again, each record is still counted once
+   auto other = t.meter.find(id("host:symbol"));
+   t.meter.together(both, other)->add(UsageField::requests, 10);
+
+   Stored stored;
+   stored.apply(t.meter.collect());
+   REQUIRE(stored.find("ip:203.0.113.7"));
+   REQUIRE(stored.find("host:tokens"));
+   REQUIRE(stored.find("host:symbol"));
+   CHECK(stored.find("ip:203.0.113.7")->total.requests == 14);
+   CHECK(stored.find("ip:203.0.113.7")->total.bytesIn == 70);
+   CHECK(stored.find("host:tokens")->total.requests == 13);
+   CHECK(stored.find("host:tokens")->total.bytesIn == 70);
+   CHECK(stored.find("host:symbol")->total.requests == 10);
+   // The account of the same name is another identity, and was not charged
+   auto account = stored.find("account:tokens");
+   CHECK((!account || account->total.requests == 0));
+}
+
 TEST_CASE("usage meter: recent windows")
 {
    UsageSettings settings;

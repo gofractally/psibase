@@ -46,7 +46,11 @@ namespace psibase
 
       void add(UsageField field, std::uint64_t n) noexcept
       {
-         counters[static_cast<std::size_t>(field)].fetch_add(n, std::memory_order_relaxed);
+         if (also.empty()) [[likely]]
+            counters[static_cast<std::size_t>(field)].fetch_add(n, std::memory_order_relaxed);
+         else
+            for (const auto& record : also)
+               record->add(field, n);
       }
       void add(UsageField field, std::chrono::nanoseconds time) noexcept
       {
@@ -60,6 +64,8 @@ namespace psibase
       // the aggregate it was folded into; but a holder that can look its
       // identity up again should.
       bool detached() const noexcept { return detachedFlag.load(std::memory_order_relaxed); }
+      // True for a record made by UsageMeter::together
+      bool combined() const noexcept { return !also.empty(); }
 
      private:
       friend class UsageMeter;
@@ -76,6 +82,10 @@ namespace psibase
       bool          dirty = true;
       // Where this record's later counts go once it is detached
       std::shared_ptr<UsageRecord> foldInto;
+      // Not empty in a record made by UsageMeter::together: the records
+      // that are counted instead of this one. Set before the record is
+      // handed out and never changed.
+      std::vector<std::shared_ptr<UsageRecord>> also;
    };
    using UsageHandle = std::shared_ptr<UsageRecord>;
 
@@ -116,6 +126,13 @@ namespace psibase
       UsageHandle find(const UsageIdentity& identity);
       // find(), keeping `cached` if it is still the live record of `identity`.
       UsageHandle find(const UsageIdentity& identity, const UsageHandle& cached);
+      // A record for work that is counted against two identities at once
+      // (a request with no session: the caller's address and the host it
+      // asked, gofractally/psibase#2328). Whatever is added to it is added
+      // to both and to nothing else. It is not one of the meter's records:
+      // it is never listed, flushed or evicted, and lives as long as it is
+      // held. Its `identity` is that of `first`.
+      UsageHandle together(const UsageHandle& first, const UsageHandle& second);
       // Work that no connection caused.
       UsageHandle node() { return find(UsageIdentity::local("node")); }
 

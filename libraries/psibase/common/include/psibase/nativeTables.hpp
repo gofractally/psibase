@@ -603,10 +603,15 @@ namespace psibase
    {
       std::int32_t  fd;
       AccountNumber account;
+      // For a request with no session (`account` is then null): the account
+      // of the app host it was sent to. The request stays counted against
+      // the client's address and is counted against this host as well
+      // (gofractally/psibase#2328, 4.1).
+      AccountNumber host;
 
       static const auto db = psibase::DbId::nativeSession;
       auto              key() const -> SocketIdentityKeyType;
-      PSIO_REFLECT(SocketIdentityRow, fd, account)
+      PSIO_REFLECT(SocketIdentityRow, fd, account, host)
    };
    using SocketIdentityTable = Table<SocketIdentityRow, &SocketIdentityRow::fd>;
 

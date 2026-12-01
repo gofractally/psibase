@@ -10,7 +10,7 @@ namespace psibase
       constexpr std::string_view localIds[] = {"unix", "loopback", "node", "unknown"};
 
       constexpr UsageKind baseKinds[] = {UsageKind::local, UsageKind::ip, UsageKind::account,
-                                         UsageKind::peer, UsageKind::guest};
+                                         UsageKind::peer, UsageKind::guest, UsageKind::host};
 
       bool isLocalId(std::string_view id)
       {
@@ -106,6 +106,8 @@ namespace psibase
             return "peer";
          case UsageKind::guest:
             return "guest";
+         case UsageKind::host:
+            return "host";
          case UsageKind::expired:
             return "expired";
          case UsageKind::overflow:
@@ -143,6 +145,7 @@ namespace psibase
          case UsageKind::ip:
             return isAddressId(id);
          case UsageKind::account:
+         case UsageKind::host:
          {
             AccountNumber account{std::string_view{id}};
             return account.value != 0 && account.str() == id;
@@ -195,6 +198,11 @@ namespace psibase
    UsageIdentity UsageIdentity::account(AccountNumber account)
    {
       return {UsageKind::account, account.str()};
+   }
+
+   UsageIdentity UsageIdentity::host(AccountNumber account)
+   {
+      return {UsageKind::host, account.str()};
    }
 
    UsageIdentity UsageIdentity::address(const IPAddress& address)

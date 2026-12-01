@@ -190,22 +190,36 @@ namespace
    // http-server, which resolves the user again for the requests it
    // routes: http-server is a chain service, the same on every node, and
    // must not depend on what one node's local services provide.
-   void identifyUser(std::int32_t sock, const HttpRequestRef& req)
+   //
+   // A request with no session (gofractally/psibase#2328, 4.1) stays
+   // counted against the client's address, which is what a quota on
+   // anonymous use goes by, and is counted as well against the account of
+   // the app host it was sent to, which is who pays for it. That costs one
+   // write and no call.
+   void identifyUser(std::int32_t sock, const HttpRequestRef& req, std::string_view rootHost)
    {
-      if (!req.getHeader("authorization") && req.getCookie("__Host-SESSION").empty())
-         return;
-      if (!chainIsBooted())
-         return;
-      HttpRequest credentials{.host        = req.host,
-                              .method      = req.method,
-                              .target      = req.target,
-                              .contentType = req.contentType,
-                              .headers     = req.headers};
-      if (auto user = to<RTransact>().getUser(std::move(credentials)))
+      std::optional<AccountNumber> user;
+      if ((req.getHeader("authorization") || !req.getCookie("__Host-SESSION").empty()) &&
+          chainIsBooted())
+      {
+         HttpRequest credentials{.host        = req.host,
+                                 .method      = req.method,
+                                 .target      = req.target,
+                                 .contentType = req.contentType,
+                                 .headers     = req.headers};
+         user = to<RTransact>().getUser(std::move(credentials));
+      }
+      if (user)
       {
          Native::sessionDirect(KvMode::readWrite)
              .open<SocketIdentityTable>()
-             .put(SocketIdentityRow{sock, *user});
+             .put(SocketIdentityRow{sock, *user, AccountNumber{}});
+      }
+      else if (auto host = XHttp::getService(req.host, rootHost); host != AccountNumber{})
+      {
+         Native::sessionDirect(KvMode::readWrite)
+             .open<SocketIdentityTable>()
+             .put(SocketIdentityRow{sock, AccountNumber{}, host});
       }
    }
 }  // namespace
@@ -958,7 +972,7 @@ extern "C" [[clang::export_name("serve")]] void serve()
       return;
    }
 
-   identifyUser(sock, req);
+   identifyUser(sock, req, rootHost);
 
    if (auto service = XHttp::getService(req.host, rootHost); service != AccountNumber{})
    {

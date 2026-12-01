@@ -40,6 +40,13 @@ namespace psibase
       peer = 3,
       // Reserved for the guest + passkey tier. Not produced.
       guest = 4,
+      // An app's host, by the account of the subdomain: what callers with
+      // no session used of it (gofractally/psibase#2328, 4.1). Such a
+      // request is counted twice, here and under the caller's address:
+      // the host is who pays for it, the address is who a quota on
+      // anonymous use is counted by. A request with a session is counted
+      // once, under its account.
+      host = 5,
       // Aggregates, one per kind above; the id is that kind's name.
       // `expired:<kind>` holds the counts of records dropped by retention,
       // `overflow:<kind>` those of records evicted, or never given a record,
@@ -67,6 +74,8 @@ namespace psibase
 
       static UsageIdentity local(std::string_view which);  // unix, loopback, node, unknown
       static UsageIdentity account(AccountNumber account);
+      // The app host that callers with no session are counted against.
+      static UsageIdentity host(AccountNumber account);
       // IPv4 exact (an IPv4-mapped IPv6 address counts as IPv4); IPv6 by /64,
       // zone dropped.
       static UsageIdentity address(const IPAddress& address);

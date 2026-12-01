@@ -149,6 +149,27 @@ class TestUsage(unittest.TestCase):
         wait_for(lambda: int(me(user)['usage']['total']['requests']) >= requests_before + 3)
         self.assertIsNone(identity(a, 'ip:203.0.113.60'))
 
+        # A request with no session is counted twice: against the address,
+        # as above, and against the host it asked, which is who pays for it
+        # (gofractally/psibase#2328). A request with a session is not.
+        def requests_of(name):
+            row = identity(a, name)
+            return int(row['total']['requests']) if row else 0
+        asker = forwarded_api(a, '203.0.113.70')
+        host_before = requests_of('host:explorer')
+        for i in range(4):
+            with asker.get('/common/tapos/head', service='explorer') as reply:
+                reply.raise_for_status()
+        wait_for(lambda: requests_of('ip:203.0.113.70') >= 4)
+        self.assertEqual(requests_of('ip:203.0.113.70'), 4)
+        self.assertEqual(requests_of('host:explorer'), host_before + 4)
+        for i in range(3):
+            with direct.get('/common/tapos/head', service='explorer') as reply:
+                reply.raise_for_status()
+        wait_for(lambda: int(me(user)['usage']['total']['requests']) >= requests_before + 6)
+        self.assertEqual(requests_of('host:explorer'), host_before + 4)
+        self.assertEqual(requests_of('account:explorer'), 0)
+
         # A user's usage is not readable by a page of another app: /me (and
         # the operator's endpoints) allow no web origin but the supervisor's,
         # through which the usage plugin is called.
@@ -191,7 +212,7 @@ class TestUsage(unittest.TestCase):
         self.assertTrue(r['settings']['enabled'])
         self.assertEqual(int(r['settings']['flushSeconds']), 1)
         kinds = {item['kind']: item for item in r['totals']}
-        self.assertEqual(sorted(kinds.keys()), ['account', 'ip', 'local', 'peer'])
+        self.assertEqual(sorted(kinds.keys()), ['account', 'host', 'ip', 'local', 'peer'])
         self.assertEqual(int(kinds['account']['total']['trxPushed']), 2)
         self.assertEqual(int(kinds['ip']['total']['trxPushed']), 1)
         self.assertGreaterEqual(int(kinds['local']['records']), 1)

@@ -486,7 +486,9 @@ namespace psibase
          auto  meter = bc.systemContext.usage.get();
          if (!meter || !meter->enabled())
             return;
-         auto identity = UsageIdentity::account(row.account);
+         bool hasAccount = row.account != AccountNumber{};
+         auto identity =
+             hasAccount ? UsageIdentity::account(row.account) : UsageIdentity::host(row.host);
          check(isValid(identity), "SocketIdentityRow does not name an account");
          auto socket = bc.systemContext.sockets->get(row.fd);
          if (!socket)
@@ -495,7 +497,14 @@ namespace psibase
          // A peer connection stays a peer's, whoever the peer logged in as
          if (previous && previous->identity.kind == UsageKind::peer)
             return;
-         auto record   = meter->find(identity);
+         auto record = meter->find(identity);
+         // No session: the request stays the address's and is the host's too
+         if (!hasAccount)
+         {
+            if (!previous || previous->combined())
+               return;
+            record = meter->together(previous, record);
+         }
          socket->setUsage(record);
          // Only the context that serves this socket's request changes with it
          if (bc.usage && bc.usage == previous)
