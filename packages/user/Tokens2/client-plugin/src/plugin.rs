@@ -223,11 +223,14 @@ impl ApiHandler for Tokens2 {
         state::ready().await;
         let after = page.after.clone().unwrap_or_default();
         let query = logic::history_query(&user, token, size as u32, &after)?;
-        // The history is the node's index, read by a query of its own, and
-        // may be a block behind what the events have already brought the
-        // tables to. A page older than the tables would show a wallet whose
-        // balance has moved and whose history has not: asked again until it
-        // is as new. No timer: each answer names the block it was read at.
+        // The history is the node's index, read by a query of its own
+        // (HTTP), and that may be answered from a head a moment behind the
+        // one the event socket has already brought the tables to. A page
+        // older than the tables would show a wallet whose balance has moved
+        // beside a history that has not: it is asked again until it is as
+        // new. Each answer names the block it was read at; between two
+        // tries there is a short pause, so that a node that is behind is
+        // not asked in a spin.
         let wanted = state::block();
         let mut tries = 0;
         let (data, tokens) = loop {
@@ -237,9 +240,10 @@ impl ApiHandler for Tokens2 {
             let precisions: BTreeMap<u32, u8> = tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
             let data = raw.page(&user, &precisions)?;
             tries += 1;
-            if data.block >= wanted || tries >= 8 {
+            if data.block >= wanted || tries >= 20 {
                 break (data, tokens);
             }
+            host::sleep(100).await?;
         };
         let edges: Vec<psibase_client_plugin::Edge<api::Activity>> = data
             .items
