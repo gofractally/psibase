@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+import socket
 import struct
 from dataclasses import dataclass
 from typing import Optional
@@ -550,25 +551,36 @@ class TestUiEvents(unittest.TestCase):
                 return reply.json()['events']['socketsShed']
         async def push(method, data):
             await asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
-        # The one that never reads: signed in as alice, so that it alone is
-        # sent the events that name her. A queue of one message that nobody
-        # takes stops the library from reading the socket.
-        stalled = await websockets.unix_connect(a.socketpath, url, max_queue=1)
-        await stalled.send(request(token=alice_token))
+        # The one that never reads. Its side of the connection takes as
+        # little as can be arranged, so that what the node sends it soon
+        # waits in the node, whatever the system's buffers are: a small
+        # receive buffer on its socket, and a queue of one message that
+        # nobody takes, which stops the library from reading the socket.
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.connect(a.socketpath)
+        sock.setblocking(False)
+        stalled = await websockets.unix_connect(None, url, sock=sock, max_queue=1)
         await stalled.send(request(subscribe=filters([{'service': EMITTER}])))
         async with websockets.unix_connect(a.socketpath, url) as ws:
+            # The one that reads asks for events of type bit 1 only: the
+            # flood below (type bit 0) is not for it
             reader = Listener(ws)
-            await reader.subscribe([{'service': EMITTER}])
+            await reader.subscribe([{'service': EMITTER, 'mask': 2}])
             # (past the block they subscribed in)
             await asyncio.sleep(1.5)
             self.assertEqual(await asyncio.to_thread(shed), 0)
-            # Events for alice only, until the socket's buffers are full
-            # and they wait in the node: then the next one ends it
-            big = 'x' * 1500
-            for n in range(1500):
-                await push('hist', {'bit': 0, 'audience': ['alice'], 'text': big})
-                if n % 10 == 9 and await asyncio.to_thread(shed):
-                    break
+            # About 2 MB of events a transaction, until they wait in the
+            # node for the socket that does not read: then the next
+            # transaction ends it. Bounded by bytes and by time.
+            pushed, start = 0, asyncio.get_running_loop().time()
+            while not await asyncio.to_thread(shed):
+                self.assertLess(pushed, 80 * 1000 * 2000,
+                                '%d bytes pushed, nothing shed' % pushed)
+                self.assertLess(asyncio.get_running_loop().time() - start, 120,
+                                '%d bytes pushed in two minutes, nothing shed' % pushed)
+                await push('many', {'count': 1000, 'size': 2000})
+                pushed += 1000 * 2000
             self.assertEqual(await asyncio.to_thread(shed), 1)
             # It is told why, once it reads
             reason = None
@@ -581,13 +593,13 @@ class TestUiEvents(unittest.TestCase):
             # The one that reads was sent none of that, had nothing
             # waiting, and goes on
             await asyncio.sleep(0.5)
-            await push('pub', {'bit': 0, 'text': 'still here'})
+            await push('pub', {'bit': 1, 'text': 'still here'})
             texts = []
             while 'still here' not in texts:
                 kind, _, events = parse(await asyncio.wait_for(ws.recv(), 15))
                 self.assertIn(kind, (EVENTS, RESET))
                 texts += [e[2].decode() for e in events]
-            await push('pub', {'bit': 0, 'text': 'and here'})
+            await push('pub', {'bit': 1, 'text': 'and here'})
             self.assertEqual([t[0] for t in await reader.texts(1)], ['and here'])
             self.assertEqual(await asyncio.to_thread(shed), 1)
 
