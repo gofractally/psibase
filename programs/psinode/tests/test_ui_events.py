@@ -283,6 +283,115 @@ class TestUiEvents(unittest.TestCase):
             await anon.quiet()
 
     @testutil.psinode_test
+    async def test_query_then_exactly_what_follows(self, cluster):
+        # A query over the socket is answered with the block B it was read
+        # at, and its subscription is then sent exactly what came after B:
+        # no events message of it has a block <= B, whether the query came
+        # while B+1 was being built (it is given B+1 from its first event)
+        # or B+1 was finished before the subscription was in place (it is
+        # replayed, in order). So the answer at B and the events after B up
+        # to a block N are what a query answered at N would say.
+        #
+        # The state here is the list of events so far: transactions are
+        # pushed all the while, each emitting one numbered event, and one
+        # socket that was there from the start says which block each was
+        # in. A query on a new socket, many times, must then be sent exactly
+        # the events of the blocks after its B, from the first, in order.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter, block_service = account_to_number(EMITTER), account_to_number('transact')
+        stop = False
+        async def pusher():
+            n = 0
+            while not stop:
+                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'pub',
+                                        {'bit': 0, 'text': 'n%d' % n})
+                n += 1
+                await asyncio.sleep(0.02)
+            return n
+        # Everything, from before the first transaction: (block, service, text)
+        everything = []
+        async def reference(ws):
+            while True:
+                kind, block, events = parse(await ws.recv())
+                assert kind == EVENTS, kind
+                for service, _, data in events:
+                    everything.append((block, service, data.decode() if service == emitter else ''))
+        rounds = []
+        async def one(sub):
+            async with websockets.unix_connect(a.socketpath, url) as ws:
+                await ws.send(request(query=Query(sub, emitter, target='/common/tapos/head',
+                                                  method='GET')))
+                message = await asyncio.wait_for(ws.recv(), 15)
+                kind, fixed, got, at, status, _ = struct.unpack_from('<BIIIHI', message, 0)
+                self.assertEqual((kind, fixed, got, status), (RESULT, 14, sub, 200))
+                seen = []
+                end = asyncio.get_running_loop().time() + 1.3
+                while True:
+                    left = end - asyncio.get_running_loop().time()
+                    if left <= 0:
+                        break
+                    try:
+                        message = await asyncio.wait_for(ws.recv(), left)
+                    except asyncio.TimeoutError:
+                        break
+                    kind, _, block, of = struct.unpack_from('<BIII', message, 0)
+                    self.assertEqual((kind, of), (EVENTS, sub))
+                    # Never a block the answer already has
+                    self.assertGreater(block, at)
+                    _, _, events = parse(message)
+                    self.assertTrue(events)
+                    for service, _, data in events:
+                        self.assertEqual(service, emitter)
+                        seen.append((block, data.decode()))
+                rounds.append((at, seen))
+
+        async with websockets.unix_connect(a.socketpath, url) as ws_ref:
+            await Listener(ws_ref).subscribe([{'service': EMITTER}, {'service': 'transact'}])
+            listening = asyncio.ensure_future(reference(ws_ref))
+            pushing = asyncio.ensure_future(pusher())
+            await asyncio.sleep(1)
+            for sub in range(1, 25):
+                await one(sub)
+                # Not always at the same place in a block
+                await asyncio.sleep(0.07 * (sub % 5))
+            stop = True
+            pushed = await pushing
+            # Until the block after the last transaction's is finished
+            a.wait(new_block())
+            a.wait(new_block())
+            await asyncio.sleep(0.5)
+            listening.cancel()
+
+        # The reference: every transaction's event once, in the order
+        # pushed; blocks in order; each block's own event once and last
+        mine = [(b, t) for b, s, t in everything if s == emitter]
+        self.assertEqual([t for _, t in mine], ['n%d' % i for i in range(pushed)])
+        self.assertEqual([b for b, _, _ in everything], sorted(b for b, _, _ in everything))
+        closed = set()
+        for block, service, _ in everything:
+            self.assertNotIn(block, closed)
+            if service == block_service:
+                closed.add(block)
+        # Several events to a block, or this shows nothing
+        self.assertGreater(pushed, 2 * len({b for b, _ in mine}))
+        # Each query: exactly the events of the blocks after its answer,
+        # from the first of them, in order, none twice and none missing
+        self.assertEqual(len(rounds), 24)
+        for at, seen in rounds:
+            expected = [e for e in mine if e[0] > at]
+            self.assertTrue(seen, 'a query at %d saw nothing in 1.3 s' % at)
+            self.assertEqual(seen, expected[:len(seen)])
+        # Some of them arrived while the block after their answer was
+        # already under way: its first events were sent before they asked
+        self.assertTrue(any(seen and seen[0][0] == at + 1 for at, seen in rounds))
+
+    @testutil.psinode_test
     async def test_block_in_parts(self, cluster):
         # A transaction's events are sent when the transaction has
         # succeeded. The block's own event is the last of its block, sent
