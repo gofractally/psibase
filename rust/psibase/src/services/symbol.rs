@@ -134,6 +134,41 @@ pub mod Service {
         unimplemented!()
     }
 
+    #[action]
+    fn openSales() {
+        unimplemented!()
+    }
+
+    #[action]
+    fn buyFor(token_id: u32, symbol: AccountNumber, max_price: u64) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn assign(token_id: u32, symbol: AccountNumber) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn unassign(token_id: u32) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn newToken(symbol: AccountNumber, precision: u8, max_issued: u64) -> u32 {
+        unimplemented!()
+    }
+
+    #[action]
+    fn getAssigned(token_id: u32) -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
+    #[action]
+    fn getTokenOf(symbol: AccountNumber) -> Option<u32> {
+        unimplemented!()
+    }
+
     #[event(history)]
     fn symEvent(symbol: SID, actor: AccountNumber, action: u8) {
         unimplemented!()
