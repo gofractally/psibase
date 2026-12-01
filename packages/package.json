@@ -22,6 +22,8 @@
             "user/TokenStream/ui",
             "user/Tokens2/ui",
             "user/Www/ui",
+            "user/Vault/ui",
+            "user/BtcWallet/ui",
             "user/Homepage/ui",
             "user/Identity/ui",
             "user/Packages/ui",

@@ -1,0 +1,26 @@
+{
+    "name": "@psibase/vault-ui",
+    "private": true,
+    "version": "0.0.0",
+    "scripts": {
+        "dev": "vite",
+        "build": "node ../../../if-build-needed.mjs 'tsc -b --noEmit && yarn lint && vite build'",
+        "lint": "eslint .",
+        "preview": "vite preview",
+        "test": "vitest run"
+    },
+    "dependencies": {
+        "@noble/curves": "^1.9.0",
+        "@noble/hashes": "^1.8.0",
+        "@scure/base": "^1.2.6",
+        "@scure/bip32": "^1.7.0",
+        "@scure/bip39": "^1.6.0"
+    },
+    "devDependencies": {
+        "@types/node": "^22.15.0",
+        "eslint": "^9.15.0",
+        "typescript": "^5.7.3",
+        "vite": "^5.4.1",
+        "vitest": "2.1.9"
+    }
+}

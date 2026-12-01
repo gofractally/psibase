@@ -27,6 +27,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:local/XProxy/ui"\
     },\
     {\
+      "name": "@psibase/btcwallet-ui",\
+      "reference": "workspace:user/BtcWallet/ui"\
+    },\
+    {\
       "name": "@psibase/common-lib",\
       "reference": "workspace:user/CommonApi/common/packages/common-lib"\
     },\
@@ -83,6 +87,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:user/Tokens2/ui"\
     },\
     {\
+      "name": "@psibase/vault-ui",\
+      "reference": "workspace:user/Vault/ui"\
+    },\
+    {\
       "name": "@psibase/workshop-ui",\
       "reference": "workspace:user/Workshop/ui"\
     },\
@@ -95,6 +103,7 @@ const RAW_RUNTIME_STATE =
   "ignorePatternData": "(^(?:\\\\.yarn\\\\/sdks(?:\\\\/(?!\\\\.{1,2}(?:\\\\/|$))(?:(?:(?!(?:^|\\\\/)\\\\.{1,2}(?:\\\\/|$)).)*?)|$))$)",\
   "pnpZipBackend": "libzip",\
   "fallbackExclusionList": [\
+    ["@psibase/btcwallet-ui", ["workspace:user/BtcWallet/ui"]],\
     ["@psibase/common-lib", ["workspace:user/CommonApi/common/packages/common-lib"]],\
     ["@psibase/config-ui", ["workspace:user/Config/ui"]],\
     ["@psibase/evaluations-ui", ["workspace:user/Evaluations/ui"]],\
@@ -108,6 +117,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/plugin-tester-ui", ["workspace:user/CommonApi/common/packages/plugin-tester/ui"]],\
     ["@psibase/supervisor-ui", ["workspace:user/Supervisor/ui"]],\
     ["@psibase/tokens2-ui", ["workspace:user/Tokens2/ui"]],\
+    ["@psibase/vault-ui", ["workspace:user/Vault/ui"]],\
     ["@psibase/workshop-ui", ["workspace:user/Workshop/ui"]],\
     ["@psibase/www-ui", ["workspace:user/Www/ui"]],\
     ["@psibase/xadmin-ui", ["workspace:local/XAdmin/ui"]],\
@@ -2985,6 +2995,34 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["@psibase/btcwallet-ui", [\
+      ["workspace:user/BtcWallet/ui", {\
+        "packageLocation": "./user/BtcWallet/ui/",\
+        "packageDependencies": [\
+          ["@noble/curves", "npm:1.9.7"],\
+          ["@noble/hashes", "npm:1.8.0"],\
+          ["@psibase/btcwallet-ui", "workspace:user/BtcWallet/ui"],\
+          ["@scure/base", "npm:1.2.6"],\
+          ["@scure/bip32", "npm:1.7.0"],\
+          ["@scure/btc-signer", "npm:1.8.1"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["lucide-react", "virtual:529da78ee9bbad35b13439475ca33f5401b9121f799d4c60e9de66600b411c43755e83652b7a77638cfb7619392b8f0665243a01d9aeed8d87cb42d3382284db#npm:0.475.0"],\
+          ["qrcode-generator", "npm:1.5.2"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"],\
+          ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
     ["@psibase/common-lib", [\
       ["workspace:user/CommonApi/common/packages/common-lib", {\
         "packageLocation": "./user/CommonApi/common/packages/common-lib/",\
@@ -3196,7 +3234,7 @@ const RAW_RUNTIME_STATE =
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:707409ae257ecc646f7ab8a2c8e54247fea3f29f230fa90c14db5c8590b4e47e1829e3d6059f740fbf89f5321ea643c49688ba63888914a3608261b79bfeb22c#npm:5.4.21"],\
+          ["vite", "virtual:84dcff71db8be9cbe950d0756a4f7772695095a485baf88f1cc98436fdd0ea49e9c6ac7f535ec4b7b26fd24d60bd4323cc6ed6d8629d5b2015f92d4613c7ffb6#npm:5.4.21"],\
           ["zod", "npm:3.25.76"]\
         ],\
         "linkType": "SOFT"\
@@ -3314,8 +3352,27 @@ const RAW_RUNTIME_STATE =
           ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:b93dfd2130655d037e6a624f997719b46597c525002403cafc2556549c560c2e0cf5909f6af465bedf3bfe78de589665ecb4125ff7f7dc5159245d8cbbe076f5#npm:2.1.9"],\
+          ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/vault-ui", [\
+      ["workspace:user/Vault/ui", {\
+        "packageLocation": "./user/Vault/ui/",\
+        "packageDependencies": [\
+          ["@noble/curves", "npm:1.9.7"],\
+          ["@noble/hashes", "npm:1.8.0"],\
+          ["@psibase/vault-ui", "workspace:user/Vault/ui"],\
+          ["@scure/base", "npm:1.2.6"],\
+          ["@scure/bip32", "npm:1.7.0"],\
+          ["@scure/bip39", "npm:1.6.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -6513,6 +6570,51 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["@scure/base", [\
+      ["npm:1.2.6", {\
+        "packageLocation": "../.caches/yarn/@scure-base-npm-1.2.6-f26c4d7404-49bd529337.zip/node_modules/@scure/base/",\
+        "packageDependencies": [\
+          ["@scure/base", "npm:1.2.6"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@scure/bip32", [\
+      ["npm:1.7.0", {\
+        "packageLocation": "../.caches/yarn/@scure-bip32-npm-1.7.0-27d1648bc5-e3d4c1f207.zip/node_modules/@scure/bip32/",\
+        "packageDependencies": [\
+          ["@noble/curves", "npm:1.9.7"],\
+          ["@noble/hashes", "npm:1.8.0"],\
+          ["@scure/base", "npm:1.2.6"],\
+          ["@scure/bip32", "npm:1.7.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@scure/bip39", [\
+      ["npm:1.6.0", {\
+        "packageLocation": "../.caches/yarn/@scure-bip39-npm-1.6.0-63a27ac0b7-73a54b5566.zip/node_modules/@scure/bip39/",\
+        "packageDependencies": [\
+          ["@noble/hashes", "npm:1.8.0"],\
+          ["@scure/base", "npm:1.2.6"],\
+          ["@scure/bip39", "npm:1.6.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@scure/btc-signer", [\
+      ["npm:1.8.1", {\
+        "packageLocation": "../.caches/yarn/@scure-btc-signer-npm-1.8.1-9264096148-d5105979e1.zip/node_modules/@scure/btc-signer/",\
+        "packageDependencies": [\
+          ["@noble/curves", "npm:1.9.7"],\
+          ["@noble/hashes", "npm:1.8.0"],\
+          ["@scure/base", "npm:1.2.6"],\
+          ["@scure/btc-signer", "npm:1.8.1"],\
+          ["micro-packed", "npm:0.7.3"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["@sindresorhus/is", [\
       ["npm:4.6.0", {\
         "packageLocation": "../.caches/yarn/@sindresorhus-is-npm-4.6.0-7cad05c55e-33b6fb1d08.zip/node_modules/@sindresorhus/is/",\
@@ -7192,7 +7294,7 @@ const RAW_RUNTIME_STATE =
           ["@tailwindcss/vite", "virtual:707409ae257ecc646f7ab8a2c8e54247fea3f29f230fa90c14db5c8590b4e47e1829e3d6059f740fbf89f5321ea643c49688ba63888914a3608261b79bfeb22c#npm:4.3.1"],\
           ["@types/vite", null],\
           ["tailwindcss", "npm:4.3.1"],\
-          ["vite", "virtual:707409ae257ecc646f7ab8a2c8e54247fea3f29f230fa90c14db5c8590b4e47e1829e3d6059f740fbf89f5321ea643c49688ba63888914a3608261b79bfeb22c#npm:5.4.21"]\
+          ["vite", "virtual:84dcff71db8be9cbe950d0756a4f7772695095a485baf88f1cc98436fdd0ea49e9c6ac7f535ec4b7b26fd24d60bd4323cc6ed6d8629d5b2015f92d4613c7ffb6#npm:5.4.21"]\
         ],\
         "packagePeers": [\
           "@types/vite",\
@@ -8745,12 +8847,12 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:59ad4fa3e56e064ce0507d8faee4580d6bf7701a56e508bfe6c08d5b2b1a2cb565e094145be3a4d21081f37aa1e9feb19356c154d2df5df1c6837747995d0cc5#npm:2.1.9", {\
-        "packageLocation": "./.yarn/__virtual__/@vitest-mocker-virtual-5cff15fec8/2/.caches/yarn/@vitest-mocker-npm-2.1.9-2c6df8716a-f734490d8d.zip/node_modules/@vitest/mocker/",\
+      ["virtual:a534f49176fff42f5df7d140dc5b53632d08af3b33a7df8bb557b7cfcf3436d753602e94306bdf18ffc3d46df283d6cfc1ab67642146adf98a13a5bc034aa635#npm:2.1.9", {\
+        "packageLocation": "./.yarn/__virtual__/@vitest-mocker-virtual-7355205910/2/.caches/yarn/@vitest-mocker-npm-2.1.9-2c6df8716a-f734490d8d.zip/node_modules/@vitest/mocker/",\
         "packageDependencies": [\
           ["@types/msw", null],\
           ["@types/vite", null],\
-          ["@vitest/mocker", "virtual:59ad4fa3e56e064ce0507d8faee4580d6bf7701a56e508bfe6c08d5b2b1a2cb565e094145be3a4d21081f37aa1e9feb19356c154d2df5df1c6837747995d0cc5#npm:2.1.9"],\
+          ["@vitest/mocker", "virtual:a534f49176fff42f5df7d140dc5b53632d08af3b33a7df8bb557b7cfcf3436d753602e94306bdf18ffc3d46df283d6cfc1ab67642146adf98a13a5bc034aa635#npm:2.1.9"],\
           ["@vitest/spy", "npm:2.1.9"],\
           ["estree-walker", "npm:3.0.3"],\
           ["magic-string", "npm:0.30.21"],\
@@ -13693,6 +13795,16 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["micro-packed", [\
+      ["npm:0.7.3", {\
+        "packageLocation": "../.caches/yarn/micro-packed-npm-0.7.3-b41f4feea8-1fde48a96d.zip/node_modules/micro-packed/",\
+        "packageDependencies": [\
+          ["@scure/base", "npm:1.2.6"],\
+          ["micro-packed", "npm:0.7.3"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["micromatch", [\
       ["npm:4.0.8", {\
         "packageLocation": "../.caches/yarn/micromatch-npm-4.0.8-c9570e4aca-166fa6eb92.zip/node_modules/micromatch/",\
@@ -14849,6 +14961,15 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "../.caches/yarn/punycode-npm-2.3.1-97543c420d-14f76a8206.zip/node_modules/punycode/",\
         "packageDependencies": [\
           ["punycode", "npm:2.3.1"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["qrcode-generator", [\
+      ["npm:1.5.2", {\
+        "packageLocation": "../.caches/yarn/qrcode-generator-npm-1.5.2-092a2b28bc-4e0a43ba1c.zip/node_modules/qrcode-generator/",\
+        "packageDependencies": [\
+          ["qrcode-generator", "npm:1.5.2"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -17405,8 +17526,8 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:707409ae257ecc646f7ab8a2c8e54247fea3f29f230fa90c14db5c8590b4e47e1829e3d6059f740fbf89f5321ea643c49688ba63888914a3608261b79bfeb22c#npm:5.4.21", {\
-        "packageLocation": "./.yarn/__virtual__/vite-virtual-2b000ea8e6/2/.caches/yarn/vite-npm-5.4.21-12a8265f9b-468336a140.zip/node_modules/vite/",\
+      ["virtual:84dcff71db8be9cbe950d0756a4f7772695095a485baf88f1cc98436fdd0ea49e9c6ac7f535ec4b7b26fd24d60bd4323cc6ed6d8629d5b2015f92d4613c7ffb6#npm:5.4.21", {\
+        "packageLocation": "./.yarn/__virtual__/vite-virtual-1fe349d1ee/2/.caches/yarn/vite-npm-5.4.21-12a8265f9b-468336a140.zip/node_modules/vite/",\
         "packageDependencies": [\
           ["@types/less", null],\
           ["@types/lightningcss", null],\
@@ -17427,7 +17548,7 @@ const RAW_RUNTIME_STATE =
           ["stylus", null],\
           ["sugarss", null],\
           ["terser", null],\
-          ["vite", "virtual:707409ae257ecc646f7ab8a2c8e54247fea3f29f230fa90c14db5c8590b4e47e1829e3d6059f740fbf89f5321ea643c49688ba63888914a3608261b79bfeb22c#npm:5.4.21"]\
+          ["vite", "virtual:84dcff71db8be9cbe950d0756a4f7772695095a485baf88f1cc98436fdd0ea49e9c6ac7f535ec4b7b26fd24d60bd4323cc6ed6d8629d5b2015f92d4613c7ffb6#npm:5.4.21"]\
         ],\
         "packagePeers": [\
           "@types/less",\
@@ -17500,7 +17621,7 @@ const RAW_RUNTIME_STATE =
           ["debug", "virtual:428f325a939c2653ad822eb3d75efb02ac311523dd0d4f9645afc39ea00bd86eceac35a9d59c9b6977d76b670a4ef0ae057ea572338a44729aa592711a8c05a3#npm:4.4.3"],\
           ["es-module-lexer", "npm:1.7.0"],\
           ["pathe", "npm:1.1.2"],\
-          ["vite", "virtual:707409ae257ecc646f7ab8a2c8e54247fea3f29f230fa90c14db5c8590b4e47e1829e3d6059f740fbf89f5321ea643c49688ba63888914a3608261b79bfeb22c#npm:5.4.21"],\
+          ["vite", "virtual:84dcff71db8be9cbe950d0756a4f7772695095a485baf88f1cc98436fdd0ea49e9c6ac7f535ec4b7b26fd24d60bd4323cc6ed6d8629d5b2015f92d4613c7ffb6#npm:5.4.21"],\
           ["vite-node", "npm:2.1.9"]\
         ],\
         "linkType": "HARD"\
@@ -17682,7 +17803,7 @@ const RAW_RUNTIME_STATE =
           ["@types/vitest__ui", null],\
           ["@vitest/browser", null],\
           ["@vitest/expect", "npm:2.1.9"],\
-          ["@vitest/mocker", "virtual:59ad4fa3e56e064ce0507d8faee4580d6bf7701a56e508bfe6c08d5b2b1a2cb565e094145be3a4d21081f37aa1e9feb19356c154d2df5df1c6837747995d0cc5#npm:2.1.9"],\
+          ["@vitest/mocker", "virtual:a534f49176fff42f5df7d140dc5b53632d08af3b33a7df8bb557b7cfcf3436d753602e94306bdf18ffc3d46df283d6cfc1ab67642146adf98a13a5bc034aa635#npm:2.1.9"],\
           ["@vitest/pretty-format", "npm:2.1.9"],\
           ["@vitest/runner", "npm:2.1.9"],\
           ["@vitest/snapshot", "npm:2.1.9"],\
@@ -17721,8 +17842,8 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "HARD"\
       }],\
-      ["virtual:b93dfd2130655d037e6a624f997719b46597c525002403cafc2556549c560c2e0cf5909f6af465bedf3bfe78de589665ecb4125ff7f7dc5159245d8cbbe076f5#npm:2.1.9", {\
-        "packageLocation": "./.yarn/__virtual__/vitest-virtual-41f65e6233/2/.caches/yarn/vitest-npm-2.1.9-da245b091d-e339e16dcc.zip/node_modules/vitest/",\
+      ["virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9", {\
+        "packageLocation": "./.yarn/__virtual__/vitest-virtual-a534f49176/2/.caches/yarn/vitest-npm-2.1.9-da245b091d-e339e16dcc.zip/node_modules/vitest/",\
         "packageDependencies": [\
           ["@edge-runtime/vm", null],\
           ["@types/edge-runtime__vm", null],\
@@ -17733,7 +17854,7 @@ const RAW_RUNTIME_STATE =
           ["@types/vitest__ui", null],\
           ["@vitest/browser", null],\
           ["@vitest/expect", "npm:2.1.9"],\
-          ["@vitest/mocker", "virtual:59ad4fa3e56e064ce0507d8faee4580d6bf7701a56e508bfe6c08d5b2b1a2cb565e094145be3a4d21081f37aa1e9feb19356c154d2df5df1c6837747995d0cc5#npm:2.1.9"],\
+          ["@vitest/mocker", "virtual:a534f49176fff42f5df7d140dc5b53632d08af3b33a7df8bb557b7cfcf3436d753602e94306bdf18ffc3d46df283d6cfc1ab67642146adf98a13a5bc034aa635#npm:2.1.9"],\
           ["@vitest/pretty-format", "npm:2.1.9"],\
           ["@vitest/runner", "npm:2.1.9"],\
           ["@vitest/snapshot", "npm:2.1.9"],\
@@ -17754,7 +17875,7 @@ const RAW_RUNTIME_STATE =
           ["tinyrainbow", "npm:1.2.0"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vite-node", "npm:2.1.9"],\
-          ["vitest", "virtual:b93dfd2130655d037e6a624f997719b46597c525002403cafc2556549c560c2e0cf5909f6af465bedf3bfe78de589665ecb4125ff7f7dc5159245d8cbbe076f5#npm:2.1.9"],\
+          ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"],\
           ["why-is-node-running", "npm:2.3.0"]\
         ],\
         "packagePeers": [\

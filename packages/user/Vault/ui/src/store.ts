@@ -1,0 +1,141 @@
+// What the vault keeps in this browser, on its own origin (gofractally/
+// psibase#2334, sections 7 and 8).
+//
+// Per account and network there are two things:
+//
+// - the header: one wrapper of V per passkey (V encrypted under that
+//   passkey's wrap key). Not secret; useless without the passkey.
+// - the cache: V itself, encrypted under an AES-GCM key that the browser
+//   will not export, so that a page load does not ask for the passkey. It
+//   has an end, and it is gone at lock.
+//
+// Both are in this origin's IndexedDB. Script on any other origin,
+// Supervisor's included, cannot read either.
+//
+// NOT BUILT YET: the copy kept by the node, the encrypted state (erasable
+// sub-seeds, stored secrets) and the backup file. Until then a vault exists
+// in the browser it was made in and nowhere else.
+
+const DB = "psibase-vault";
+const STORE = "vaults";
+
+/** How long an unlocked vault stays usable without the passkey. */
+export const UNLOCKED_MS = 12 * 60 * 60 * 1000;
+
+export interface Wrapper {
+    credentialId: Uint8Array;
+    nonce: Uint8Array;
+    /** AES-256-GCM(wrap key, V), with the vault's id as additional data. */
+    wrapped: Uint8Array;
+}
+
+interface Cache {
+    key: CryptoKey;
+    iv: Uint8Array;
+    data: ArrayBuffer;
+    until: number;
+}
+
+export interface VaultRecord {
+    /** `${chainId hex}:${account}` */
+    id: string;
+    revision: number;
+    wrappers: Wrapper[];
+    cache?: Cache;
+}
+
+export const vaultId = (chainIdHex: string, account: string) => `${chainIdHex}:${account}`;
+
+const open = (): Promise<IDBDatabase> =>
+    new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: "id" });
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+
+const run = async <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
+    const db = await open();
+    try {
+        return await new Promise<T>((resolve, reject) => {
+            const tx = db.transaction(STORE, mode);
+            const req = fn(tx.objectStore(STORE));
+            tx.oncomplete = () => resolve(req.result);
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+        });
+    } finally {
+        db.close();
+    }
+};
+
+export const load = (id: string) =>
+    run<VaultRecord | undefined>("readonly", (s) => s.get(id));
+const save = (record: VaultRecord) => run("readwrite", (s) => s.put(record));
+
+const aad = (id: string) => new TextEncoder().encode(`psibase/vault/v1\n${id}`);
+const aes = (raw: Uint8Array, usage: KeyUsage[]) =>
+    crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, usage);
+
+/** V under one passkey's wrap key. */
+export const wrap = async (id: string, wrapKey: Uint8Array, credentialId: Uint8Array, v: Uint8Array): Promise<Wrapper> => {
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: nonce, additionalData: aad(id) },
+        await aes(wrapKey, ["encrypt"]),
+        v as BufferSource,
+    );
+    return { credentialId, nonce, wrapped: new Uint8Array(wrapped) };
+};
+
+/** V from a wrapper; fails if the key is not the one it was wrapped under. */
+export const unwrap = async (id: string, wrapKey: Uint8Array, wrapper: Wrapper): Promise<Uint8Array> =>
+    new Uint8Array(
+        await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: wrapper.nonce as BufferSource, additionalData: aad(id) },
+            await aes(wrapKey, ["decrypt"]),
+            wrapper.wrapped as BufferSource,
+        ),
+    );
+
+/** A new vault: its first wrapper. Never over one that exists. */
+export const create = async (id: string, wrapper: Wrapper) => {
+    if (await load(id)) throw new Error("This account already has a vault in this browser.");
+    await save({ id, revision: 1, wrappers: [wrapper] });
+};
+
+/** Keeps V usable across page loads, until `UNLOCKED_MS` from now. */
+export const remember = async (id: string, v: Uint8Array) => {
+    const record = await load(id);
+    if (!record) throw new Error("No vault to unlock.");
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+        "encrypt",
+        "decrypt",
+    ]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, v as BufferSource);
+    await save({ ...record, cache: { key, iv, data, until: Date.now() + UNLOCKED_MS } });
+};
+
+/** V, if the vault is unlocked here; an expired cache is removed. */
+export const recall = async (id: string): Promise<Uint8Array | undefined> => {
+    const record = await load(id);
+    const cache = record?.cache;
+    if (!record || !cache) return undefined;
+    if (cache.until <= Date.now()) {
+        await lock(id);
+        return undefined;
+    }
+    try {
+        return new Uint8Array(
+            await crypto.subtle.decrypt({ name: "AES-GCM", iv: cache.iv as BufferSource }, cache.key, cache.data),
+        );
+    } catch {
+        return undefined;
+    }
+};
+
+export const lock = async (id: string) => {
+    const record = await load(id);
+    if (record?.cache) await save({ ...record, cache: undefined });
+};

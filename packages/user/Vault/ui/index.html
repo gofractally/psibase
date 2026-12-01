@@ -1,0 +1,139 @@
+<!doctype html>
+<!--
+    The vault's own page (gofractally/psibase#2334): where a person makes,
+    unlocks or locks an account's vault. It is on the vault's origin, which
+    holds the passkey and the keys; no app and no plugin runs here.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f172a'/%3E%3Cpath d='M10 15v-3a6 6 0 0 1 12 0v3' fill='none' stroke='%2336d6c3' stroke-width='2.4'/%3E%3Crect x='8' y='15' width='16' height='11' rx='3' fill='%2336d6c3'/%3E%3C/svg%3E" />
+        <title>Vault</title>
+        <style>
+            :root {
+                --bg: #070a12;
+                --card: #0f1422;
+                --ink: #eef1f8;
+                --soft: #a6b0c5;
+                --dim: #6f7a92;
+                --line: rgba(255, 255, 255, 0.1);
+                --a: #36d6c3;
+                --b: #7c8cff;
+                --bad: #ff8a7a;
+            }
+            @media (prefers-color-scheme: light) {
+                :root {
+                    --bg: #f4f6fa;
+                    --card: #ffffff;
+                    --ink: #121826;
+                    --soft: #4b5568;
+                    --dim: #7a8496;
+                    --line: rgba(15, 23, 42, 0.12);
+                    --a: #0e9f8f;
+                    --b: #4658e0;
+                    --bad: #c5302c;
+                }
+            }
+            * { box-sizing: border-box; }
+            body {
+                margin: 0;
+                min-height: 100vh;
+                display: grid;
+                place-items: center;
+                padding: 24px;
+                background: var(--bg);
+                color: var(--ink);
+                font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            }
+            main {
+                width: 100%;
+                max-width: 440px;
+                padding: 32px 28px 26px;
+                border: 1px solid var(--line);
+                border-radius: 20px;
+                background: var(--card);
+            }
+            .lock {
+                display: grid;
+                place-items: center;
+                width: 52px;
+                height: 52px;
+                margin-bottom: 20px;
+                border-radius: 15px;
+                background: linear-gradient(140deg, color-mix(in srgb, var(--a) 26%, transparent), color-mix(in srgb, var(--b) 22%, transparent));
+                border: 1px solid color-mix(in srgb, var(--a) 45%, transparent);
+            }
+            .lock svg { width: 26px; height: 26px; fill: none; stroke: var(--a); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+            h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.02em; }
+            .who { margin: 0 0 18px; color: var(--soft); font-size: 15px; }
+            .who b { color: var(--ink); font-weight: 600; }
+            p { margin: 0 0 14px; color: var(--soft); font-size: 15px; }
+            .state {
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                margin-bottom: 18px;
+                padding: 4px 12px;
+                border-radius: 999px;
+                border: 1px solid var(--line);
+                font-size: 13.5px;
+                color: var(--soft);
+            }
+            .state i { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+            .state[data-state="unlocked"] i { background: var(--a); box-shadow: 0 0 10px var(--a); }
+            .state[data-state="locked"] i { background: #f0b34a; }
+            button, a.btn {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                width: 100%;
+                height: 48px;
+                margin-top: 10px;
+                border: 1px solid var(--line);
+                border-radius: 12px;
+                background: transparent;
+                color: var(--ink);
+                font: inherit;
+                font-weight: 600;
+                text-decoration: none;
+                cursor: pointer;
+            }
+            button.primary {
+                border: 0;
+                color: #06101a;
+                background: linear-gradient(100deg, var(--a), var(--b));
+            }
+            button:disabled { opacity: 0.6; cursor: default; }
+            button:focus-visible, a:focus-visible { outline: 2px solid var(--b); outline-offset: 3px; }
+            .notice { color: var(--bad); }
+            ul { margin: 18px 0 0; padding: 16px 0 0; border-top: 1px solid var(--line); list-style: none; }
+            li { position: relative; padding-left: 22px; margin-top: 8px; color: var(--dim); font-size: 13.5px; }
+            li::before { content: ""; position: absolute; left: 4px; top: 9px; width: 6px; height: 6px; border-radius: 50%; background: var(--a); }
+            [hidden] { display: none !important; }
+        </style>
+        <script type="module" src="/src/page.ts"></script>
+    </head>
+    <body>
+        <main>
+            <div class="lock" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" /><path d="M12 14.5v2" /></svg>
+            </div>
+            <h1 id="title">Vault</h1>
+            <p class="who" id="who"></p>
+            <div class="state" id="state" data-state="none" hidden><i></i><span id="state-text"></span></div>
+            <p id="lede"></p>
+            <p class="notice" id="notice" role="alert" hidden></p>
+            <button class="primary" id="act" hidden></button>
+            <button id="lock" hidden>Lock the vault</button>
+            <a class="btn" id="back" hidden>Back</a>
+            <ul>
+                <li>Your keys are made and kept here, on <span id="host"></span>, and unlocked by your passkey.</li>
+                <li>Apps never receive a key. They ask for a signature, and get only that.</li>
+                <li>For now a vault lives in the browser it was made in. Backup is not built yet: do not keep funds you cannot afford to lose.</li>
+            </ul>
+        </main>
+    </body>
+</html>

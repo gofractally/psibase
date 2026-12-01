@@ -1,0 +1,11 @@
+[
+    {
+        "sender": "vault",
+        "service": "sites",
+        "method": "setcsp",
+        "data": {
+            "path": "*",
+            "csp": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self';frame-ancestors supervisor.{{root}};base-uri 'none';form-action 'none';object-src 'none';"
+        }
+    }
+]
