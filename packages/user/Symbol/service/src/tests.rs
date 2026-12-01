@@ -228,10 +228,25 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     assert_eq!(Wrapper::push(&chain).getSaleToken().get()?, 0);
     own.setSaleToken(net).get()?;
     assert_eq!(Wrapper::push(&chain).getSaleToken().get()?, net);
+    // With nothing on sale it may still be changed: the offer in the
+    // earlier token is withdrawn and one in the new token is opened.
+    // Naming the token it already is changes nothing.
+    own.setSaleToken(mine).get()?;
+    assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, None);
+    assert_eq!(read_tokens.getOffer(mine, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(2 | 16));
+    own.setSaleToken(net).get()?;
+    own.setSaleToken(net).get()?;
+    assert_eq!(read_tokens.getOffer(mine, Wrapper::SERVICE, crate::PAYMENT).get()?, None);
+    assert_eq!(Wrapper::push(&chain).getSaleToken().get()?, net);
     // Three letters go on sale at 50.00, which also opens the service to
     // payments in that token.
     assert!(refusal(a.buyFor(mine, cfe, 5000.into())).contains("not for sale"));
     Wrapper::push_from(&chain, Wrapper::SERVICE).sellLength(3, 5000.into(), 24, 5000.into()).get()?;
+    // With a length priced in it, the token cannot be changed: its price
+    // is an amount of that token. Naming the same token is still nothing.
+    assert!(refusal(own.setSaleToken(mine)).contains("priced in token #"));
+    own.setSaleToken(net).get()?;
+    assert_eq!(Wrapper::push(&chain).getSaleToken().get()?, net);
     let paid_in = Address { trustee: Wrapper::SERVICE, beneficiary: alice, kind: crate::PAYMENT, tag: String::new() };
     assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(2 | 16));
 

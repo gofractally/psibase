@@ -7,8 +7,8 @@
 #
 # 1. It names PSI as the token symbols are sold for. The token service has
 #    no token of the network's; each service says which token it takes.
-#    This is a setting: running the script again, or naming another token
-#    later, is fine.
+#    Running the script again is fine. Naming ANOTHER token is refused
+#    once anything is on sale: the prices are amounts of this one.
 # 2. It puts symbols of 3 to 7 letters on sale at the given price each (it
 #    moves with demand from there).
 #
