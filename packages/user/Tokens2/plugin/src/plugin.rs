@@ -577,7 +577,10 @@ impl Queries for Tokens2Plugin {
 }
 
 impl Helpers for Tokens2Plugin {
-    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    // The resource service's plugin reads the user's balance of the token
+    // fuel is bought in before every transaction, to refill their fuel
+    // from it: it is not a question to put to the user each time.
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP, RESOURCE_APP])]
     fn get_user_balances() -> Result<Vec<types::UserBalance>, Error> {
         let user = current_user()?;
         let json = server::post_graphql_get_json(&logic::snapshot_query(Some(&user), &[])?)?;
