@@ -572,17 +572,16 @@ struct test_chain
          auto [revision, blockId] = blockContext->writeRevision(NullProver{}, psibase::Claim{});
          if (auto events = blockContext->takeUiEvents(blockId))
          {
-            // What a node does before anybody sees them: check each event
-            // and write who emitted it and its kind
-            psibase::UiEventDispatcher::prepare(*events);
+            // What a node does before anybody is sent them: check each
+            // event and write who emitted it and its kind into its copy
             for (std::uint32_t i = 0; i < events->count(); ++i)
             {
-               if (events->bodies[i].size == 0)
+               std::vector<char> copy(events->event(i).size());
+               if (psibase::checkedEvent(*events, i, copy).size == 0)
                   continue;
-               auto bytes = std::as_const(*events).event(i);
                emittedEvents.push_back({events->blockNum, events->caller(i),
                                         static_cast<std::uint32_t>(events->kind(i)),
-                                        {bytes.begin(), bytes.end()}});
+                                        std::move(copy)});
             }
             events->clear();
             spareEvents = std::move(events);

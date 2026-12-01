@@ -93,8 +93,6 @@ namespace psibase
       blockNum        = 0;
       blockId         = {};
       previous        = {};
-      bodies.clear();
-      selections.clear();
       history_.clear();
       const auto keep = pageRound(tableBytes_ + keepBytes);
       if (used > keep)
@@ -125,14 +123,132 @@ namespace psibase
       return {records() + begin, offset(i + 1) - begin};
    }
 
-   std::span<char> UiEventBlock::event(std::uint32_t i)
+   BodyRange checkedEvent(const UiEventBlock& block, std::uint32_t i, std::span<char> out)
    {
-      auto begin = offset(i) + prefixSize;
-      return {records() + begin, offset(i + 1) - begin};
+      auto bytes = block.event(i);
+      if (out.size() < bytes.size())
+         return {};
+      // The service wrote these bytes; nothing has looked at them yet.
+      auto event = psio::validated_pssz_view<UiEvent>(bytes);
+      if (!event)
+         return {};
+      // One of the service's (at most 56) events. Whatever stands in the
+      // kind bits is replaced below.
+      auto type = event->body()->type() & eventTypeBits;
+      if (!std::has_single_bit(type))
+         return {};
+      auto kind = block.kind(i);
+      if (static_cast<std::uint32_t>(kind) >= numEventKinds)
+         return {};
+      std::memcpy(out.data(), bytes.data(), bytes.size());
+      // The service an event is from is the one that emitted it, and its
+      // kind is the one it was emitted as, whatever it claimed: written
+      // into the copy.
+      psio::mutable_view<UiEvent, psio::pssz> writable{out.first(bytes.size())};
+      auto                                    body = writable.template get<1>().get();
+      if (!body.template get<0>().set(block.caller(i)) ||
+          !body.template get<1>().set(type | eventKindBit(kind)))
+         return {};
+      auto packed = event->body().bytes();
+      return {static_cast<std::uint32_t>(packed.data() - bytes.data()),
+              static_cast<std::uint32_t>(packed.size())};
+   }
+
+   std::uint64_t eventClockMs()
+   {
+      static const auto start = std::chrono::steady_clock::now();
+      return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - start)
+                                            .count());
+   }
+
+   // ---------------------------------------------------------------------
+   // EventStream
+
+   EventStream::EventStream(std::size_t capacity) : capacity_(pageRound(capacity))
+   {
+      int flags = MAP_PRIVATE | MAP_ANON;
+#ifdef MAP_NORESERVE
+      flags |= MAP_NORESERVE;
+#endif
+      // Address space only: a page is backed when it is first written.
+      void* p = ::mmap(nullptr, capacity_, PROT_READ | PROT_WRITE, flags, -1, 0);
+      check(p != MAP_FAILED, "cannot reserve the event stream");
+      base_ = static_cast<char*>(p);
+   }
+
+   EventStream::~EventStream()
+   {
+      if (base_)
+         ::munmap(base_, capacity_);
+   }
+
+   std::uint64_t EventStream::allocate(std::size_t size, char*& dest)
+   {
+      check(size <= capacity_, "more events than the event stream holds");
+      auto pos = head_.load(std::memory_order_relaxed);
+      // Contiguous: what does not fit before the end starts at the front
+      if (pos % capacity_ + size > capacity_)
+         pos += capacity_ - pos % capacity_;
+      // Claimed before it is written: a reader that copies while this is
+      // being written finds, when it asks afterwards, that it was.
+      head_.store(pos + size, std::memory_order_seq_cst);
+      dest = base_ + pos % capacity_;
+      return pos;
+   }
+
+   bool copyRun(const EventStream&          stream,
+                const UiStreamRun&          run,
+                std::uint64_t               expires,
+                std::vector<char>&          scratch,
+                std::vector<std::uint32_t>& sizes,
+                std::vector<char>&          bodies)
+   {
+      // The first look at the clock: not worth copying what has expired
+      if (eventClockMs() >= expires || !stream.intact(run.pos))
+         return false;
+      scratch.resize(run.size);
+      std::memcpy(scratch.data(), stream.at(run.pos), run.size);
+      // The second: what was copied was still good when the copy ended,
+      // so it is what was put there
+      if (eventClockMs() >= expires || !stream.intact(run.pos))
+         return false;
+      for (std::size_t at = 0; at + streamRecordHeader <= scratch.size();)
+      {
+         std::uint32_t size;
+         std::uint64_t caller;
+         std::memcpy(&size, scratch.data() + at, 4);
+         std::memcpy(&caller, scratch.data() + at + 4, 8);
+         const auto kind =
+             static_cast<EventKind>(static_cast<unsigned char>(scratch[at + 12]));
+         // The node wrote these, the dispatch thread found the event well
+         // formed, and the copy is intact; this guards against a bug, not
+         // against a client
+         if (size < streamRecordHeader || at + size > scratch.size() ||
+             static_cast<std::uint32_t>(kind) >= numEventKinds)
+            return false;
+         std::span<char> bytes{scratch.data() + at + streamRecordHeader,
+                               size - streamRecordHeader};
+         // Who emitted it and its kind, into this copy
+         auto type = psio::pssz_view<UiEvent>{std::span<const char>{bytes}}.body()->type() &
+                     eventTypeBits;
+         psio::mutable_view<UiEvent, psio::pssz> writable{bytes};
+         auto                                    mine = writable.template get<1>().get();
+         if (!mine.template get<0>().set(AccountNumber{caller}) ||
+             !mine.template get<1>().set(type | eventKindBit(kind)))
+            return false;
+         auto body = psio::pssz_view<UiEvent>{std::span<const char>{bytes}}.body().bytes();
+         sizes.push_back(static_cast<std::uint32_t>(body.size()));
+         bodies.insert(bodies.end(), body.begin(), body.end());
+         at += size;
+      }
+      return true;
    }
 
    // ---------------------------------------------------------------------
    // UiEventDispatcher
+
+   UiEventDispatcher::UiEventDispatcher(std::size_t streamBytes) : stream_(streamBytes) {}
 
    void UiEventDispatcher::link(std::uint32_t index, bool add)
    {
@@ -251,9 +367,10 @@ namespace psibase
       // Whether a filter is to be sent this event (already prepared)
       bool wants(const UiEventFilter&             filter,
                  std::uint64_t                    service,
+                 std::uint64_t                    type,
                  psio::pssz_view<UiEvent> const&  event)
       {
-         if (filter.service.value != service || !eventMatches(event.body()->type(), filter.mask))
+         if (filter.service.value != service || !eventMatches(type, filter.mask))
             return false;
          auto audience = event.audience();
          if (auto readers = audience.template get_if<EventReaders>())
@@ -271,24 +388,90 @@ namespace psibase
       }
    }  // namespace
 
-   bool UiEventDispatcher::replay(std::uint32_t                              index,
-                                  const std::shared_ptr<const UiEventBlock>& block)
+   namespace
+   {
+      // A record of stream memory, read where it lies
+      struct StreamRecord
+      {
+         std::uint64_t         service = 0;
+         EventKind             kind    = EventKind::ui;
+         std::span<const char> event;
+      };
+      StreamRecord recordAt(const EventStream& stream, const StreamedBlock& block, std::uint32_t i)
+      {
+         auto         p    = stream.at(block.pos + block.offsets[i]);
+         auto         size = block.offsets[i + 1] - block.offsets[i];
+         StreamRecord r;
+         std::memcpy(&r.service, p + 4, 8);
+         r.kind  = static_cast<EventKind>(static_cast<unsigned char>(p[12]));
+         r.event = {p + streamRecordHeader, size - streamRecordHeader};
+         return r;
+      }
+      // Whether the bytes are an event the node delivers: a well-formed
+      // UiEvent with exactly one type bit, of a kind there is. `type` is
+      // then its type as a subscriber is told it.
+      bool wellFormed(const StreamRecord& r, std::uint64_t& type)
+      {
+         auto event = psio::validated_pssz_view<UiEvent>(r.event);
+         if (!event)
+            return false;
+         auto bit = event->body()->type() & eventTypeBits;
+         if (!std::has_single_bit(bit) || static_cast<std::uint32_t>(r.kind) >= numEventKinds)
+            return false;
+         type = bit | eventKindBit(r.kind);
+         return true;
+      }
+   }  // namespace
+
+   bool UiEventDispatcher::give(std::uint32_t                  index,
+                                const StreamedBlock&           block,
+                                std::span<const std::uint32_t> events)
    {
       auto& sub  = subs[index];
       auto  sink = sub.sink.lock();
       if (!sink)
          return false;
-      const auto                 n = block->count();
+      // Records that lie one after another are one run
+      runs.clear();
+      for (auto e : events)
+      {
+         const auto begin = block.offsets[e];
+         const auto end   = block.offsets[e + 1];
+         if (!runs.empty() && runs.back().pos + runs.back().size == block.pos + begin)
+            runs.back().size += end - begin;
+         else
+            runs.push_back({block.pos + begin, end - begin});
+      }
+      return sink->uiEvents(UiStreamEvents{.block   = block.blockNum,
+                                           .sub     = sub.sub,
+                                           .runs    = runs,
+                                           .expires = block.expires,
+                                           .stream  = &stream_});
+   }
+
+   bool UiEventDispatcher::replay(std::uint32_t index, const StreamedBlock& block)
+   {
+      auto& sub = subs[index];
+      if (sub.sink.expired())
+         return false;
+      // This thread wrote the block and is the only writer: if it is
+      // intact now it stays so while it is read here
+      if (!stream_.intact(block.pos) || eventClockMs() >= block.expires)
+         return false;
+      const auto                 n = static_cast<std::uint32_t>(block.offsets.size() - 1);
       std::vector<std::uint32_t> picked;
       for (std::uint32_t i = 0; i < n; ++i)
       {
-         if (block->bodies[i].size == 0)
+         if (!block.valid[i])
             continue;
-         auto event   = psio::pssz_view<UiEvent>{block->event(i)};
-         auto service = block->caller(i).value;
+         auto          record = recordAt(stream_, block, i);
+         std::uint64_t type   = 0;
+         if (!wellFormed(record, type))
+            continue;
+         auto event = psio::pssz_view<UiEvent>{record.event};
          for (const auto& filter : sub.filters)
          {
-            if (wants(filter, service, event))
+            if (wants(filter, record.service, type, event))
             {
                picked.push_back(i);
                break;
@@ -297,55 +480,7 @@ namespace psibase
       }
       if (picked.empty())
          return true;
-      // The selection is this subscription's alone: it cannot go in the
-      // block, which others are reading
-      const auto count  = static_cast<std::uint32_t>(picked.size());
-      const bool bitmap = UiSelection::useBitmap(count, n);
-      auto       data   = std::make_shared<std::vector<std::uint64_t>>(
-          bitmap ? UiSelection::bitmapWords(n) : UiSelection::listWords(count, n), 0);
-      if (bitmap)
-         for (auto i : picked)
-            (*data)[i / 64] |= std::uint64_t{1} << (i % 64);
-      else
-      {
-         const auto width = UiSelection::indexBytes(n);
-         auto       out   = reinterpret_cast<char*>(data->data());
-         for (std::size_t k = 0; k < picked.size(); ++k)
-            std::memcpy(out + k * width, &picked[k], width);
-      }
-      return sink->uiEvents(block, UiSelection{data->data(), count, n, bitmap}, sub.sub, data);
-   }
-
-   void UiEventDispatcher::prepare(UiEventBlock& block)
-   {
-      const auto n = block.count();
-      block.bodies.assign(n, UiEventBlock::Range{});
-      for (std::uint32_t i = 0; i < n; ++i)
-      {
-         auto bytes = block.event(i);
-         // The service wrote these bytes; nothing has looked at them yet.
-         auto event = psio::validated_pssz_view<UiEvent>(std::span<const char>{bytes});
-         if (!event)
-            continue;
-         // One of the service's (at most 56) events. Whatever stands in
-         // the kind bits is replaced below.
-         auto type = event->body()->type() & eventTypeBits;
-         if (!std::has_single_bit(type))
-            continue;
-         auto kind = block.kind(i);
-         if (static_cast<std::uint32_t>(kind) >= numEventKinds)
-            continue;
-         // The service an event is from is the one that emitted it, and
-         // its kind is the one it was emitted as, whatever it claimed.
-         psio::mutable_view<UiEvent, psio::pssz> writable{bytes};
-         auto                                    body = writable.template get<1>().get();
-         if (!body.template get<0>().set(block.caller(i)) ||
-             !body.template get<1>().set(type | eventKindBit(kind)))
-            continue;
-         auto packed     = event->body().bytes();
-         block.bodies[i] = {static_cast<std::uint32_t>(packed.data() - block.records()),
-                            static_cast<std::uint32_t>(packed.size())};
-      }
+      return give(index, block, picked);
    }
 
    void UiEventDispatcher::match(const Topic& topic, std::uint64_t type, std::uint32_t event)
@@ -373,75 +508,102 @@ namespace psibase
       }
    }
 
-   void UiEventDispatcher::dispatch(const std::shared_ptr<UiEventBlock>& block)
+   StreamedBlock UiEventDispatcher::dispatch(const UiEventBlock& block)
    {
-      prepare(*block);
-      dispatching  = block->blockNum;
-      const auto n = block->count();
-      // How wide an index of a selection of this block is
-      const auto width = UiSelection::indexBytes(n);
-      matches.clear();
-      touched.clear();
-      if (!topics.empty())
+      dispatching = block.blockNum;
+      StreamedBlock streamed{.blockNum = block.blockNum,
+                             .blockId  = block.blockId,
+                             .previous = block.previous,
+                             .expires  = eventClockMs() + lifetimeMs};
+      // The one copy: the block's events into stream memory, as they are,
+      // each behind who emitted it and its kind.
+      const auto  n     = block.count();
+      std::size_t total = 0;
+      for (std::uint32_t i = 0; i < n; ++i)
+         total += streamRecordHeader + block.event(i).size();
+      streamed.offsets.reserve(std::size_t{n} + 1);
+      streamed.offsets.push_back(0);
+      if (total)
       {
+         char* dest   = nullptr;
+         streamed.pos = stream_.allocate(total, dest);
+         std::uint32_t at = 0;
          for (std::uint32_t i = 0; i < n; ++i)
          {
-            if (block->bodies[i].size == 0)
-               continue;
-            auto event   = psio::pssz_view<UiEvent>{block->event(i)};
-            auto service = block->caller(i).value;
-            auto type    = event.body()->type();
-            auto audience = event.audience();
-            if (auto readers = audience.template get_if<EventReaders>())
-            {
-               for (auto account : readers->accounts())
-               {
-                  // The empty account stands for public in a Topic: an
-                  // event that names it is not thereby public.
-                  if (auto value = account.unpack().value)
-                     match(Topic{service, value}, type, i);
-               }
-            }
-            else if (auto key = audience.template get_if<EventKey>())
-            {
-               // The key of all zeros is public. Any other names a group,
-               // which is delivered to nobody until the node can encrypt
-               // to it (gofractally/psibase#2311, section 14).
-               if (key->unpack().isPublic())
-                  match(Topic{service, 0}, type, i);
-            }
+            auto                bytes  = block.event(i);
+            const std::uint32_t record = static_cast<std::uint32_t>(streamRecordHeader + bytes.size());
+            const std::uint64_t caller = block.caller(i).value;
+            std::memcpy(dest + at, &record, 4);
+            std::memcpy(dest + at + 4, &caller, 8);
+            std::memset(dest + at + 12, 0, 4);
+            dest[at + 12] = static_cast<char>(block.kind(i));
+            std::memcpy(dest + at + streamRecordHeader, bytes.data(), bytes.size());
+            at += record;
+            streamed.offsets.push_back(at);
          }
       }
 
-      // Every selection at its exact size, one after another
-      std::uint32_t words = 0;
+      // Who is sent which. Each event is checked here, where it lies, and
+      // is not changed.
+      matches.clear();
+      touched.clear();
+      streamed.valid.assign(n, false);
+      for (std::uint32_t i = 0; i < n; ++i)
+      {
+         auto          record = recordAt(stream_, streamed, i);
+         std::uint64_t type   = 0;
+         if (!wellFormed(record, type))
+            continue;
+         streamed.valid[i] = true;
+         if (topics.empty())
+            continue;
+         auto event    = psio::pssz_view<UiEvent>{record.event};
+         auto service  = record.service;
+         auto audience = event.audience();
+         if (auto readers = audience.template get_if<EventReaders>())
+         {
+            for (auto account : readers->accounts())
+            {
+               // The empty account stands for public in a Topic: an
+               // event that names it is not thereby public.
+               if (auto value = account.unpack().value)
+                  match(Topic{service, value}, type, i);
+            }
+         }
+         else if (auto key = audience.template get_if<EventKey>())
+         {
+            // The key of all zeros is public. Any other names a group,
+            // which is delivered to nobody until the node can encrypt
+            // to it (gofractally/psibase#2311, section 14).
+            if (key->unpack().isPublic())
+               match(Topic{service, 0}, type, i);
+         }
+      }
+
+      // Each subscriber's events, in order, side by side
+      std::uint32_t slots = 0;
       for (auto index : touched)
       {
          auto& sub  = subs[index];
-         sub.bitmap = UiSelection::useBitmap(sub.matches, n);
-         sub.cursor = words;
+         sub.cursor = slots;
          sub.filled = 0;
-         words += sub.bitmap ? UiSelection::bitmapWords(n)
-                             : UiSelection::listWords(sub.matches, n);
+         slots += sub.matches;
       }
-      block->selections.assign(words, 0);
+      std::vector<std::uint32_t> events(slots);
       for (const auto& m : matches)
       {
-         auto& sub  = subs[m.subscriber];
-         auto* data = block->selections.data() + sub.cursor;
-         if (sub.bitmap)
-            data[m.event / 64] |= std::uint64_t{1} << (m.event % 64);
-         else
-            std::memcpy(reinterpret_cast<char*>(data) + std::size_t{sub.filled++} * width,
-                        &m.event, width);
+         auto& sub = subs[m.subscriber];
+         events[sub.cursor + sub.filled++] = m.event;
       }
-
-      // Read-only from here
-      std::shared_ptr<const UiEventBlock> shared = block;
-      for (auto index : touched)
+      // `touched` is copied: a sink that cannot take its events is
+      // unsubscribed, which changes the subscriptions
+      auto served = touched;
+      for (auto index : served)
       {
-         auto&       sub = subs[index];
-         UiSelection selection{block->selections.data() + sub.cursor, sub.matches, n, sub.bitmap};
+         auto& sub = subs[index];
+         if (!sub.key)
+            continue;  // removed with its sink, a moment ago
+         std::span<const std::uint32_t> mine{events.data() + sub.cursor, sub.matches};
          sub.matches = 0;
          sub.last    = ~std::uint32_t{0};
          auto sink   = sub.sink.lock();
@@ -449,13 +611,14 @@ namespace psibase
          {
             remove(index);
          }
-         else if (!sink->uiEvents(shared, selection, sub.sub))
+         else if (!give(index, streamed, mine))
          {
             // The sink is too far behind: every subscription of it ends
             unsubscribe(sink.get());
-            sink->uiReset(block->blockNum, true);
+            sink->uiReset(block.blockNum, true);
          }
       }
+      return streamed;
    }
 
    void UiEventDispatcher::reset(BlockNum after)
@@ -476,39 +639,44 @@ namespace psibase
          sink->uiReset(after, false);
    }
 
-   std::size_t eventsOfBlockHeader(std::vector<char>&  header,
-                                   const UiEventBlock& block,
-                                   std::uint32_t       sub,
-                                   const UiSelection&  selection)
+   std::size_t eventsOfBlockHeader(std::vector<char>&             header,
+                                   BlockNum                       block,
+                                   std::uint32_t                  sub,
+                                   std::span<const std::uint32_t> bodySizes)
    {
       // [u8 which message][u32 size of the record's fixed part][u32 block]
       // [u32 sub][u32 where the list begins] and the list: [u32 where body
       // i begins] * n, the bodies after.
       static constexpr std::size_t fixed = 1 + 4 + 4 + 4 + 4;
-      const std::uint32_t          n     = selection.count;
+      const auto                   n     = static_cast<std::uint32_t>(bodySizes.size());
       header.resize(fixed + std::size_t{n} * 4);
       static_assert(
           std::is_same_v<std::variant_alternative_t<1, EventSocketMessage>, EventsOfBlock>);
       header[0] = 1;  // which alternative of EventSocketMessage
       std::uint32_t listAt = 4 + 4 + 4;  // the fixed part, and where the list is in it
       std::memcpy(header.data() + 1, &listAt, 4);
-      std::memcpy(header.data() + 5, &block.blockNum, 4);
+      std::memcpy(header.data() + 5, &block, 4);
       std::memcpy(header.data() + 9, &sub, 4);
       std::memcpy(header.data() + 13, &listAt, 4);
       std::uint32_t at  = n * 4;  // from the start of the list
       std::size_t   pos = fixed;
-      selection.forEach(
-          [&](std::uint32_t i)
-          {
-             std::memcpy(header.data() + pos, &at, 4);
-             pos += 4;
-             at += block.bodies[i].size;
-          });
+      for (auto size : bodySizes)
+      {
+         std::memcpy(header.data() + pos, &at, 4);
+         pos += 4;
+         at += size;
+      }
       return fixed + at;
    }
 
    // ---------------------------------------------------------------------
    // UiEventHub
+
+   UiEventHub::UiEventHub(std::size_t streamBytes, std::uint64_t lifetimeMs)
+       : dispatcher(streamBytes)
+   {
+      dispatcher.lifetimeMs = lifetimeMs;
+   }
 
    UiEventHub::~UiEventHub() = default;
 
@@ -521,9 +689,6 @@ namespace psibase
 
    void UiEventHub::stop()
    {
-      // (`recent` holds blocks; they go back to nothing once the hub is
-      // disabled. It is the dispatch thread's, which has stopped being
-      // posted to by the time this returns, and is cleared with the hub.)
       {
          std::lock_guard l{mutex};
          enabled_.store(false, std::memory_order_relaxed);
@@ -573,9 +738,19 @@ namespace psibase
          pool.push_back(std::move(owned));
    }
 
+   void UiEventHub::forgetExpired()
+   {
+      // Oldest first: what has expired or been written over is not kept
+      const auto now = eventClockMs();
+      while (!recent.empty() &&
+             (now >= recent.front().expires || !dispatcher.stream().intact(recent.front().pos)))
+         recent.pop_front();
+   }
+
    void UiEventHub::publish(std::unique_ptr<UiEventBlock> block)
    {
-      // Back to the pool when the last connection has written it
+      // The block's buffer goes back to the pool as soon as the dispatch
+      // thread has copied what it delivers: no connection holds it
       std::shared_ptr<UiEventBlock> shared{
           block.release(), [weak = weak_from_this()](UiEventBlock* b)
           {
@@ -584,7 +759,7 @@ namespace psibase
              else
                 delete b;
           }};
-      post([self = shared_from_this(), shared = std::move(shared)]
+      post([self = shared_from_this(), shared = std::move(shared)]() mutable
            {
               if (self->haveLast && shared->previous != self->lastId)
               {
@@ -596,10 +771,10 @@ namespace psibase
               self->haveLast = true;
               self->lastNum  = shared->blockNum;
               self->lastId   = shared->blockId;
-              self->dispatcher.dispatch(shared);
-              if (self->recent.size() == keepBlocks)
-                 self->recent.erase(self->recent.begin());
-              self->recent.push_back(shared);
+              auto streamed  = self->dispatcher.dispatch(*shared);
+              shared.reset();
+              self->recent.push_back(std::move(streamed));
+              self->forgetExpired();
            });
    }
 
@@ -638,8 +813,9 @@ namespace psibase
                  // blocks from the ones kept, or told they are gone
                  if (from > self->lastNum)
                     continue;
+                 self->forgetExpired();
                  const auto oldest =
-                     self->recent.empty() ? self->lastNum + 1 : self->recent.front()->blockNum;
+                     self->recent.empty() ? self->lastNum + 1 : self->recent.front().blockNum;
                  if (from < oldest)
                  {
                     sink->uiGap(self->dispatcher.sub(index), oldest);
@@ -647,7 +823,7 @@ namespace psibase
                  }
                  for (const auto& block : self->recent)
                  {
-                    if (block->blockNum >= from && !self->dispatcher.replay(index, block))
+                    if (block.blockNum >= from && !self->dispatcher.replay(index, block))
                        break;
                  }
               }

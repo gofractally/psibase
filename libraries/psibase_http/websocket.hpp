@@ -14,6 +14,8 @@
 #include <psibase/Socket.hpp>
 #include <psibase/SystemContext.hpp>
 #include <psibase/UiEvents.hpp>
+#include <array>
+#include <optional>
 #include <psibase/UsageMeter.hpp>
 #include <psibase/WebSocket.hpp>
 #include <psibase/db.hpp>
@@ -68,23 +70,27 @@ namespace psibase::http
          std::vector<char>                           data;
          std::function<void(const std::error_code&)> callback;
          bool                                        binary = true;
-         // UI events (gofractally/psibase#2311): instead of `data`, the
-         // selected events of a block, written straight out of the
-         // block's buffer. The block lives until the last socket that was
-         // given it has written it.
-         std::shared_ptr<const UiEventBlock> uiBlock;
-         UiSelection                         uiSelection;
-         std::size_t                         uiBytes = 0;
-         std::uint32_t                       uiSub   = 0;
-         // What the selection points into, when that is not the block
-         std::shared_ptr<const void> uiKeep;
+         // Events (gofractally/psibase#2311): instead of `data`, one entry
+         // of the socket's own queue: a run of this socket's events in
+         // stream memory, for one block and one subscription, and until
+         // when it can be copied out. The socket holds nothing of the
+         // node's: when it comes to send, it copies the run into its own
+         // buffer if it is still there, and is too slow if it is not.
+         bool          ui = false;
+         UiStreamRun   uiRun;
+         BlockNum      uiBlock   = 0;
+         std::uint32_t uiSub     = 0;
+         std::uint64_t uiExpires = 0;
       };
 
-      // What a socket may have waiting of UI events. One that falls further
-      // behind is unsubscribed and told to read its state again, which
-      // also bounds how long it keeps blocks alive.
+      // How many such entries a socket may have waiting. An entry is 32
+      // bytes and they are allocated as they are queued, so this bounds
+      // what a socket that has stopped reading can cost: about half a
+      // megabyte. It has to be above what one busy block can bring a
+      // socket that reads many services (an entry per run of adjacent
+      // events), which is why it is not smaller.
       // TODO: node configuration
-      static constexpr std::size_t maxUiPendingBytes = std::size_t{16} << 20;
+      static constexpr std::size_t maxUiPendingEntries = 16384;
 
       explicit WebSocket(server_state& server, SocketInfo&& info);
       template <typename I>
@@ -151,22 +157,31 @@ namespace psibase::http
          uiSubscribedOnce.store(true, std::memory_order_relaxed);
          enqueue({.data = psio::to_pssz(EventSocketMessage{EventsSubscribed{after}})});
       }
-      bool uiEvents(const std::shared_ptr<const UiEventBlock>& block,
-                    UiSelection                                selection,
-                    std::uint32_t                              sub,
-                    std::shared_ptr<const void>                keep) override
+      bool uiEvents(const UiStreamEvents& events) override
       {
          uiSubscribedOnce.store(true, std::memory_order_relaxed);
-         std::size_t bytes = 17 + std::size_t{selection.count} * 4;
-         selection.forEach([&](std::uint32_t i) { bytes += block->bodies[i].size; });
-         if (uiPendingBytes.load(std::memory_order_relaxed) + bytes > maxUiPendingBytes)
+         if (events.runs.empty())
+            return true;
+         if (uiPendingEntries.load(std::memory_order_relaxed) + events.runs.size() >
+             maxUiPendingEntries)
             return false;
-         uiPendingBytes.fetch_add(bytes, std::memory_order_relaxed);
-         enqueue({.uiBlock     = block,
-                  .uiSelection = selection,
-                  .uiBytes     = bytes,
-                  .uiSub       = sub,
-                  .uiKeep      = std::move(keep)});
+         uiPendingEntries.fetch_add(events.runs.size(), std::memory_order_relaxed);
+         uiStream.store(events.stream, std::memory_order_relaxed);
+         bool first;
+         {
+            std::lock_guard l{mutex};
+            if (state != StateType::normal)
+               return true;
+            first = impl && outbox.empty();
+            for (const auto& run : events.runs)
+               outbox.push_back({.ui        = true,
+                                 .uiRun     = run,
+                                 .uiBlock   = events.block,
+                                 .uiSub     = events.sub,
+                                 .uiExpires = events.expires});
+         }
+         if (first)
+            impl->startWrite(shared_from_this());
          return true;
       }
       void uiGap(std::uint32_t sub, BlockNum oldest) override
@@ -180,40 +195,64 @@ namespace psibase::http
             enqueue({.data = psio::to_pssz(EventSocketMessage{EventsReset{after}})});
             return;
          }
-         // Too far behind: the connection is closed, and what was waiting
-         // for it is dropped (all but the message being written, if one
-         // is), so that the blocks it holds are released now.
+         uiTooSlow();
+      }
+      // Too far behind: the connection is closed, and what was waiting for
+      // it is dropped (all but the message being written, if one is). The
+      // client connects again, queries and subscribes again.
+      // `writing`: the message at the front is being written and stays;
+      // otherwise nothing is in flight and everything goes.
+      void uiTooSlow(bool writing = true)
+      {
          std::deque<QueueItem> dropped;
          {
             std::lock_guard l{mutex};
-            if (outbox.size() > 1)
+            closeReason      = "too slow";
+            const auto keep  = writing ? std::size_t{1} : std::size_t{0};
+            if (outbox.size() > keep)
             {
-               dropped.assign(std::make_move_iterator(outbox.begin() + 1),
+               dropped.assign(std::make_move_iterator(outbox.begin() + keep),
                               std::make_move_iterator(outbox.end()));
-               outbox.erase(outbox.begin() + 1, outbox.end());
+               outbox.erase(outbox.begin() + keep, outbox.end());
             }
          }
          clearOutbox(std::move(dropped), make_error_code(boost::asio::error::operation_aborted));
-         PSIBASE_LOG(logger, info) << "Closing a connection that fell behind on UI events";
+         PSIBASE_LOG(logger, info) << "Closing a connection that fell behind on events";
+         uiClosed();
          close(close_code::error);
       }
-      // The packed EventsOfBlock: a header (eventsOfBlockHeader), then the
-      // bodies as they lie in the block. Only the socket's own executor
-      // calls this, for one write at a time.
-      std::span<const boost::asio::const_buffer> uiBuffers(const QueueItem& item)
+      // The packed EventsOfBlock for the entries at the front of the queue
+      // that are of one block and one subscription: each run is copied out
+      // of stream memory into this socket's own buffer, between two looks
+      // at the clock (copyRun), and the message is written from there. How
+      // many entries went into it is left in `uiWriting`. Nothing: a run
+      // was no longer there; the socket is too slow. Only the socket's own
+      // executor calls this, for one write at a time.
+      std::optional<std::array<boost::asio::const_buffer, 2>> uiMessage()
       {
-         const auto& block = *item.uiBlock;
-         eventsOfBlockHeader(uiPrefix, block, item.uiSub, item.uiSelection);
-         uiGather.clear();
-         uiGather.reserve(std::size_t{item.uiSelection.count} + 1);
-         uiGather.emplace_back(uiPrefix.data(), uiPrefix.size());
-         item.uiSelection.forEach(
-             [&](std::uint32_t i)
-             {
-                auto body = block.body(i);
-                uiGather.emplace_back(body.data(), body.size());
-             });
-         return uiGather;
+         std::vector<QueueItem> mine;
+         {
+            std::lock_guard l{mutex};
+            for (const auto& item : outbox)
+            {
+               if (!item.ui || (!mine.empty() && (item.uiBlock != mine.front().uiBlock ||
+                                                  item.uiSub != mine.front().uiSub)))
+                  break;
+               mine.push_back(item);
+            }
+         }
+         uiWriting = mine.size();
+         uiSizes.clear();
+         uiBodies.clear();
+         auto stream = uiStream.load(std::memory_order_relaxed);
+         for (const auto& item : mine)
+            if (!stream ||
+                !copyRun(*stream, item.uiRun, item.uiExpires, uiScratch, uiSizes, uiBodies))
+               return std::nullopt;
+         eventsOfBlockHeader(uiPrefix, mine.front().uiBlock, mine.front().uiSub, uiSizes);
+         return std::array<boost::asio::const_buffer, 2>{
+             boost::asio::const_buffer{uiPrefix.data(), uiPrefix.size()},
+             boost::asio::const_buffer{uiBodies.data(), uiBodies.size()}};
       }
       void uiClosed()
       {
@@ -405,9 +444,17 @@ namespace psibase::http
       P2PState                           p2pState = P2PState::off;
       // UI events
       std::atomic<bool>                      uiSubscribedOnce{false};
-      std::atomic<std::size_t>               uiPendingBytes{0};
-      std::vector<char>                      uiPrefix;  // capacity is kept
-      std::vector<boost::asio::const_buffer> uiGather;  // from write to write
+      std::atomic<std::size_t>        uiPendingEntries{0};
+      std::atomic<const EventStream*> uiStream{nullptr};
+      // The socket's own buffers for the message it is writing; capacity
+      // is kept from write to write. Its executor's only.
+      std::vector<char>          uiPrefix;
+      std::vector<char>          uiScratch;
+      std::vector<char>          uiBodies;
+      std::vector<std::uint32_t> uiSizes;
+      std::size_t                uiWriting = 0;
+      // Why the socket is closing, if it has something to say
+      std::string closeReason;
       //
       std::function<void(const std::error_code&, std::vector<char>&&)> readCallback;
    };
@@ -461,8 +508,14 @@ namespace psibase::http
       }
       void startClose(std::shared_ptr<WebSocket>&& self, boost::beast::websocket::close_code code)
       {
+         boost::beast::websocket::close_reason reason{code};
+         {
+            std::lock_guard l{self->mutex};
+            if (!self->closeReason.empty())
+               reason.reason = self->closeReason;
+         }
          stream.async_close(
-             code,
+             reason,
              [self = std::move(self)](const std::error_code& ec)
              {
                 if (ec)
@@ -522,9 +575,18 @@ namespace psibase::http
                          usage->add(UsageField::messagesOut, 1);
                       }
                       callback = std::move(self->outbox.front().callback);
-                      if (auto uiBytes = self->outbox.front().uiBytes)
-                         self->uiPendingBytes.fetch_sub(uiBytes, std::memory_order_relaxed);
-                      self->outbox.pop_front();
+                      if (self->outbox.front().ui)
+                      {
+                         // The entries that went into the message; fewer
+                         // are left if the socket was found too slow
+                         // meanwhile and its queue dropped
+                         auto n = std::min(self->uiWriting, self->outbox.size());
+                         self->uiPendingEntries.fetch_sub(self->uiWriting,
+                                                          std::memory_order_relaxed);
+                         self->outbox.erase(self->outbox.begin(), self->outbox.begin() + n);
+                      }
+                      else
+                         self->outbox.pop_front();
                    }
                    last = self->outbox.empty();
                    if (last && self->state == WebSocket::StateType::draining)
@@ -548,9 +610,14 @@ namespace psibase::http
                    static_cast<WebSocketImpl*>(self->impl.get())->writeLoop(std::move(self));
                 }
              };
-         if (item->uiBlock)
+         if (item->ui)
          {
-            stream.async_write(socket.uiBuffers(*item), std::move(completion));
+            if (auto message = socket.uiMessage())
+               stream.async_write(*message, std::move(completion));
+            else
+               // What it was to send is gone: nothing is written, and the
+               // close that follows ends this loop
+               socket.uiTooSlow(false);
          }
          else
          {

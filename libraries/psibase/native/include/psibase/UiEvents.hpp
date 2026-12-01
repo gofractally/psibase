@@ -9,21 +9,29 @@
 //                    is one copy from wasm memory to the end of its buffer.
 //                    When the block becomes the head it is given to the hub.
 //   dispatch thread  (whatever UiEventHub::start was given to post to; one
-//                    thing at a time) the subscriptions. It validates the
-//                    events of a block, finds who is to be sent which, and
-//                    hands each connection the block and its selection.
-//   a connection     its own queue of (block, selection) to write.
+//                    thing at a time) the subscriptions. It checks the
+//                    events of a block, copies the ones that are well
+//                    formed ONCE into stream memory (EventStream), and gives
+//                    each connection small entries that point into that
+//                    copy. The block's buffer is then free: no connection
+//                    ever holds it.
+//   a connection     its own bounded queue of entries. To send, it copies
+//                    its events out of stream memory into its own buffer
+//                    and writes to the network from there.
 //
 // Data goes one way: chain thread -> dispatch thread -> connections.
-// Nothing comes back to the chain thread, and no structure is written by
-// two threads: a block is written by the chain thread, then by the dispatch
-// thread, and is read-only from the moment a connection can see it.
+// Nothing comes back to the chain thread. Stream memory is written by the
+// dispatch thread only and is never unmapped or reference counted: what is
+// in it is good until a time (its expiration), after which a connection
+// that has not yet copied it out is too slow and is closed.
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/UiEvent.hpp>
 #include <psibase/block.hpp>
 
 #include <atomic>
+#include <chrono>
+#include <deque>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -89,27 +97,11 @@ namespace psibase
       /// indexes history reads, without looking at the others. Written by
       /// the chain thread as it appends.
       const std::vector<std::uint32_t>& history() const { return history_; }
-      /// The packed UiEvent as the service wrote it (see UiEventDispatcher
-      /// for what has been checked and changed by the time a connection
-      /// sees a block).
+      /// The packed UiEvent as the service wrote it. Nobody changes it:
+      /// whoever reads a block checks an event for itself and takes who
+      /// emitted it and its kind from `caller` and `kind`, not from what
+      /// the event says (see checkedEvent).
       std::span<const char> event(std::uint32_t i) const;
-      std::span<char>       event(std::uint32_t i);
-
-      /// Where the packed UiEventBody of event i is. Size 0: the event was
-      /// malformed and is sent to nobody.
-      struct Range
-      {
-         std::uint32_t offset = 0;
-         std::uint32_t size   = 0;
-      };
-      std::span<const char> body(std::uint32_t i) const
-      {
-         return {records() + bodies[i].offset, bodies[i].size};
-      }
-
-      // Filled by the dispatcher
-      std::vector<Range>         bodies;
-      std::vector<std::uint64_t> selections;
 
       const char* records() const { return base_ + tableBytes_; }
       char*       records() { return base_ + tableBytes_; }
@@ -130,79 +122,119 @@ namespace psibase
       std::vector<std::uint32_t> history_;
    };
 
-   /// Which events of a block one connection is sent. Two forms, chosen by
-   /// how many there are: a list of indexes in ascending order, or, once
-   /// the list would be as large, one bit per event of the block. Either
-   /// way it is at most (events in the block) / 8 bytes, in the block's
-   /// `selections`.
-   ///
-   /// An index is 16 bits wide while that reaches every event of the block
-   /// (up to 65536 of them) and 32 bits wide in a larger block: the width
-   /// is a property of the block, so every selection of it is read the
-   /// same way. This is the node's own bookkeeping; nothing of it is sent.
-   struct UiSelection
+   /// An event of a block as the node vouches for it: the packed UiEvent
+   /// with the service that emitted it and its kind written into its body
+   /// (whatever the service claimed), or nothing if the bytes are not a
+   /// well-formed UiEvent with exactly one type bit. `out` receives the
+   /// copy; the block is not changed. Returns where the packed UiEventBody
+   /// is in `out` ({0, 0}: not well formed, nothing was written).
+   struct BodyRange
    {
-      const std::uint64_t* data        = nullptr;
-      std::uint32_t        count       = 0;  // events selected
-      std::uint32_t        blockEvents = 0;  // events in the block
-      bool                 bitmap      = false;
+      std::uint32_t offset = 0;
+      std::uint32_t size   = 0;
+   };
+   BodyRange checkedEvent(const UiEventBlock& block, std::uint32_t i, std::span<char> out);
 
-      static std::uint32_t bitmapWords(std::uint32_t blockEvents)
-      {
-         return (blockEvents + 63) / 64;
-      }
-      /// Bytes of one index in a list
-      static std::uint32_t indexBytes(std::uint32_t blockEvents)
-      {
-         return blockEvents <= 65536 ? 2 : 4;
-      }
-      static std::uint32_t listWords(std::uint32_t count, std::uint32_t blockEvents)
-      {
-         return static_cast<std::uint32_t>(
-             (std::uint64_t{count} * indexBytes(blockEvents) + 7) / 8);
-      }
-      /// The crossover: a list of indexes until it would take as much room
-      /// as the bitmap (count >= events / 16 with 16-bit indexes, events /
-      /// 32 with 32-bit ones).
-      static bool useBitmap(std::uint32_t count, std::uint32_t blockEvents)
-      {
-         return listWords(count, blockEvents) >= bitmapWords(blockEvents);
-      }
+   /// A clock that is read without a system call: std::chrono::steady_clock,
+   /// which on macOS is mach_absolute_time (the commpage) and on Linux
+   /// clock_gettime through the vDSO. Milliseconds since the process
+   /// started using it.
+   std::uint64_t eventClockMs();
 
-      /// f(index) for each selected event, in the order they were emitted
-      template <typename F>
-      void forEach(F&& f) const
+   /// Stream memory: where the dispatch thread puts its one copy of the
+   /// events it delivers, for connections to copy out of.
+   ///
+   /// One ring of address space, written from front to back and then again
+   /// from the front. It is never unmapped and nothing counts references to
+   /// it: a position in the stream is a 64-bit count of bytes ever written,
+   /// so a reader can tell, after it has copied, whether what it copied was
+   /// written over meanwhile (`intact`). The writer says how far it has
+   /// claimed BEFORE it writes there.
+   ///
+   /// One writer (the dispatch thread); any number of readers on any thread.
+   class EventStream
+   {
+     public:
+      explicit EventStream(std::size_t capacity);
+      ~EventStream();
+      EventStream(const EventStream&)            = delete;
+      EventStream& operator=(const EventStream&) = delete;
+
+      std::size_t capacity() const { return capacity_; }
+
+      // ---- the writer ----
+
+      /// `size` contiguous bytes (at most capacity). What was there is
+      /// gone from the moment this returns. Returns their position.
+      std::uint64_t allocate(std::size_t size, char*& dest);
+
+      // ---- readers ----
+
+      /// Whether [pos, pos + size) has not been written over. A reader
+      /// copies and then asks; true means the copy is of what was put there.
+      bool intact(std::uint64_t pos) const
       {
-         if (bitmap)
-         {
-            for (std::uint32_t w = 0, n = bitmapWords(blockEvents); w < n; ++w)
-               for (auto bits = data[w]; bits; bits &= bits - 1)
-                  f(w * 64 + static_cast<std::uint32_t>(std::countr_zero(bits)));
-         }
-         else
-         {
-            auto       p     = reinterpret_cast<const char*>(data);
-            const auto width = indexBytes(blockEvents);
-            for (std::uint32_t i = 0; i < count; ++i)
-            {
-               // Little-endian, like everything the node keeps in memory
-               std::uint32_t index = 0;
-               std::memcpy(&index, p + std::size_t{i} * width, width);
-               f(index);
-            }
-         }
+         return head_.load(std::memory_order_seq_cst) <= pos + capacity_;
       }
+      const char* at(std::uint64_t pos) const { return base_ + (pos % capacity_); }
+
+     private:
+      char*                      base_     = nullptr;
+      std::size_t                capacity_ = 0;
+      std::atomic<std::uint64_t> head_{0};
    };
 
-   /// The bytes that stand in front of the selected bodies of a block to
-   /// make, with them, the packed EventSocketMessage holding an
-   /// EventsOfBlock: which message it is, the block, the subscription, and
-   /// where each body begins. The bodies follow as they lie in the block.
-   /// Returns the size of the whole message.
-   std::size_t eventsOfBlockHeader(std::vector<char>&  header,
-                                   const UiEventBlock& block,
-                                   std::uint32_t       sub,
-                                   const UiSelection&  selection);
+   // What is in stream memory: records, one after another, each
+   //
+   //    [u32 size of this record][u64 the service that emitted it]
+   //    [u8 its kind][3 unused][packed UiEvent, as the service wrote it]
+   //
+   // Nobody changes a record once it is written. Who emitted an event and
+   // its kind are in front of it; whoever copies one out writes them into
+   // the body of its own copy (copyRun).
+   inline constexpr std::size_t streamRecordHeader = 16;
+
+   /// A run: records lying one after another in stream memory, every one
+   /// of them for the connection that was given the run.
+   struct UiStreamRun
+   {
+      std::uint64_t pos  = 0;
+      std::uint32_t size = 0;
+   };
+
+   /// The events of one block for one subscription of a connection: its
+   /// runs, in order, and until when they can be copied out.
+   struct UiStreamEvents
+   {
+      BlockNum                     block = 0;
+      std::uint32_t                sub   = 0;
+      std::span<const UiStreamRun> runs;
+      std::uint64_t                expires = 0;  // eventClockMs
+      const EventStream*           stream  = nullptr;
+   };
+
+   /// Copies a run out of stream memory and lays its bodies out as the
+   /// packed EventSocketMessage holding an EventsOfBlock is laid out after
+   /// its header: appends the size of each body to `sizes` and the bodies
+   /// to `bodies`, with the service that emitted each and its kind written
+   /// into the copy. False if the run was no longer there (written over,
+   /// or past `expires`): then nothing was appended that may be used.
+   /// `scratch` is the caller's, kept between calls.
+   bool copyRun(const EventStream&          stream,
+                const UiStreamRun&          run,
+                std::uint64_t               expires,
+                std::vector<char>&          scratch,
+                std::vector<std::uint32_t>& sizes,
+                std::vector<char>&          bodies);
+
+   /// The bytes that stand in front of the bodies to make, with them, the
+   /// packed EventSocketMessage holding an EventsOfBlock: which message it
+   /// is, the block, the subscription, and where each body begins. Returns
+   /// the size of the whole message.
+   std::size_t eventsOfBlockHeader(std::vector<char>&             header,
+                                   BlockNum                       block,
+                                   std::uint32_t                  sub,
+                                   std::span<const std::uint32_t> bodySizes);
 
    /// What is sent events: a WebSocket. Called on the dispatch thread; an
    /// implementation passes what it is given to its own thread.
@@ -212,21 +244,35 @@ namespace psibase
       /// The subscription is in effect: the events of every block after
       /// `after` follow.
       virtual void uiSubscribed(BlockNum after) = 0;
-      /// The selected events of `block` for the sink's subscription `sub`.
-      /// The selection points into the block, or into `keep` if that is
-      /// given (a block replayed to one subscription). Returns false if the
-      /// sink cannot take them (it is too far behind); it is then
-      /// unsubscribed and uiReset is called with `unsubscribed`.
-      virtual bool uiEvents(const std::shared_ptr<const UiEventBlock>& block,
-                            UiSelection                                selection,
-                            std::uint32_t                              sub,
-                            std::shared_ptr<const void>                keep = nullptr) = 0;
+      /// Events of a block for the sink's subscription `events.sub`: runs
+      /// in stream memory, which the sink copies out itself, later, before
+      /// they expire. Nothing here outlives the call but the positions.
+      /// Returns false if the sink cannot take them (its queue is full: it
+      /// is too far behind); it is then unsubscribed and uiReset is called
+      /// with `unsubscribed`.
+      virtual bool uiEvents(const UiStreamEvents& events) = 0;
       /// Subscription `sub` asked for blocks the node no longer has;
       /// `oldest` is the first it could have been given.
       virtual void uiGap(std::uint32_t sub, BlockNum oldest) = 0;
       /// Events were lost. `unsubscribed`: and no more follow; the sink
       /// (a connection) closes.
       virtual void uiReset(BlockNum after, bool unsubscribed) = 0;
+   };
+
+   /// A block in stream memory, as the dispatch thread remembers it for a
+   /// subscription that starts at a block already gone by.
+   struct StreamedBlock
+   {
+      BlockNum      blockNum = 0;
+      Checksum256   blockId  = {};
+      Checksum256   previous = {};
+      std::uint64_t pos      = 0;  // of its first record
+      std::uint64_t expires  = 0;
+      // Where record i begins, from pos; one more entry: where they end
+      std::vector<std::uint32_t> offsets;
+      // Whether record i is a well-formed event (one that is not is sent
+      // to nobody and is in no run)
+      std::vector<bool> valid;
    };
 
    /// The subscriptions, and the pass over a block that finds who is sent
@@ -248,18 +294,29 @@ namespace psibase
       BlockNum      from(std::uint32_t index) const { return subs[index].from; }
       std::uint32_t sub(std::uint32_t index) const { return subs[index].sub; }
       /// Gives one subscription what it is to be sent of a block that was
-      /// dispatched before it existed. False if its sink is gone or cannot
-      /// take it.
-      bool replay(std::uint32_t index, const std::shared_ptr<const UiEventBlock>& block);
+      /// dispatched before it existed, out of stream memory. False if its
+      /// sink is gone or cannot take it, or the block is no longer there.
+      bool replay(std::uint32_t index, const StreamedBlock& block);
 
-      /// For each event of the block, in place: checks that it is a
-      /// well-formed UiEvent with one type bit (one that is not is sent to
-      /// nobody), writes the caller as the body's service, and records
-      /// where the body is. Then gives each subscriber its selection. From
-      /// here on the block is read-only.
-      void dispatch(const std::shared_ptr<UiEventBlock>& block);
-      /// The first half of dispatch alone
-      static void prepare(UiEventBlock& block);
+      /// Copies the block's events once into stream memory, as they are,
+      /// checks each there (one that is not a UiEvent with one type bit is
+      /// sent to nobody), and gives each subscriber its runs. The block
+      /// itself is only read, and is not needed afterwards.
+      StreamedBlock dispatch(const UiEventBlock& block);
+      StreamedBlock dispatch(const std::shared_ptr<UiEventBlock>& block) { return dispatch(*block); }
+
+      /// Stream memory and how long what is put in it may be copied out.
+      /// The defaults: 64 MiB, which holds the events of several full
+      /// seconds of an ordinary chain (when more is streamed than fits in
+      /// a lifetime, the oldest is written over early and whoever had not
+      /// copied it yet is too slow); and 5 seconds, a few block intervals,
+      /// so that a connection is given time to send what one block brought
+      /// before the next ones arrive, and a subscription that starts just
+      /// after its query finds the blocks in between still there.
+      explicit UiEventDispatcher(std::size_t streamBytes = std::size_t{64} << 20);
+      EventStream&       stream() { return stream_; }
+      const EventStream& stream() const { return stream_; }
+      std::uint64_t lifetimeMs = 5000;
       /// Tells every subscriber that events were lost
       void reset(BlockNum after);
 
@@ -276,7 +333,6 @@ namespace psibase
          std::uint32_t last    = ~std::uint32_t{0};
          std::uint32_t cursor  = 0;
          std::uint32_t filled  = 0;
-         bool          bitmap  = false;
       };
       // Events of `service` that `account` may see. The empty account
       // stands for public events.
@@ -318,6 +374,12 @@ namespace psibase
       // Scratch of dispatch; capacity is kept from block to block
       std::vector<Match>         matches;
       std::vector<std::uint32_t> touched;
+      std::vector<UiStreamRun>   runs;
+      EventStream                stream_;
+      // Gives subscriber `index` its runs for the records `events` (in
+      // ascending order) of `block`
+      bool give(std::uint32_t index, const StreamedBlock& block,
+                std::span<const std::uint32_t> events);
    };
 
    /// The node's UI events: gives the chain thread a buffer per block,
@@ -331,6 +393,10 @@ namespace psibase
       /// Runs a function on the dispatch thread: one at a time, in order.
       using Post = std::function<void(std::function<void()>)>;
 
+      /// How much stream memory there is and for how long what is put in
+      /// it may be copied out (see UiEventDispatcher)
+      explicit UiEventHub(std::size_t   streamBytes = std::size_t{64} << 20,
+                          std::uint64_t lifetimeMs  = 5000);
       ~UiEventHub();
       /// Events are kept and delivered from now on
       void start(Post post);
@@ -370,11 +436,11 @@ namespace psibase
 
       // Dispatch thread only
       UiEventDispatcher dispatcher;
-      // The last few blocks dispatched, oldest first, for a subscription
-      // that starts at a block already gone by. Emptied when the chain
-      // does not continue from the last of them.
-      static constexpr std::size_t                      keepBlocks = 16;
-      std::vector<std::shared_ptr<const UiEventBlock>> recent;
+      // The blocks still in stream memory, oldest first, for a
+      // subscription that starts at a block already gone by. Emptied when
+      // the chain does not continue from the last of them.
+      std::deque<StreamedBlock> recent;
+      void                      forgetExpired();
       bool              haveLast = false;
       BlockNum          lastNum  = 0;
       Checksum256       lastId   = {};

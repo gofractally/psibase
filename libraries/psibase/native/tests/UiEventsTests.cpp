@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <psio/pssz.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <map>
@@ -54,38 +55,38 @@ namespace
 
    struct TestSink : UiEventSink
    {
-      std::vector<BlockNum>                       subscribed;
-      std::vector<Received>                       received;
-      std::vector<std::pair<BlockNum, bool>>      resets;
-      std::vector<bool>                           wasBitmap;
-      bool                                        accept = true;
-      // Blocks stay alive as long as a connection holds them
-      std::vector<std::shared_ptr<const UiEventBlock>> held;
-      std::vector<std::shared_ptr<const void>>         kept;
+      std::vector<BlockNum>                  subscribed;
+      std::vector<Received>                  received;
+      std::vector<std::pair<BlockNum, bool>> resets;
+      // How many runs each delivery came as
+      std::vector<std::size_t> runCounts;
+      bool                     accept = true;
 
       void uiSubscribed(BlockNum after) override { subscribed.push_back(after); }
       std::vector<std::pair<std::uint32_t, BlockNum>> gaps;
       void uiGap(std::uint32_t sub, BlockNum oldest) override { gaps.push_back({sub, oldest}); }
-      bool uiEvents(const std::shared_ptr<const UiEventBlock>& block,
-                    UiSelection                                selection,
-                    std::uint32_t                              sub,
-                    std::shared_ptr<const void>                keep) override
+      // What a connection does when it comes to send: copies each run out
+      // of stream memory, and has the bodies and their sizes
+      bool uiEvents(const UiStreamEvents& events) override
       {
          if (!accept)
             return false;
-         kept.push_back(std::move(keep));
-         Received r{block->blockNum, {}, sub};
-         selection.forEach(
-             [&](std::uint32_t i)
-             {
-                auto body = block->body(i);
-                REQUIRE(psio::validate_strict<UiEventBody>(psio::pssz{}, body).ok());
-                r.events.push_back(psio::decode<UiEventBody>(psio::pssz{}, body));
-             });
-         REQUIRE(r.events.size() == selection.count);
+         std::vector<char>          scratch, bodies;
+         std::vector<std::uint32_t> sizes;
+         for (const auto& run : events.runs)
+            REQUIRE(copyRun(*events.stream, run, events.expires, scratch, sizes, bodies));
+         Received    r{events.block, {}, events.sub};
+         std::size_t at = 0;
+         for (auto size : sizes)
+         {
+            std::span<const char> body{bodies.data() + at, size};
+            REQUIRE(psio::validate_strict<UiEventBody>(psio::pssz{}, body).ok());
+            r.events.push_back(psio::decode<UiEventBody>(psio::pssz{}, body));
+            at += size;
+         }
+         REQUIRE(!r.events.empty());
          received.push_back(std::move(r));
-         wasBitmap.push_back(selection.bitmap);
-         held.push_back(block);
+         runCounts.push_back(events.runs.size());
          return true;
       }
       void uiReset(BlockNum after, bool unsubscribed) override
@@ -271,9 +272,8 @@ TEST_CASE("dispatch: malformed events are sent to nobody", "[uievents]")
       CHECK(e.service == account("tokens"));
 }
 
-// A block of more than 65536 events is indexed with 32 bits: the width of
-// an index is the block's, the same for every selection of it, list or
-// bitmap, live or replayed.
+// Nothing about a block is 16 bits wide: more than 65536 events in one
+// block are delivered like any others, live and replayed.
 TEST_CASE("dispatch: a block of 65535, 65536 and 65537 events", "[uievents][wide]")
 {
    for (std::uint32_t n : {65535u, 65536u, 65537u})
@@ -305,96 +305,163 @@ TEST_CASE("dispatch: a block of 65535, 65536 and 65537 events", "[uievents][wide
                        packed({}, 1, std::to_string(i), false, audience));
       }
       REQUIRE(block->count() == n);
-      CHECK(UiSelection::indexBytes(n) == (n <= 65536 ? 2u : 4u));
-      dispatcher.dispatch(block);
+      auto streamed = dispatcher.dispatch(block);
 
-      auto check = [&](const TestSink& sink, const std::string& name, bool bitmap)
+      auto check = [&](const TestSink& sink, const std::string& name)
       {
          REQUIRE(sink.received.size() == 1);
-         CHECK(sink.wasBitmap[0] == bitmap);
          std::vector<std::uint32_t> got;
          for (const auto& e : sink.received[0].events)
             got.push_back(static_cast<std::uint32_t>(std::stoul(text(e))));
          CHECK(got == expected[name]);
       };
-      check(*few, "few", false);
-      check(*many, "many", true);
-      // Exactly sized: the list's indexes at the block's width, and one
-      // bitmap
-      CHECK(block->selections.size() ==
-            UiSelection::listWords(static_cast<std::uint32_t>(expected["few"].size()), n) +
-                UiSelection::bitmapWords(n));
+      check(*few, "few");
+      check(*many, "many");
 
-      // A subscription that starts late is given the same block from what
-      // the node keeps: its selection is built apart, at the same width
-      auto late = std::make_shared<TestSink>();
-      auto lateBitmap = std::make_shared<TestSink>();
+      // A subscription that starts late is given the same block out of
+      // stream memory
+      auto late     = std::make_shared<TestSink>();
+      auto lateMany = std::make_shared<TestSink>();
       auto added = dispatcher.subscribe(late, subscription(account("few"), {{account("tokens"), ~0ull}}));
       REQUIRE(added.size() == 1);
-      REQUIRE(dispatcher.replay(added[0], block));
-      check(*late, "few", false);
-      added = dispatcher.subscribe(lateBitmap,
+      REQUIRE(dispatcher.replay(added[0], streamed));
+      check(*late, "few");
+      added = dispatcher.subscribe(lateMany,
                                    subscription(account("many"), {{account("tokens"), ~0ull}}));
       REQUIRE(added.size() == 1);
-      REQUIRE(dispatcher.replay(added[0], block));
-      check(*lateBitmap, "many", true);
+      REQUIRE(dispatcher.replay(added[0], streamed));
+      check(*lateMany, "many");
    }
 }
 
-TEST_CASE("dispatch: list or bitmap by how many are selected", "[uievents]")
+// A connection is given runs: events that lie one after another in stream
+// memory and are all its own are one entry of its queue; the ones in
+// between, which are somebody else's or nobody's, are never part of a run.
+TEST_CASE("dispatch: a connection's events as runs", "[uievents]")
 {
    UiEventDispatcher dispatcher;
-   auto              few  = std::make_shared<TestSink>();
-   auto              edge = std::make_shared<TestSink>();
-   auto              many = std::make_shared<TestSink>();
-   dispatcher.subscribe(few, subscription(account("few"), {{account("tokens"), ~0ull}}));
-   dispatcher.subscribe(edge, subscription(account("edge"), {{account("tokens"), ~0ull}}));
-   dispatcher.subscribe(many, subscription(account("many"), {{account("tokens"), ~0ull}}));
+   auto              alice = std::make_shared<TestSink>();
+   auto              bob   = std::make_shared<TestSink>();
+   auto              all   = std::make_shared<TestSink>();
+   dispatcher.subscribe(alice, subscription(account("alice"), {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(bob, subscription(account("bob"), {{account("tokens"), ~0ull}}));
+   dispatcher.subscribe(all, subscription({}, {{account("tokens"), ~0ull}}));
 
-   // 4000 events: the bitmap is 63 words, which a list reaches at 249 events
-   const std::uint32_t                   n = 4000;
-   auto                                  block = makeBlock(1);
-   std::map<std::string, std::vector<std::uint32_t>> expected;
-   std::mt19937                          rng{777};
-   for (std::uint32_t i = 0; i < n; ++i)
-   {
-      std::vector<AccountNumber> audience;
-      if (i % 1000 == 3)
-      {
-         audience.push_back(account("few"));
-         expected["few"].push_back(i);
-      }
-      if (i % 16 == 5 && expected["edge"].size() < 249)
-      {
-         audience.push_back(account("edge"));
-         expected["edge"].push_back(i);
-      }
-      if (rng() % 3 != 0)
-      {
-         audience.push_back(account("many"));
-         expected["many"].push_back(i);
-      }
-      block->append(account("tokens"), EventKind::ui, packed({}, 1, std::to_string(i), false, audience));
-   }
-   dispatcher.dispatch(block);
+   auto block = makeBlock(1);
+   auto to    = [&](std::string_view text, std::vector<AccountNumber> audience)
+   { block->append(account("tokens"), EventKind::ui, packed({}, 1, text, false, audience)); };
+   // alice: a0 a1 | a2 | a3 a4   (three runs)      bob: b0 | b1 (two)
+   to("a0", {account("alice")});
+   to("a1", {account("alice")});
+   to("b0", {account("bob")});
+   to("a2", {account("alice")});
+   // Not an event: it is sent to nobody and is in nobody's run
+   block->append(account("tokens"), EventKind::ui, std::vector<char>{1, 2, 3});
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "p0", true));
+   to("a3", {account("alice"), account("bob")});
+   to("a4", {account("alice")});
+   auto streamed = dispatcher.dispatch(block);
 
-   auto check = [&](const TestSink& sink, const std::string& name, bool bitmap)
+   auto texts = [](const TestSink& sink)
    {
-      REQUIRE(sink.received.size() == 1);
-      CHECK(sink.wasBitmap[0] == bitmap);
-      std::vector<std::uint32_t> got;
-      for (const auto& e : sink.received[0].events)
-         got.push_back(static_cast<std::uint32_t>(std::stoul(text(e))));
-      CHECK(got == expected[name]);
+      std::vector<std::string> result;
+      for (const auto& e : sink.received.at(0).events)
+         result.push_back(text(e));
+      return result;
    };
-   CHECK(expected["edge"].size() == 249);
-   CHECK(!UiSelection::useBitmap(248, n));
-   CHECK(UiSelection::useBitmap(249, n));
-   check(*few, "few", false);
-   check(*edge, "edge", true);
-   check(*many, "many", true);
-   // Exactly sized: 4 list entries (1 word) and two bitmaps
-   CHECK(block->selections.size() == 1 + 2 * UiSelection::bitmapWords(n));
+   CHECK(texts(*alice) == std::vector<std::string>{"a0", "a1", "a2", "p0", "a3", "a4"});
+   // a0 a1 | (b0) | a2 | (not an event) | p0 a3 a4
+   CHECK(alice->runCounts == std::vector<std::size_t>{3});
+   CHECK(texts(*bob) == std::vector<std::string>{"b0", "p0", "a3"});
+   // b0 | (a2) | p0 a3
+   CHECK(bob->runCounts == std::vector<std::size_t>{2});
+   CHECK(texts(*all) == std::vector<std::string>{"p0"});
+   CHECK(all->runCounts == std::vector<std::size_t>{1});
+   // Eight records are in stream memory, one after another; seven are events
+   CHECK(streamed.offsets.size() == 9);
+   CHECK(std::count(streamed.valid.begin(), streamed.valid.end(), true) == 7);
+
+   // What was copied out is what is sent: the block can change or go
+   // without it mattering to anybody
+   block->clear();
+   auto late  = std::make_shared<TestSink>();
+   auto added = dispatcher.subscribe(late, subscription(account("bob"), {{account("tokens"), ~0ull}}));
+   REQUIRE(dispatcher.replay(added.at(0), streamed));
+   CHECK(texts(*late) == std::vector<std::string>{"b0", "p0", "a3"});
+}
+
+// Stream memory is good until a time, and is written over when it is
+// full: a connection that comes to copy after either is too slow, and
+// knows it.
+TEST_CASE("stream memory: expired or written over is not copied", "[uievents]")
+{
+   struct Keep : UiEventSink
+   {
+      std::vector<UiStreamRun> runs;
+      std::uint64_t            expires = 0;
+      const EventStream*       stream  = nullptr;
+      void                     uiSubscribed(BlockNum) override {}
+      void                     uiGap(std::uint32_t, BlockNum) override {}
+      void                     uiReset(BlockNum, bool) override {}
+      bool                     uiEvents(const UiStreamEvents& events) override
+      {
+         runs.assign(events.runs.begin(), events.runs.end());
+         expires = events.expires;
+         stream  = events.stream;
+         return true;
+      }
+      bool copy()
+      {
+         std::vector<char>          scratch, bodies;
+         std::vector<std::uint32_t> sizes;
+         for (const auto& run : runs)
+            if (!copyRun(*stream, run, expires, scratch, sizes, bodies))
+               return false;
+         return !sizes.empty();
+      }
+   };
+   // A small stream: 64 KiB
+   UiEventDispatcher dispatcher{std::size_t{64} << 10};
+   auto              sink = std::make_shared<Keep>();
+   dispatcher.subscribe(sink, subscription({}, {{account("tokens"), ~0ull}}));
+   auto send = [&](BlockNum num, std::size_t count)
+   {
+      auto block = makeBlock(num);
+      for (std::size_t i = 0; i < count; ++i)
+         block->append(account("tokens"), EventKind::ui,
+                       packed({}, 1, std::string(1000, 'x'), true));
+      return dispatcher.dispatch(block);
+   };
+   auto first = send(1, 4);
+   CHECK(sink->copy());
+   // Still there after a little more
+   auto firstRuns = sink->runs;
+   auto firstExp  = sink->expires;
+   send(2, 4);
+   sink->runs    = firstRuns;
+   sink->expires = firstExp;
+   CHECK(sink->copy());
+   // Written over once the stream has gone round
+   for (BlockNum num = 3; num < 20; ++num)
+      send(num, 8);
+   sink->runs    = firstRuns;
+   sink->expires = firstExp;
+   CHECK(!sink->copy());
+   CHECK(!dispatcher.stream().intact(first.pos));
+   // And a block that is no longer there is not replayed
+   auto late  = std::make_shared<TestSink>();
+   auto added = dispatcher.subscribe(late, subscription({}, {{account("tokens"), ~0ull}}));
+   CHECK(!dispatcher.replay(added.at(0), first));
+   CHECK(late->received.empty());
+   dispatcher.unsubscribe(late.get());
+
+   // Expired: nothing has to be written over for that
+   dispatcher.lifetimeMs = 0;
+   send(20, 1);
+   CHECK(!sink->copy());
+   dispatcher.lifetimeMs = 60000;
+   send(21, 1);
+   CHECK(sink->copy());
 }
 
 TEST_CASE("dispatch: unsubscribe, replace, dead sinks, slow sinks", "[uievents]")
@@ -516,12 +583,11 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
    CHECK(sink->resets.size() == 2);
    CHECK(sink->received.size() == 4);
 
-   // Buffers come back when the connections let go of them, and are reused
-   sink->held.clear();
+   // Buffers come back as soon as the dispatch thread has copied what it
+   // delivers, whatever the connections do, and are reused
    auto again = hub->open(8192);
    REQUIRE(again);
    CHECK(again->count() == 0);
-   CHECK(again->selections.empty());
    // A different limit: a different buffer
    auto other = hub->open(100);
    REQUIRE(other);
@@ -773,7 +839,8 @@ TEST_CASE("subscriptions of one socket: each event under the subscription it is 
 
 TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]")
 {
-   auto                               hub = std::make_shared<UiEventHub>();
+   // A small stream (16 KiB), so that the test can fill it
+   auto hub = std::make_shared<UiEventHub>(std::size_t{16} << 10);
    std::vector<std::function<void()>> queue;
    auto                               run = [&]
    {
@@ -857,9 +924,11 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
    CHECK(texts(*ahead) == std::vector<std::string>{"9:e9"});
    CHECK(texts(*current) == std::vector<std::string>{"7:e7", "8:e8", "9:e9"});
 
-   // Older than what is kept: told so, and sent nothing for it
+   // Older than what stream memory still holds: told so, and sent nothing
+   // for it
+   const std::string pad(1500, '.');
    for (BlockNum n = 10; n <= 40; ++n)
-      publish(n, "e" + std::to_string(n));
+      publish(n, "e" + std::to_string(n) + pad);
    run();
    auto old = std::make_shared<TestSink>();
    hub->subscribe(old, from(10, 12));
@@ -867,14 +936,16 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
    CHECK(old->received.empty());
    REQUIRE(old->gaps.size() == 1);
    CHECK(old->gaps[0].first == 10);
-   CHECK(old->gaps[0].second == 25);  // 16 are kept: 25 to 40
-   // The oldest kept is still good
+   const auto oldest = old->gaps[0].second;
+   CHECK(oldest > 12);
+   CHECK(oldest <= 40);
+   // The oldest still there is good
    auto edge = std::make_shared<TestSink>();
-   hub->subscribe(edge, from(11, 25));
+   hub->subscribe(edge, from(11, oldest));
    run();
    CHECK(edge->gaps.empty());
-   CHECK(texts(*edge).size() == 16);
-   CHECK(texts(*edge).front() == "25:e25");
+   CHECK(texts(*edge).size() == 41 - oldest);
+   CHECK(texts(*edge).front().starts_with(std::to_string(oldest) + ":e" + std::to_string(oldest)));
 
    // A fork: what was kept is of the other fork and is not replayed
    Checksum256 other{};
@@ -888,11 +959,6 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
    REQUIRE(after->gaps.size() == 1);
    CHECK(after->gaps[0].second == 40);
 
-   for (auto* sink : {late.get(), current.get(), ahead.get(), old.get(), edge.get(), after.get()})
-   {
-      sink->held.clear();
-      sink->kept.clear();
-   }
    hub->stop();
 }
 
@@ -914,20 +980,15 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
       void uiSubscribed(BlockNum) override {}
       void uiReset(BlockNum, bool) override {}
       void uiGap(std::uint32_t, BlockNum) override {}
-      bool uiEvents(const std::shared_ptr<const UiEventBlock>& block,
-                    UiSelection                                selection,
-                    std::uint32_t                              sub,
-                    std::shared_ptr<const void>) override
+      bool uiEvents(const UiStreamEvents& events) override
       {
-         // As a socket does: the header, then the bodies as they lie
-         std::vector<char> message;
-         auto              size = eventsOfBlockHeader(message, *block, sub, selection);
-         selection.forEach(
-             [&](std::uint32_t i)
-             {
-                auto body = block->body(i);
-                message.insert(message.end(), body.begin(), body.end());
-             });
+         // As a socket does: its runs copied out, the header, the bodies
+         std::vector<char>          scratch, bodies, message;
+         std::vector<std::uint32_t> sizes;
+         for (const auto& run : events.runs)
+            REQUIRE(copyRun(*events.stream, run, events.expires, scratch, sizes, bodies));
+         auto size = eventsOfBlockHeader(message, events.block, events.sub, sizes);
+         message.insert(message.end(), bodies.begin(), bodies.end());
          REQUIRE(message.size() == size);
          messages.push_back(std::move(message));
          return true;
