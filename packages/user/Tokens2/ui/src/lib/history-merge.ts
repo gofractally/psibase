@@ -61,3 +61,33 @@ export function activityChanged(
         ]);
     return key(a) !== key(b);
 }
+
+/**
+ * Reads a list that is behind its source until it has caught up: once
+ * for each entry of `waits`, after waiting that many milliseconds, until
+ * a read that gains nothing follows one that gained. `read` says whether
+ * it gained anything; `current` says whether this is still the newest
+ * attempt (a later one takes over). Returns how many reads it made.
+ *
+ * One read that gains is not the end: what it gained need not be the
+ * newest (the events of a block come a transaction at a time, and the
+ * history of each is stored a moment after its events are sent).
+ */
+export async function readUntilSettled(
+    read: () => Promise<boolean>,
+    current: () => boolean,
+    waits: readonly number[],
+    sleep: (ms: number) => Promise<void> = (ms) =>
+        new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<number> {
+    let reads = 0;
+    let gained = false;
+    for (const wait of waits) {
+        if (wait) await sleep(wait);
+        if (!current()) return reads;
+        reads++;
+        if (await read()) gained = true;
+        else if (gained) return reads;
+    }
+    return reads;
+}

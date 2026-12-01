@@ -44,8 +44,13 @@ export type LiveSessionDeps<W> = {
  * view from the answer, then applies each later block's events, in order,
  * one call at a time. Messages that arrive while a call is in flight wait
  * their turn. The node sends only the events of blocks after the answer's,
- * so nothing has to be skipped; an event of a block the view already
- * covers is passed over all the same.
+ * so nothing has to be skipped; events of the answer's block or of one
+ * before it, and of a block before the one the view has come to, are
+ * passed over all the same.
+ *
+ * A block's events come in one message or in several (the node sends them
+ * a transaction at a time, while the block is being built): a later
+ * message of the block the view has come to is applied like the first.
  *
  * It ends itself on a reset, on a gap, on an answer that is not a 200, on
  * `restart`, on a failed call; the caller ends it (`stop`) when the
@@ -53,6 +58,9 @@ export type LiveSessionDeps<W> = {
  */
 export class LiveSession<W extends { block: number }> {
     private state: Uint8Array | null = null;
+    /** The block the answer was read at: it is in the view whole. */
+    private since = 0;
+    /** The newest block the view has taken events of, or `since`. */
     private block = 0;
     private started = false;
     private busy = false;
@@ -69,10 +77,12 @@ export class LiveSession<W extends { block: number }> {
                 if (this.started) return;
                 this.started = true;
                 if (message.status !== 200) this.fail();
-                else
+                else {
+                    this.since = message.block;
                     void this.run(() =>
                         this.deps.open(message.body, message.block),
                     );
+                }
                 return;
             case "events":
                 this.queue.push({
@@ -129,8 +139,9 @@ export class LiveSession<W extends { block: number }> {
         for (;;) {
             const next = this.queue.shift();
             if (!next) return;
-            // Already in what the wallet shows.
-            if (next.block <= this.block) continue;
+            // Already in what the wallet shows. Not so a further part
+            // of the block it has come to.
+            if (next.block <= this.since || next.block < this.block) continue;
             const state = this.state;
             await this.run(() =>
                 this.deps.apply(state, next.block, next.bodies),

@@ -170,13 +170,14 @@ Every movement of funds is one `Transferred`, whatever it was: a payment, a tran
 A view (`core/src/view.rs`) is one reader's picture of the ledger: for each token the reader has a record of, what it can spend, the totals it holds for others and others hold for it, and whether it accepts, asks or rejects; the escrows the reader is the beneficiary of and the waiting transfers it sent; and the public details of every token those mention, plus any token the reader asked to watch.
 
 - The query (`view::snapshot`, served as `wallet(user)` by the query service) returns the view. It does not say as of which block: whoever runs it knows. The node's event socket runs it at the head block and says which with the answer.
-- `View::apply_block` applies the events of one later block, in the order they were emitted. It only adds, subtracts, replaces and removes; it never decides anything the service decided.
+- `View::apply_block` applies events of one later block, in the order they were emitted. It only adds, subtracts, replaces and removes; it never decides anything the service decided.
+- A block's events come in one message or in several: the node sends them a transaction at a time while the block is being built, and the block's own event last. So the view keeps two block numbers, the block it was read at (`since`, which is in it whole) and the block it has come to (`block`, which it may be part of the way through), and `View::takes` says which events are still to be applied: those of a block after the first and not before the second. A further part of the block it has come to is applied like the first part; the node never sends a part twice. A block that is given up after part of it was sent arrives as a reset, and the page starts again from the query.
 - The view holds a token's details only while something of the reader's mentions the token. When an event brings in a token the view does not hold, `missing_tokens` names it, and the caller reads that token as of the same block.
 - If an event takes more than the view holds, the view was not complete; `apply_block` says so and the page starts again from the query.
 
 The invariant, which the tests hold for every account and for a reader who is not signed in:
 
-> `query(block n+1) == apply(query(block n), events(n+1))`
+> `query(block n+1) == apply(query(block n), events(n+1))`, with the events of a block given in parts
 
 The query and the events are one request on one socket. The client sends a query (`sub`, `service`, `body`) on the WebSocket at `/subscribe` on `x-events`, as a binary message holding the packed `EventSocketRequest` (nothing on the socket is JSON; what the node sends is the packed `EventSocketMessage`); the node runs the query as the signed-in account, answers on the socket with the block it read at (`result`), and then sends that service's events from the next block on under the same number (`events`). There is nothing between the answer and the first event to lose or to skip: no head block is looked up, no block is waited for, and no event has to be compared with the answer. If the node cannot send from that block (`gap`), or the chain switched forks (`reset`), or the socket closes, the client asks again.
 

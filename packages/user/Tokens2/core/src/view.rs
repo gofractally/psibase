@@ -65,8 +65,14 @@ pub struct View {
     /// Whose view this is; 0 for a reader who is not signed in, who sees
     /// only what is public.
     pub me: Account,
-    /// The view is as of the end of this block.
+    /// The newest block whose events the view has taken, or, with none
+    /// taken yet, the block it was read at. A block's events may come in
+    /// several parts (the node sends them a transaction at a time), so
+    /// the view may be part of the way through this block.
     pub block: u32,
+    /// The block the view was read at, by a query. That block is in the
+    /// view whole; events are taken only of the blocks after it.
+    pub since: u32,
     /// The tokens something below mentions, and any the reader asked to
     /// watch.
     pub tokens: BTreeMap<Tid, TokenInfo>,
@@ -98,7 +104,7 @@ fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
 /// The query: everything `me` may see, as of `block`. `watched` are
 /// tokens the reader wants the details of regardless.
 pub fn snapshot<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSet<Tid>) -> View {
-    let mut view = View { me, block, watched: watched.clone(), ..View::default() };
+    let mut view = View { me, block, since: block, watched: watched.clone(), ..View::default() };
     if me != 0 {
         for (token, record) in l.records_of(me) {
             let holding = Holding {
@@ -252,9 +258,18 @@ impl View {
         }
     }
 
-    /// Applies the events of one block, in the order they were emitted.
-    /// `false` means the view could not have been complete (an event
-    /// took more than the view held): start it again from a query.
+    /// Whether events of `block` are still to be taken: it is after the
+    /// block the view was read at, and not before the block the view has
+    /// come to. The block the view has come to counts: its events come
+    /// in parts, and the next part is not a repeat.
+    pub fn takes(&self, block: u32) -> bool {
+        block > self.since && block >= self.block
+    }
+
+    /// Applies events of one block, in the order they were emitted: all
+    /// of the block's, or the next part of them. `false` means the view
+    /// could not have been complete (an event took more than the view
+    /// held): start it again from a query.
     pub fn apply_block(&mut self, block: u32, events: &[Event]) -> bool {
         let mut consistent = true;
         for event in events {
@@ -333,7 +348,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(6).u64(self.me).u32(self.block);
+        w.u8(7).u64(self.me).u32(self.block).u32(self.since);
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
             w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.burned);
@@ -362,10 +377,10 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 6 {
+        if r.u8()? != 7 {
             return None;
         }
-        let mut v = View { me: r.u64()?, block: r.u32()?, ..View::default() };
+        let mut v = View { me: r.u64()?, block: r.u32()?, since: r.u32()?, ..View::default() };
         for _ in 0..r.u32()? {
             let id = r.u32()?;
             let info = TokenInfo {

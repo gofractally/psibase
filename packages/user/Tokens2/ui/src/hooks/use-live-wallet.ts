@@ -76,13 +76,11 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
             const before = shown.current;
             shown.current = wallet;
             setLive({ user, wallet, status: "live" });
-            // New history is read when, and only when, the events of a
-            // later block moved something history records.
-            if (
-                before &&
-                wallet.block !== before.block &&
-                activityChanged(before, wallet)
-            ) {
+            // New history is read when, and only when, events moved
+            // something history records. Not "the events of a later
+            // block": a block's events come a transaction at a time, so
+            // the wallet can change twice within one block.
+            if (before && activityChanged(before, wallet)) {
                 void refreshHistoryHead(queryClient, user);
             }
         };

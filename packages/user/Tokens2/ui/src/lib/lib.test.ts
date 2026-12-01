@@ -12,7 +12,7 @@ import {
     sumAmounts,
     toUnits,
 } from "./decimal";
-import { activityChanged, mergeHead } from "./history-merge";
+import { activityChanged, mergeHead, readUntilSettled } from "./history-merge";
 import {
     buildRequestLink,
     daysText,
@@ -708,5 +708,55 @@ describe("an app's request to take payments without asking", () => {
     it("writes a stretch of days as a person does", () => {
         expect(daysText(1)).toBe("1 day");
         expect(daysText(30)).toBe("30 days");
+    });
+});
+
+describe("a history list catching up with what the wallet showed", () => {
+    const run = async (gains: boolean[], stillCurrent = () => true) => {
+        const waited: number[] = [];
+        let i = 0;
+        const reads = await readUntilSettled(
+            async () => gains[i++] ?? false,
+            stillCurrent,
+            [0, 600, 2000],
+            async (ms) => void waited.push(ms),
+        );
+        return { reads, waited };
+    };
+
+    it("reads once more after a read that gained, in case that was not the newest", async () => {
+        // One movement: the first read has it, the second confirms.
+        expect(await run([true, false])).toEqual({ reads: 2, waited: [600] });
+        // Two movements in one block, the second stored a moment later.
+        expect(await run([true, true, false])).toEqual({
+            reads: 3,
+            waited: [600, 2000],
+        });
+    });
+
+    it("keeps reading while the node has not stored the entry yet, and gives up in the end", async () => {
+        expect(await run([false, true])).toEqual({
+            reads: 3,
+            waited: [600, 2000],
+        });
+        expect(await run([false, false, false])).toEqual({
+            reads: 3,
+            waited: [600, 2000],
+        });
+    });
+
+    it("stops when a later change has taken over", async () => {
+        let current = true;
+        const waited: number[] = [];
+        const reads = await readUntilSettled(
+            async () => true,
+            () => current,
+            [0, 600, 2000],
+            async (ms) => {
+                waited.push(ms);
+                current = false;
+            },
+        );
+        expect({ reads, waited }).toEqual({ reads: 1, waited: [600] });
     });
 });
