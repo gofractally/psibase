@@ -10,125 +10,22 @@
 #include <bit>
 #include <cassert>
 #include <tuple>
+#include <utility>
 
 namespace psibase
 {
    namespace
    {
-      constexpr std::size_t callerSize = sizeof(std::uint64_t);
-      // What stands in front of each packed event: the caller and the kind
-      constexpr std::size_t prefixSize = callerSize + 1;
-      // What a pooled block keeps of the memory it used
-      constexpr std::size_t keepBytes = std::size_t{4} << 20;
+      constexpr std::size_t page = 16384;
+      // How far the write position goes before it is noted again for
+      // giving memory back
+      constexpr std::size_t releaseStep = std::size_t{1} << 20;
 
       std::size_t pageRound(std::size_t n)
       {
-         constexpr std::size_t page = 16384;
          return (n + page - 1) & ~(page - 1);
       }
    }  // namespace
-
-   // ---------------------------------------------------------------------
-   // UiEventBlock
-
-   UiEventBlock::UiEventBlock(std::uint32_t maxEvents) : maxEvents_(maxEvents)
-   {
-      tableBytes_ = (std::size_t{maxEvents} + 1) * 4;
-      // Every event at its largest
-      const auto recordBytes = std::uint64_t{maxEvents} * (prefixSize + maxUiEventSize);
-      // Offsets are 32 bits
-      check(recordBytes < (std::uint64_t{1} << 32), "UI event limit too large");
-      mapped_ = pageRound(tableBytes_ + recordBytes);
-      int flags = MAP_PRIVATE | MAP_ANON;
-#ifdef MAP_NORESERVE
-      flags |= MAP_NORESERVE;
-#endif
-      // Address space only: a page is backed when it is first written.
-      void* p = ::mmap(nullptr, mapped_, PROT_READ | PROT_WRITE, flags, -1, 0);
-      check(p != MAP_FAILED, "cannot reserve the UI event buffer");
-      base_ = static_cast<char*>(p);
-      // offset 0 is 0: fresh pages read as zero
-   }
-
-   UiEventBlock::~UiEventBlock()
-   {
-      if (auto abandon = std::exchange(onAbandon, nullptr))
-         abandon();
-      if (base_)
-         ::munmap(base_, mapped_);
-   }
-
-   void UiEventBlock::append(AccountNumber caller, EventKind kind, std::span<const char> event)
-   {
-      assert(count_ < maxEvents_ && event.size() <= maxUiEventSize);
-      char* dest = records() + end_;
-      std::memcpy(dest, &caller.value, callerSize);
-      dest[callerSize] = static_cast<char>(kind);
-      std::memcpy(dest + prefixSize, event.data(), event.size());
-      end_ += static_cast<std::uint32_t>(prefixSize + event.size());
-      if (kind == EventKind::history)
-         history_.push_back(count_);
-      ++count_;
-      std::memcpy(base_ + std::size_t{count_} * 4, &end_, 4);
-   }
-
-   void UiEventBlock::rollback(Mark m)
-   {
-      assert(m.count <= count_ && m.end <= end_);
-      rollbackTo(m.count);
-   }
-
-   void UiEventBlock::rollbackTo(std::uint32_t count)
-   {
-      // What was streamed belongs to a transaction that succeeded
-      assert(count <= count_ && count >= streamed);
-      count_ = count;
-      end_   = offset(count);
-      while (!history_.empty() && history_.back() >= count)
-         history_.pop_back();
-   }
-
-   void UiEventBlock::clear()
-   {
-      if (auto abandon = std::exchange(onAbandon, nullptr))
-         abandon();
-      streamed        = 0;
-      streamToken     = 0;
-      const auto used = pageRound(tableBytes_ + end_);
-      count_          = 0;
-      end_            = 0;
-      blockNum        = 0;
-      blockId         = {};
-      previous        = {};
-      history_.clear();
-      const auto keep = pageRound(tableBytes_ + keepBytes);
-      if (used > keep)
-      {
-#ifdef __APPLE__
-         ::madvise(base_ + keep, used - keep, MADV_FREE);
-#else
-         ::madvise(base_ + keep, used - keep, MADV_DONTNEED);
-#endif
-      }
-   }
-
-   AccountNumber UiEventBlock::caller(std::uint32_t i) const
-   {
-      AccountNumber result;
-      std::memcpy(&result.value, records() + offset(i), callerSize);
-      return result;
-   }
-
-   EventKind UiEventBlock::kind(std::uint32_t i) const
-   {
-      return static_cast<EventKind>(static_cast<unsigned char>(records()[offset(i) + callerSize]));
-   }
-
-   std::span<const char> UiEventBlock::event(std::uint32_t i) const
-   {
-      auto begin = offset(i) + prefixSize;
-      return {records() + begin, offset(i + 1) - begin};
-   }
 
    std::uint64_t eventClockMs()
    {
@@ -162,48 +59,178 @@ namespace psibase
    std::uint64_t EventStream::allocate(std::size_t size, char*& dest)
    {
       check(size <= capacity_, "more events than the event stream holds");
-      auto pos = head_.load(std::memory_order_relaxed);
-      // Contiguous: what does not fit before the end starts at the front
+      auto pos = tail_;
+      // A record is never split: what does not fit before the end starts
+      // at the front
       if (pos % capacity_ + size > capacity_)
          pos += capacity_ - pos % capacity_;
+      tail_ = pos + size;
       // Claimed before it is written: a reader that copies while this is
-      // being written finds, when it asks afterwards, that it was.
-      head_.store(pos + size, std::memory_order_seq_cst);
+      // being written finds, when it asks afterwards, that it was. (After
+      // the write position was taken back, this was claimed already.)
+      if (tail_ > claimed_.load(std::memory_order_relaxed))
+         claimed_.store(tail_, std::memory_order_seq_cst);
       dest = base_ + pos % capacity_;
       return pos;
    }
 
-   bool copyRun(const EventStream&          stream,
-                const UiStreamRun&          run,
-                std::uint64_t               expires,
-                std::vector<char>&          scratch,
-                std::vector<std::uint32_t>& sizes,
-                std::vector<char>&          bodies)
+   void EventStream::release(std::uint64_t now, std::uint64_t lifetimeMs)
+   {
+      if (passed_.empty() ? tail_ >= freed_ + releaseStep
+                          : tail_ >= passed_.back().pos + releaseStep)
+         passed_.push_back({tail_, now});
+      while (!passed_.empty() && passed_.front().time + lifetimeMs < now)
+      {
+         // Everything below this position was written by that time, so
+         // every reader's time for it has passed: a reader that is still
+         // copying it finds that out from the clock when it has copied.
+         auto end = passed_.front().pos;
+         passed_.pop_front();
+         // Not what the writer has come round to since
+         const auto claimed = claimed_.load(std::memory_order_relaxed);
+         auto       begin   = freed_;
+         if (claimed > capacity_ && begin < claimed - capacity_)
+            begin = claimed - capacity_;
+         begin = (begin + page - 1) & ~std::uint64_t{page - 1};
+         end &= ~std::uint64_t{page - 1};
+         if (end <= begin)
+            continue;
+         auto give = [&](std::size_t offset, std::size_t size)
+         {
+#ifdef __APPLE__
+            ::madvise(base_ + offset, size, MADV_FREE);
+#else
+            ::madvise(base_ + offset, size, MADV_DONTNEED);
+#endif
+         };
+         const std::size_t first = begin % capacity_;
+         const std::size_t size  = end - begin;
+         if (first + size <= capacity_)
+            give(first, size);
+         else
+         {
+            give(first, capacity_ - first);
+            give(0, size - (capacity_ - first));
+         }
+         freed_ = end;
+      }
+   }
+
+   // ---------------------------------------------------------------------
+   // EventWriter
+
+   EventWriter::EventWriter(EventStream& stream, std::uint64_t lifetimeMs)
+       : stream_(stream), lifetimeMs_(lifetimeMs)
+   {
+   }
+
+   EventWriter::~EventWriter()
+   {
+      if (auto abandon = std::exchange(onAbandon, nullptr))
+         abandon();
+   }
+
+   void EventWriter::append(AccountNumber caller, EventKind kind, std::span<const char> event)
+   {
+      const auto record = static_cast<std::uint32_t>(streamRecordHeader + event.size());
+      if (record > stream_.capacity())
+         return;  // cannot be streamed at all (a stream smaller than one event)
+      char*      dest = nullptr;
+      const auto pos  = stream_.allocate(record, dest);
+      std::memcpy(dest, &record, 4);
+      std::memcpy(dest + 4, &caller.value, 8);
+      std::memset(dest + 12, 0, 4);
+      dest[12] = static_cast<char>(kind);
+      std::memcpy(dest + streamRecordHeader, event.data(), event.size());
+      // It goes on from the last record, unless the end of the ring (or
+      // another block's writer) came between: then a new part begins
+      if (parts_.empty() || parts_.back().pos + parts_.back().offsets.back() != pos)
+      {
+         auto& part = parts_.emplace_back();
+         part.pos   = pos;
+         // What a part holds is good from when its first record was
+         // written: one look at the clock per part
+         part.expires = eventClockMs() + lifetimeMs_;
+         part.offsets.push_back(0);
+      }
+      parts_.back().offsets.push_back(parts_.back().offsets.back() + record);
+      ++count_;
+   }
+
+   EventWriter::Mark EventWriter::mark() const
+   {
+      return {stream_.tail(), static_cast<std::uint32_t>(parts_.size()),
+              parts_.empty() ? 0 : static_cast<std::uint32_t>(parts_.back().offsets.size() - 1)};
+   }
+
+   void EventWriter::rollback(const Mark& m)
+   {
+      // What was told to the hub belongs to a transaction that succeeded,
+      // and a mark is of the transaction that is being undone: nothing
+      // was handed over since it was made
+      if (m.parts > parts_.size() ||
+          (m.parts && m.records + 1 > parts_[m.parts - 1].offsets.size()))
+         return;
+      std::uint32_t dropped = 0;
+      for (std::size_t i = m.parts; i < parts_.size(); ++i)
+         dropped += static_cast<std::uint32_t>(parts_[i].offsets.size() - 1);
+      parts_.resize(m.parts);
+      if (!parts_.empty())
+      {
+         dropped += static_cast<std::uint32_t>(parts_.back().offsets.size() - 1 - m.records);
+         parts_.back().offsets.resize(std::size_t{m.records} + 1);
+      }
+      if (dropped == 0)
+         return;
+      count_ -= dropped;
+      // The next event is written where the failed transaction's first was
+      stream_.rewind(m.tail);
+   }
+
+   std::vector<StreamedBlock> EventWriter::take()
+   {
+      auto parts = std::move(parts_);
+      parts_.clear();
+      for (auto& part : parts)
+      {
+         part.blockNum = blockNum;
+         part.blockId  = blockId;
+         part.previous = previous;
+      }
+      taken_ = count_;
+      return parts;
+   }
+
+   bool copyRunInto(const EventStream&      stream,
+                    const UiStreamRun&      run,
+                    std::uint64_t           expires,
+                    std::vector<char>&      buffer,
+                    std::vector<BodyRange>& bodies)
    {
       // The first look at the clock: not worth copying what has expired
       if (eventClockMs() >= expires || !stream.intact(run.pos))
          return false;
-      scratch.resize(run.size);
-      std::memcpy(scratch.data(), stream.at(run.pos), run.size);
+      const auto begin = buffer.size();
+      buffer.resize(begin + run.size);
+      std::memcpy(buffer.data() + begin, stream.at(run.pos), run.size);
       // The second: what was copied was still good when the copy ended,
       // so it is what was put there
       if (eventClockMs() >= expires || !stream.intact(run.pos))
          return false;
-      for (std::size_t at = 0; at + streamRecordHeader <= scratch.size();)
+      for (std::size_t at = begin; at + streamRecordHeader <= buffer.size();)
       {
          std::uint32_t size;
          std::uint64_t caller;
-         std::memcpy(&size, scratch.data() + at, 4);
-         std::memcpy(&caller, scratch.data() + at + 4, 8);
-         const auto kind =
-             static_cast<EventKind>(static_cast<unsigned char>(scratch[at + 12]));
+         std::memcpy(&size, buffer.data() + at, 4);
+         std::memcpy(&caller, buffer.data() + at + 4, 8);
+         const auto kind = static_cast<EventKind>(static_cast<unsigned char>(buffer[at + 12]));
          // The node wrote these, the dispatch thread found the event well
          // formed, and the copy is intact; this guards against a bug, not
          // against a client
-         if (size < streamRecordHeader || at + size > scratch.size() ||
+         if (size < streamRecordHeader || at + size > buffer.size() ||
              static_cast<std::uint32_t>(kind) >= numEventKinds)
             return false;
-         std::span<char> bytes{scratch.data() + at + streamRecordHeader,
+         std::span<char> bytes{buffer.data() + at + streamRecordHeader,
                                size - streamRecordHeader};
          // Who emitted it and its kind, into this copy
          auto type = psio::pssz_view<UiEvent>{std::span<const char>{bytes}}.body()->type() &
@@ -214,9 +241,28 @@ namespace psibase
              !mine.template get<1>().set(type | eventKindBit(kind)))
             return false;
          auto body = psio::pssz_view<UiEvent>{std::span<const char>{bytes}}.body().bytes();
-         sizes.push_back(static_cast<std::uint32_t>(body.size()));
-         bodies.insert(bodies.end(), body.begin(), body.end());
+         bodies.push_back({static_cast<std::size_t>(body.data() - buffer.data()), body.size()});
          at += size;
+      }
+      return true;
+   }
+
+   bool copyRun(const EventStream&          stream,
+                const UiStreamRun&          run,
+                std::uint64_t               expires,
+                std::vector<char>&          scratch,
+                std::vector<std::uint32_t>& sizes,
+                std::vector<char>&          bodies)
+   {
+      scratch.clear();
+      std::vector<BodyRange> ranges;
+      if (!copyRunInto(stream, run, expires, scratch, ranges))
+         return false;
+      for (const auto& r : ranges)
+      {
+         sizes.push_back(static_cast<std::uint32_t>(r.size));
+         bodies.insert(bodies.end(), scratch.begin() + r.offset,
+                       scratch.begin() + r.offset + r.size);
       }
       return true;
    }
@@ -490,68 +536,6 @@ namespace psibase
       }
    }
 
-   std::vector<StreamedBlock> UiEventDispatcher::write(const UiEventBlock& block,
-                                                       std::uint32_t       first,
-                                                       std::uint32_t       last)
-   {
-      std::vector<StreamedBlock> parts;
-      const auto                 expires = eventClockMs() + lifetimeMs;
-      while (first < last)
-      {
-         // As many as stream memory holds in one piece: all of them,
-         // unless a transaction emitted more than the whole of it
-         std::size_t   total = 0;
-         std::uint32_t end   = first;
-         for (; end < last; ++end)
-         {
-            const auto size = streamRecordHeader + block.event(end).size();
-            if (total + size > stream_.capacity())
-               break;
-            total += size;
-         }
-         if (end == first)
-            break;  // one event larger than stream memory: not streamed
-         auto& part = parts.emplace_back(StreamedBlock{.blockNum = block.blockNum,
-                                                       .blockId  = block.blockId,
-                                                       .previous = block.previous,
-                                                       .expires  = expires});
-         part.offsets.reserve(std::size_t{end - first} + 1);
-         part.offsets.push_back(0);
-         char* dest = nullptr;
-         part.pos   = stream_.allocate(total, dest);
-         std::uint32_t at = 0;
-         for (std::uint32_t i = first; i < end; ++i)
-         {
-            auto                bytes  = block.event(i);
-            const std::uint32_t record = static_cast<std::uint32_t>(streamRecordHeader + bytes.size());
-            const std::uint64_t caller = block.caller(i).value;
-            std::memcpy(dest + at, &record, 4);
-            std::memcpy(dest + at + 4, &caller, 8);
-            std::memset(dest + at + 12, 0, 4);
-            dest[at + 12] = static_cast<char>(block.kind(i));
-            std::memcpy(dest + at + streamRecordHeader, bytes.data(), bytes.size());
-            at += record;
-            part.offsets.push_back(at);
-         }
-         first = end;
-      }
-      return parts;
-   }
-
-   StreamedBlock UiEventDispatcher::dispatch(const UiEventBlock& block)
-   {
-      auto parts = write(block, 0, block.count());
-      if (parts.empty())
-         parts.push_back(StreamedBlock{.blockNum = block.blockNum,
-                                       .blockId  = block.blockId,
-                                       .previous = block.previous,
-                                       .expires  = eventClockMs() + lifetimeMs,
-                                       .offsets  = {0}});
-      for (auto& part : parts)
-         deliver(part);
-      return std::move(parts.front());
-   }
-
    bool UiEventDispatcher::deliver(StreamedBlock& streamed)
    {
       dispatching   = streamed.blockNum;
@@ -728,7 +712,7 @@ namespace psibase
    // UiEventHub
 
    UiEventHub::UiEventHub(std::size_t streamBytes, std::uint64_t lifetimeMs)
-       : dispatcher(streamBytes)
+       : lifetimeMs_(lifetimeMs), dispatcher(streamBytes)
    {
       dispatcher.lifetimeMs = lifetimeMs;
    }
@@ -744,13 +728,9 @@ namespace psibase
 
    void UiEventHub::stop()
    {
-      {
-         std::lock_guard l{mutex};
-         enabled_.store(false, std::memory_order_relaxed);
-         post_ = nullptr;
-      }
-      std::lock_guard l{poolMutex};
-      pool.clear();
+      std::lock_guard l{mutex};
+      enabled_.store(false, std::memory_order_relaxed);
+      post_ = nullptr;
    }
 
    bool UiEventHub::post(std::function<void()> f)
@@ -764,33 +744,12 @@ namespace psibase
       return true;
    }
 
-   std::unique_ptr<UiEventBlock> UiEventHub::open(std::uint32_t maxEvents)
+   std::unique_ptr<EventWriter> UiEventHub::open()
    {
       if (!enabled())
          return nullptr;
-      {
-         std::lock_guard l{poolMutex};
-         while (!pool.empty())
-         {
-            auto block = std::move(pool.back());
-            pool.pop_back();
-            // The chain changed its limit: the buffer is the wrong size
-            if (block->maxEvents() == maxEvents)
-               return block;
-         }
-      }
-      return std::make_unique<UiEventBlock>(maxEvents);
-   }
-
-   void UiEventHub::recycle(UiEventBlock* block)
-   {
-      std::unique_ptr<UiEventBlock> owned{block};
-      owned->clear();
-      std::lock_guard l{poolMutex};
-      // A few are in use at a time: the one being executed, the ones being
-      // written to connections.
-      if (enabled() && pool.size() < 8)
-         pool.push_back(std::move(owned));
+      // Only the stream memory of the dispatcher is the chain thread's
+      return std::make_unique<EventWriter>(dispatcher.stream(), lifetimeMs_);
    }
 
    void UiEventHub::forgetExpired()
@@ -802,21 +761,21 @@ namespace psibase
          recent.pop_front();
    }
 
-   std::vector<StreamedBlock> UiEventHub::writeRest(UiEventBlock& block)
+   std::vector<StreamedBlock> UiEventHub::takeRest(EventWriter& block)
    {
-      // Only the stream memory of the dispatcher is touched here
-      auto parts     = dispatcher.write(block, block.streamed, block.count());
-      block.streamed = block.count();
+      auto parts = block.take();
       if (!block.streamToken)
          block.streamToken = tokens.fetch_add(1, std::memory_order_relaxed) + 1;
+      // Memory behind what has expired goes back to the system
+      dispatcher.stream().release(eventClockMs(), lifetimeMs_);
       return parts;
    }
 
-   void UiEventHub::stream(UiEventBlock& block)
+   void UiEventHub::stream(EventWriter& block)
    {
-      if (block.count() == block.streamed || !enabled())
+      if (block.pending() == 0 || !enabled())
          return;
-      auto parts = writeRest(block);
+      auto parts = takeRest(block);
       if (!block.onAbandon)
          block.onAbandon = [weak = weak_from_this(), token = block.streamToken]
          {
@@ -833,10 +792,10 @@ namespace psibase
            });
    }
 
-   void UiEventHub::publish(std::unique_ptr<UiEventBlock> block)
+   void UiEventHub::publish(std::unique_ptr<EventWriter> block)
    {
-      auto parts = writeRest(*block);
-      // It is finished: giving the buffer back takes nothing back
+      auto parts = takeRest(*block);
+      // It is finished: the writer going away takes nothing back
       block->onAbandon = nullptr;
       post([self = shared_from_this(), token = block->streamToken, blockNum = block->blockNum,
             blockId = block->blockId, previous = block->previous,
@@ -878,9 +837,6 @@ namespace psibase
               self->lastId   = blockId;
               self->forgetExpired();
            });
-      // No connection holds the buffer: it is free as soon as its records
-      // are in stream memory
-      recycle(block.release());
    }
 
    void UiEventHub::begin(std::uint64_t token, BlockNum blockNum, const Checksum256& previous)

@@ -125,7 +125,7 @@ namespace psibase
          if (keepUiEvents && systemContext.uiEvents)
             // And one more, the node's own (addBlockEvent)
          {
-            uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1] + 1);
+            uiEvents = systemContext.uiEvents->open();
             streamTo = systemContext.uiEvents.get();
          }
          if (keepUiEvents)
@@ -1163,8 +1163,12 @@ namespace psibase
          throw std::runtime_error("transaction exceeds the events a block may emit");
       }
       ++eventCount[k];
-      // A history event goes straight into the indexer's memory: one copy.
-      // A node that serves sockets keeps it for them as well.
+      // Two destinations, each one copy from the service's memory. A
+      // history event goes straight into the indexer's memory. Every
+      // event that can be streamed, of either kind, goes straight into
+      // the sockets' stream memory. (A history event that names nobody is
+      // written there too: whether it does is not at a fixed place in the
+      // bytes, and this thread does not parse what a service wrote.)
       if (indexing && kind == EventKind::history)
          systemContext.eventIndexer->write(indexing, service, event);
       if (uiEvents)
@@ -1176,20 +1180,30 @@ namespace psibase
       return indexing ? systemContext.eventIndexer->position(indexing) : 0;
    }
 
-   void BlockContext::rollbackEvents(const EventMark& mark, std::uint64_t indexed)
+   BlockContext::StreamMark BlockContext::streamedEvents() const
    {
-      // What the buffer holds is the events counted, of every kind
-      std::uint32_t kept = 0;
-      for (auto n : mark)
-         kept += n;
-      if (uiEvents && uiEvents->count() > kept)
-         uiEvents->rollbackTo(kept);
+      // No writer: nothing to go back to
+      if (!uiEvents)
+         return {~std::uint64_t{0}, 0};
+      auto m = uiEvents->mark();
+      return {m.tail, std::uint64_t{m.parts} << 32 | m.records};
+   }
+
+   void BlockContext::rollbackEvents(const EventMark&  mark,
+                                     std::uint64_t     indexed,
+                                     const StreamMark& streamed)
+   {
+      // The stream's write position goes back to where the transaction
+      // began: nobody was told of what it wrote
+      if (uiEvents && streamed[0] != ~std::uint64_t{0})
+         uiEvents->rollback({streamed[0], static_cast<std::uint32_t>(streamed[1] >> 32),
+                             static_cast<std::uint32_t>(streamed[1])});
       if (indexing)
          systemContext.eventIndexer->rollback(indexing, indexed);
       eventCount = mark;
    }
 
-   void BlockContext::addBlockEvent(UiEventBlock& events, const BlockHeader& header)
+   void BlockContext::addBlockEvent(EventWriter& events, const BlockHeader& header)
    {
       BlockEvent block{
           .blockNum  = header.blockNum,
@@ -1209,7 +1223,7 @@ namespace psibase
       events.append(blockEventService, EventKind::ui, psio::to_pssz(event));
    }
 
-   std::unique_ptr<UiEventBlock> BlockContext::takeUiEvents(const Checksum256& blockId)
+   std::unique_ptr<EventWriter> BlockContext::takeUiEvents(const Checksum256& blockId)
    {
       if (uiEvents)
       {

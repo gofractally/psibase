@@ -15,7 +15,7 @@
 namespace psibase
 {
    struct UsageRecord;
-   class UiEventBlock;
+   class EventWriter;
    class UiEventHub;
    // A block producer is not ready to apply a transaction from its queue in
    // the block it has open: the transaction needs service code this node has
@@ -76,25 +76,28 @@ namespace psibase
       // Events (gofractally/psibase#2311). The chain's limit for each kind
       // as of the start of this block and how many of each the block has
       // emitted so far. Counted on every node and in every kind of run, so
-      // that all nodes agree on what fits; the events themselves are kept
-      // only in `uiEvents`, every kind together in the order emitted.
+      // that all nodes agree on what fits. The events themselves go to two
+      // places, each written by this thread as the event is emitted:
+      // history events into the indexer's memory, and every event that can
+      // be streamed into the sockets' stream memory through `uiEvents`.
+      // Neither side reads the other's.
       std::array<std::uint32_t, numEventKinds> maxEvents = {};
       using EventMark                                     = std::array<std::uint32_t, numEventKinds>;
       EventMark eventCount                                = {};
       // Set before start() by whoever executes a block that may become the
-      // head (ForkDb): start() then asks the node's hub for a buffer.
-      // Otherwise, and on a node that does not serve UI events, there is no
-      // buffer and an emit copies nothing.
+      // head (ForkDb): start() then asks the node's hub for a writer.
+      // Otherwise, and on a node that does not serve sockets, there is
+      // none and an emit copies nothing for them.
       bool                          keepUiEvents = false;
       // Where the events of each transaction that succeeded are streamed
-      // (the hub that gave the buffer), if anywhere
+      // (the hub that gave the writer), if anywhere
       UiEventHub* streamTo = nullptr;
-      std::unique_ptr<UiEventBlock> uiEvents;
+      std::unique_ptr<EventWriter> uiEvents;
       // The history index of this block (gofractally/psibase#2311): built
-      // by the chain's indexer thread from `uiEvents` while the block
-      // executes. beginIndexing is called once the block has a buffer
+      // by the chain's indexer thread from its own memory while the block
+      // executes. beginIndexing is called once the block has started
       // (start() does it for a block that keeps events; a tester's block
-      // gets its buffer afterwards and calls it then). publishEvents after
+      // calls it itself). publishEvents after
       // each transaction that succeeded. writeRevision waits for the index
       // and stores it with the block's state.
       void          beginIndexing();
@@ -115,15 +118,20 @@ namespace psibase
       // Forgets what was emitted since the mark: the transaction failed.
       // `indexed`: where the indexer's region stood (indexedEvents) when
       // the transaction began
-      void          rollbackEvents(const EventMark& mark, std::uint64_t indexed);
+      // `streamed`: where the stream stood (streamedEvents) then.
+      using StreamMark = std::array<std::uint64_t, 2>;
+      void          rollbackEvents(const EventMark&  mark,
+                                   std::uint64_t     indexed,
+                                   const StreamMark& streamed);
       std::uint64_t indexedEvents() const;
+      StreamMark    streamedEvents() const;
       // The block is the head: its events, for UiEventHub::publish. Null if
       // none were kept.
-      std::unique_ptr<UiEventBlock> takeUiEvents(const Checksum256& blockId);
+      std::unique_ptr<EventWriter> takeUiEvents(const Checksum256& blockId);
       // Adds the node's own event for this block (BlockEvent) to what is
       // kept, as its last. For a node, before it publishes the block; a
       // test reads only what services emitted.
-      static void addBlockEvent(UiEventBlock& events, const BlockHeader& header);
+      static void addBlockEvent(EventWriter& events, const BlockHeader& header);
 
       // Both of these are supersets of the actual values,
       // as they are not reverted when a transaction fails.

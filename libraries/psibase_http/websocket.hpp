@@ -228,7 +228,9 @@ namespace psibase::http
       // many entries went into it is left in `uiWriting`. Nothing: a run
       // was no longer there; the socket is too slow. Only the socket's own
       // executor calls this, for one write at a time.
-      std::optional<std::array<boost::asio::const_buffer, 2>> uiMessage()
+      // The message is sent from where the one copy put it: its header,
+      // then each body where it lies in the socket's buffer.
+      const std::vector<boost::asio::const_buffer>* uiMessage()
       {
          std::vector<QueueItem> mine;
          {
@@ -244,15 +246,31 @@ namespace psibase::http
          uiWriting = mine.size();
          uiSizes.clear();
          uiBodies.clear();
+         uiRanges.clear();
+         uiBuffers.clear();
          auto stream = uiStream.load(std::memory_order_relaxed);
          for (const auto& item : mine)
             if (!stream ||
-                !copyRun(*stream, item.uiRun, item.uiExpires, uiScratch, uiSizes, uiBodies))
-               return std::nullopt;
+                !copyRunInto(*stream, item.uiRun, item.uiExpires, uiBodies, uiRanges))
+               return nullptr;
+         for (const auto& range : uiRanges)
+            uiSizes.push_back(static_cast<std::uint32_t>(range.size));
          eventsOfBlockHeader(uiPrefix, mine.front().uiBlock, mine.front().uiSub, uiSizes);
-         return std::array<boost::asio::const_buffer, 2>{
-             boost::asio::const_buffer{uiPrefix.data(), uiPrefix.size()},
-             boost::asio::const_buffer{uiBodies.data(), uiBodies.size()}};
+         uiBuffers.reserve(uiRanges.size() + 1);
+         uiBuffers.emplace_back(uiPrefix.data(), uiPrefix.size());
+         for (const auto& range : uiRanges)
+         {
+            // Bodies that lie one after another go out as one piece
+            const char* at = uiBodies.data() + range.offset;
+            if (uiBuffers.size() > 1 &&
+                static_cast<const char*>(uiBuffers.back().data()) + uiBuffers.back().size() == at)
+               uiBuffers.back() =
+                   boost::asio::const_buffer{uiBuffers.back().data(),
+                                             uiBuffers.back().size() + range.size};
+            else
+               uiBuffers.emplace_back(at, range.size);
+         }
+         return &uiBuffers;
       }
       void uiClosed()
       {
@@ -449,8 +467,9 @@ namespace psibase::http
       // The socket's own buffers for the message it is writing; capacity
       // is kept from write to write. Its executor's only.
       std::vector<char>          uiPrefix;
-      std::vector<char>          uiScratch;
-      std::vector<char>          uiBodies;
+      std::vector<char>          uiBodies;  // the runs, as copied
+      std::vector<psibase::BodyRange>             uiRanges;
+      std::vector<boost::asio::const_buffer>      uiBuffers;
       std::vector<std::uint32_t> uiSizes;
       std::size_t                uiWriting = 0;
       // Why the socket is closing, if it has something to say

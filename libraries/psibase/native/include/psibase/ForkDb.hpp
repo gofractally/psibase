@@ -1282,7 +1282,7 @@ namespace psibase
       // The events of the block execute_block ran last. A block that was
       // executed earlier (a fork that is switched back to) has none: its
       // subscribers are told to read their state again.
-      std::unique_ptr<UiEventBlock> executedUiEvents;
+      std::unique_ptr<EventWriter> executedUiEvents;
       void publishUiEvents(const BlockHeaderState* state)
       {
          auto events = std::move(executedUiEvents);

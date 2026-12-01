@@ -567,8 +567,7 @@ struct test_chain
          eventHub->start([](std::function<void()> f) { f(); });
       }
       streamedEvents.clear();
-      const auto maxEvents   = blockContext->maxEvents[0] + blockContext->maxEvents[1] + 1;
-      blockContext->uiEvents = eventHub->open(maxEvents);
+      blockContext->uiEvents = eventHub->open();
       blockContext->streamTo = eventHub.get();
       blockContext->beginIndexing();
    }

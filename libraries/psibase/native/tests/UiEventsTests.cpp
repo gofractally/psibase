@@ -100,62 +100,190 @@ namespace
       return std::string(body.data.begin(), body.data.end());
    }
 
-   std::shared_ptr<UiEventBlock> makeBlock(BlockNum num, std::uint32_t maxEvents = 8192)
+   // The events of a block as a test lists them. The chain thread writes
+   // each straight into stream memory as it is emitted (EventWriter);
+   // `dispatch` below does that for the whole list and then what the
+   // dispatch thread does with each part it is told of.
+   struct TestBlock
    {
-      auto block      = std::make_shared<UiEventBlock>(maxEvents);
+      struct Event
+      {
+         AccountNumber     caller;
+         EventKind         kind;
+         std::vector<char> bytes;
+      };
+      BlockNum           blockNum = 0;
+      Checksum256        blockId  = {};
+      Checksum256        previous = {};
+      std::vector<Event> events;
+      void append(AccountNumber caller, EventKind kind, std::span<const char> event)
+      {
+         events.push_back({caller, kind, {event.begin(), event.end()}});
+      }
+      std::uint32_t count() const { return static_cast<std::uint32_t>(events.size()); }
+      void          clear() { events.clear(); }
+   };
+
+   std::shared_ptr<TestBlock> makeBlock(BlockNum num, std::uint32_t = 0)
+   {
+      auto block      = std::make_shared<TestBlock>();
       block->blockNum = num;
       return block;
    }
+
+   StreamedBlock dispatch(UiEventDispatcher& dispatcher, const TestBlock& block)
+   {
+      EventWriter writer{dispatcher.stream(), dispatcher.lifetimeMs};
+      writer.blockNum = block.blockNum;
+      writer.blockId  = block.blockId;
+      writer.previous = block.previous;
+      for (const auto& e : block.events)
+         writer.append(e.caller, e.kind, e.bytes);
+      auto parts = writer.take();
+      // One part, unless the end of the ring fell among the events
+      if (parts.empty())
+         parts.push_back(StreamedBlock{.blockNum = block.blockNum,
+                                       .expires  = eventClockMs() + dispatcher.lifetimeMs,
+                                       .offsets  = {0}});
+      for (auto& part : parts)
+         dispatcher.deliver(part);
+      return std::move(parts.front());
+   }
 }  // namespace
 
-TEST_CASE("UiEventBlock: one buffer, offsets, rollback", "[uievents]")
+// What the chain thread writes, read back the way a tester's hub reads it
+namespace
 {
-   UiEventBlock block{8192};
-   CHECK(block.count() == 0);
-   auto a = packed(account("x"), 1, "first", true);
-   auto b = packed(account("x"), 2, "second, longer", true);
-   block.append(account("tokens"), EventKind::ui, a);
-   auto mark = block.mark();
-   block.append(account("symbol"), EventKind::ui, b);
-   REQUIRE(block.count() == 2);
-   CHECK(block.caller(0) == account("tokens"));
-   CHECK(block.caller(1) == account("symbol"));
-   CHECK(std::ranges::equal(std::as_const(block).event(0), a));
-   CHECK(std::ranges::equal(std::as_const(block).event(1), b));
+   std::vector<std::string> written(const EventStream& stream, std::vector<StreamedBlock> parts)
+   {
+      std::vector<std::string> result;
+      for (auto& part : parts)
+      {
+         part.valid.assign(part.offsets.size() - 1, true);
+         for (std::uint32_t i = 0; i + 1 < part.offsets.size(); ++i)
+         {
+            AccountNumber     caller;
+            EventKind         kind;
+            std::vector<char> copy;
+            REQUIRE(checkedRecord(stream, part, i, caller, kind, copy));
+            auto event = psio::decode<UiEvent>(psio::pssz{}, std::span<const char>{copy});
+            auto body  = event.body.unpack();
+            CHECK(body.service == caller);
+            result.push_back(caller.str() + ":" + text(body));
+         }
+      }
+      return result;
+   }
+}  // namespace
 
+TEST_CASE("EventWriter: straight into stream memory; a failed transaction is taken back",
+          "[uievents][writer]")
+{
+   EventStream stream{std::size_t{1} << 20};
+   EventWriter block{stream, 5000};
+   block.blockNum = 3;
+   using Texts    = std::vector<std::string>;
+
+   block.append(account("tokens"), EventKind::ui, packed(account("x"), 1, "first", true));
+   CHECK(block.count() == 1);
+   CHECK(block.pending() == 1);
+   // A transaction that fails: the write position goes back to where it
+   // began, and the next event is written over what it wrote
+   auto       mark   = block.mark();
+   const auto before = stream.tail();
+   block.append(account("symbol"), EventKind::ui, packed({}, 2, "failed", true));
+   block.append(account("symbol"), EventKind::history, packed({}, 2, "failed too", true));
+   CHECK(stream.tail() > before);
    block.rollback(mark);
-   REQUIRE(block.count() == 1);
-   block.append(account("nft"), EventKind::ui, a);
-   CHECK(block.caller(1) == account("nft"));
-   CHECK(std::ranges::equal(std::as_const(block).event(1), a));
+   CHECK(stream.tail() == before);
+   CHECK(block.count() == 1);
+   block.append(account("nft"), EventKind::history, packed({}, 1, "second", true));
+   CHECK(block.count() == 2);
 
-   block.clear();
-   CHECK(block.count() == 0);
-   block.append(account("tokens"), EventKind::ui, b);
-   CHECK(std::ranges::equal(std::as_const(block).event(0), b));
+   // What succeeded is handed over: one part, the records one after another
+   auto parts = block.take();
+   REQUIRE(parts.size() == 1);
+   CHECK(parts[0].blockNum == 3);
+   CHECK(parts[0].pos == 0);
+   CHECK(parts[0].offsets.size() == 3);
+   CHECK(block.pending() == 0);
+   CHECK(written(stream, parts) == Texts{"tokens:first", "nft:second"});
+
+   // From then on it is not taken back: a later failure leaves it alone
+   mark = block.mark();
+   block.append(account("tokens"), EventKind::ui, packed({}, 1, "failed again", true));
+   block.rollback(mark);
+   CHECK(block.take().empty());
+   CHECK(written(stream, parts) == Texts{"tokens:first", "nft:second"});
+   CHECK(block.count() == 2);
 }
 
-TEST_CASE("UiEventBlock: a full block", "[uievents]")
+TEST_CASE("EventWriter: a record is never split across the end of the ring", "[uievents][writer]")
 {
-   // Every event at its largest: about 21 MB
-   UiEventBlock      block{8192};
-   std::vector<char> big(maxUiEventSize);
-   for (std::uint32_t i = 0; i < 8192; ++i)
+   // 64 KiB of stream; events of about 1 KB
+   EventStream       stream{std::size_t{64} << 10};
+   EventWriter       block{stream, 5000};
+   const std::string big(1000, 'x');
+   std::uint32_t     n = 0;
+   // Up to the end and past it, in one transaction
+   while (stream.tail() < stream.capacity() + 4096)
    {
-      std::memcpy(big.data(), &i, 4);
-      block.append(account("tokens"), EventKind::ui, big);
+      block.append(account("tokens"), EventKind::ui,
+                   packed({}, 1, big + std::to_string(n++), true));
    }
-   REQUIRE(block.count() == 8192);
-   for (std::uint32_t i : {0u, 1u, 4000u, 8191u})
+   auto parts = block.take();
+   // Two parts: the end of the ring fell between two records
+   REQUIRE(parts.size() == 2);
+   CHECK(parts[0].pos == 0);
+   CHECK(parts[1].pos == stream.capacity());
+   CHECK(parts[0].pos + parts[0].offsets.back() <= stream.capacity());
+   CHECK(parts[0].offsets.size() + parts[1].offsets.size() - 2 == n);
+   // The front of the ring was written over by the second part: the first
+   // is no longer what was put there, and a reader can tell
+   CHECK(!stream.intact(parts[0].pos));
+   CHECK(stream.intact(parts[1].pos));
+   auto texts = written(stream, {parts[1]});
+   CHECK(texts.back() == "tokens:" + big + std::to_string(n - 1));
+
+   // A transaction that wrote past the end and failed: the position goes
+   // back before the end, and what it went over at the front stays gone
+   // for a reader (it is never taken for intact again)
+   EventStream small{std::size_t{64} << 10};
+   EventWriter other{small, 5000};
+   other.append(account("tokens"), EventKind::ui, packed({}, 1, "kept", true));
+   auto kept = other.take();
+   auto mark = other.mark();
+   while (small.tail() < small.capacity() + 4096)
+      other.append(account("tokens"), EventKind::ui, packed({}, 1, big, true));
+   other.rollback(mark);
+   CHECK(small.tail() == mark.tail);
+   CHECK(!small.intact(kept[0].pos));
+   CHECK(other.take().empty());
+}
+
+TEST_CASE("EventStream: memory behind what has expired is given back", "[uievents][writer]")
+{
+   // Nothing here can be observed but that it does no harm: what is given
+   // back had expired, and what has not is still what was written
+   EventStream       stream{std::size_t{8} << 20};
+   EventWriter       block{stream, 10};
+   const std::string big(2000, 'y');
+   std::uint64_t     now = eventClockMs();
+   std::vector<StreamedBlock> last;
+   // Three times round the ring
+   for (int i = 0; i < 12000; ++i)
    {
-      std::uint32_t tag;
-      auto          ev = std::as_const(block).event(i);
-      REQUIRE(ev.size() == big.size());
-      std::memcpy(&tag, ev.data(), 4);
-      CHECK(tag == i);
+      block.append(account("tokens"), EventKind::ui, packed({}, 1, big + std::to_string(i), true));
+      if (i % 50 == 49)
+      {
+         last = block.take();
+         // The clock of the test runs fast: every hand-over is 20 ms on
+         now += 20;
+         stream.release(now, 10);
+         REQUIRE(written(stream, last).back() == "tokens:" + big + std::to_string(i));
+      }
    }
-   block.clear();
-   CHECK(block.count() == 0);
+   CHECK(stream.tail() > 3 * stream.capacity());
 }
 
 TEST_CASE("dispatch: the caller is the service, whatever the event claims", "[uievents]")
@@ -166,7 +294,7 @@ TEST_CASE("dispatch: the caller is the service, whatever the event claims", "[ui
 
    auto block = makeBlock(7);
    block->append(account("tokens"), EventKind::ui, packed(account("liar"), 1, "hello", true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    REQUIRE(sink->received.size() == 1);
    REQUIRE(sink->received[0].events.size() == 1);
@@ -200,7 +328,7 @@ TEST_CASE("dispatch: who may see an event", "[uievents]")
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "empty", false, {AccountNumber{}}));
    // A public event with an audience is public
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "public2", true, {account("bob")}));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    auto names = [](const TestSink& sink)
    {
@@ -234,7 +362,7 @@ TEST_CASE("dispatch: type masks", "[uievents]")
    // Not one bit: sent to nobody
    block->append(account("exchange"), EventKind::ui, packed({}, 0b011, "two bits", true));
    block->append(account("exchange"), EventKind::ui, packed({}, 0, "no bit", true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    REQUIRE(trades->received.size() == 1);
    REQUIRE(trades->received[0].events.size() == 1);
@@ -263,7 +391,7 @@ TEST_CASE("dispatch: malformed events are sent to nobody", "[uievents]")
       bytes[rng() % bytes.size()] ^= static_cast<char>(1 + rng() % 255);
       block->append(account("tokens"), EventKind::ui, bytes);
    }
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
    // Whatever survived a flipped byte is still a well-formed body from
    // `tokens`: uiEvents checks each one.
    REQUIRE(sink->received.size() == 1);
@@ -305,7 +433,7 @@ TEST_CASE("dispatch: a block of 65535, 65536 and 65537 events", "[uievents][wide
                        packed({}, 1, std::to_string(i), false, audience));
       }
       REQUIRE(block->count() == n);
-      auto streamed = dispatcher.dispatch(block);
+      auto streamed = dispatch(dispatcher, *block);
 
       auto check = [&](const TestSink& sink, const std::string& name)
       {
@@ -360,7 +488,7 @@ TEST_CASE("dispatch: a connection's events as runs", "[uievents]")
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "p0", true));
    to("a3", {account("alice"), account("bob")});
    to("a4", {account("alice")});
-   auto streamed = dispatcher.dispatch(block);
+   auto streamed = dispatch(dispatcher, *block);
 
    auto texts = [](const TestSink& sink)
    {
@@ -430,7 +558,7 @@ TEST_CASE("stream memory: expired or written over is not copied", "[uievents]")
       for (std::size_t i = 0; i < count; ++i)
          block->append(account("tokens"), EventKind::ui,
                        packed({}, 1, std::string(1000, 'x'), true));
-      return dispatcher.dispatch(block);
+      return dispatch(dispatcher, *block);
    };
    auto first = send(1, 4);
    CHECK(sink->copy());
@@ -481,7 +609,7 @@ TEST_CASE("dispatch: unsubscribe, replace, dead sinks, slow sinks", "[uievents]"
    {
       auto block = makeBlock(num);
       block->append(account("tokens"), EventKind::ui, packed({}, 1, "x", true));
-      dispatcher.dispatch(block);
+      dispatch(dispatcher, *block);
    };
    send(1);
    CHECK(a->received.size() == 1);
@@ -513,7 +641,7 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
 {
    auto hub = std::make_shared<UiEventHub>();
    CHECK(!hub->enabled());
-   CHECK(hub->open(8192) == nullptr);
+   CHECK(hub->open() == nullptr);
 
    // The dispatch thread of this test: run when asked
    std::vector<std::function<void()>> queue;
@@ -535,7 +663,7 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
    auto publish = [&](BlockNum num, const Checksum256& id, const Checksum256& previous,
                       std::string_view text)
    {
-      auto block = hub->open(8192);
+      auto block = hub->open();
       REQUIRE(block);
       CHECK(block->count() == 0);
       block->blockNum = num;
@@ -583,16 +711,6 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
    CHECK(sink->resets.size() == 2);
    CHECK(sink->received.size() == 4);
 
-   // Buffers come back as soon as the dispatch thread has copied what it
-   // delivers, whatever the connections do, and are reused
-   auto again = hub->open(8192);
-   REQUIRE(again);
-   CHECK(again->count() == 0);
-   // A different limit: a different buffer
-   auto other = hub->open(100);
-   REQUIRE(other);
-   CHECK(other->maxEvents() == 100);
-
    hub->unsubscribe(sink.get());
    run();
    publish(14, ids[0], ids[5], "d");
@@ -600,7 +718,7 @@ TEST_CASE("hub: disabled keeps nothing; publish, fork, subscribe", "[uievents]")
    CHECK(sink->received.size() == 4);
 
    hub->stop();
-   CHECK(hub->open(8192) == nullptr);
+   CHECK(hub->open() == nullptr);
    hub->headChanged(1, ids[0]);
    CHECK(queue.empty());
 }
@@ -691,7 +809,7 @@ TEST_CASE("dispatch: an event over the bounds is sent to nobody", "[uievents]")
    block->append(account("tokens"), EventKind::ui, raw(maxUiEventAudience, maxUiEventData));  // at the bounds
    block->append(account("tokens"), EventKind::ui, raw(maxUiEventAudience + 1, 10));
    block->append(account("tokens"), EventKind::ui, raw(1, maxUiEventData + 1));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
    REQUIRE(sink->received.size() == 1);
    REQUIRE(sink->received[0].events.size() == 2);
    CHECK(sink->received[0].events[0].data.size() == 10);
@@ -723,8 +841,7 @@ TEST_CASE("kinds: one stream in the order emitted, the node says which kind", "[
    block->append(account("tokens"), EventKind::ui, packed({}, 0b10, "u2", true));
    // Not a kind
    block->append(account("tokens"), static_cast<EventKind>(7), packed({}, 0b01, "x", true));
-   CHECK(block->history() == std::vector<std::uint32_t>{1, 2});
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    auto names = [](const TestSink& sink)
    {
@@ -743,14 +860,6 @@ TEST_CASE("kinds: one stream in the order emitted, the node says which kind", "[
    CHECK(all->received[0].events[1].type == (0b01 | eventKindBit(EventKind::history)));
    CHECK(all->received[0].events[2].type == (0b10 | eventKindBit(EventKind::history)));
 
-   // A failed transaction's history events leave the list too
-   auto second = makeBlock(2);
-   second->append(account("tokens"), EventKind::history, packed({}, 1, "kept", true));
-   second->append(account("tokens"), EventKind::ui, packed({}, 1, "gone", true));
-   second->append(account("tokens"), EventKind::history, packed({}, 1, "gone too", true));
-   second->rollbackTo(1);
-   CHECK(second->history() == std::vector<std::uint32_t>{0});
-   CHECK(second->count() == 1);
 }
 
 TEST_CASE("audience: a key that is not zero names a group, sent to nobody for now", "[uievents]")
@@ -770,7 +879,7 @@ TEST_CASE("audience: a key that is not zero names a group, sent to nobody for no
    auto block = makeBlock(1);
    block->append(account("tokens"), EventKind::ui, keyed(0));  // public
    block->append(account("tokens"), EventKind::ui, keyed(1));  // a group
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
    REQUIRE(sink->received.size() == 1);
    CHECK(sink->received[0].events.size() == 1);
 }
@@ -788,7 +897,7 @@ TEST_CASE("a socket is signed in per service", "[uievents]")
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol private", false, {account("alice")}));
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol public", true));
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "tokens public", true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    REQUIRE(sink->received.size() == 1);
    std::vector<std::string> got;
@@ -815,7 +924,7 @@ TEST_CASE("subscriptions of one socket: each event under the subscription it is 
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "to bob", false, {account("bob")}));
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "public", true));
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "symbol", true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
 
    std::map<std::uint32_t, std::vector<std::string>> bySub;
    for (const auto& r : sink->received)
@@ -831,7 +940,7 @@ TEST_CASE("subscriptions of one socket: each event under the subscription it is 
    auto next = makeBlock(6);
    next->append(account("tokens"), EventKind::ui, packed({}, 1, "to alice", false, {account("alice")}));
    next->append(account("tokens"), EventKind::ui, packed({}, 1, "to bob", false, {account("bob")}));
-   dispatcher.dispatch(next);
+   dispatch(dispatcher, *next);
    REQUIRE(sink->received.size() == 1);
    CHECK(sink->received[0].sub == 23);
    CHECK(text(sink->received[0].events[0]) == "to bob");
@@ -858,7 +967,7 @@ TEST_CASE("hub: a subscription starts at the block after its query", "[uievents]
       ids[i][0] = static_cast<std::uint8_t>(i + 1);
    auto publish = [&](BlockNum num, std::string_view data)
    {
-      auto block      = hub->open(8192);
+      auto block      = hub->open();
       block->blockNum = num;
       block->blockId  = ids[num];
       block->previous = num ? ids[num - 1] : Checksum256{};
@@ -1003,7 +1112,7 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "not this service", true));
    block->append(account("tokens"), EventKind::history, packed({}, 2, "", true));
    block->append(account("tokens"), EventKind::ui, packed({}, 4, std::string(300, 'z'), true));
-   dispatcher.dispatch(block);
+   dispatch(dispatcher, *block);
    REQUIRE(sink->messages.size() == 1);
 
    // The same thing built as a value and packed by psio
@@ -1071,7 +1180,7 @@ TEST_CASE("the block event is the last message of its block on a socket", "[uiev
       BlockHeader header;
       header.blockNum = num;
       BlockContext::addBlockEvent(*block, header);
-      dispatcher.dispatch(block);
+      dispatch(dispatcher, *block);
    }
    std::vector<std::pair<BlockNum, std::uint32_t>> order;
    for (const auto& r : sink->received)
@@ -1476,19 +1585,19 @@ TEST_CASE("hub: a block reaches its subscribers a transaction at a time", "[uiev
       ids[i][0] = static_cast<std::uint8_t>(i + 1);
    auto open = [&](BlockNum num, const Checksum256& previous)
    {
-      auto block      = hub->open(8192);
+      auto block      = hub->open();
       block->blockNum = num;
       block->previous = previous;
       return block;
    };
    // What a transaction that succeeded does
-   auto transaction = [&](UiEventBlock& block, std::string_view data)
+   auto transaction = [&](EventWriter& block, std::string_view data)
    {
       block.append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
       hub->stream(block);
    };
    // The block is finished and is the head: its own event comes last
-   auto finish = [&](std::unique_ptr<UiEventBlock> block, const Checksum256& id)
+   auto finish = [&](std::unique_ptr<EventWriter> block, const Checksum256& id)
    {
       block->blockId = id;
       block->append(account("tokens"), EventKind::ui, packed({}, 1, "end", true));
@@ -1682,7 +1791,7 @@ TEST_CASE("hub: a part written over before it was delivered", "[uievents][stream
    hub->subscribe(sink, UiSubscription{{{account("tokens"), ~0ull}}});
    run();
 
-   auto block      = hub->open(8192);
+   auto block      = hub->open();
    block->blockNum = 1;
    const std::string big(1000, 'x');
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "first", true));
@@ -1701,7 +1810,7 @@ TEST_CASE("hub: a part written over before it was delivered", "[uievents][stream
    CHECK(sink->resets == std::vector<std::pair<BlockNum, bool>>{{1, false}});
 
    // The next block is delivered as usual
-   block           = hub->open(8192);
+   block           = hub->open();
    block->blockNum = 2;
    block->previous = ids[0];
    block->blockId  = ids[1];
