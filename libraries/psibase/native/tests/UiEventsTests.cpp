@@ -1850,7 +1850,7 @@ TEST_CASE("hub: behind its budget, the connections with the most waiting go", "[
    hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
    auto&      limits = eventLimits();
    const auto budget = limits.lagBudgetMs.load();
-   limits.lagBudgetMs = 20;
+   limits.lagBudgetMs = 500;
 
    std::vector<std::shared_ptr<Waiting>> sinks;
    for (std::size_t i = 0; i < 300; ++i)
@@ -1878,12 +1878,12 @@ TEST_CASE("hub: behind its budget, the connections with the most waiting go", "[
    REQUIRE(Waiting::order.size() == 300);
    const auto firstServed = Waiting::order.front();
 
-   // The socket thread comes to a part 60 ms after it was told of it:
+   // The socket thread comes to a part 900 ms after it was told of it:
    // over the budget. The hundredth with the most waiting (3 of 300) are
    // ended as too slow; the others are served; nobody new is admitted.
    Waiting::order.clear();
    emit("late");
-   std::this_thread::sleep_for(std::chrono::milliseconds{60});
+   std::this_thread::sleep_for(std::chrono::milliseconds{900});
    run();
    CHECK(hub->overloaded());
    CHECK(hub->shedCount() == 3);
