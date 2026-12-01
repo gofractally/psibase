@@ -78,6 +78,8 @@ const result = (sub: number, block: number, status: number, text: string) =>
         ...new TextEncoder().encode(text),
     ]);
 const reset = (block: number) => message([2], [4], u32(block));
+/** The node's answer to the plain subscription to blocks. */
+const takenAsSubscriber = (block: number) => message([0], [4], u32(block));
 const gap = (sub: number, oldest: number) =>
     message([4], [8], u32(sub), u32(oldest));
 
@@ -137,7 +139,7 @@ class FakeSocket {
     binaryType = "";
     onopen?: (() => void) | null;
     onmessage?: ((message: { data: ArrayBuffer | string }) => void) | null;
-    onclose?: (() => void) | null;
+    onclose?: ((event?: { code: number }) => void) | null;
     onerror?: (() => void) | null;
     constructor(readonly url: string) {
         FakeSocket.all.push(this);
@@ -1201,6 +1203,64 @@ describe("the signed-in user", () => {
 });
 
 describe("the connection", () => {
+    it("to a node with no place for it: what was answered stays shown, it is not live, and it is asked again much later", async () => {
+        const t = setUp();
+        const first = await subscribed(t);
+        // The node answers the query, subscribes the socket to nothing,
+        // and closes it saying why.
+        say(first, result(1, 40, 200, "{}"));
+        await run();
+        expect(states(t.feeds().at(-1))).toEqual({ tokens2: "ready" });
+        const card = t.feeds().at(-1).apps[0].card;
+        first.onclose!({ code: 1013 });
+        await run();
+        expect(first.closed).toBe(true);
+        expect(t.feeds().at(-1)).toMatchObject({
+            connection: "full",
+            apps: [{ app: "tokens2", state: "ready", card }],
+        });
+        // Not after a second, as when it is lost: after half a minute or more.
+        await run(29_000);
+        expect(FakeSocket.all).toHaveLength(1);
+        await run(31_000);
+        expect(FakeSocket.all).toHaveLength(2);
+        const second = FakeSocket.all[1];
+        second.onopen!();
+        await run();
+        expect(second.read(1)).toMatchObject([
+            { token: "SECRET-alice-tokens2", query: { sub: 2, service: TOKENS2 } },
+        ]);
+        // For the page it is not live for as long as the node sends nothing.
+        expect(t.feeds().at(-1).connection).toBe("full");
+        say(second, result(2, 90, 200, "{}"));
+        await run();
+        expect(t.feeds().at(-1)).toMatchObject({
+            connection: "full",
+            apps: [{ app: "tokens2", state: "ready" }],
+        });
+        second.onclose!({ code: 1013 });
+        await run();
+        expect(t.feeds().at(-1).connection).toBe("full");
+        // A place is free: the node answers the plain subscription.
+        await run(60_000);
+        const third = FakeSocket.all[2];
+        third.onopen!();
+        await run();
+        expect(t.feeds().at(-1).connection).toBe("full");
+        say(third, takenAsSubscriber(120));
+        await run();
+        expect(t.feeds().at(-1).connection).toBe("open");
+        // And from then on a loss is a loss.
+        say(third, result(3, 120, 200, "{}"));
+        await run();
+        third.onclose!();
+        await run();
+        expect(t.feeds().at(-1)).toMatchObject({
+            connection: "lost",
+            apps: [{ app: "tokens2", state: "installing" }],
+        });
+    });
+
     it("is made again when lost, and every app is queried again", async () => {
         const t = setUp();
         const first = await subscribed(t);

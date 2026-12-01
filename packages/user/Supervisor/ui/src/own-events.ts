@@ -31,6 +31,7 @@ import {
 } from "@psibase/common-lib/messaging";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
+import { nodeIsFull } from "./node-full";
 import { type CallHandler, addCallHandler } from "./window-messaging";
 
 /** Who a request is for, as `Supervisor.ownEventsIdentity` found it. */
@@ -213,8 +214,12 @@ let lastSub = 0;
 const tell = (to: { id: string; origin: string }, events: OwnEvents) =>
     window.parent.postMessage(buildOwnEventsMessage(to.id, events), to.origin);
 
-/** The socket closed or cannot be understood: the request ends with it. */
-const closed = (which: Socket) => {
+/**
+ * The socket closed or cannot be understood: the request ends with it.
+ * `full`: the node closed it for having no place for it (node-full.ts),
+ * which the page is told, since asking again at once would end the same.
+ */
+const closed = (which: Socket, full = false) => {
     if (which !== wire) return;
     wire = undefined;
     const { socket } = which;
@@ -222,7 +227,8 @@ const closed = (which: Socket) => {
     socket.close();
     const ended = live;
     live = undefined;
-    if (ended) tell(ended, { kind: "closed" });
+    if (ended)
+        tell(ended, full ? { kind: "closed", full } : { kind: "closed" });
 };
 
 /**
@@ -280,7 +286,8 @@ const connect = (codec: Codec) => {
         ask();
     };
     socket.onmessage = (event) => received(mine, event.data);
-    socket.onclose = socket.onerror = () => closed(mine);
+    socket.onclose = (event?: CloseEvent) => closed(mine, nodeIsFull(event));
+    socket.onerror = () => closed(mine);
 };
 
 /** The page stopped, or asked something else: no more of this one. */

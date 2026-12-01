@@ -420,6 +420,22 @@ export const createLiveApps = (env: {
             }
         },
 
+        /**
+         * The node closed the socket for having no place for it, after
+         * answering what it was asked: every subscription is gone and
+         * nothing is wrong with any app. What an app showed stays shown,
+         * as of its answer, until the socket is open again and it is
+         * asked anew; an app that had no answer yet is as before it was
+         * started.
+         */
+        paused: () => {
+            for (const app of apps) {
+                if (app.state === "failed") continue;
+                drop(app);
+                if (app.state !== "ready") app.state = "installing";
+            }
+        },
+
         /** A message of the socket. */
         receive: (message: SocketMessage) => {
             switch (message.type) {

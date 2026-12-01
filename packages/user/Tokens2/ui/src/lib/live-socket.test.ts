@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+    LIVE_AFTER_MS,
     type LiveMessage,
     LiveSession,
     type LiveViewLike,
+    fullRetryDelayMs,
     retryDelayMs,
 } from "./live-socket";
 
@@ -12,6 +14,23 @@ describe("retryDelayMs", () => {
         expect([0, 1, 2, 3, 4, 50].map(retryDelayMs)).toEqual([
             1000, 2000, 5000, 10000, 10000, 10000,
         ]);
+    });
+});
+
+describe("a node with no place for the socket", () => {
+    it("is asked again 30 to 60 seconds later, not all pages at once", () => {
+        expect(fullRetryDelayMs(0)).toBe(30_000);
+        expect(fullRetryDelayMs(0.5)).toBe(45_000);
+        expect(fullRetryDelayMs(0.999999)).toBeLessThan(60_000);
+        const waits = Array.from({ length: 50 }, () => fullRetryDelayMs());
+        expect(waits.every((ms) => ms >= 30_000 && ms < 60_000)).toBe(true);
+        expect(new Set(waits).size).toBeGreaterThan(1);
+    });
+
+    it("has closed the socket well before a page takes it for live", () => {
+        // The node closes such a socket about 2 s after its last request.
+        expect(LIVE_AFTER_MS).toBeGreaterThan(2 * 2000);
+        expect(LIVE_AFTER_MS).toBeLessThan(fullRetryDelayMs(0));
     });
 });
 
@@ -267,6 +286,53 @@ describe("LiveSession", () => {
         await tick();
         expect(h.failures()).toBe(1);
         expect(h.wallets).toHaveLength(0);
+    });
+
+    it("says when all that was received has been applied: at once with nothing in flight, otherwise after the answer and the events behind it", async () => {
+        const h = harness();
+        let settled = 0;
+        // Nothing was asked yet.
+        await h.session.settled();
+        h.session.receive(result(10));
+        h.session.receive(events(11));
+        void h.session.settled().then(() => settled++);
+        await tick();
+        expect(settled).toBe(0);
+        h.calls[0].done.resolve(view(10, []));
+        await tick();
+        // The answer is shown; the block behind it is with the plugin.
+        expect(h.wallets).toHaveLength(1);
+        expect(settled).toBe(0);
+        h.calls[1].done.resolve(view(11, [11]));
+        await tick();
+        expect(settled).toBe(1);
+        expect(h.wallets.map((w) => w.block)).toEqual([10, 11]);
+        await h.session.settled();
+        // And so it is after events that had nothing new in them (of
+        // the answer's own block).
+        h.session.receive(events(10));
+        await h.session.settled();
+        expect(h.calls).toHaveLength(2);
+    });
+
+    it("is settled once it has ended, whatever was in flight", async () => {
+        const stopped = harness();
+        stopped.session.receive(result(1));
+        let settled = 0;
+        void stopped.session.settled().then(() => settled++);
+        await tick();
+        expect(settled).toBe(0);
+        stopped.session.stop();
+        await tick();
+        expect(settled).toBe(1);
+
+        const failed = harness();
+        failed.session.receive(result(1));
+        void failed.session.settled().then(() => settled++);
+        failed.calls[0].done.reject(new Error("the plugin broke"));
+        await tick();
+        expect(settled).toBe(2);
+        expect(failed.failures()).toBe(1);
     });
 
     it("drops the answer of a call that was in flight when stopped", async () => {

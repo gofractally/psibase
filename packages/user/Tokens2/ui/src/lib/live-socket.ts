@@ -18,6 +18,24 @@ export function retryDelayMs(attempt: number): number {
     return steps[attempt] ?? 10000;
 }
 
+/**
+ * How long to wait before asking a node again that said it has no place
+ * for the socket (it sends events to as many as it allows): 30 to 60
+ * seconds, spread so that the pages it turned away do not all come back
+ * together. `random` is in [0, 1).
+ */
+export function fullRetryDelayMs(random = Math.random()): number {
+    return 30_000 + Math.floor(random * 30_000);
+}
+
+/**
+ * How long a socket has to stay open after the wallet's answer before a
+ * page that was told the node is full says it is live again: a node with
+ * no place for the socket closes it about 2 seconds after its last
+ * request. (Events arriving say so sooner.)
+ */
+export const LIVE_AFTER_MS = 5000;
+
 export type LiveViewLike<W> = {
     state: Uint8Array;
     wallet: W;
@@ -75,6 +93,7 @@ export class LiveSession<W extends { block: number }> {
     private busy = false;
     private stopped = false;
     private readonly queue: { block: number; bodies: Uint8Array[] }[] = [];
+    private readonly waiting: (() => void)[] = [];
 
     constructor(private readonly deps: LiveSessionDeps<W>) {}
 
@@ -115,6 +134,29 @@ export class LiveSession<W extends { block: number }> {
     stop(): void {
         this.stopped = true;
         this.queue.length = 0;
+        this.wake();
+    }
+
+    /**
+     * Resolves when everything received so far has been applied (or the
+     * session has ended): for a caller that is told nothing more will
+     * come and wants what did come shown before it lets go.
+     */
+    settled(): Promise<void> {
+        if (this.idle()) return Promise.resolve();
+        return new Promise((resolve) => this.waiting.push(resolve));
+    }
+
+    private idle(): boolean {
+        if (this.stopped) return true;
+        if (this.busy) return false;
+        // Before the answer nothing is applied; after it, what is queued is.
+        return this.state === null ? !this.started : this.queue.length === 0;
+    }
+
+    private wake(): void {
+        if (!this.idle()) return;
+        for (const resolve of this.waiting.splice(0)) resolve();
     }
 
     private fail(): void {
@@ -144,6 +186,7 @@ export class LiveSession<W extends { block: number }> {
         this.block = view.wallet.block;
         this.deps.onWallet(view.wallet);
         await this.drain();
+        this.wake();
     }
 
     private async drain(): Promise<void> {

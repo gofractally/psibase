@@ -214,7 +214,7 @@ class FakeSocket {
     binaryType = "";
     onopen?: (() => void) | null;
     onmessage?: ((message: { data: ArrayBuffer }) => void) | null;
-    onclose?: (() => void) | null;
+    onclose?: ((event?: { code: number }) => void) | null;
     onerror?: (() => void) | null;
     constructor(readonly url: string) {
         FakeSocket.all.push(this);
@@ -406,6 +406,23 @@ describe("the relay", () => {
             ["three", { kind: "closed" }],
             ["four", { kind: "closed" }],
             ["five", { kind: "reset", block: 9 }],
+        ]);
+
+        // A node with no place for the socket answers the query and then
+        // closes it with the code for that: the page is told the answer,
+        // and then that this is why nothing more will come.
+        const from = posted.length;
+        ask("six", "{ q }");
+        expect(await sent(third, 1, 2)).toEqual([
+            PYTHON.unsubscribe,
+            query(sub + 7, "{ q }"),
+        ]);
+        say(third, result(sub + 7, 11, 200, "as of 11"));
+        third.onclose!({ code: 1013 });
+        expect(posted.slice(from).map((p) => [p.data.id, p.data.payload])).toEqual([
+            ["five", { kind: "closed" }],
+            ["six", { kind: "result", block: 11, status: 200, body: "as of 11" }],
+            ["six", { kind: "closed", full: true }],
         ]);
 
         // A request that is not a query or a stop is not taken at all.

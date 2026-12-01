@@ -16,6 +16,7 @@
 //   - The token goes to the node and is not kept.
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
+import { fullWaitMs, nodeIsFull } from "../node-full";
 import {
     BLOCK_EVENT_BIT,
     type Codec,
@@ -27,7 +28,12 @@ import {
 /** The service whose event announces each block (psibase::blockEventService). */
 export const BLOCK_EVENT_SERVICE = "transact";
 
-export type Connection = "connecting" | "open" | "lost";
+/**
+ * `full`: the node closed the socket for having no place for it
+ * (node-full.ts). What it answered stands, nothing more will come, and it
+ * is opened again much later than after any other loss.
+ */
+export type Connection = "connecting" | "open" | "lost" | "full";
 
 /** What an app's plugin asked to be sent (host:home/view `request`). */
 export type ViewRequest = {
@@ -44,9 +50,10 @@ export type LiveSocket = ReturnType<typeof createLiveSocket>;
 
 /**
  * `on.state` is told when the socket is being connected, is open (and
- * subscribed to blocks) and is lost; `on.message` gets each message. After
- * `lost`, everything asked of the node on the socket is gone: it connects
- * again by itself, and what was queried is to be queried again once `open`.
+ * has asked for blocks) and is lost; `on.message` gets each message. After
+ * `lost` or `full`, everything asked of the node on the socket is gone: it
+ * connects again by itself, and what was queried is to be queried again
+ * once `open`.
  */
 export const createLiveSocket = (
     codec: Codec,
@@ -77,15 +84,23 @@ export const createLiveSocket = (
         to.send(packed);
     };
 
-    /** The socket closed or cannot be understood. */
-    const lost = (which: WebSocket) => {
+    /**
+     * The socket closed or cannot be understood. `full`: the node closed
+     * it for having no place for it, which is no failure and is not
+     * counted as one; it is tried again after the wait for that.
+     */
+    const lost = (which: WebSocket, full = false) => {
         if (which !== socket) return;
         socket = undefined;
         ready = false;
         which.onopen = which.onmessage = which.onclose = which.onerror = null;
         which.close();
-        on.state("lost");
-        if (wanted) again = setTimeout(connect, backoffMs(failures++));
+        on.state(full ? "full" : "lost");
+        if (wanted)
+            again = setTimeout(
+                connect,
+                full ? fullWaitMs() : backoffMs(failures++),
+            );
     };
 
     const connect = () => {
@@ -125,7 +140,8 @@ export const createLiveSocket = (
             failures = 0;
             on.message(message);
         };
-        mine.onclose = mine.onerror = () => lost(mine);
+        mine.onclose = (event?: CloseEvent) => lost(mine, nodeIsFull(event));
+        mine.onerror = () => lost(mine);
     };
 
     return {
