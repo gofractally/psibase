@@ -54,7 +54,7 @@ curl -sS $R "$U/sponsor" | python3 -c "import json,sys;open('$DIR/sponsor.pem','
 P create $API -k "$DIR/sponsor.pem" signupsvc > "$DIR/sponsor.log" 2>&1 || { echo "sponsor account failed; see $DIR/sponsor.log" >&2; }
 # Billing is on from the boot (the Genesis package): the sponsor is named to the
 # service that funds new accounts, which gives it fuel and lets it have each
-# account it creates funded (100 PSI and 10 PSI of fuel) as it creates it.
+# account it creates funded (100 PSI and a full buffer of fuel) as it creates it.
 echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"signupsvc","enabled":true}}]' \
     | P push $API - >> "$DIR/sponsor.log" 2>&1 || { echo "naming the sponsor failed; see $DIR/sponsor.log" >&2; }
 curl -sS $R -X PUT "https://x-http.$HOST:$PORT/identity_gate" -H "Content-Type: application/json" \

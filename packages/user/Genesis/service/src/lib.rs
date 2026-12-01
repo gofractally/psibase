@@ -9,7 +9,7 @@
 //!   given fuel, and the first producer a treasury;
 //! * the rest held here to fund new accounts: the node's sign-up service
 //!   creates an account and, in the same transaction, calls `welcome`, which
-//!   gives the account 100 PSI and 10 PSI of fuel.
+//!   gives the account 100 PSI and a full buffer of fuel.
 //!
 //! The setup runs once, from this package's scripts, each step as the
 //! service whose authority it needs. `start` is in the package's postboot
@@ -27,10 +27,14 @@ pub const MAX_ISSUED: u64 = 1_000_000_000 * PSI;
 /// The token's symbol.
 pub const SYMBOL: psibase::AccountNumber = psibase::account!("psi");
 
-/// What `welcome` gives a new account to spend,
+/// What `welcome` gives a new account to spend. As fuel it gives one
+/// standard resource buffer, whatever that costs at the time
+/// (`vserver.std_buffer_cost`): the pages refill an account's fuel from its
+/// balance when it is below a fifth of its buffer, so an account given less
+/// than that would have its first action from a page move its balance into
+/// fuel, and an amount fixed here would mean something else with every
+/// change of the prices.
 pub const WELCOME_BALANCE: u64 = 100 * PSI;
-/// and as fuel.
-pub const WELCOME_FUEL: u64 = 10 * PSI;
 
 /// What the first producer is given to spend at boot: the network's first
 /// treasury.
@@ -53,7 +57,7 @@ pub mod service {
     use crate::tables::tables::{ConfigRow, ConfigTable, SponsorRow, SponsorTable};
     use crate::{
         ACCOUNTS_FUEL, MAX_ISSUED, PRECISION, PRODUCER_FUEL, PSI, ROOT_FUEL, SPONSOR_FUEL, SYMBOL, TREASURY,
-        WELCOME_BALANCE, WELCOME_FUEL,
+        WELCOME_BALANCE,
     };
     use psibase::services::{
         accounts::Wrapper as Accounts,
@@ -212,7 +216,7 @@ pub mod service {
     }
 
     /// Funds an account the sender has just created: 100 PSI in its balance
-    /// and 10 PSI of fuel. For a sign-up sponsor, in the transaction that
+    /// and one standard resource buffer of fuel. For a sign-up sponsor, in the transaction that
     /// creates the account.
     ///
     /// The PSI lands in the account's balance with nothing for its owner to
@@ -238,7 +242,8 @@ pub mod service {
             .getEscrow(token, fuel_address(sponsor, None))
             .value;
         let top_up = SPONSOR_FUEL.saturating_sub(sponsor_fuel);
-        let needed = WELCOME_BALANCE + WELCOME_FUEL + top_up;
+        let welcome_fuel = VirtualServer::call().std_buffer_cost().value;
+        let needed = WELCOME_BALANCE + welcome_fuel + top_up;
         let left = held();
         if left < needed {
             abort_message(&format!(
@@ -248,7 +253,7 @@ pub mod service {
 
         Tokens2::call_from(account).setState(token, STATE_ACCEPT);
         pay(token, Address::own(account), WELCOME_BALANCE, "Welcome");
-        fuel(token, account, WELCOME_FUEL);
+        fuel(token, account, welcome_fuel);
         fuel(token, sponsor, top_up);
     }
 }

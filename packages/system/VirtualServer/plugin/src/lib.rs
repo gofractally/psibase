@@ -134,7 +134,13 @@ impl Admin for VirtualServerPlugin {
 // If `force` is true, the refill will occur regardless of the user's current balance.
 // If `force` is false, the refill will only occur if the user's current resource balance
 //   is less than the minimum threshold (a percentage of their total capacity).
-fn refill_to_capacity(capacity: Option<u64>, force: bool) -> Result<(), Error> {
+//
+// `at_most` is what the user has to refill with, when the refill is one they
+// did not ask for: it then takes no more than that, and nothing at all if
+// there is nothing, so that an automatic refill the user cannot afford in
+// full never fails the action it travels with. The action runs on the fuel
+// there is.
+fn refill_to_capacity(capacity: Option<u64>, force: bool, at_most: Option<u64>) -> Result<(), Error> {
     let token_id = get_token()?;
 
     // Calculate amount to refill
@@ -155,7 +161,10 @@ fn refill_to_capacity(capacity: Option<u64>, force: bool) -> Result<(), Error> {
         }
     }
 
-    let amount = capacity.saturating_sub(balance);
+    let mut amount = capacity.saturating_sub(balance);
+    if let Some(at_most) = at_most {
+        amount = amount.min(at_most);
+    }
     if amount == 0 {
         return Ok(());
     }
@@ -185,7 +194,7 @@ impl Billing for VirtualServerPlugin {
             "fill_gas_tank",
         );
 
-        refill_to_capacity(None, true) // Uses user's current capacity
+        refill_to_capacity(None, true, None) // Uses user's current capacity
     }
 
     fn resize_and_fill_gas_tank(new_capacity: String) -> Result<(), Error> {
@@ -201,7 +210,7 @@ impl Billing for VirtualServerPlugin {
             threshold_percent: DEFAULT_AUTO_FILL_THRESHOLD_PERCENT,
         }));
 
-        refill_to_capacity(Some(capacity), true)
+        refill_to_capacity(Some(capacity), true, None)
     }
 
     fn donate_gas(user: String, amount: String) -> Result<(), Error> {
@@ -233,11 +242,12 @@ impl TransactInterface for VirtualServerPlugin {
             return Ok(());
         }
 
-        if !query::should_auto_refill_gas_tank()? {
+        let funds = query::refill_funds()?;
+        if funds == 0 {
             return Ok(());
         }
 
-        refill_to_capacity(None, false)
+        refill_to_capacity(None, false, Some(funds))
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::{Wrapper, ACCOUNTS_FUEL, MAX_ISSUED, PRODUCER_FUEL, PSI, ROOT_FUEL, SPONSOR_FUEL, SYMBOL, TREASURY, WELCOME_BALANCE, WELCOME_FUEL};
+use crate::{Wrapper, ACCOUNTS_FUEL, MAX_ISSUED, PRODUCER_FUEL, PSI, ROOT_FUEL, SPONSOR_FUEL, SYMBOL, TREASURY, WELCOME_BALANCE};
 use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
 use psibase::services::producers;
 use psibase::services::symbol::Wrapper as Symbol;
@@ -125,7 +125,9 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
 }
 
 // The sign-up sponsor creates an account and has it funded: 100 PSI that
-// land in its balance with nothing for its owner to do, and 10 PSI of fuel.
+// land in its balance with nothing for its owner to do, and one standard
+// resource buffer of fuel, which is more than the fifth of a buffer under
+// which a page would refill it from the balance.
 // The account can then send a transaction, which is billed.
 #[psibase::test_case(packages("Genesis", "StagedTx"))]
 fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
@@ -159,16 +161,24 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
     Accounts::push_from(&chain, sponsor)
         .newAccount(carol, account!("auth-any"), NewAccountMode::KeepExisting)
         .get()?;
+    let welcome_fuel = VirtualServer::push_from(&chain, PRODUCER_ACCOUNT)
+        .std_buffer_cost()
+        .get()?
+        .value;
+    assert!(welcome_fuel > 0);
     Wrapper::push_from(&chain, sponsor).welcome(carol).get()?;
     assert_eq!(balance(&chain, token, carol), WELCOME_BALANCE);
-    assert_eq!(fuel(&chain, token, carol), WELCOME_FUEL);
+    // (The price of a buffer moves a little with every block.)
+    let given = fuel(&chain, token, carol);
+    assert!(given >= welcome_fuel * 9 / 10 && given <= welcome_fuel * 11 / 10, "{given} {welcome_fuel}");
+    println!("a standard buffer of fuel at boot prices: {given} (1/10000 PSI)");
     // The sponsor's fuel was topped back up before its own transaction was
     // billed, and the funds for new accounts paid for all of it.
     let sponsor_fuel = fuel(&chain, token, sponsor);
     assert!(sponsor_fuel <= SPONSOR_FUEL && sponsor_fuel > SPONSOR_FUEL - 20 * PSI);
     let after = Wrapper::push_from(&chain, PRODUCER_ACCOUNT).get_remaining().get()?.value;
-    assert!(before - after >= WELCOME_BALANCE + WELCOME_FUEL);
-    assert!(before - after < WELCOME_BALANCE + WELCOME_FUEL + 20 * PSI);
+    assert!(before - after >= WELCOME_BALANCE + given);
+    assert!(before - after < WELCOME_BALANCE + given + 20 * PSI);
 
     // Carol pays the producer one PSI: it lands (the producer accepts PSI),
     // and her fuel pays for the transaction.
@@ -185,7 +195,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
         .get()?;
     assert_eq!(balance(&chain, token, carol), WELCOME_BALANCE - PSI);
     let carol_fuel = fuel(&chain, token, carol);
-    assert!(carol_fuel < WELCOME_FUEL && carol_fuel > 0, "{carol_fuel}");
+    assert!(carol_fuel < given && carol_fuel > 0, "{carol_fuel}");
 
     // A sponsor that is no longer one funds nobody.
     Wrapper::push_from(&chain, PRODUCER_ACCOUNT)

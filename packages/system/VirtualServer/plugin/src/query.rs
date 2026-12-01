@@ -113,20 +113,19 @@ pub fn billing_enabled() -> Result<bool, Error> {
     Ok(get_billing_config()?.enabled)
 }
 
-/// Whether the signed-in user has any of the billing token to refill with.
-pub fn should_auto_refill_gas_tank() -> Result<bool, Error> {
+/// How much of the billing token the signed-in user has to refill with.
+pub fn refill_funds() -> Result<u64, Error> {
     let Some(token_id) = get_billing_config()?.token else {
-        return Ok(false);
+        return Ok(0);
     };
 
     let balances = TokensPlugin::helpers::get_user_balances()?;
     let Some(row) = balances.into_iter().find(|row| row.token_id == token_id) else {
-        return Ok(false);
+        return Ok(0);
     };
 
     Ok(Decimal::from_str(&row.balance)
         .map_err(|e| ErrorType::QueryError(format!("Failed to parse balance: {e}")))?
         .quantity
-        .value
-        > 0)
+        .value)
 }
