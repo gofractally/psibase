@@ -1,0 +1,19 @@
+[
+    {
+        "sender": "btcwallet",
+        "service": "sites",
+        "method": "enablespa",
+        "data": {
+            "enable": true
+        }
+    },
+    {
+        "sender": "btcwallet",
+        "service": "sites",
+        "method": "setcsp",
+        "data": {
+            "path": "*",
+            "csp": "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self' https://mempool.space https://blockstream.info;frame-src supervisor.{{root}};frame-ancestors 'none';base-uri 'none';form-action 'none';object-src 'none';"
+        }
+    }
+]

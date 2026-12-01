@@ -1,0 +1,32 @@
+/*
+ * Each network has its own accent, set on <html data-network="…">, so a test
+ * network never looks like mainnet: orange is bitcoin's and is used for
+ * nothing else.
+ */
+:root {
+    --net: oklch(0.75 0.16 62);
+    --net-ink: oklch(0.25 0.06 62);
+}
+:root[data-network="testnet4"] {
+    --net: oklch(0.74 0.13 185);
+    --net-ink: oklch(0.22 0.05 185);
+}
+:root[data-network="signet"] {
+    --net: oklch(0.7 0.16 300);
+    --net-ink: oklch(0.2 0.07 300);
+}
+
+/* Figures line up in columns and do not shift as they change. */
+.figures {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+}
+
+/* Hatching for the demo banner and test-network strip. */
+.hatched {
+    background-image: repeating-linear-gradient(
+        135deg,
+        transparent 0 10px,
+        rgb(0 0 0 / 0.07) 10px 20px
+    );
+}

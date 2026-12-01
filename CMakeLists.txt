@@ -439,6 +439,7 @@ add_rs_component_workspace(packages/:Plugins
     login-prompt
     host-auth
     host-crypto
+    host-vault
     web-crypto
     transact
     transact-admin
@@ -610,6 +611,7 @@ psibase_package(
         DATA ${Plugins_OUTPUT_FILE_host_types} /types.wasm
         DATA ${Plugins_OUTPUT_FILE_host_auth} /auth.wasm
         DATA ${Plugins_OUTPUT_FILE_host_crypto} /crypto.wasm
+        DATA ${Plugins_OUTPUT_FILE_host_vault} /vault.wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "Aes(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
@@ -1034,6 +1036,35 @@ psibase_package(
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/postinstall.json
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Www_js_DEP}
+)
+
+# The key vault, served at vault.<root> (gofractally/psibase#2334): the
+# passkey and every private key live on this origin, apart from Supervisor.
+# Static files only; apps reach it through host:vault and Supervisor.
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/Vault.psi
+    NAME Vault
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "The key vault: passkey and keys on an origin of their own"
+    SERVICE vault
+        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/ui/dist/*  /
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/postinstall.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
+    DEPENDS ${Vault_js_DEP}
+)
+
+# A self-custody Bitcoin wallet, served at btcwallet.<root>
+# (gofractally/psibase#2335). Static files only: its keys are the vault's.
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/BtcWallet.psi
+    NAME BtcWallet
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Bitcoin wallet: your keys stay in the vault"
+    SERVICE btcwallet
+        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/BtcWallet/ui/dist/*  /
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/BtcWallet/postinstall.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    DEPENDS ${BtcWallet_js_DEP}
 )
 
 cargo_psibase_package(
@@ -1702,7 +1733,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault ProdWithFG PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations FaucetTok Favor Fractals FractalCore FractalGen FractalTester Guilds Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens Tokens2 TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens Tokens2 TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1751,6 +1782,8 @@ install(
           ${SERVICE_DIR}/HttpServer.psi
           ${SERVICE_DIR}/Homepage.psi
           ${SERVICE_DIR}/Www.psi
+          ${SERVICE_DIR}/Vault.psi
+          ${SERVICE_DIR}/BtcWallet.psi
           ${SERVICE_DIR}/Identity.psi
           ${SERVICE_DIR}/Invite.psi
           ${SERVICE_DIR}/InviteService.psi
