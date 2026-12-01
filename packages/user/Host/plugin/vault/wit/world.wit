@@ -58,6 +58,13 @@ interface keys {
     /// r || s, low S. Schnorr: 64 bytes. At most 256 at once.
     sign: func(requests: list<sign-request>) -> result<list<string>, error>;
 
+    /// Asks that the vault show the user the 24-word recovery phrase of one
+    /// of the caller's secp256k1 hierarchies. Gives the address of the
+    /// vault's page for it (add `&return=<url>` to come back): the page
+    /// names the caller and the seed, asks for the passkey, and shows the
+    /// words on the vault's origin. The caller never receives them.
+    request-export: func(seed: string) -> result<string, error>;
+
     /// Bytes for the caller's own use, from one of its sub-seeds and a
     /// label; 1 to 64 of them.
     derive-secret: func(seed: string, label: string, length: u32) -> result<string, error>;

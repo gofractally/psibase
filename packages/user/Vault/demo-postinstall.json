@@ -1,0 +1,11 @@
+[
+    {
+        "sender": "vaultdemo",
+        "service": "sites",
+        "method": "setcsp",
+        "data": {
+            "path": "*",
+            "csp": "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self';frame-src *.{{root}};base-uri 'none';form-action 'none';object-src 'none';"
+        }
+    }
+]

@@ -115,6 +115,11 @@ impl Keys for HostVault {
         Ok(signatures)
     }
 
+    fn request_export(seed: String) -> Result<String, Error> {
+        let value = ask(json!({ "op": "export-ticket", "seed": seed }))?;
+        Ok(format!("{}&export={}", text(&value, "page")?, text(&value, "ticket")?))
+    }
+
     fn derive_secret(seed: String, label: String, length: u32) -> Result<String, Error> {
         text(
             &ask(json!({ "op": "derive-secret", "seed": seed, "label": label, "length": length }))?,

@@ -1,6 +1,7 @@
 // Unlocking, making and locking a vault: the steps shared by the vault's
 // own page and its frame.
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
+import { scryptAsync } from "@noble/hashes/scrypt";
+import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import { Keys } from "./core";
 import { rootFrom, wrapKey } from "./derive";
@@ -78,3 +79,150 @@ export const unlockVault = async (account: string) => {
 };
 
 export const lockVault = async (account: string) => store.lock(await idOf(account));
+
+/**
+ * V, by the passkey and not from the cache: for what must not happen just
+ * because the vault was left unlocked (showing private material, making a
+ * backup).
+ */
+const secretByPasskey = async (account: string): Promise<Uint8Array> => {
+    const id = await idOf(account);
+    const record = await store.load(id);
+    if (!record) throw new Error("This account has no vault in this browser.");
+    const { credentialId, secret } = await readSecret(record.wrappers.map((w) => w.credentialId));
+    const chainBytes = await chainId();
+    const root = rootFrom(chainBytes, secret);
+    secret.fill(0);
+    const wrapper = record.wrappers.find((w) => bytesToHex(w.credentialId) === bytesToHex(credentialId));
+    try {
+        if (!wrapper) throw new Error();
+        return await store.unwrap(id, wrapKey(chainBytes, root, account), wrapper);
+    } catch {
+        throw new Error("That passkey did not open this vault.");
+    } finally {
+        root.fill(0);
+    }
+};
+
+/** The 24 words of one of a service's hierarchies, after the passkey. */
+export const phraseByPasskey = async (account: string, service: string, seed: string) => {
+    const v = await secretByPasskey(account);
+    try {
+        return new Keys(v, { chainId: await chainId(), account }).phrase(service, seed);
+    } finally {
+        v.fill(0);
+    }
+};
+
+// ------------------------------------------------------------ backup file
+//
+// The whole vault, for the user to keep wherever they like (section 9): V
+// under a key made from a password. It restores the vault with no passkey,
+// so it is as strong as its password.
+//
+// The key is made with scrypt (N = 2^17, r = 8, p = 1: about 128 MB and a
+// second or two). The specification names Argon2id, with its parameters
+// still open; the file says which function and parameters made it, so
+// another can be added without breaking this one.
+
+const BACKUP_KIND = "psibase-vault-backup";
+const SCRYPT = { N: 2 ** 17, r: 8, p: 1 };
+export const MIN_PASSWORD = 12;
+
+interface BackupFile {
+    kind: typeof BACKUP_KIND;
+    version: 1;
+    chainId: string;
+    account: string;
+    kdf: { name: "scrypt"; N: number; r: number; p: number; salt: string };
+    nonce: string;
+    data: string;
+}
+
+const backupAad = (file: Pick<BackupFile, "chainId" | "account">) =>
+    utf8ToBytes(`${BACKUP_KIND}/1\n${file.chainId}:${file.account}`);
+
+const passwordKey = async (password: string, kdf: BackupFile["kdf"], usage: KeyUsage) => {
+    if (kdf.name !== "scrypt" || kdf.N > 2 ** 20 || kdf.r > 16 || kdf.p > 4)
+        throw new Error("This backup was made in a way this version cannot read.");
+    const raw = await scryptAsync(utf8ToBytes(password.normalize("NFKC")), hexToBytes(kdf.salt), {
+        N: kdf.N,
+        r: kdf.r,
+        p: kdf.p,
+        dkLen: 32,
+    });
+    return crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, [usage]);
+};
+
+/** The text of a backup file for the account's vault, after the passkey. */
+export const backupFile = async (account: string, password: string): Promise<string> => {
+    if (password.length < MIN_PASSWORD)
+        throw new Error(`A backup's password is at least ${MIN_PASSWORD} characters.`);
+    const v = await secretByPasskey(account);
+    try {
+        const head = { chainId: bytesToHex(await chainId()), account };
+        const kdf = { name: "scrypt" as const, ...SCRYPT, salt: bytesToHex(crypto.getRandomValues(new Uint8Array(16))) };
+        const nonce = crypto.getRandomValues(new Uint8Array(12));
+        const data = await crypto.subtle.encrypt(
+            { name: "AES-GCM", iv: nonce, additionalData: backupAad(head) as BufferSource },
+            await passwordKey(password, kdf, "encrypt"),
+            v as BufferSource,
+        );
+        const file: BackupFile = {
+            kind: BACKUP_KIND,
+            version: 1,
+            ...head,
+            kdf,
+            nonce: bytesToHex(nonce),
+            data: bytesToHex(new Uint8Array(data)),
+        };
+        return JSON.stringify(file, null, 2) + "\n";
+    } finally {
+        v.fill(0);
+    }
+};
+
+/**
+ * Brings a vault back from a backup file: the same secret, so the same
+ * keys, wrapped under a new passkey. Only where the account has no vault:
+ * one that exists is never replaced.
+ */
+export const restoreVault = async (account: string, text: string, password: string, onSecondTouch: () => void) => {
+    const id = await idOf(account);
+    if (await store.load(id)) throw new Error("This account already has a vault in this browser.");
+    let file: BackupFile;
+    try {
+        file = JSON.parse(text);
+    } catch {
+        throw new Error("That is not a vault backup file.");
+    }
+    if (file?.kind !== BACKUP_KIND || file.version !== 1) throw new Error("That is not a vault backup file.");
+    const here = bytesToHex(await chainId());
+    if (file.chainId !== here) throw new Error("That backup is of a vault on another network.");
+    if (file.account !== account) throw new Error(`That backup is of ${file.account}'s vault, not ${account}'s.`);
+    let v: Uint8Array;
+    try {
+        v = new Uint8Array(
+            await crypto.subtle.decrypt(
+                { name: "AES-GCM", iv: hexToBytes(file.nonce) as BufferSource, additionalData: backupAad(file) as BufferSource },
+                await passwordKey(password, file.kdf, "decrypt"),
+                hexToBytes(file.data) as BufferSource,
+            ),
+        );
+    } catch {
+        throw new Error("The password does not open that backup.");
+    }
+    if (v.length !== 32) throw new Error("That backup is damaged.");
+    const { credentialId, secret } = await createPasskey(rootHost().replace(/:\d+$/, ""), account, onSecondTouch);
+    const chainBytes = await chainId();
+    const root = rootFrom(chainBytes, secret);
+    secret.fill(0);
+    await store.create(id, await store.wrap(id, wrapKey(chainBytes, root, account), credentialId, v));
+    root.fill(0);
+    await store.remember(id, v);
+    v.fill(0);
+};
+
+/** A request, made through Supervisor, to show one of a service's phrases. */
+export const exportTicket = async (account: string, service: string, seed: string) =>
+    store.putTicket({ vault: await idOf(account), account, service, seed });

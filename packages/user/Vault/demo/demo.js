@@ -138,4 +138,16 @@ $("sign").addEventListener("click", async () => {
     }
 });
 
+// The words are shown by the vault, on its own page. This page asks for
+// that and is given an address to go to, nothing else.
+$("export").addEventListener("click", async () => {
+    $("error").hidden = true;
+    try {
+        const page = await vault("requestExport", ["demo"]);
+        location.assign(`${page}&return=${encodeURIComponent(location.href)}`);
+    } catch (e) {
+        fail(e);
+    }
+});
+
 refresh();

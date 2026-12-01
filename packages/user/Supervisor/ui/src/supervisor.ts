@@ -410,9 +410,9 @@ export class Supervisor implements AppInterface {
         const key = `${service}\n${account}\n${request}`;
         const answer = this.vaultAnswers.get(key);
         if (!answer) throw new VaultSignal(key, service, account, JSON.parse(request));
-        // The page for making or unlocking the vault goes with a status,
-        // so that an app need not know where the vault is.
-        if (JSON.parse(request).op === "status") {
+        // The vault's page for this account goes with the answers that lead
+        // to it, so that an app need not know where the vault is.
+        if (answer.ok && ["status", "export-ticket"].includes(JSON.parse(request).op)) {
             return JSON.stringify({
                 ...answer,
                 value: { ...(answer.value as object), account, page: vaultPage(account) },

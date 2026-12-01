@@ -135,6 +135,37 @@ export const recall = async (id: string): Promise<Uint8Array | undefined> => {
     }
 };
 
+// A request to show private material, made by an app through Supervisor
+// and carried to the vault's page by its id. The page shows what the
+// ticket names and nothing else, so a link cannot ask for another app's
+// seed: only the frame, which answers Supervisor alone, writes tickets.
+
+const TICKET_MS = 5 * 60 * 1000;
+
+export interface Ticket {
+    id: string;
+    vault: string;
+    account: string;
+    service: string;
+    seed: string;
+    until: number;
+}
+
+export const putTicket = async (ticket: Omit<Ticket, "id" | "until">): Promise<string> => {
+    const id = `ticket:${crypto.randomUUID()}`;
+    await run("readwrite", (s) => s.put({ ...ticket, id, until: Date.now() + TICKET_MS }));
+    return id.slice("ticket:".length);
+};
+
+/** The ticket, once: it is deleted as it is read. */
+export const takeTicket = async (ticket: string): Promise<Ticket | undefined> => {
+    const id = `ticket:${ticket}`;
+    const found = (await run<unknown>("readonly", (s) => s.get(id))) as Ticket | undefined;
+    if (!found) return undefined;
+    await run("readwrite", (s) => s.delete(id));
+    return found.until > Date.now() ? found : undefined;
+};
+
 export const lock = async (id: string) => {
     const record = await load(id);
     if (record?.cache) await save({ ...record, cache: undefined });

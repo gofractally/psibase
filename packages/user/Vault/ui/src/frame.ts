@@ -13,7 +13,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { type KeyRef, VaultError } from "./core";
 import { accountNumber } from "./derive";
-import { keysOf, stateOf, supervisorOrigin } from "./session";
+import { exportTicket, keysOf, stateOf, supervisorOrigin } from "./session";
 
 interface WireRef {
     seed: string;
@@ -35,7 +35,9 @@ type Op =
               | { kind: "schnorr"; key: WireRef; message: string }
           )[];
       }
-    | { op: "derive-secret"; seed: string; label: string; length: number };
+    | { op: "derive-secret"; seed: string; label: string; length: number }
+    /** Asks that the vault's own page show one of the caller's phrases. */
+    | { op: "export-ticket"; seed: string };
 
 interface Request {
     type: "vault-request";
@@ -60,6 +62,16 @@ const answer = async (service: string, account: string, request: Op): Promise<un
     if (accountNumber(service) === 0n || accountNumber(account) === 0n)
         throw new VaultError("invalid-input", "the caller is not named");
     if (request.op === "status") return { state: await stateOf(account) };
+
+    if (request.op === "export-ticket") {
+        // Nothing private is returned: only the id of a request that the
+        // vault's page will put to the user, who must then use the passkey.
+        if ((await stateOf(account)) === "none")
+            throw new VaultError("locked", "there is no vault to export from");
+        if (typeof request.seed !== "string" || !request.seed || request.seed.length > 32)
+            throw new VaultError("invalid-input", "a sub-seed's name is 1 to 32 bytes");
+        return { ticket: await exportTicket(account, service, request.seed) };
+    }
 
     const keys = await keysOf(account);
     if (!keys) throw new VaultError("locked", "the vault is locked");

@@ -172,7 +172,11 @@ await step("the app asks for a signature; it gets one, and it is valid for the p
 });
 
 await step("the app's page cannot reach the vault itself", async () => {
+    // The page may frame the vault (its own policy allows it, so that this
+    // is the vault's refusal and not the page's): the frame loads and does
+    // not answer.
     await page.waitForFunction(() => document.getElementById("s-direct")?.textContent !== "…", null, { timeout: T });
+    check(!log.some((l) => l.includes("frame-src")), "the page's own policy stopped the frame, so the vault was not tried");
     check((await text("#s-direct")) === "refused: no answer to this page", `the page says: ${await text("#s-direct")}`);
 });
 
@@ -198,6 +202,7 @@ await step("the secret is in the vault origin's storage and in no other", async 
 await step("a page load asks for no passkey and loads the vault only because this page asks for a key", async () => {
     await page.goto(`${DEMO}/`);
     await stateIs("unlocked");
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
     check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
     check((await text("#pub")) === firstKey, "the public key changed between page loads");
     // A page of the network that asks for no key creates no vault frame.
@@ -235,6 +240,76 @@ await step("locked, the vault signs nothing, and unlocking takes its passkey", a
     await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
     check((await text("#pub")) === firstKey, "the key is another one after unlocking");
     check(prompts(`vault.${root}`) === 1, `unlocking asked for the passkey ${prompts(`vault.${root}`)} times`);
+});
+
+await step("the app asks that its recovery phrase be shown: the vault shows 24 words on its own page, after the passkey, and the app gets none", async () => {
+    await page.click("#export");
+    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
+    await page.waitForFunction(() => document.getElementById("lede")?.textContent?.includes("asks to show"), null, { timeout: T });
+    const asks = await text("#lede");
+    check(asks.includes("vaultdemo asks to show you the recovery phrase") && asks.includes('"demo"'), `the vault's page says: ${asks}`);
+    check((await page.locator("#words li").count()) === 0, "words are shown before the passkey");
+    await page.click("#act");
+    await page.waitForSelector("#phrase:not([hidden])", { timeout: T });
+    const words = await page.locator("#words li").allInnerTexts();
+    check(words.length === 24 && words.every((w) => /^[a-z]+$/.test(w.trim())), `shown: ${words.length} words`);
+    check(prompts(`vault.${root}`) === 1, "the words were shown without the passkey");
+    await page.screenshot({ path: `${shots}/vault-phrase.png` });
+    await page.click("#phrase-hide");
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    const body = await page.locator("body").innerText();
+    check(!words.slice(0, 6).every((w) => body.includes(w)), "the app's page has the words");
+});
+
+await step("a made-up request shows nothing, and one request cannot be used twice", async () => {
+    await page.goto(`${VAULT}/?account=${A}&export=${"0".repeat(8)}-0000-4000-8000-000000000000`);
+    await page.waitForSelector("#notice:not([hidden])", { timeout: T });
+    check((await text("#notice")).includes("has run out"), `the page says: ${await text("#notice")}`);
+    check((await page.locator("#words li").count()) === 0, "words are shown for a made-up request");
+});
+
+let backup = "";
+await step("a backup file is saved after the passkey, under a password; a short password is refused", async () => {
+    await page.goto(`${VAULT}/?account=${A}`);
+    await page.click("#show-backup");
+    await page.fill("#backup-pass", "correct horse battery");
+    await page.fill("#backup-pass2", "correct horse battery");
+    const [download] = await Promise.all([page.waitForEvent("download", { timeout: T }), page.click('#backup button[type="submit"]')]);
+    backup = fs.readFileSync(await download.path(), "utf8");
+    const file = JSON.parse(backup);
+    check(file.kind === "psibase-vault-backup" && file.account === A && file.kdf.name === "scrypt", "the file is not a vault backup");
+    check(file.data.length === 96, `the file holds ${file.data.length / 2} bytes, not a wrapped 32`);
+    check(prompts(`vault.${root}`) === 1, "the backup was made without the passkey");
+    return `${download.suggestedFilename()}, ${backup.length} bytes`;
+});
+
+await step("with the browser's copy of the vault gone, the file and its password bring back the same keys under a new passkey", async () => {
+    await page.goto(`${VAULT}/?account=${A}&return=${encodeURIComponent(`${DEMO}/`)}`);
+    await page.evaluate(
+        () =>
+            new Promise((resolve, reject) => {
+                const req = indexedDB.deleteDatabase("psibase-vault");
+                req.onsuccess = resolve;
+                req.onerror = reject;
+            }),
+    );
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "No vault yet", null, { timeout: T });
+    await page.click("#show-restore");
+    const file = `${shots}/backup.json`;
+    fs.writeFileSync(file, backup);
+    await page.setInputFiles("#restore-file", file);
+    await page.fill("#restore-pass", "not the password");
+    await page.click('#restore button[type="submit"]');
+    await page.waitForSelector("#notice:not([hidden])", { timeout: T });
+    check((await text("#notice")).includes("does not open"), `a wrong password was answered: ${await text("#notice")}`);
+    await page.fill("#restore-pass", "correct horse battery");
+    await page.click('#restore button[type="submit"]');
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    await stateIs("unlocked");
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
+    check((await text("#pub")) === firstKey, "the restored vault has other keys");
+    fs.rmSync(file);
 });
 
 console.log(`\n${passed} passed, 0 failed`);

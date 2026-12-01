@@ -20,6 +20,7 @@ import {
     bip32Master,
     derivedSecret,
     fixedSubSeed,
+    phraseOf,
     slip10P256Derive,
     slip10P256Master,
 } from "./derive";
@@ -177,6 +178,16 @@ export class Keys {
         if (!schnorr.verify(signature, message, publicKey.slice(1)))
             throw new Error("the signature did not verify");
         return signature;
+    }
+
+    /**
+     * The 24 words of one of the owner's secp256k1 hierarchies. This is
+     * private material: only the vault's own export page calls it, after
+     * its prompt and a passkey check, and shows the words on the vault's
+     * origin. It is not reachable from the frame.
+     */
+    phrase(owner: string, seed: string): string {
+        return phraseOf(this.subSeed(owner, seed));
     }
 
     /** Bytes for the owner's own use, from a sub-seed and a label. */
