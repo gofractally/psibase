@@ -32,4 +32,12 @@ void TestService::sendTime(psibase::TimePointSec t)
    emit().history().time(t);
 }
 
+void TestService::fillActivity(std::uint32_t first, std::uint32_t count)
+{
+   for (std::uint32_t i = first; i != first + count; ++i)
+   {
+      auto row = activityRow(i);
+      emit().history().activity(row.token_id, row.kind, row.a, row.b, row.c, row.d, row.memo);
+   }
+}
 PSIBASE_DISPATCH(TestService)
