@@ -12,7 +12,7 @@ import {
 } from "@/components/ui";
 
 import { useWallet } from "@/hooks/use-wallet";
-import { ACCOUNT_TYPES, type AccountType, formatPath } from "@/lib/bitcoin/accounts";
+import { ACCOUNT_TYPES, type AccountType } from "@/lib/bitcoin/accounts";
 import { buildBip21 } from "@/lib/bitcoin/address";
 import { AmountError, parseBtc, parseSats } from "@/lib/bitcoin/format";
 import { GAP_LIMIT } from "@/lib/bitcoin/scan";
@@ -122,11 +122,6 @@ export const Receive = () => {
                                     : ACCOUNT_TYPES[accountType].hint}{" "}
                                 Both kinds are this one wallet and share its
                                 balance.
-                            </p>
-                            <p className="text-muted-foreground text-center text-[11px]">
-                                <span className="font-mono">
-                                    {formatPath(address.path)}
-                                </span>
                             </p>
                         </div>
                         <div className="mt-5 flex flex-wrap justify-center gap-2">
