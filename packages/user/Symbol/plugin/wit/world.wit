@@ -12,8 +12,8 @@ interface api {
         /// The price of the moment, in the smallest unit of the token
         /// `token-id`, as digits. It moves with demand.
         price: string,
-        /// The network's token of the `tokens2` service, which the price
-        /// is in; 0 if the network has not named one.
+        /// The `tokens2` token the symbol service sells in, which the
+        /// price is in; 0 if it has not been told one.
         token-id: u32,
         /// The symbol service takes payment in that token.
         open: bool,
@@ -73,9 +73,9 @@ interface admin {
     ///
     /// Parameters:
     /// * `length` - Length of symbol to start selling
-    /// * `initial-price` - Initial price in the network token
+    /// * `initial-price` - Initial price, in the token symbols are sold in
     /// * `target` - Target amount to sell in 24 hour period
-    /// * `floor-price` - The minimum price in the network form
+    /// * `floor-price` - The minimum price, in that token
     sell-length: func(length: u8, initial-price: u64, target: u32, floor-price: u64) -> result<_, error>;
 
     /// Delete symbol length, preventing further sales.

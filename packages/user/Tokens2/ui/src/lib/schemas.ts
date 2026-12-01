@@ -67,7 +67,6 @@ const zHeld = z.object({
 export const zWallet = z.object({
     user: z.string(),
     block: z.number().int(),
-    sysToken: z.number().int(),
     tokens: zTokenInfo.array(),
     balances: zBalance.array(),
     /** Transfers that wait, either way. */

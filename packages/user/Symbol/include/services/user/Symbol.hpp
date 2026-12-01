@@ -57,9 +57,11 @@ namespace UserService
       std::optional<SID>      getAssigned(uint32_t token_id);
       std::optional<uint32_t> getTokenOf(SID symbol);
 
-      /// Opens this service to payment in the network's token of the
-      /// `tokens2` service. Anyone may call it.
-      void openSales();
+      /// Names the `tokens2` token symbols are sold in with `buyFor`, and
+      /// opens this service to payment in it. The service's account only.
+      void setSaleToken(uint32_t token_id);
+      /// That token; 0 while none is named.
+      uint32_t getSaleToken();
       /// Buys a symbol and puts it on a token the sender owns, for at most
       /// `max_price`, out of what the sender has paid in to this service.
       void buyFor(uint32_t token_id, SID symbol, uint64_t max_price);
@@ -96,7 +98,8 @@ namespace UserService
       method(newToken, symbol, precision, max_issued),
       method(getAssigned, token_id),
       method(getTokenOf, symbol),
-      method(openSales),
+      method(setSaleToken, token_id),
+      method(getSaleToken),
       method(buyFor, token_id, symbol, max_price),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Symbol,

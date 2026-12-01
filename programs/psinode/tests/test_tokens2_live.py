@@ -36,20 +36,19 @@ RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 
 # The numbers of the service's events (tokens2-core, events.rs): 0 token
 # created, 1 its flags set, 2 minted, 3 burned, 4 recalled, 5 transferred,
-# 6 supply, 7 icon set, 8 icon removed, 9 system token set, 10 a trustee's
-# offer set, 11 an account's state for a token set, 12 a token's symbol set.
+# 6 supply, 7 icon set, 8 icon removed, 9 a trustee's offer set, 10 an
+# account's state for a token set, 11 a token's symbol set.
 CREATED, FLAGS, MINTED, BURNED, RECALLED, TRANSFERRED, SUPPLY = 0, 1, 2, 3, 4, 5, 6
-OFFER, STATE = 10, 11
-EVENT_COUNT = 13
-PUBLIC_EVENTS = {0, 1, 6, 7, 8, 9, 10, 12}
+OFFER, STATE = 9, 10
+EVENT_COUNT = 12
+PUBLIC_EVENTS = {0, 1, 6, 7, 8, 9, 11}
 
 # An account's state for a token, a kind of escrow, and an escrow's settings
 ASK, ACCEPT, REJECT = 0, 1, 2
 PENDING, SAVINGS, TRADING, LOCKED = 1, 16, 17, 18
 ONE_WAY, AUTO_DEPOSIT, THIRD_PARTY, KEEP_ZERO, PARTIAL = 1, 2, 4, 8, 16
 
-SNAPSHOT = '''sysToken
-  tokens { id precision flags nft issued burned maxIssued iconHash symbol }
+SNAPSHOT = '''  tokens { id precision flags nft issued burned maxIssued iconHash symbol }
   holdings { tokenId own heldForOthers heldForMe state }
   escrows { tokenId trustee beneficiary kind tag amount settings memo data }'''
 
@@ -254,9 +253,9 @@ class TestTokens2Live(unittest.TestCase):
 
         # A private query is the account's own.
         with self.assertRaises(Exception):
-            a.graphql(SERVICE, '{ wallet(user: "alice") { sysToken } }', token=tokens['bob'])
+            a.graphql(SERVICE, '{ wallet(user: "alice") { tokens { id } } }', token=tokens['bob'])
         with self.assertRaises(Exception):
-            a.graphql(SERVICE, '{ wallet(user: "alice") { sysToken } }')
+            a.graphql(SERVICE, '{ wallet(user: "alice") { tokens { id } } }')
 
         alice = Reader(a, 'alice', tokens['alice'])
         bob = Reader(a, 'bob', tokens['bob'])
@@ -273,7 +272,7 @@ class TestTokens2Live(unittest.TestCase):
             async with connect() as ws:
                 if token is not None:
                     await ws.send(request(token=token))
-                await ws.send(query(7, '{ wallet(user: "alice") { sysToken } }'))
+                await ws.send(query(7, '{ wallet(user: "alice") { tokens { id } } }'))
                 sub, _, _, body = parse_result(await asyncio.wait_for(ws.recv(), 15))
                 self.assertEqual(sub, 7)
                 self.assertIn('permission denied', body.decode())

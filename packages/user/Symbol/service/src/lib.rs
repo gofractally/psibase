@@ -6,6 +6,10 @@ pub mod events;
 /// `tokens2` service: the first of the types a trustee names itself.
 pub const PAYMENT: u8 = 16;
 
+/// Said to someone who would buy before this service was told what it takes.
+pub const NO_SALE_TOKEN: &str =
+    "symbols are not for sale yet: the symbol service has not been told which token it takes";
+
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::{ComplexObject, SimpleObject};
@@ -77,12 +81,12 @@ pub mod tables {
 
         /// Takes the price of one symbol of this length from what `buyer`
         /// has paid in to this service: its escrow of type `PAYMENT`
-        /// here, in the network's token of the `tokens2` service. Nothing
+        /// here, in the token this service sells symbols in. Nothing
         /// is pulled from a balance: the buyer deposited it, and what is
         /// not spent stays theirs to withdraw. Gives the price.
         pub fn charge(&self, buyer: AccountNumber, max_price: u64) -> u64 {
-            let token = tokens2::Wrapper::call().getSysToken();
-            assert!(token != 0, "the network has not named the token symbols are sold in");
+            let token = SaleToken::get();
+            assert!(token != 0, "{}", crate::NO_SALE_TOKEN);
             let price = DiffAdjust::call().increment(self.nftId, 1);
             assert!(
                 price <= max_price,
@@ -333,6 +337,25 @@ pub mod tables {
         }
     }
 
+    /// The `tokens2` token symbols are sold in with `buyFor`: one row,
+    /// absent until the service's account names it (`setSaleToken`).
+    /// Nothing else decides it; the token service has no say in which
+    /// token a service takes (gofractally/psibase#2330).
+    #[table(name = "SaleTokenTable", index = 5)]
+    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct SaleToken {
+        pub token: u32,
+    }
+    impl SaleToken {
+        #[primary_key]
+        fn pk(&self) {}
+
+        /// The token, or 0 while none is named.
+        pub fn get() -> u32 {
+            SaleTokenTable::read().get_index_pk().get(&()).map_or(0, |row| row.token)
+        }
+    }
+
     /// A symbol in use by a token of the `tokens2` service. While it is,
     /// this service holds the symbol's NFT; taking the symbol off the
     /// token offers the NFT back. One symbol per token, one token per
@@ -454,7 +477,10 @@ pub mod tables {
 
 #[psibase::service(name = "symbol", tables = "tables")]
 pub mod service {
-    use crate::tables::{Assigned, InitRow, InitTable, Mapping, Symbol, SymbolLength};
+    use crate::tables::{
+        Assigned, InitRow, InitTable, Mapping, SaleToken, SaleTokenTable, Symbol, SymbolLength,
+        SymbolLengthTable,
+    };
     use psibase::services::symbol::SID;
     use psibase::services::tokens::{BalanceFlags, Quantity, TID};
     use psibase::*;
@@ -490,48 +516,77 @@ pub mod service {
 
     #[action]
     fn sellLength(length: u8, initial_price: Quantity, target: u32, floor_price: Quantity) {
-        // A price is in the network's token: of the `tokens2` service for
-        // `buyFor`, of the old `tokens` service for `create`. One of them
-        // has to exist for a price to mean anything.
-        let new_token = tokens2::Wrapper::call().getSysToken();
+        // A price is in a token: for `buyFor` the `tokens2` token this
+        // service was told to sell in (`setSaleToken`), for `create` the
+        // old `tokens` service's system token. One of them has to exist
+        // for a price to mean anything.
         assert!(
-            new_token != 0 || Tokens::call().getSysToken().is_some(),
-            "system token must be defined",
+            SaleToken::get() != 0 || Tokens::call().getSysToken().is_some(),
+            "{}",
+            crate::NO_SALE_TOKEN,
         );
         assert!(
             get_sender() == get_service(),
             "only symbols account can sell lengths",
         );
         SymbolLength::add(length, initial_price.value, target, floor_price.value);
-        if new_token != 0 {
-            open_sales(new_token);
-        }
     }
 
-    /// Lets buyers pay in: offers, in the network's token of the
-    /// `tokens2` service, an escrow of type `PAYMENT` that anyone may
-    /// open for themselves, deposit into, and take back from in part.
-    fn open_sales(token: u32) {
+    /// Offers, in `token` of the `tokens2` service, an escrow of type
+    /// `PAYMENT` that anyone may open for themselves, deposit into, and
+    /// take back from in part; `false` withdraws the offer.
+    fn offer_payment(token: u32, open: bool) {
         // tokens2's escrow settings: 2 deposits land, 16 may leave in part.
         const AUTO_DEPOSIT: u8 = 2;
         const PARTIAL: u8 = 16;
-        tokens2::Wrapper::call().setOffer(token, crate::PAYMENT, Some(AUTO_DEPOSIT | PARTIAL));
+        tokens2::Wrapper::call().setOffer(token, crate::PAYMENT, open.then_some(AUTO_DEPOSIT | PARTIAL));
     }
 
-    /// Opens this service to payment in the network's token of the
-    /// `tokens2` service, where it was named after lengths were put on
-    /// sale. Anyone may call it; once open it changes nothing.
+    /// Names the `tokens2` token symbols are sold in with `buyFor`, and
+    /// opens this service to payment in it. The service's own account
+    /// only: whoever configures this service decides what it takes.
+    /// Until it is called nothing can be bought with `buyFor`.
+    ///
+    /// The prices of the lengths on sale are amounts of this token, so it
+    /// cannot be changed while any length is on sale.
     #[action]
-    fn openSales() {
-        let token = tokens2::Wrapper::call().getSysToken();
-        assert!(token != 0, "the network has not named the token symbols are sold in");
-        open_sales(token);
+    fn setSaleToken(token_id: u32) {
+        assert!(
+            get_sender() == get_service(),
+            "only the symbol service's account names the token symbols are sold in",
+        );
+        assert!(
+            tokens2::Wrapper::call().getToken(token_id).is_some(),
+            "{}",
+            format!("there is no token #{token_id}"),
+        );
+        let now = SaleToken::get();
+        if now == token_id {
+            return;
+        }
+        if now != 0 {
+            assert!(
+                SymbolLengthTable::read().get_index_pk().into_iter().next().is_none(),
+                "{}",
+                format!("the lengths on sale are priced in token #{now}: take them off sale first"),
+            );
+            offer_payment(now, false);
+        }
+        SaleTokenTable::read_write().put(&SaleToken { token: token_id }).unwrap();
+        offer_payment(token_id, true);
+    }
+
+    /// The `tokens2` token symbols are sold in with `buyFor`; 0 while
+    /// none is named.
+    #[action]
+    fn getSaleToken() -> u32 {
+        SaleToken::get()
     }
 
     /// Buys a symbol and puts it on a `tokens2` token the sender owns.
     ///
-    /// The sender first pays in: a transfer of the price, in the
-    /// network's token, from its balance to what this service holds for
+    /// The sender first pays in: a transfer of the price, in the token
+    /// this service sells in, from its balance to what this service holds for
     /// it (`symbol.<sender>`, type `PAYMENT`), in this transaction or an
     /// earlier one. The price of the moment, at most `max_price`, is
     /// taken from there; what is left stays the sender's to withdraw.

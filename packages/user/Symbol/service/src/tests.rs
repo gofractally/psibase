@@ -203,7 +203,7 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
 }
 
 #[psibase::test_case(packages("Symbol"))]
-fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_symbol_is_bought_in_the_token_the_service_takes_and_put_on_a_token(chain: psibase::Chain) -> Result<(), psibase::Error> {
     use ::tokens2::Address;
     let alice = account!("alice");
     let bob = account!("bob");
@@ -211,19 +211,29 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     chain.new_account(bob)?;
     let cfe = account!("cfe");
 
-    // The network's token: alice makes one and the token service names it.
+    // The token symbols will be sold in: alice makes one.
     let tokens = ::tokens2::Wrapper::push_from(&chain, alice);
     let net = tokens.create(2, 1_000_000_000).get()?;
     tokens.mint(net, 100_000, "".into()).get()?;
     let read_tokens = ::tokens2::Wrapper::push(&chain);
-    // Before it is named, nothing can be bought this way.
     let mine = tokens.create(4, 1_000_000).get()?;
     let a = Wrapper::push_from(&chain, alice);
-    ::tokens2::Wrapper::push_from(&chain, ::tokens2::Wrapper::SERVICE).setSysToken(net).get()?;
-    // Three letters go on sale at 50.00, which also opens the service to
-    // payments in that token.
+    let symbols = Wrapper::push_from(&chain, Wrapper::SERVICE);
+    // Until the symbol service is told what it takes, nothing is for sale
+    // and no length can be priced. Only its own account can tell it, and
+    // only a token that exists.
+    assert_eq!(Wrapper::push(&chain).getSaleToken().get()?, 0);
+    assert!(refusal(symbols.sellLength(3, 5000.into(), 24, 5000.into())).contains("has not been told which token"));
+    assert!(refusal(a.setSaleToken(net)).contains("only the symbol service's account"));
+    assert!(refusal(symbols.setSaleToken(999)).contains("no token #999"));
+    symbols.setSaleToken(net).get()?;
+    assert_eq!(Wrapper::push(&chain).getSaleToken().get()?, net);
+    // That opened the service to payments in that token. Three letters go
+    // on sale at 50.00.
     assert!(refusal(a.buyFor(mine, cfe, 5000)).contains("not for sale"));
-    Wrapper::push_from(&chain, Wrapper::SERVICE).sellLength(3, 5000.into(), 24, 5000.into()).get()?;
+    symbols.sellLength(3, 5000.into(), 24, 5000.into()).get()?;
+    // With a length priced in it, the token cannot be changed.
+    assert!(refusal(symbols.setSaleToken(mine)).contains("priced in token"));
     let paid_in = Address { trustee: Wrapper::SERVICE, beneficiary: alice, kind: crate::PAYMENT, tag: String::new() };
     assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(2 | 16));
 

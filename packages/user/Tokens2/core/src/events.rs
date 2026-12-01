@@ -42,7 +42,6 @@ pub enum Event {
     Supply { token: Tid, issued: Amount, burned: Amount },
     IconSet { token: Tid, hash: Hash },
     IconRemoved { token: Tid },
-    SysTokenSet { token: Tid },
     /// What `trustee` offers for a type of escrow in a token; `None`: the
     /// offer is withdrawn.
     OfferSet { trustee: Account, token: Tid, kind: u8, settings: Option<u8> },
@@ -80,10 +79,9 @@ impl Event {
             Event::Supply { .. } => 6,
             Event::IconSet { .. } => 7,
             Event::IconRemoved { .. } => 8,
-            Event::SysTokenSet { .. } => 9,
-            Event::OfferSet { .. } => 10,
-            Event::StateSet { .. } => 11,
-            Event::SymbolSet { .. } => 12,
+            Event::OfferSet { .. } => 9,
+            Event::StateSet { .. } => 10,
+            Event::SymbolSet { .. } => 11,
         }
     }
 
@@ -126,7 +124,7 @@ impl Event {
             Event::IconSet { token, hash } => {
                 w.u32(*token).hash(hash);
             }
-            Event::IconRemoved { token } | Event::SysTokenSet { token } => {
+            Event::IconRemoved { token } => {
                 w.u32(*token);
             }
             Event::OfferSet { trustee, token, kind, settings } => {
@@ -183,8 +181,7 @@ impl Event {
             6 => Event::Supply { token: r.u32()?, issued: r.u64()?, burned: r.u64()? },
             7 => Event::IconSet { token: r.u32()?, hash: r.hash()? },
             8 => Event::IconRemoved { token: r.u32()? },
-            9 => Event::SysTokenSet { token: r.u32()? },
-            10 => Event::OfferSet {
+            9 => Event::OfferSet {
                 trustee: r.u64()?,
                 token: r.u32()?,
                 kind: r.u8()?,
@@ -194,12 +191,12 @@ impl Event {
                     _ => return None,
                 },
             },
-            11 => Event::StateSet {
+            10 => Event::StateSet {
                 account: r.u64()?,
                 token: r.u32()?,
                 state: State::from_u8(r.u8()?)?,
             },
-            12 => Event::SymbolSet { token: r.u32()?, symbol: r.u64()? },
+            11 => Event::SymbolSet { token: r.u32()?, symbol: r.u64()? },
             _ => return None,
         };
         r.end()?;

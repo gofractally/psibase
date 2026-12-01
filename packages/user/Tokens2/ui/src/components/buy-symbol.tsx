@@ -31,12 +31,13 @@ const SELLER = "symbol";
  * Buying a symbol for a token, where the token is: type a name, see
  * whether it is free and what it costs, and buy it onto the token.
  *
- * The symbol service sells symbols and is paid in the network's token.
+ * The symbol service sells symbols and is paid in the token it was told
+ * to take (its own setting; `quote` says which).
  * Nothing is pulled from a balance: the wallet first pays the price in to
  * the symbol service (a deposit, which stays the user's until it is
  * spent), and then asks the symbol service to take the price from there
  * and put the symbol on the token. If the second step does not happen,
- * what was paid in shows on the network token's screen as held for the
+ * what was paid in shows on that token's screen as held for the
  * user, to use on another try or to take back.
  */
 export const BuySymbol = ({
@@ -63,7 +64,7 @@ export const BuySymbol = ({
     });
     const q = wellFormed ? quote.data : undefined;
 
-    // The network's token, which the price is in: from the wallet if it
+    // The token the symbol service sells in, which the price is in: from the wallet if it
     // mentions it, otherwise read once.
     const netId = q?.tokenId ?? 0;
     const mentioned = netId ? tokenOf(wallet, netId) : undefined;
@@ -208,7 +209,7 @@ export const BuySymbol = ({
                 data-testid="symbol-quote"
             >
                 {says ??
-                    "Type a name to see whether it is free and what it costs. Symbols are sold by the symbol service, in the network's token."}
+                    "Type a name to see whether it is free and what it costs. Symbols are sold by the symbol service, in the token it takes."}
             </p>
         </div>
     );

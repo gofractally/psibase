@@ -227,12 +227,6 @@ pub mod service {
         run(Action::RemoveIcon { token: token_id });
     }
 
-    /// Names the token the network charges in. The service itself, once.
-    #[action]
-    fn setSysToken(token_id: u32) {
-        run(Action::SetSysToken { token: token_id });
-    }
-
     /// Says which symbol a token has; none takes it off. The `symbol`
     /// service only: it owns symbols, sells them, and decides which token
     /// each is on. This service keeps what it is told, so that a token's
@@ -287,12 +281,6 @@ pub mod service {
     #[action]
     fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
         reading().record(account.value, token_id).and_then(|r| r.offer(kind))
-    }
-
-    /// The token the network charges in, or 0.
-    #[action]
-    fn getSysToken() -> u32 {
-        reading().config().sys_token
     }
 
     // The stored history, until the node's own history index is fed from

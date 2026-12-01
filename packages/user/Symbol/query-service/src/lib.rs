@@ -6,7 +6,7 @@ mod service {
     use psibase::{services::tokens::TID, *};
     use serde::Deserialize;
     use serde_aux::prelude::*;
-    use symbol::tables::{Assigned, Mapping, Symbol, SymbolLength, SymbolTable};
+    use symbol::tables::{Assigned, Mapping, SaleToken, Symbol, SymbolLength, SymbolTable};
 
     /// How many symbols a search for what an account holds looks at.
     const HOLDER_SCAN: usize = 2000;
@@ -25,8 +25,8 @@ mod service {
         /// digits. It moves with demand: a purchase names the most it
         /// will pay.
         price: String,
-        /// The network's token of the `tokens2` service, which the price
-        /// is in; 0 if the network has not named one.
+        /// The `tokens2` token the symbol service sells in, which the
+        /// price is in; 0 if it has not been told one.
         token: u32,
         /// The symbol service takes payment in that token.
         open: bool,
@@ -120,7 +120,7 @@ mod service {
         /// What `symbol` would cost to buy now with `buyFor`, and whether
         /// it can be bought at all. Public.
         async fn quote(&self, symbol: String) -> Quote {
-            let token = tokens2::Wrapper::call().getSysToken();
+            let token = SaleToken::get();
             let open = token != 0
                 && tokens2::Wrapper::call()
                     .getOffer(token, symbol::SERVICE, symbol::PAYMENT)

@@ -1324,30 +1324,29 @@ if (!cli) {
     });
 
     // Buying a symbol where the token is. A symbol is paid for in the
-    // network's token. A chain has one, named once by the token service;
-    // on a chain that has none yet this run names A's first token, and
-    // puts seven-letter symbols on sale at 2.5000 of it, which also opens
-    // the symbol service to payment.
-    let net = pushed([{ sender: custodian, service: "tokens2", method: "getSysToken", data: {} }], "tokens2", "getSysToken");
+    // token the symbol service was told to sell in (its own setting; the
+    // token service has none). On a chain where it has not been told yet
+    // this run tells it A's first token, which also opens it to payment,
+    // and puts seven-letter symbols on sale at 2.5000 of it.
+    let net = pushed([{ sender: custodian, service: "symbol", method: "getSaleToken", data: {} }], "symbol", "getSaleToken");
     if (!net) {
-        cli.push([{ sender: "tokens2", service: "tokens2", method: "setSysToken", data: { token_id: token } }]);
+        cli.push([{ sender: "symbol", service: "symbol", method: "setSaleToken", data: { token_id: token } }]);
         net = token;
     }
     if (net !== token) {
-        console.log(`SKIP 3s.8-3s.9 buying a symbol: this chain's network token is #${net}, another run's, which A has none of`);
+        console.log(`SKIP 3s.8-3s.9 buying a symbol: this chain's symbol service sells in token #${net}, another run's, which A has none of`);
     } else {
         const PRICE = 25000;
         try {
             cli.push([{ sender: "symbol", service: "symbol", method: "sellLength", data: { length: 7, initial_price: { value: PRICE }, target: 24, floor_price: { value: PRICE } } }]);
         } catch {
-            // On sale already, from a run before the network token was named.
-            cli.push([{ sender: custodian, service: "symbol", method: "openSales", data: {} }]);
+            // On sale already, from an earlier run.
         }
         const bought = `s${rand()}`;
         const BOUGHT = bought.toUpperCase();
         const buyRow = (page) => main(page).locator(`[data-testid="owned-token"][data-token="${other}"] [data-testid="buy-symbol"]`);
         const says = (page) => buyRow(page).locator('[data-testid="symbol-quote"]');
-        await step("3s.8", "on Issue, A types a name for A's second token: the wallet says whether it is free and what it costs, in the network's token, and what cannot be bought", a, async (page) => {
+        await step("3s.8", "on Issue, A types a name for A's second token: the wallet says whether it is free and what it costs, in the token the symbol service takes, and what cannot be bought", a, async (page) => {
             await nav(page, "Wallet");
             await nav(page, "Issue");
             const entry = buyRow(page).getByLabel("A new symbol");
@@ -1368,7 +1367,7 @@ if (!cli) {
             if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
             return await snap(a, "symbol-quote");
         });
-        await step("3s.9", `A buys it: the price leaves A's balance of the network's token, and the token is called ${BOUGHT} at once, on Issue and on A's list`, a, async (page) => {
+        await step("3s.9", `A buys it: the price leaves A's balance of that token, and the token is called ${BOUGHT} at once, on Issue and on A's list`, a, async (page) => {
             const asked = [];
             for (let round = 0; ; round++) {
                 if (round === 4) throw new Error("still being asked after four rounds: " + asked.join(", "));
@@ -1416,7 +1415,7 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     for (const secret of [B, A, "lunch on friday", amount(bal.b)])
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
-    const w = await askService(`{ wallet(user: "${B}") { sysToken balances { tokenId amount } } }`);
+    const w = await askService(`{ wallet(user: "${B}") { block balances { tokenId amount } } }`);
     const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
     for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
     const where = new URL(page.url());
@@ -1433,7 +1432,7 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
     const text = await page.locator("body").innerText();
     for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
         if (text.includes(secret)) throw new Error(`after signing out the page shows "${secret}"`);
-    const r = await askService(`{ wallet(user: "${B}") { sysToken balances { tokenId amount } } }`, await b.context.cookies(`${APP}/`));
+    const r = await askService(`{ wallet(user: "${B}") { block balances { tokenId amount } } }`, await b.context.cookies(`${APP}/`));
     if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
     const where = new URL(page.url());
     return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;

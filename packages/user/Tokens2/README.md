@@ -136,9 +136,8 @@ For every token, at every moment: what was issued less what was burned equals th
 | `setOffer(token, type, settings)` | A trustee | Offers a type of escrow; no settings withdraws the offer |
 | `setTokenConf(token, index, enabled)` | The owner | 0: unrecallable, which cannot be turned off |
 | `setIcon`, `removeIcon` | The owner | |
-| `setSysToken(token)` | The service's account | |
 | `setSymbol(token, symbol)` | The `symbol` service | Which symbol the token has; none takes it off |
-| `getToken`, `getBalance`, `getEscrow`, `getOffer`, `getSysToken` | Other services | `getEscrow` answers the escrow's trustee, its beneficiary and the token's owner |
+| `getToken`, `getBalance`, `getEscrow`, `getOffer` | Other services | `getEscrow` answers the escrow's trustee, its beneficiary and the token's owner |
 
 A token's precision is at most 18.
 
@@ -193,9 +192,9 @@ A token is known by its number, and by a symbol if the `symbol` service has put 
 
 - A token's owner puts a symbol they hold on the token, and takes it off, on the wallet's Create & manage page. That is the symbol service's act, so the page calls the symbol service's plugin (`assign`, `unassign`, `free-symbols`), which hands the symbol's NFT over through the NFT app's plugin. The first time, the user is asked twice: whether the wallet may use the symbol app for them, and whether the symbol app may use the NFT app. Only the app the user is in, or an app it names, may ask such a question, so the wallet names the symbol app (`perms`' `set-allowed-callers`).
 
-- A token's owner buys a symbol where the token is, on Issue: type a name, see whether it is free and what it costs, and buy it onto the token. The price is in the network's token (`setSysToken`). Nothing is pulled from a balance: the wallet pays the price in to the symbol service (a deposit into what `symbol` holds for the buyer, `transfer.deposit` in the plugin), and then asks the symbol service to take the price from there and put the symbol on the token (`symbol.buyFor`). What is not spent stays the buyer's, shown as held for them, to withdraw. The two steps are two transactions; if the second does not happen, what was paid in counts toward the next try.
+- A token's owner buys a symbol where the token is, on Issue: type a name, see whether it is free and what it costs, and buy it onto the token. The price is in the token the symbol service was told to sell in (`symbol.setSaleToken`); this service has no "system token" and does not know which token any other service takes. Nothing is pulled from a balance: the wallet pays the price in to the symbol service (a deposit into what `symbol` holds for the buyer, `transfer.deposit` in the plugin), and then asks the symbol service to take the price from there and put the symbol on the token (`symbol.buyFor`). What is not spent stays the buyer's, shown as held for them, to withdraw. The two steps are two transactions; if the second does not happen, what was paid in counts toward the next try.
 
-Not built: a symbol app of its own, and buying a symbol without a token to put it on (that still goes through `symbol.create`, which bills in the old `tokens` service). A chain needs its network token named and symbol lengths put on sale before anything can be bought: the boot recipe's job; on a development chain, `tools/tokens2-demo/sell-symbols.sh`.
+Not built: a symbol app of its own, and buying a symbol without a token to put it on (that still goes through `symbol.create`, which bills in the old `tokens` service). The symbol service has to be told which token it takes and have symbol lengths put on sale before anything can be bought: the boot recipe's job; on a development chain, `tools/tokens2-demo/sell-symbols.sh`.
 
 ## Icons
 

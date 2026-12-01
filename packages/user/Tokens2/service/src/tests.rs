@@ -63,7 +63,6 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         Action::SetTokenConf { token, index, enabled } => done(w.setTokenConf(token, index, enabled)),
         Action::SetIcon { token, hash, kind } => done(w.setIcon(token, hash, kind as u8)),
         Action::RemoveIcon { token } => done(w.removeIcon(token)),
-        Action::SetSysToken { token } => done(w.setSysToken(token)),
         Action::SetSymbol { token, symbol } => {
             done(w.setSymbol(token, (symbol != 0).then(|| AccountNumber::new(symbol))))
         }
@@ -176,7 +175,7 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     assert_eq!(chain.open::<_, PendingTable>().get_index_by_trustee().iter().count(), pending.len());
 
     let settings = chain.open::<_, SettingsTable>().get_index_pk().get(&()).unwrap();
-    assert_eq!((settings.last_token, settings.sys_token), (s.config.last_token, s.config.sys_token));
+    assert_eq!(settings.last_token, s.config.last_token);
 }
 
 #[psibase::test_case(packages("Tokens2"))]
@@ -323,7 +322,6 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     let read = Wrapper::push(&chain);
     assert_eq!(read.getBalance(token, alice).get()?, 70);
     assert_eq!(read.getBalance(token, bob).get()?, 0);
-    assert_eq!(read.getSysToken().get()?, 0);
     assert!(read.getToken(99).get()?.is_none());
     assert_eq!(read.getOffer(token, alice, 16).get()?, None);
 

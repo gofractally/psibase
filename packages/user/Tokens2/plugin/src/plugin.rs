@@ -138,7 +138,6 @@ fn wallet(view: &View) -> types::Wallet {
     types::Wallet {
         user: data.user,
         block: data.block,
-        sys_token: data.sys_token,
         tokens: data.tokens.into_iter().map(token_info).collect(),
         balances: data
             .balances

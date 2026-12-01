@@ -81,8 +81,6 @@ export type Held = {
 export type Wallet = {
     user: string;
     block: number;
-    /** The token the network charges in; 0 if none is set. */
-    sysToken: TID;
     tokens: TokenInfo[];
     balances: Balance[];
     /** Transfers that wait, either way. */

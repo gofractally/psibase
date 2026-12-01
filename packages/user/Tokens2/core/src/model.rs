@@ -402,7 +402,7 @@ pub mod fuzz {
             r.pick(&c.users)
         };
         let token = if r.below(20) == 0 { 99 } else { r.pick(tokens) };
-        let action = match r.below(25) {
+        let action = match r.below(24) {
             0 => Action::Create { precision: r.below(20) as u8, max_issued: 1_000_000 },
             1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
             3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
@@ -425,8 +425,7 @@ pub mod fuzz {
                 kind: r.pick(&[IconType::Png, IconType::Jpeg, IconType::Webp]),
             },
             10 => Action::RemoveIcon { token },
-            11 => Action::SetSysToken { token },
-            12 => {
+            11 => {
                 // Mostly by the one service that may; 0 takes it off.
                 if r.below(4) != 0 {
                     sender = c.symbols;

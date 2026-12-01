@@ -13,7 +13,7 @@ export type SymbolQuote = {
     onSale: boolean;
     /** The price now, in the smallest unit of `tokenId`, as digits. */
     price: string;
-    /** The network's token, which the price is in; 0 if none is named. */
+    /** The token the symbol service sells in, which the price is in; 0 if it has not been told one. */
     tokenId: number;
     /** The symbol service takes payment in that token. */
     open: boolean;

@@ -134,8 +134,16 @@ pub mod Service {
         unimplemented!()
     }
 
+    /// Names the `tokens2` token symbols are sold in with `buyFor`, and
+    /// opens the service to payment in it. The service's account only.
     #[action]
-    fn openSales() {
+    fn setSaleToken(token_id: u32) {
+        unimplemented!()
+    }
+
+    /// That token; 0 while none is named.
+    #[action]
+    fn getSaleToken() -> u32 {
         unimplemented!()
     }
 
