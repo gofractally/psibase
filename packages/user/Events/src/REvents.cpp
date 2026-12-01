@@ -89,8 +89,10 @@ std::uint64_t rowsVisitedInAll = 0;
 // side in row order: see EventCursor::merge.
 constexpr const char anyAccountColumn[] = "any_account";
 // How a query is to be answered (xBestIndex's idxNum): by one column's
-// index (its number), by the rows themselves (-1), or by the indexes of
-// all the account columns, merged
+// index (its number), by the rows themselves (-1), by the indexes of all
+// the account columns, merged (mergePlan), or, with an equality on
+// another column as well, by the indexes over (account column, that
+// column), merged: mergePlan - 1 - that column's number
 constexpr int mergePlan = -2;
 
 struct EventVTab : sqlite3_vtab
@@ -111,9 +113,30 @@ struct EventVTab : sqlite3_vtab
    {
       std::vector<int> result;
       for (const auto& index : indexes)
-         if (int pos = index.getPos(); pos > 0 &&
-             rowType->columns[pos - 1].kind == ColumnKind::account)
-            result.push_back(pos - 1);
+         if (!index.isComposite())
+            if (int pos = index.getPos();
+                pos > 0 && rowType->columns[pos - 1].kind == ColumnKind::account)
+               result.push_back(pos - 1);
+      return result;
+   }
+   // The indexes over (an account column, `other`), if there is one for
+   // every indexed account column: then `any_account = ? AND other = ?`
+   // is answered from them. Empty otherwise.
+   std::vector<SecondaryIndexInfo> composites(int other) const
+   {
+      std::vector<SecondaryIndexInfo> result;
+      for (int column : accountColumns())
+      {
+         bool found = false;
+         for (const auto& index : indexes)
+            if (index.isComposite() && index.first() == column && index.second() == other)
+            {
+               result.push_back(index);
+               found = true;
+            }
+         if (!found)
+            return {};
+      }
       return result;
    }
    EventIndexTable                 index;
@@ -617,6 +640,26 @@ int event_best_index(sqlite3_vtab* base_vtab, sqlite3_index_info* info)
       buf[++argc]                            = '=';
       info->aConstraintUsage[i].argvIndex    = argc;
       info->aConstraintUsage[i].omit         = 1;
+      // With an equality on another column for which every account
+      // column has an index over the two: those indexes are merged, and
+      // the query comes to the rows that have both
+      int plan = mergePlan;
+      for (int j = 0; j < info->nConstraint && plan == mergePlan; ++j)
+      {
+         const auto& other = info->aConstraint[j];
+         if (!other.usable || other.op != SQLITE_INDEX_CONSTRAINT_EQ || other.iColumn < 0 ||
+             other.iColumn >= anyAccount ||
+             sqlite3_vtab_collation(info, j) != vtab->get_collation(other.iColumn) ||
+             vtab->composites(other.iColumn).empty())
+            continue;
+         // (a value of these has no key to seek: value_to_key)
+         if (const auto kind = vtab->rowType->columns[other.iColumn].kind;
+             kind == ColumnKind::boolean || kind == ColumnKind::json)
+            continue;
+         buf[++argc]                         = '#';
+         info->aConstraintUsage[j].argvIndex = argc;
+         plan                                = mergePlan - 1 - other.iColumn;
+      }
       for (int j = 0; j < info->nConstraint; ++j)
       {
          if (!info->aConstraint[j].usable || info->aConstraint[j].iColumn != -1)
@@ -637,7 +680,7 @@ int event_best_index(sqlite3_vtab* base_vtab, sqlite3_index_info* info)
          }
       }
       buf[argc + 1] = '\0';
-      info->idxNum  = mergePlan;
+      info->idxNum  = plan;
       info->idxStr  = (char*)sqlite3_malloc(argc + 2);
       if (!info->idxStr)
          return SQLITE_NOMEM;
@@ -648,9 +691,13 @@ int event_best_index(sqlite3_vtab* base_vtab, sqlite3_index_info* info)
    }
    std::vector<IndexConstraints> constraints(vtab->rowType->columns.size() + 1);
    constraints[0] = {.usable = true, .unique = true};
+   // (An index over two columns has its rows in the order of the second
+   // column within a value of the first: it is not what answers a
+   // constraint on the first alone here.)
    for (const auto& index : vtab->indexes)
    {
-      constraints[index.getPos()].usable = true;
+      if (!index.isComposite())
+         constraints[index.getPos()].usable = true;
    }
    auto usableConstraint = [&](int idx)
    {
@@ -981,9 +1028,12 @@ int event_filter(sqlite3_vtab_cursor* cursor,
 {
    auto*             c    = static_cast<EventCursor*>(cursor);
    auto*             vtab = static_cast<EventVTab*>(cursor->pVtab);
-   c->merging             = index == mergePlan;
+   c->merging             = index <= mergePlan;
    if (c->merging)
    {
+      // The second column of the indexes that are merged, if they have one
+      const int other = mergePlan - 1 - index;
+      const int first = other >= 0 ? 2 : 1;
       c->descending = argTypes[0] == '-';
       c->idLow      = 0;
       c->idHigh     = ~std::uint64_t{0};
@@ -995,20 +1045,34 @@ int event_filter(sqlite3_vtab_cursor* cursor,
       // is not asked for here.
       bool none = sqlite3_value_type(argv[0]) != SQLITE_TEXT || !is_account_name(argv[0]) ||
                   sqlite3_value_bytes(argv[0]) == 0;
-      // The bounds on the row number (the first argument is the account)
-      for (int i = 1; i < argc && !none; ++i)
+      // The value of the second column: NULL equals nothing
+      if (other >= 0 && sqlite3_value_type(argv[1]) == SQLITE_NULL)
+         none = true;
+      // The bounds on the row number (before them: the account, and the
+      // value of the second column)
+      for (int i = first; i < argc && !none; ++i)
          none = !boundRowId(argTypes[i + 1], argv[i], c->idLow, c->idHigh);
       if (none || c->idLow > c->idHigh)
          return SQLITE_OK;
-      for (int column : vtab->accountColumns())
+      std::vector<SecondaryIndexInfo> merged;
+      if (other >= 0)
+         merged = vtab->composites(other);
+      else
+         for (int column : vtab->accountColumns())
+            merged.push_back(SecondaryIndexInfo{static_cast<std::uint8_t>(column)});
+      for (const auto& info : merged)
       {
+         const int         column = info.isComposite() ? info.first() : info.indexNum;
          EventCursor::Part part;
          part.lower = vtab->key();
-         part.lower.push_back(static_cast<char>(column));
+         part.lower.push_back(static_cast<char>(info.id()));
          c->prefixLen = part.lower.size();
          // An account that cannot be one (the text is no account name) is
-         // in no row
+         // in no row; nor is a value the second column cannot have
          if (sql_to_key(vtab->rowType->columns[column], argv[0], part.lower) != KeyResult::exact)
+            continue;
+         if (other >= 0 &&
+             sql_to_key(vtab->rowType->columns[other], argv[1], part.lower) != KeyResult::exact)
             continue;
          part.upper = part.lower;
          {

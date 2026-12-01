@@ -74,6 +74,31 @@ namespace UserService
                     psibase::MethodNumber  event,
                     std::uint8_t           column);
 
+      /// Requests an index over two columns: the rows that have one value
+      /// in `column` AND one in `second`, in their order. A query for the
+      /// rows that name an account in any of several columns and have a
+      /// given value in another (`any_account = ? AND second = ?`) is
+      /// answered from such indexes, one for each indexed account column,
+      /// all with the same second column: it then comes to the rows it
+      /// returns, however many rows name the account with other values.
+      /// `column` is one of the event's first 7 columns, `second` one of
+      /// its first 16.
+      ///
+      /// The indexes over one column are still needed (addIndex): an
+      /// index over two has the rows in the order of the second column's
+      /// values, so `any_account = ?` alone is answered from those, and
+      /// the account columns that `any_account` means are the ones that
+      /// have one. Until every one of them has its index over
+      /// (column, second) and that index is built, the query is answered
+      /// as without: the account's rows are read and the others left out.
+      /// An index asked for when the table has rows is built from them, a
+      /// bounded number of rows in each block that has history events.
+      void addCompositeIndex(EventDb                db,
+                             psibase::AccountNumber service,
+                             psibase::MethodNumber  event,
+                             std::uint8_t           column,
+                             std::uint8_t           second);
+
       /// Writes an event to the event log
       psibase::EventNumber event(EventDb db, psibase::MethodNumber type, std::vector<char> rawData);
 
@@ -119,6 +144,7 @@ namespace UserService
    PSIO_REFLECT(EventConfig,
                 method(init),
                 method(addIndex, db, service, event, column),
+                method(addCompositeIndex, db, service, event, column, second),
                 method(event, db, type, rawData),
                 method(saveMerkle),
                 method(startBlock),

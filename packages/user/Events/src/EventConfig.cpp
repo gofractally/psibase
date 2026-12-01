@@ -45,6 +45,10 @@ void Events::addIndex(psibase::EventDb       db,
    const EventSchema* type = SchemaCache::instance().getSchemaType({}, db, service, event);
    check(!!type, "Unknown event");
    check(column < type->columns.size(), "Unknown column");
+   // (The byte that stands for an index in its keys is the column's number;
+   // from 0x80 it is an index over two columns)
+   check(column <= SecondaryIndexInfo::maxColumn,
+         "An index is over one of an event's first 128 columns");
    auto secondary = EventConfig{}.open<SecondaryIndexTable>();
    auto row       = secondary.getIndex<0>().get(std::tuple(db, service, event));
    if (!row)
@@ -56,6 +60,36 @@ void Events::addIndex(psibase::EventDb       db,
          return;
    }
    row->indexes.push_back(SecondaryIndexInfo{column});
+   secondary.put(*row);
+   to<EventIndex>().withFlags(CallFlags::runModeCallback).update(db, service, event);
+}
+
+void Events::addCompositeIndex(psibase::EventDb       db,
+                               psibase::AccountNumber service,
+                               psibase::MethodNumber  event,
+                               std::uint8_t           column,
+                               std::uint8_t           second)
+{
+   check(getSender() == service, "Wrong sender");
+   const EventSchema* type = SchemaCache::instance().getSchemaType({}, db, service, event);
+   check(!!type, "Unknown event");
+   check(column < type->columns.size() && second < type->columns.size(), "Unknown column");
+   check(column != second, "An index over a column twice");
+   // (The two are in one byte of the index's keys: SecondaryIndexInfo)
+   check(column <= SecondaryIndexInfo::maxCompositeFirst &&
+             second <= SecondaryIndexInfo::maxCompositeSecond,
+         "A composite index is over one of an event's first 7 columns and one of its first 16");
+   const auto info = SecondaryIndexInfo::composite(column, second);
+   auto secondary = EventConfig{}.open<SecondaryIndexTable>();
+   auto row       = secondary.getIndex<0>().get(std::tuple(db, service, event));
+   if (!row)
+      row = SecondaryIndexRecord{db, service, event, std::vector{SecondaryIndexInfo{}}};
+   for (const auto& index : row->indexes)
+   {
+      if (index == info)
+         return;
+   }
+   row->indexes.push_back(info);
    secondary.put(*row);
    to<EventIndex>().withFlags(CallFlags::runModeCallback).update(db, service, event);
 }

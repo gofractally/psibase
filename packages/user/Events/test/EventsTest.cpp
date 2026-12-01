@@ -823,3 +823,408 @@ TEST_CASE("events: a query is answered as SQL says, whatever its values are")
       CHECK(got.visited == 4);
    }
 }
+
+// One token of an account's history. An account that is paid a fee by every
+// billed transaction is in fifty thousand rows of the token fees are paid
+// in and in a handful of another: with the indexes over one column, the
+// handful is found by reading the fifty thousand. An index over (account
+// column, token) for each account column makes it a read of the handful.
+namespace
+{
+   using LedgerRow = TestService::LedgerRow;
+   template <typename F>
+   std::vector<std::string> expectedLedger(bool descending, std::size_t limit, F&& keep)
+   {
+      const auto               n = TestService::ledgerRows;
+      std::vector<std::string> result;
+      for (std::uint32_t k = 0; k < n && result.size() < limit; ++k)
+      {
+         const auto row = TestService::ledgerRow(descending ? n - 1 - k : k);
+         if (keep(row))
+            result.push_back(row.memo);
+      }
+      return result;
+   }
+   bool names(const LedgerRow& row, std::string_view account)
+   {
+      const AccountNumber who{account};
+      return row.a == who || row.b == who || row.c == who || row.d == who;
+   }
+   // tokens2's NOT_OWN_FUEL_USE (packages/user/Tokens2/query-service), with
+   // the account written out
+   std::string notOwnFuelUse(const std::string& who)
+   {
+      return " AND NOT (from_kind = 2 AND b = '" + who + "' AND NOT (c = '" + who + "' AND d = '" +
+             who + "' AND to_kind = 0))" + " AND NOT (to_kind = 2 AND d = '" + who +
+             "' AND from_kind = 0 AND a = c AND b = c)";
+   }
+   bool ownFuelUse(const LedgerRow& row, std::string_view account)
+   {
+      const AccountNumber who{account};
+      return (row.from_kind == 2 && row.b == who &&
+              !(row.c == who && row.d == who && row.to_kind == 0)) ||
+             (row.to_kind == 2 && row.d == who && row.from_kind == 0 && row.a == row.c &&
+              row.b == row.c);
+   }
+   bool stopped(const Asked& asked)
+   {
+      return asked.status != HttpStatus::ok &&
+             asked.body.find("would read the whole table") != std::string::npos;
+   }
+}  // namespace
+
+TEST_CASE("events: one token of an account's history is read from an index over the two")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+   const MethodNumber ledger{"ledger"};
+   // token_id, kind, a, b, c, d, ...: as tokens2's activity. The four
+   // account columns are indexed, and three of them with the token as
+   // well: d, the column the fee receiver is in, is left for later.
+   for (std::uint8_t column : {2, 3, 4, 5})
+      expect(testService.to<Events>()
+                 .addIndex(EventDb::historyEvent, TestService::service, ledger, column)
+                 .trace());
+   for (std::uint8_t column : {2, 3, 4})
+      expect(testService.to<Events>()
+                 .addCompositeIndex(EventDb::historyEvent, TestService::service, ledger, column, 0)
+                 .trace());
+   // What cannot be an index over two columns
+   CHECK(testService.to<Events>()
+             .addCompositeIndex(EventDb::historyEvent, TestService::service, ledger, 2, 2)
+             .failed("An index over a column twice"));
+   CHECK(testService.to<Events>()
+             .addCompositeIndex(EventDb::historyEvent, TestService::service, ledger, 7, 0)
+             .failed("first 7 columns"));
+   CHECK(testService.to<Events>()
+             .addCompositeIndex(EventDb::historyEvent, TestService::service, ledger, 2, 11)
+             .failed("Unknown column"));
+   chain.finishBlock();
+
+   const std::uint32_t n = TestService::ledgerRows;
+   for (std::uint32_t first = 0; first < n; first += 5000)
+      expect(
+          testService.to<TestService>().fillLedger(first, std::min<std::uint32_t>(5000, n - first)).trace());
+   chain.finishBlock();
+
+   const std::string table = R"("history.test-svc.ledger")";
+   const std::string cols  = "SELECT ROWID AS rowid, memo FROM " + table + " WHERE ";
+   const std::string desc  = " ORDER BY ROWID DESC LIMIT ";
+   const std::string asc   = " ORDER BY ROWID ASC LIMIT ";
+   const std::string page  = desc + "26";
+
+   const auto feesToken1 = [](const LedgerRow& row) { return names(row, "fees") && row.token_id == 1; };
+   const auto feesToken2 = [](const LedgerRow& row) { return names(row, "fees") && row.token_id == 2; };
+   const auto aliceToken3 = [](const LedgerRow& row)
+   { return names(row, "alice") && row.token_id == 3; };
+   // The shape: very many rows of one token, five of the other
+   REQUIRE(expectedLedger(true, n, feesToken1).size() > 49000);
+   REQUIRE(expectedLedger(true, n, feesToken2).size() == 5);
+
+   // ---- d has no index over (d, token): answered as without any ----
+   // The fee receiver's rows of token 2, newest first: the newest is ten
+   // thousand rows down its history. The right rows cannot be had within
+   // the bound, and the query is stopped and says so.
+   {
+      auto got = ask(chain, cols + "any_account = 'fees' AND token_id = 2" + page);
+      INFO(got.body);
+      CHECK(stopped(got));
+   }
+   // Oldest first, the first of them is its 78th row: read, and right
+   {
+      auto got = ask(chain, cols + "any_account = 'fees' AND token_id = 2" + asc + "1");
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == expectedLedger(false, 1, feesToken2));
+      CHECK(got.visited == 78);
+   }
+   // An account in a few hundred rows: the right rows, by reading hers of
+   // every token
+   {
+      auto got = ask(chain, cols + "any_account = 'alice' AND token_id = 3" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == expectedLedger(true, 26, aliceToken3));
+      CHECK(got.visited > 2 * 26);
+      CHECK(got.visited < 200);
+   }
+
+   // ---- the index over (d, token) is asked for: the table has its rows ----
+   expect(testService.to<Events>()
+              .addCompositeIndex(EventDb::historyEvent, TestService::service, ledger, 5, 0)
+              .trace());
+   // asked for twice: once
+   expect(testService.to<Events>()
+              .addCompositeIndex(EventDb::historyEvent, TestService::service, ledger, 5, 0)
+              .trace());
+   chain.finishBlock();
+   // It is built from the rows there are, a bounded number of them in each
+   // block that has history events (EventIndex: 1000), and until it is
+   // built queries are answered as before. No block does the whole of it.
+   int blocks = 0;
+   for (;; ++blocks)
+   {
+      auto got = ask(chain, cols + "any_account = 'fees' AND token_id = 2" + page);
+      if (got.status == HttpStatus::ok)
+      {
+         CHECK(memos(got) == expectedLedger(true, 26, feesToken2));
+         CHECK(got.visited == 5);
+         break;
+      }
+      INFO("after " << blocks << " blocks: " << got.body);
+      REQUIRE(stopped(got));
+      REQUIRE(blocks < 200);
+      expect(testService.to<TestService>().sendString("block " + std::to_string(blocks)).trace());
+      chain.finishBlock();
+   }
+   std::cout << "the index over (d, token_id) of " << n << " rows was built in " << blocks
+             << " blocks" << std::endl;
+   CHECK(blocks >= n / 1000);
+   CHECK(blocks <= n / 1000 + 5);
+
+   // ---- every account column has its index with the token ----
+   explain(chain, cols + "any_account = 'fees' AND token_id = 2" + page);
+   // (a) the fee receiver's five rows of token 2: five rows read
+   {
+      auto got = ask(chain, cols + "any_account = 'fees' AND token_id = 2" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      const auto want = expectedLedger(true, 26, feesToken2);
+      REQUIRE(want.size() == 5);
+      CHECK(memos(got) == want);
+      CHECK(got.visited == 5);
+      auto oldest = ask(chain, cols + "any_account = 'fees' AND token_id = 2" + asc + "26");
+      REQUIRE(oldest.status == HttpStatus::ok);
+      CHECK(memos(oldest) == expectedLedger(false, 26, feesToken2));
+      CHECK(oldest.visited == 5);
+   }
+   // A token it has no row of, and a value no token has
+   for (const char* token : {"4", "-1", "2.5", "4294967296", "'x'", "NULL"})
+   {
+      auto got = ask(chain, cols + "any_account = 'fees' AND token_id = " + token + page);
+      INFO(token << ": " << got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows.empty());
+      CHECK(got.visited == 0);
+   }
+   // (b) its rows of token 1, of which there are fifty thousand: a page
+   {
+      auto got = ask(chain, cols + "any_account = 'fees' AND token_id = 1" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) == expectedLedger(true, 26, feesToken1));
+      CHECK(got.visited == 26);
+   }
+   // (c) the pages that follow one another, either way, by the cursors of
+   // first/after and last/before: contiguous, no row twice (fees is in c
+   // and d of every other row), each page its own rows read
+   {
+      const std::string        where = cols + "any_account = 'fees' AND token_id = 1";
+      const auto               all   = expectedLedger(true, n, feesToken1);
+      std::vector<std::string> newestFirst;
+      std::vector<std::uint64_t> ids;
+      std::string              before;
+      for (int p = 0; p < 4; ++p)
+      {
+         auto got = ask(chain, where + before + page);
+         INFO(got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         REQUIRE(got.rows.size() == 26);
+         CHECK(got.visited == 26);
+         for (const auto& row : got.rows)
+         {
+            newestFirst.push_back(row.memo);
+            ids.push_back(row.rowid);
+         }
+         before = " AND ROWID < " + std::to_string(got.rows.back().rowid);
+      }
+      CHECK(newestFirst == std::vector<std::string>(all.begin(), all.begin() + 4 * 26));
+      for (std::size_t i = 1; i < ids.size(); ++i)
+         CHECK(ids[i] < ids[i - 1]);
+      // back up from the last row of those, oldest first: the same rows
+      std::vector<std::string> oldestFirst;
+      std::string              after = " AND ROWID >= " + std::to_string(ids.back());
+      for (int p = 0; p < 4; ++p)
+      {
+         auto got = ask(chain, where + after + asc + "26");
+         INFO(got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         REQUIRE(got.rows.size() == 26);
+         CHECK(got.visited == 26);
+         for (const auto& row : got.rows)
+            oldestFirst.push_back(row.memo);
+         after = " AND ROWID > " + std::to_string(got.rows.back().rowid);
+      }
+      CHECK(oldestFirst == std::vector<std::string>(newestFirst.rbegin(), newestFirst.rend()));
+      // between two cursors
+      {
+         auto got = ask(chain, where + " AND ROWID < " + std::to_string(ids[10]) +
+                                   " AND ROWID > " + std::to_string(ids[20]) + page);
+         INFO(got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         CHECK(memos(got) ==
+               std::vector<std::string>(newestFirst.begin() + 11, newestFirst.begin() + 20));
+         CHECK(got.visited == 9);
+      }
+      // An account that is in three columns of some of its rows, all its
+      // rows of one token, ten at a time to the end, either way
+      for (bool descending : {true, false})
+      {
+         const auto               want = expectedLedger(descending, n, aliceToken3);
+         std::vector<std::string> pages;
+         std::uint64_t            visited = 0;
+         std::string              cursor;
+         for (;;)
+         {
+            auto got = ask(chain, cols + "any_account = 'alice' AND token_id = 3" + cursor +
+                                      (descending ? desc : asc) + "10");
+            INFO(got.body);
+            REQUIRE(got.status == HttpStatus::ok);
+            visited += got.visited;
+            for (const auto& row : got.rows)
+               pages.push_back(row.memo);
+            if (got.rows.size() < 10)
+               break;
+            cursor = std::string(" AND ROWID ") + (descending ? "< " : "> ") +
+                     std::to_string(got.rows.back().rowid);
+         }
+         REQUIRE(want.size() > 100);
+         CHECK(pages == want);
+         CHECK(visited == want.size());
+      }
+   }
+   // Bounds on the row number that are not whole numbers, or no numbers
+   // (gofractally/psibase#2342), with the indexes over two columns: the
+   // rows SQL admits, sought and not filtered
+   {
+      const std::string where = cols + "any_account = 'alice' AND token_id = 3";
+      auto              hers  = ask(chain, where + " ORDER BY ROWID");
+      REQUIRE(hers.status == HttpStatus::ok);
+      REQUIRE(hers.rows.size() == expectedLedger(false, n, aliceToken3).size());
+      checkBounds(chain, where, hers.rows, hers.rows[hers.rows.size() / 2].rowid);
+      checkBounds(chain, where, hers.rows, hers.rows[3].rowid + 1);
+      // and who is asked for is an account, by its name
+      for (const char* who : {"NULL", "0", "''", "'Not A Name'"})
+      {
+         auto got = ask(chain, cols + "any_account = " + who + " AND token_id = 3" + page);
+         INFO(who << ": " << got.body);
+         REQUIRE(got.status == HttpStatus::ok);
+         CHECK(got.rows.empty());
+         CHECK(got.visited == 0);
+      }
+   }
+   // (e) the account alone, of any token: the indexes over one column, as
+   // before. Each row once, and the page is what is read.
+   {
+      auto got = ask(chain, cols + "any_account = 'fees'" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) ==
+            expectedLedger(true, 26, [](const auto& row) { return names(row, "fees"); }));
+      for (std::size_t i = 1; i < got.rows.size(); ++i)
+         CHECK(got.rows[i].rowid < got.rows[i - 1].rowid);
+      CHECK(got.visited == 26);
+      auto few = ask(chain, cols + "any_account = 'alice'" + asc + "500");
+      REQUIRE(few.status == HttpStatus::ok);
+      const auto want =
+          expectedLedger(false, 500, [](const auto& row) { return names(row, "alice"); });
+      CHECK(memos(few) == want);
+      CHECK(few.visited == want.size());
+      // and one column by equality: its own index
+      auto one = ask(chain, cols + "d = 'alice'" + asc + "500");
+      REQUIRE(one.status == HttpStatus::ok);
+      const auto inD = expectedLedger(false, 500, [](const auto& row)
+                                      { return row.d == AccountNumber{"alice"}; });
+      CHECK(memos(one) == inD);
+      CHECK(one.visited == inD.size());
+   }
+   // (f) a wallet's query: the account, the token, and not the use of the
+   // account's own fuel. What the filter leaves out was read: here every
+   // other row of hers, a constant factor, and no row of another token.
+   {
+      const auto wallet = [](const LedgerRow& row)
+      { return names(row, "alice") && row.token_id == 3 && !ownFuelUse(row, "alice"); };
+      auto got = ask(chain, cols + "any_account = 'alice' AND token_id = 3" +
+                                notOwnFuelUse("alice") + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      const auto want = expectedLedger(true, 26, wallet);
+      REQUIRE(want.size() == 26);
+      CHECK(memos(got) == want);
+      CHECK(got.visited <= 2 * 26 + 2);
+      // the page after it
+      auto next = ask(chain, cols + "any_account = 'alice' AND token_id = 3" +
+                                 notOwnFuelUse("alice") + " AND ROWID < " +
+                                 std::to_string(got.rows.back().rowid) + page);
+      INFO(next.body);
+      REQUIRE(next.status == HttpStatus::ok);
+      const auto both = expectedLedger(true, 52, wallet);
+      CHECK(memos(next) == std::vector<std::string>(both.begin() + 26, both.end()));
+      CHECK(next.visited <= 2 * 26 + 2);
+      // The fee receiver's own wallet, token 2: its five rows, none left out
+      auto fees = ask(chain, cols + "any_account = 'fees' AND token_id = 2" +
+                                 notOwnFuelUse("fees") + page);
+      INFO(fees.body);
+      REQUIRE(fees.status == HttpStatus::ok);
+      CHECK(memos(fees) == expectedLedger(true, 26, [&](const auto& row)
+                                          { return feesToken2(row) && !ownFuelUse(row, "fees"); }));
+      CHECK(fees.rows.size() == 5);
+      CHECK(fees.visited == 5);
+   }
+   // Rows that arrive once the indexes are there are in them
+   {
+      expect(testService.to<TestService>().fillLedger(77, 1).trace());
+      chain.finishBlock();
+      auto got = ask(chain, cols + "any_account = 'fees' AND token_id = 2" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      REQUIRE(got.rows.size() == 6);
+      CHECK(got.rows[0].memo == "77");
+      CHECK(got.visited == 6);
+   }
+}
+
+// What a block's history costs the indexer in memory is not what the block
+// has of it: a block of twenty thousand events of eleven columns, each in
+// nine indexes, is stored and indexed. (The indexer was built with the
+// allocator that never frees: between 5000 and 8000 such events in a block
+// with the four indexes over one column, and between 4000 and 4500 with
+// four more over two, its memory was gone, and the block's history with it.)
+TEST_CASE("events: a block with very many history events is indexed")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+   const MethodNumber ledger{"ledger"};
+   for (std::uint8_t column : {2, 3, 4, 5})
+   {
+      expect(testService.to<Events>()
+                 .addIndex(EventDb::historyEvent, TestService::service, ledger, column)
+                 .trace());
+      expect(testService.to<Events>()
+                 .addCompositeIndex(EventDb::historyEvent, TestService::service, ledger, column, 0)
+                 .trace());
+   }
+   chain.finishBlock();
+   const std::uint32_t n = 20000;
+   expect(testService.to<TestService>().fillLedger(0, n).trace());
+   chain.finishBlock();
+   const std::string cols = R"(SELECT ROWID AS rowid, memo FROM "history.test-svc.ledger" WHERE )";
+   auto newest = ask(chain, cols + "any_account = 'fees' ORDER BY ROWID DESC LIMIT 1");
+   INFO(newest.body);
+   REQUIRE(newest.status == HttpStatus::ok);
+   REQUIRE(newest.rows.size() == 1);
+   CHECK(newest.rows[0].memo == std::to_string(n - 1));
+   // all of one block: the block's number is the upper half of a row's
+   auto oldest = ask(chain, cols + "any_account = 'fees' ORDER BY ROWID ASC LIMIT 1");
+   REQUIRE(oldest.rows.size() == 1);
+   CHECK(oldest.rows[0].memo == "0");
+   CHECK((oldest.rows[0].rowid >> 32) == (newest.rows[0].rowid >> 32));
+   CHECK(newest.rows[0].rowid - oldest.rows[0].rowid == n - 1);
+   auto two = ask(chain, cols + "any_account = 'fees' AND token_id = 2 ORDER BY ROWID DESC LIMIT 26");
+   INFO(two.body);
+   REQUIRE(two.status == HttpStatus::ok);
+   CHECK(memos(two) == std::vector<std::string>{"10078", "77"});
+   CHECK(two.visited == 2);
+}

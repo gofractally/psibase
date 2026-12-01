@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <psibase/AccountNumber.hpp>
 #include <psibase/MethodNumber.hpp>
@@ -44,17 +45,54 @@ namespace UserService
    using EventMerkleTable = psibase::Table<EventMerkleRecord, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(EventMerkleTable)
 
+   // One index of an event table. The record is one byte, and that byte is
+   // what stands for the index in its keys (it is stored on every chain
+   // that has an index: a second member would be a record no chain's
+   // stored rows decode as):
+   // - 0xff: no column, the rows themselves
+   // - below 0x80: the index over that column
+   // - 0x80 | first << 4 | second: the index over two columns, `first`
+   //   one of the event's first 7 and `second` one of its first 16
+   //   (Events::addCompositeIndex)
+   // Within the keys of one value of its columns an index has the rows in
+   // their order.
    struct SecondaryIndexInfo
    {
       std::uint8_t indexNum = 0xff;
-      // TODO: allow indexes over multiple columns
-      std::span<const std::uint8_t> columns() const
+
+      static constexpr std::uint8_t maxColumn          = 0x7f;
+      static constexpr std::uint8_t maxCompositeFirst  = 6;
+      static constexpr std::uint8_t maxCompositeSecond = 15;
+      static constexpr SecondaryIndexInfo composite(std::uint8_t first, std::uint8_t second)
+      {
+         return {static_cast<std::uint8_t>(0x80 | (first << 4) | second)};
+      }
+      constexpr bool isComposite() const { return indexNum >= 0x80 && indexNum != 0xff; }
+      // The columns of an index over two
+      constexpr std::uint8_t first() const { return (indexNum >> 4) & 7; }
+      constexpr std::uint8_t second() const { return indexNum & 15; }
+      struct Columns
+      {
+         std::uint8_t        values[2];
+         std::uint8_t        count;
+         const std::uint8_t* begin() const { return values; }
+         const std::uint8_t* end() const { return values + count; }
+         std::size_t         size() const { return count; }
+      };
+      // The columns whose values are in the index's keys, in their order
+      constexpr Columns columns() const
       {
          if (indexNum == 0xffu)
-            return {};
+            return {{0, 0}, 0};
+         else if (isComposite())
+            return {{first(), second()}, 2};
          else
-            return {&indexNum, 1};
+            return {{indexNum, 0}, 1};
       }
+      // The byte that stands for the index in its keys
+      constexpr std::uint8_t id() const { return indexNum; }
+      // An index over one column: the column's number and one; 0 for the
+      // rows themselves. (Not to be asked of an index over two.)
       int getPos() const
       {
          if (indexNum == 0xff)

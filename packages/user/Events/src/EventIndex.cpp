@@ -109,7 +109,7 @@ namespace
          for (const auto& index : indexes->indexes)
          {
             psio::to_key(EventIndexTable{db, (*row)->service(), (*row)->type()}, key);
-            psio::to_key(index.indexNum, key);
+            psio::to_key(index.id(), key);
             for (const auto& column : index.columns())
                columnToKey(*type, value, column, key);
             psio::to_key(eventNum, key);
@@ -147,7 +147,7 @@ namespace
       }
       else
       {
-         key.push_back(item.info.indexNum);
+         key.push_back(item.info.id());
       }
       auto prefixLen = key.size();
       key.insert(key.end(), item.nextKey.begin(), item.nextKey.end());
@@ -178,7 +178,7 @@ namespace
          auto               events = EventConfig{}.openEvents(item.db, KvMode::read);
          const EventSchema* type   = cache.getSchemaType({}, item.db, item.service, item.event);
          std::vector<char>  subkey{key.begin(), key.begin() + prefixLen};
-         subkey.back() = item.info.indexNum;
+         subkey.back() = item.info.id();
          bool more     = processRows(
              [&]
              {
@@ -346,7 +346,7 @@ void queueIndexChanges(std::uint64_t historyEnd)
                }
                else
                {
-                  key.push_back(info.indexNum);
+                  key.push_back(info.id());
                }
                std::uint32_t size =
                    psibase::raw::kvGreaterEqual(handle, key.data(), key.size(), key.size());
