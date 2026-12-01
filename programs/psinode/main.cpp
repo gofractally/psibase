@@ -520,6 +520,8 @@ struct EventStats
    std::uint64_t dispatchWaitMicros   = 0;
    std::uint64_t dispatchLate         = 0;  // of those, given up on
    std::uint64_t dispatchLapped       = 0;  // the dispatch thread was written over
+   std::uint64_t socketsShed          = 0;  // connections closed "too slow" for their backlog
+   std::uint64_t socketsRefused       = 0;  // subscriptions over --max-websockets
    std::uint64_t indexedBlocks        = 0;
    std::uint64_t indexLagWaits        = 0;  // waits for the indexer between transactions
    std::uint64_t indexLagWaitMicros   = 0;
@@ -536,6 +538,8 @@ PSIO_REFLECT(EventStats,
              dispatchWaitMicros,
              dispatchLate,
              dispatchLapped,
+             socketsShed,
+             socketsRefused,
              indexedBlocks,
              indexLagWaits,
              indexLagWaitMicros,
@@ -741,6 +745,12 @@ void write_om_events(const Perf& perf, auto& stream)
            count(e.dispatchLate));
    counter("psinode_events_dispatch_lapped", "",
            "Times the socket dispatch thread was written over", count(e.dispatchLapped));
+   counter("psinode_events_sockets_shed", "",
+           "Connections closed as too slow while the socket dispatch thread was behind",
+           count(e.socketsShed));
+   counter("psinode_events_sockets_refused", "",
+           "Subscriptions refused because the node had as many subscribers as it takes",
+           count(e.socketsRefused));
    counter("psinode_events_indexed_blocks", "", "Blocks whose history was indexed",
            count(e.indexedBlocks));
    counter("psinode_events_index_lag_waits", "",
@@ -1192,6 +1202,8 @@ Perf get_perf(const SharedState& state)
           .dispatchWaitMicros  = read(c.lagWaitMicros),
           .dispatchLate        = read(c.lagExceeded),
           .dispatchLapped      = read(c.lapped),
+          .socketsShed         = read(c.shed),
+          .socketsRefused      = read(c.refused),
           .indexedBlocks       = read(c.indexedBlocks),
           .indexLagWaits       = read(c.indexLagWaits),
           .indexLagWaitMicros  = read(c.indexLagWaitMicros),
@@ -1606,7 +1618,10 @@ void run(const std::string&              db_path,
    // It reads them out of the node's event ring, which is therefore
    // there whether or not the node serves sockets
    if (auto hub = sharedState->uiEvents())
+   {
+      hub->lagBudgetMs = psibase::eventLimits().lagBudgetMs.load();
       hub->start();
+   }
    auto proofSystem = sharedState->getSystemContext();
 
    // Usage metering: continue from the stored counters and tell the
@@ -2503,6 +2518,12 @@ int main(int argc, char* argv[])
        "with the reason \"too many subscribers\". (When the thread that serves them falls more "
        "than 50 ms behind the chain, the hundredth of them with the most waiting is closed with "
        "the reason \"too slow\")");
+   opt("socket-lag-budget",
+       po::value<std::uint32_t>()->default_value(50)->value_name("ms")->notifier(
+           [](std::uint32_t ms) { psibase::eventLimits().lagBudgetMs = ms; }),
+       "How far the thread that serves event subscriptions may be behind the chain. The chain "
+       "waits for it at most this long, once; and each transaction it comes to this late closes "
+       "the hundredth of the subscribed connections with the most waiting (\"too slow\")");
    opt("ui-events", po::value(&ui_events)->default_value(true, "on"),
        "Keep the UI events that services emit and deliver them to the WebSockets that subscribe. "
        "Off, a node keeps none and nobody can subscribe");
