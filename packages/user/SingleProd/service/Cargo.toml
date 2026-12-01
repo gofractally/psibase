@@ -26,6 +26,7 @@ serde.workspace = true
 
 [package.metadata.psibase.dependencies]
 Tokens = "0.29.0"
+Tokens2 = "0.29.0"
 Symbol = "0.29.0"
 Transact = "0.29.0"
 TransactService = "0.29.0"

@@ -8,12 +8,11 @@ pub mod service {
     use crate::CRED_SYS;
     use psibase::services::{
         tokens::{Quantity, Wrapper as Tokens},
+        tokens2::{Address, Wrapper as Tokens2},
         transact::{ServiceMethod, Wrapper as Transact},
-        virtual_server::Wrapper as VirtualServer,
+        virtual_server::{fuel_address, Wrapper as VirtualServer},
     };
     use psibase::*;
-
-    const VSERVER: AccountNumber = VirtualServer::SERVICE;
 
     #[action]
     fn init() {
@@ -164,8 +163,24 @@ pub mod service {
         Tokens::call().debit(sys, get_sender(), amount, "".into());
         Tokens::call().credit(sys, CRED_SYS, amount, "".into());
         Tokens::call_as(CRED_SYS).debit(sys, SERVICE, amount, "".into());
-        Tokens::call_as(CRED_SYS).credit(sys, VSERVER, amount, "".into());
-        VirtualServer::call_as(CRED_SYS).buy_res_sub(amount, id.to_string());
+
+        // A credential's fuel is the named reserve of `cred-sys` that carries its
+        // id: bought, like all fuel, with a transfer in the tokens2 token resources
+        // are billed in. NOT PORTED: what was taken from the issuer above is the old
+        // token service's, so until this service takes its payment in tokens2,
+        // `cred-sys` has nothing to make this transfer with.
+        let fuel_token = VirtualServer::call()
+            .get_billing_token()
+            .expect("Billing not initialized");
+        Tokens2::call_as(CRED_SYS).transfer(
+            fuel_token,
+            Address::own(CRED_SYS),
+            fuel_address(CRED_SYS, Some(&id.to_string())),
+            amount,
+            "".into(),
+            Vec::new(),
+            false,
+        );
     }
 
     /// Gets the fingerprint of the specified credential pubkey

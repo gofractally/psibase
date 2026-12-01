@@ -5,7 +5,8 @@ mod service {
         producers::Wrapper as Producers,
         symbol::Wrapper as Symbol,
         tokens::{Precision, Quantity, TokenFlags, TokenRecord, Wrapper as Tokens},
-        virtual_server::Wrapper as VirtualServer,
+        tokens2::{Address, Wrapper as Tokens2, STATE_ACCEPT},
+        virtual_server::{fuel_address, Wrapper as VirtualServer},
     };
     use psibase::FlagsType;
     use psibase::*;
@@ -49,9 +50,24 @@ mod service {
     }
 
     /// Point resource fees at the producer. Billing stays disabled.
+    ///
+    /// Resources are billed in a tokens2 token, and the system token this
+    /// service makes is still the old token service's (NOT PORTED: it is
+    /// untransferable, which tokens2 has no way to say yet). So this makes a
+    /// second token, in tokens2, with the same precision and supply, for
+    /// resources alone; this service owns it.
     #[action]
     fn init_billing() {
-        VirtualServer::call_as(VirtualServer::SERVICE).init_billing(producer());
+        let token = Tokens2::call().create(Precision::new(PRECISION).unwrap(), MAX_SUPPLY.into());
+        // Ownership is offered to the creator; take it if it did not land.
+        let nft = Tokens2::call().getToken(token).unwrap().nft;
+        if Nft::call().getNft(nft).map(|n| n.owner) != Some(Wrapper::SERVICE) {
+            Nft::call().debit(nft, "".into());
+        }
+        let producer = producer();
+        // Fees are paid into the producer's balance: it accepts the token.
+        Tokens2::call_from(producer).setState(token, STATE_ACCEPT);
+        VirtualServer::call_as(VirtualServer::SERVICE).init_billing(producer, token);
     }
 
     /// Mint the full supply, fill the producer's resource buffer, and give
@@ -72,8 +88,22 @@ mod service {
                 .checked_mul(100)
                 .unwrap(),
         );
-        Tokens::call().credit(tid, VirtualServer::SERVICE, resources, "".into());
-        VirtualServer::call().buy_res_for(resources, producer, None);
+        // The producer's fuel: minted in the billing token and transferred into
+        // its fuel escrow. The same amount of the system token is left out of
+        // what the producer is given below, as it was when fuel was bought with it.
+        let fuel_token = VirtualServer::call()
+            .get_billing_token()
+            .expect("billing not initialized");
+        Tokens2::call().mint(fuel_token, resources, "initial fuel".into());
+        Tokens2::call().transfer(
+            fuel_token,
+            Address::own(Wrapper::SERVICE),
+            fuel_address(producer, None),
+            resources,
+            "".into(),
+            Vec::new(),
+            false,
+        );
 
         let remaining = supply - resources;
         Tokens::call().credit(tid, producer, remaining, "system token".into());

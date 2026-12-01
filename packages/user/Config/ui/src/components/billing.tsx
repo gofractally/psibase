@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { useSetEnableBilling } from "@/hooks/use-set-enable-billing";
 import { useSetFeeReceiverAccount } from "@/hooks/use-set-fee-receiver-account";
@@ -53,12 +53,21 @@ export const Billing = ({ systemToken, systemTokenLoading }: BillingProps) => {
         };
     }, [billingConfig]);
 
+    // The token resources are billed in: a token of the service on `tokens2`,
+    // named by its number. There is no token of the network's to default to.
+    const [billingTokenId, setBillingTokenId] = useState("");
+    const billingToken = /^[1-9][0-9]*$/.test(billingTokenId)
+        ? Number(billingTokenId)
+        : null;
+
     const billingForm = useAppForm({
         defaultValues: computedInitialValues,
         onSubmit: async (data: { value: BillingFormData }) => {
             resetFeeReceiver();
+            if (billingToken === null) return;
             await setFeeReceiverAccount([
                 data.value.tokenFeeReceiverAccount.account,
+                billingToken,
             ]);
             billingForm.reset(data.value);
         },
@@ -122,6 +131,23 @@ export const Billing = ({ systemToken, systemTokenLoading }: BillingProps) => {
                     }}
                 >
                     <div className="space-y-4">
+                        {!hasFeeReceiverAccount && (
+                            <div>
+                                <Label htmlFor="billing-token-id">
+                                    Billing token (id in tokens2)
+                                </Label>
+                                <input
+                                    id="billing-token-id"
+                                    className="border-input mt-1 block w-40 rounded-md border bg-transparent px-3 py-1 text-sm"
+                                    inputMode="numeric"
+                                    value={billingTokenId}
+                                    onChange={(e) =>
+                                        setBillingTokenId(e.target.value.trim())
+                                    }
+                                    placeholder="Token id"
+                                />
+                            </div>
+                        )}
                         <div>
                             <FieldAccountExisting
                                 form={billingForm}
@@ -130,9 +156,7 @@ export const Billing = ({ systemToken, systemTokenLoading }: BillingProps) => {
                                 }}
                                 label="Billing fees paid to:"
                                 placeholder="Enter account name"
-                                disabled={
-                                    !systemToken?.id || hasFeeReceiverAccount
-                                }
+                                disabled={hasFeeReceiverAccount}
                                 description={undefined}
                                 onValidate={undefined}
                             />
@@ -157,7 +181,7 @@ export const Billing = ({ systemToken, systemTokenLoading }: BillingProps) => {
                                             <Button
                                                 type="submit"
                                                 disabled={
-                                                    !systemToken?.id ||
+                                                    billingToken === null ||
                                                     hasFeeReceiverAccount ||
                                                     !isSaveEnabled
                                                 }

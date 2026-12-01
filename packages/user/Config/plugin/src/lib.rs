@@ -219,10 +219,10 @@ impl Symbol for ConfigPlugin {
 }
 
 impl VirtualServer for ConfigPlugin {
-    fn init_billing(fee_receiver: String) -> Result<(), Error> {
+    fn init_billing(fee_receiver: String, token_id: u32) -> Result<(), Error> {
         set_propose_latch(Some(VIRTUAL_SERVER))?;
 
-        virtual_server::plugin::admin::init_billing(&fee_receiver)
+        virtual_server::plugin::admin::init_billing(&fee_receiver, token_id)
     }
 
     fn set_specs(specs: ServerSpecs) -> Result<(), Error> {

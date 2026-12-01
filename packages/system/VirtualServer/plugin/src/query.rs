@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::bindings::tokens::plugin as TokensPlugin;
+use crate::bindings::tokens2::plugin as TokensPlugin;
 use crate::errors::ErrorType;
 use psibase::services::tokens::Decimal;
 use psibase_plugin::host::server;
@@ -68,11 +68,14 @@ struct BillingConfigData {
 struct InternalBillingConfig {
     enabled: bool,
     fee_receiver: Option<String>,
+    token: Option<u32>,
 }
 
 pub struct BillingConfig {
     pub enabled: bool,
     pub fee_receiver: Option<String>,
+    /// The token resources are billed in; none before billing is initialized.
+    pub token: Option<u32>,
 }
 
 pub fn get_billing_config() -> Result<BillingConfig, Error> {
@@ -80,6 +83,7 @@ pub fn get_billing_config() -> Result<BillingConfig, Error> {
         getBillingConfig {
             enabled
             feeReceiver
+            token
         }
     }"#;
 
@@ -95,11 +99,13 @@ pub fn get_billing_config() -> Result<BillingConfig, Error> {
         .unwrap_or(InternalBillingConfig {
             enabled: false,
             fee_receiver: None,
+            token: None,
         });
 
     Ok(BillingConfig {
         enabled: config.enabled,
         fee_receiver: config.fee_receiver.filter(|s| !s.trim().is_empty()),
+        token: config.token,
     })
 }
 
@@ -107,13 +113,14 @@ pub fn billing_enabled() -> Result<bool, Error> {
     Ok(get_billing_config()?.enabled)
 }
 
-pub fn should_auto_refill_gas_tank(user: &str) -> Result<bool, Error> {
-    let Some(sys_id) = TokensPlugin::helpers::fetch_network_token()? else {
+/// Whether the signed-in user has any of the billing token to refill with.
+pub fn should_auto_refill_gas_tank() -> Result<bool, Error> {
+    let Some(token_id) = get_billing_config()?.token else {
         return Ok(false);
     };
 
-    let balances = TokensPlugin::helpers::get_user_balances(user)?;
-    let Some(row) = balances.into_iter().find(|row| row.token_id == sys_id) else {
+    let balances = TokensPlugin::helpers::get_user_balances()?;
+    let Some(row) = balances.into_iter().find(|row| row.token_id == token_id) else {
         return Ok(false);
     };
 

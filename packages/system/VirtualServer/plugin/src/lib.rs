@@ -3,8 +3,6 @@ mod bindings;
 
 mod errors;
 mod query;
-use std::str::FromStr;
-
 use errors::ErrorType;
 
 use bindings::exports::virtual_server::plugin as Exports;
@@ -15,7 +13,8 @@ use Exports::{
 };
 
 use bindings::host::accounts as HostAccounts;
-use bindings::tokens::plugin as TokensPlugin;
+use bindings::tokens2::plugin as TokensPlugin;
+use psibase::services::tokens2::KIND_FUEL;
 use psibase::AccountNumber;
 use psibase_plugin::*;
 
@@ -48,16 +47,18 @@ fn to_ppm(pct: String) -> Result<u32, Error> {
     Ok(ppm as u32)
 }
 
-fn get_sys() -> Result<u32, Error> {
-    TokensPlugin::helpers::fetch_network_token()?
-        .ok_or_else(|| -> Error { ErrorType::NetworkTokenNotFound.into() })
+/// The token resources are billed in.
+fn get_token() -> Result<u32, Error> {
+    query::get_billing_config()?
+        .token
+        .ok_or_else(|| -> Error { ErrorType::BillingTokenNotFound.into() })
 }
 
 impl Admin for VirtualServerPlugin {
-    fn init_billing(fee_receiver: String) -> Result<(), Error> {
+    fn init_billing(fee_receiver: String, token_id: u32) -> Result<(), Error> {
         assert_caller(&["config"], "init_billing");
 
-        VirtualServer::add_to_tx().init_billing(fee_receiver.parse().unwrap());
+        VirtualServer::add_to_tx().init_billing(fee_receiver.parse().unwrap(), token_id);
         Ok(())
     }
 
@@ -134,7 +135,7 @@ impl Admin for VirtualServerPlugin {
 // If `force` is false, the refill will only occur if the user's current resource balance
 //   is less than the minimum threshold (a percentage of their total capacity).
 fn refill_to_capacity(capacity: Option<u64>, force: bool) -> Result<(), Error> {
-    let sys_id = get_sys()?;
+    let token_id = get_token()?;
 
     // Calculate amount to refill
     let user = HostAccounts::api::get_current_user()
@@ -159,16 +160,20 @@ fn refill_to_capacity(capacity: Option<u64>, force: bool) -> Result<(), Error> {
         return Ok(());
     }
 
-    let amount_str = TokensPlugin::helpers::u64_to_decimal(sys_id, amount)?;
+    let amount_str = TokensPlugin::helpers::u64_to_decimal(token_id, amount)?;
 
-    // Refill
-    TokensPlugin::user::credit(
-        sys_id,
+    // Refill: a transfer from the user's balance into their fuel, which the
+    // resource service holds (`vserver.<user>.fuel`). The service is not part
+    // of it; the action after it only raises the CPU limit of the transaction
+    // the refill travels in to what the fuel then affords.
+    TokensPlugin::transfer::deposit(
+        token_id,
         &host::client::get_receiver(),
+        KIND_FUEL,
         &amount_str,
         "Refilling resource buffer",
     )?;
-    VirtualServer::add_to_tx().buy_res(Quantity::new(amount));
+    VirtualServer::add_to_tx().refresh_res();
 
     Ok(())
 }
@@ -189,8 +194,8 @@ impl Billing for VirtualServerPlugin {
             "resize_and_fill_gas_tank",
         );
 
-        let sys_id = get_sys()?;
-        let capacity = TokensPlugin::helpers::decimal_to_u64(sys_id, &new_capacity)?;
+        let token_id = get_token()?;
+        let capacity = TokensPlugin::helpers::decimal_to_u64(token_id, &new_capacity)?;
         VirtualServer::add_to_tx().conf_buffer(Some(ServiceTables::BufferConfig {
             capacity,
             threshold_percent: DEFAULT_AUTO_FILL_THRESHOLD_PERCENT,
@@ -199,29 +204,20 @@ impl Billing for VirtualServerPlugin {
         refill_to_capacity(Some(capacity), true)
     }
 
-    fn donate_gas(user: String, amount: String) -> Result<(), Error> {
+    fn donate_gas(user: String, _amount: String) -> Result<(), Error> {
         assert_caller(
             &["homepage", &host::client::get_receiver()],
             "fill_gas_tank_for",
         );
 
-        let sys_id = get_sys()?;
-        let amount_u64 = TokensPlugin::helpers::decimal_to_u64(sys_id, &amount)?;
-
-        TokensPlugin::user::credit(
-            sys_id,
-            &host::client::get_receiver(),
-            &amount,
-            &format!("Subsidizing resources for {}", user),
-        )?;
-
-        VirtualServer::add_to_tx().buy_res_for(
-            Quantity::new(amount_u64),
-            AccountNumber::from_str(&user).unwrap(),
-            None,
-        );
-
-        Ok(())
+        // Fuel for someone else is one transfer, from the donor's balance to
+        // `vserver.<user>.fuel`. The token service's plugin can pay into an
+        // escrow held for the signed-in user only (`transfer.deposit`), and a
+        // plugin can add actions on its own service only.
+        Err(ErrorType::NotAvailable(format!(
+            "the token service's plugin cannot yet pay into the fuel of another account ({user})"
+        ))
+        .into())
     }
 }
 
@@ -234,7 +230,7 @@ impl TransactInterface for VirtualServerPlugin {
             return Ok(());
         }
 
-        if !query::should_auto_refill_gas_tank(&account)? {
+        if !query::should_auto_refill_gas_tank()? {
             return Ok(());
         }
 

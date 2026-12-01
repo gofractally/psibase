@@ -57,16 +57,9 @@ use crate::math_utils::PPM;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
-use psibase::services::tokens::{Decimal, Precision, Quantity, Wrapper as Tokens};
+use crate::fuel;
+use psibase::services::tokens::{Decimal, Precision, Quantity};
 use psibase::*;
-
-pub(crate) fn relay_sub_account(resource: ResourceType) -> Option<String> {
-    Some(format!("{}:relay", resource.name().to_lowercase()))
-}
-
-fn relay_sub(resource: ResourceType) -> String {
-    UserSettings::to_sub_account_key(crate::Wrapper::SERVICE, relay_sub_account(resource))
-}
 
 /// This is a constant product curve, where the fundamental equation is XY = k. In this case,
 /// we derive X = (x+x0) and Y = (y+y0) where x0 and y0 are virtual offsets.
@@ -238,6 +231,30 @@ pub(crate) fn check_curve_params(max_reserve: u64, max_capacity: u64, curve_d: u
 }
 
 use psibase::services::transact::Wrapper as Transact;
+
+/// What the first deposit into a relay's escrow allocates in `tokens2` when the
+/// escrow is listed in this service's own balance record, which is where it
+/// goes while that record has room: the record grows by one entry.
+pub(crate) const RELAY_OPEN_INLINE_BYTES: u64 = 23;
+
+/// Upper bound on the bytes of objective state allocated by a movement between
+/// this service's balance and a relay's escrow.
+///
+/// Only the first deposit allocates; the escrow is kept when empty, and this
+/// service's record keeps its size after it. A balance record lists at most 16
+/// escrows, and anybody can open one in another account's name, so the record
+/// can be full when the relay is first paid into: the relay's escrow is then a
+/// row of its own (key and value, with no memo and no data), which is the
+/// larger case and the bound.
+///
+/// Measured, not estimated: tests/chain.rs asserts both numbers against what
+/// `Transact` attributed to the system account
+/// (`settlement_pays_an_accepting_fee_receiver`,
+/// `settlement_opens_the_relay_in_a_full_record`). Requalify them when the
+/// rows of `tokens2` (its `RecordTable` and `EscrowTable`) or the serialization
+/// format change.
+pub(crate) const RELAY_OPEN_MAX_BYTES: u64 = 106;
+
 impl CapacityPricing {
     pub(crate) fn resource(&self) -> ResourceType {
         ResourceType::from_id(self.resource_id)
@@ -287,7 +304,7 @@ impl CapacityPricing {
     pub fn initialize(resource: ResourceType, max_capacity: u64, curve_d: u64, fee_ppm: u32) {
         // Since reducing the reserve (burning) is supported, we can initialize
         //   the reserve now at u64::MAX and then reduce it later (if needed) when
-        //   the total system token supply is known.
+        //   the billing token's supply is known.
         let max_reserve = u64::MAX;
 
         assert!(fee_ppm <= PPM as u32, "fee_ppm must be <= 1,000,000");
@@ -313,11 +330,6 @@ impl CapacityPricing {
             .unwrap();
     }
 
-    /// Creates the relay sub-account that holds reserve tokens for `resource`.
-    pub fn create_relay(resource: ResourceType) {
-        Tokens::call().createSub(relay_sub(resource));
-    }
-
     pub fn get(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
         CapacityPricingTable::read().get_index_pk().get(&id)
@@ -327,15 +339,10 @@ impl CapacityPricing {
         Self::get(resource).expect("Capacity pricing not initialized")
     }
 
-    /// Live reserve-token balance held in the relay sub-account
+    /// Live reserve-token balance held in the relay's escrow
     fn actual_relay_balance(&self) -> u64 {
         match BillingConfig::get() {
-            Some(config) => {
-                Tokens::call()
-                    .getSubBal(config.sys, relay_sub(self.resource()))
-                    .unwrap_or(0.into())
-                    .value
-            }
+            Some(config) => fuel::balance(config.token, fuel::relay(self.resource())),
             None => 0,
         }
     }
@@ -456,24 +463,22 @@ impl CapacityPricing {
         );
     }
 
-    /// Moves `delta` system tokens between vserver's primary balance and the relay
-    /// subaccount (positive = into the relay, negative = out).
+    /// Moves `delta` billing tokens between vserver's own balance and the relay's
+    /// escrow (positive = into the relay, negative = out).
     pub(crate) fn settle_relay(resource: ResourceType, delta: i128) {
-        let sys = BillingConfig::get_assert().sys;
-        let sub = relay_sub(resource);
+        let token = BillingConfig::get_assert().token;
         if delta == 0 {
             return;
         }
 
-        // [DB WRITE] Possible allocation - Therefore must be attributed to the system account.
-        // Consider finding a way to guarantee avoiding this allocation, which would avoid the need to
-        // attribute it to the system account.
-        const RELAY_BALANCE_RECORD_BYTES: u64 = 64;
-        Transact::call().systemWrite(RELAY_BALANCE_RECORD_BYTES);
+        // [DB WRITE] The first deposit opens the relay's escrow, which allocates;
+        // nothing after it does (the escrow is kept when empty). It is attributed
+        // to the system account because user billing is over by now.
+        Transact::call().systemWrite(RELAY_OPEN_MAX_BYTES);
         if delta > 0 {
-            Tokens::call().toSub(sys, sub, Quantity::new(delta as u64));
-        } else if delta < 0 {
-            Tokens::call().fromSub(sys, sub, Quantity::new((-delta) as u64));
+            fuel::transfer(token, fuel::own(), fuel::relay(resource), delta as u64);
+        } else {
+            fuel::transfer(token, fuel::relay(resource), fuel::own(), (-delta) as u64);
         }
         Transact::call().systemWrite(0);
     }
@@ -507,7 +512,7 @@ impl CapacityPricing {
 /// been initialized (in which case decimals fall back to displaying raw values).
 fn sys_token_precision() -> Precision {
     BillingConfig::get()
-        .map(|_| BillingConfig::get_sys_token().precision)
+        .map(|_| BillingConfig::precision())
         .unwrap_or_else(|| Precision::new(0).unwrap())
 }
 
@@ -517,17 +522,17 @@ fn sys_decimal(value: u64) -> Decimal {
 
 #[ComplexObject]
 impl CapacityPricing {
-    /// Reserve tokens required by the current curve position, denominated in the system token.
+    /// Reserve tokens required by the current curve position, denominated in the billing token.
     pub async fn reserve(&self) -> Decimal {
         sys_decimal(self.required_reserve())
     }
 
-    /// Max reserve tokens that may be sold into the relay, denominated in the system token.
+    /// Max reserve tokens that may be sold into the relay, denominated in the billing token.
     pub async fn max_reserve(&self) -> Decimal {
         sys_decimal(self.max_reserve)
     }
 
-    /// Spot price, denominated in the system token.
+    /// Spot price, denominated in the billing token.
     pub async fn spot_price(&self) -> Decimal {
         let price = self
             .curve()
@@ -547,13 +552,13 @@ impl CapacityPricing {
     }
 
     /// Reserve tokens owed to the relay but not yet deposited,
-    /// denominated in the system token.
+    /// denominated in the billing token.
     pub async fn relay_shortfall(&self) -> Decimal {
         sys_decimal(self.relay_net().max(0) as u64)
     }
 
     /// Reserve tokens in the relay beyond what the curve expects,
-    /// denominated in the system token.
+    /// denominated in the billing token.
     pub async fn relay_excess(&self) -> Decimal {
         sys_decimal((-self.relay_net()).max(0) as u64)
     }

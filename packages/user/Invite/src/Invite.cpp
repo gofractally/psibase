@@ -12,6 +12,7 @@
 #include <services/user/Nft.hpp>
 #include <services/user/REvents.hpp>
 #include <services/user/Tokens.hpp>
+#include <services/user/Tokens2.hpp>
 
 #include <psibase/Actor.hpp>
 #include "psibase/crypto.hpp"
@@ -241,8 +242,16 @@ void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
       uint64_t amount          = std::min(per_account, std_buffer_cost);
 
       to<Tokens>().fromSub(sys, sub_account, amount);
-      to<Tokens>().credit(sys, VirtualServer::service, amount, "");
-      to<VirtualServer>().buy_res_for(amount, newAccount, "");
+      // Fuel is bought with a transfer, in the tokens2 token resources are billed
+      // in, into the new account's fuel. NOT PORTED: what an invite holds is still
+      // the old token service's (the lines around this one), so until this service
+      // takes its payment in tokens2 it has nothing to make this transfer with.
+      auto fuelToken = to<VirtualServer>().get_billing_token();
+      check(fuelToken.has_value(), "billing is not initialized");
+      to<Tokens2>().transfer(
+          *fuelToken, Tokens2Address::own(Invite::service),
+          VirtualServer::fuelAddress(newAccount), Quantity{amount}, psibase::Memo{""},
+          std::vector<std::uint8_t>{}, false);
 
       if (invite->numAccounts == 0)
       {

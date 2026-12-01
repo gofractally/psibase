@@ -43,8 +43,8 @@ pub mod tables {
     #[serde(rename_all = "camelCase")]
     #[graphql(complex)]
     pub struct BillingConfig {
-        /// ID of the system token used for resource billing
-        pub sys: TID,
+        /// The `tokens2` token resources are billed in
+        pub token: TID,
 
         /// Account number that receives all resource billing fees
         pub fee_receiver: AccountNumber,
@@ -167,7 +167,7 @@ pub mod tables {
         /// that the client should not attempt to automatically manage the account's buffer.
         pub threshold_percent: u8,
 
-        /// The total capacity of the account's buffer used to reserve system tokens.
+        /// The total capacity of the account's buffer used to reserve billing tokens.
         pub capacity: u64,
     }
 

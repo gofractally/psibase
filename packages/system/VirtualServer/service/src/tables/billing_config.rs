@@ -1,24 +1,21 @@
 use crate::tables::tables::*;
 
 use async_graphql::ComplexObject;
-use psibase::services::tokens::{TokenRecord, Wrapper as Tokens};
+use psibase::services::tokens::{Precision, TID};
+use psibase::services::tokens2::{TokenRow, Wrapper as Tokens2};
 use psibase::*;
 
 impl BillingConfig {
-    pub fn initialize(fee_receiver: AccountNumber) {
+    pub fn initialize(fee_receiver: AccountNumber, token: TID) {
         let table = BillingConfigTable::read_write();
         assert!(
             table.get_index_pk().get(&()).is_none(),
             "Billing already initialized",
         );
 
-        let sys = Tokens::call()
-            .getSysToken()
-            .expect("System token not found");
-
         table
             .put(&BillingConfig {
-                sys: sys.id,
+                token,
                 fee_receiver,
                 enabled: false,
             })
@@ -53,9 +50,17 @@ impl BillingConfig {
         table.put(&config).unwrap();
     }
 
-    pub fn get_sys_token() -> TokenRecord {
+    /// The token resources are billed in.
+    pub fn get_token() -> TokenRow {
         let config = Self::get_assert();
-        Tokens::call().getToken(config.sys)
+        Tokens2::call()
+            .getToken(config.token)
+            .expect("Billing token not found")
+    }
+
+    /// The decimal places of the billing token.
+    pub fn precision() -> Precision {
+        Precision::new(Self::get_token().precision).unwrap()
     }
 }
 

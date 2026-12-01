@@ -32,3 +32,8 @@ pub fn set_sub(user: AccountNumber, sub_account: String) {
 pub fn is_billed(account: AccountNumber, sub_account: &Option<String>) -> bool {
     get_billable_account() == Some(account) && get_sub(account) == *sub_account
 }
+
+/// The balance the running transaction is billed to, if it has one yet.
+pub fn billed() -> Option<(AccountNumber, Option<String>)> {
+    get_billable_account().map(|account| (account, get_sub(account)))
+}
