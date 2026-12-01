@@ -158,7 +158,11 @@ namespace psibase
       void publish() { published_.store(tail_, std::memory_order_seq_cst); }
       /// Everything written so far was written by `now` and may be given
       /// back to the system `lifetimeMs` later; gives back what is due.
-      void release(std::uint64_t now, std::uint64_t lifetimeMs);
+      /// Nothing at or beyond `keep` is given back, however old (a reader
+      /// that is never to lose anything has not read it yet).
+      void release(std::uint64_t now,
+                   std::uint64_t lifetimeMs,
+                   std::uint64_t keep = ~std::uint64_t{0});
 
       // ---- readers ----
 
@@ -470,16 +474,17 @@ namespace psibase
       /// Every event is written, subscribed to or not (a tester reads them
       /// all through `tap`). Set before start.
       bool keepAll = false;
-      /// Every history event is written, subscribed to or not: a node
-      /// that indexes history has a reader for them at all times. Then
-      /// only UI events that nobody was subscribed to leave a block
-      /// incomplete. Set before start.
-      bool keepHistory = false;
+      /// Whether sockets may subscribe (the HTTP server says). The ring
+      /// and its readers do not depend on it.
+      std::atomic<bool> serveSockets{false};
       /// For how long the chain thread waits, once, for a dispatch thread
       /// that has not read the transaction before the one just published.
       /// 0: it never waits. (The owner's rule: the other threads are one
       /// transaction of events behind; 50 ms is the lag allowed.)
       std::uint64_t lagBudgetMs = 50;
+      /// The same for the history indexer within a block. (At the end of
+      /// a block the indexer is waited for without limit.)
+      std::uint64_t indexLagBudgetMs = 50;
       /// Whether that is checked after every transaction, or only when a
       /// block ends
       static constexpr bool lagCheckedPerTransaction = true;
@@ -504,6 +509,54 @@ namespace psibase
       /// and done everything asked of it (a tester, before it looks at
       /// what `tap` was given). In manual mode: pump().
       void drain();
+
+      // ---- the history indexer: the ring's second reader ----
+      //
+      // It differs from the dispatch thread in what it is owed: it is
+      // never skipped, reset or written over. While a block is being
+      // indexed every history event is written, the writer waits rather
+      // than come round to what the indexer has not read, and memory the
+      // indexer has not read is not given back.
+
+      /// Chain thread: `block` is indexed from here on. The indexer's
+      /// cursor is put at the tail, where the block's records begin.
+      void indexBegin(UiEventBlock& block);
+      /// Chain thread: everything of `block` is published. Returns where
+      /// its records end: the indexer has the block when its cursor is
+      /// there.
+      std::uint64_t indexEnd(UiEventBlock& block);
+      /// Any thread: the block is no longer indexed (it is finished, was
+      /// given up, or the indexer could not go on). Whoever waits for the
+      /// indexer stops waiting.
+      void indexStop();
+      /// Any thread: wakes the indexer if it sleeps in indexWait
+      void indexWake();
+      /// Indexer thread: copies the history events published and not yet
+      /// read, up to position `end`, into `dest` as
+      /// [u32 size][u64 service][the packed UiEvent] one after another,
+      /// and moves its cursor past them. Returns the bytes written. `full`:
+      /// the next one did not fit in `room`.
+      std::uint32_t indexRead(char* dest, std::uint32_t room, std::uint64_t end, bool& full);
+      /// Indexer thread: sleeps until something is published beyond its
+      /// cursor or indexWake is called. `recheck` is called after it has
+      /// said that it sleeps: true, and it does not sleep.
+      void indexWait(const std::function<bool()>& recheck);
+      std::uint64_t indexCursor() const { return indexCursor_.load(std::memory_order_seq_cst); }
+      /// The longest the chain thread waits for the indexer to make room
+      /// in the ring before the process is stopped with a message (0: no
+      /// limit). A tester sets it.
+      std::uint64_t indexWaitLimitMs = 0;
+      /// Chain thread: whether the ring is smaller than is safe for a
+      /// chain whose blocks may emit `eventsPerBlock` events: returns the
+      /// size it ought to have, once for each limit (to be warned of), or
+      /// 0 if it is large enough.
+      std::uint64_t ringShortOf(std::uint64_t eventsPerBlock);
+      /// What is done when the node cannot go on: a transaction's history
+      /// events do not fit the ring while they are being indexed. That is
+      /// this node's failure and not the transaction's (whether one
+      /// succeeds may not depend on a node's ring), so by default the
+      /// process says why and stops. A test sets it.
+      std::function<void(const char*)> onFatal;
 
       // ---- any thread ----
 
@@ -531,6 +584,18 @@ namespace psibase
          std::atomic<std::uint64_t> lagWaitMicros{0};
          std::atomic<std::uint64_t> lagExceeded{0};   // and went on without it
          std::atomic<std::uint64_t> lapped{0};        // the dispatch thread was written over
+         // The same for the indexer, which is always waited for in the end
+         std::atomic<std::uint64_t> indexLagWaits{0};
+         std::atomic<std::uint64_t> indexLagWaitMicros{0};
+         std::atomic<std::uint64_t> indexLagExceeded{0};
+         // The writer waited rather than write over what the indexer had
+         // not read
+         std::atomic<std::uint64_t> indexRoomWaits{0};
+         std::atomic<std::uint64_t> indexRoomWaitMicros{0};
+         // The chain thread waited at the end of a block for its index
+         std::atomic<std::uint64_t> indexEndWaits{0};
+         std::atomic<std::uint64_t> indexEndWaitMicros{0};
+         std::atomic<std::uint64_t> indexedBlocks{0};
       };
       Counters                   counters;
       const EventStream& ring() const { return dispatcher.stream(); }
@@ -560,7 +625,8 @@ namespace psibase
          std::uint64_t lastEnd   = 0;
          // The dispatch thread did not make it within the budget: it is
          // not waited for again until it has caught up
-         bool late = false;
+         bool late      = false;
+         bool indexLate = false;
       } w;
       std::atomic<std::uint64_t> tokens{0};
       // Whether `block` is the one being written (it is made that if it is
@@ -577,6 +643,14 @@ namespace psibase
       // it sleeps
       void published();
       void checkLag();
+      // Waits on chainWake until `pred`, at most `ms` (0: without limit)
+      template <typename P>
+      bool chainWait(std::uint64_t ms, P&& pred);
+      // Room for a record of `size` that the indexer has read past.
+      // Throws if the transaction's own records fill the ring.
+      void indexRoom(std::size_t size);
+      void fatal(const char* message);
+      std::uint64_t warnedFor = 0;
 
       // ---- between threads ----
 
@@ -584,6 +658,12 @@ namespace psibase
       // event is wanted
       std::atomic<std::int64_t> wanted_{0};
       std::atomic<std::uint64_t> cursor_{0};
+      // The indexer: whether a block is being indexed, how far it has
+      // read, and whether it sleeps
+      std::atomic<bool>          indexing_{false};
+      std::atomic<std::uint64_t> indexCursor_{0};
+      std::atomic<std::uint32_t> indexSleeping_{0};
+      void                       chainNotify();
       // Where the last record is that says what the head is (a block's
       // end, or that the head changed): where a dispatch thread that was
       // written over starts again

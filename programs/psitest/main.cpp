@@ -553,9 +553,11 @@ struct test_chain
          // Nothing expires and the dispatch thread is always waited for:
          // a test loses no event, however slow the machine is.
          const std::uint64_t forEver = std::uint64_t{24} * 60 * 60 * 1000;
-         eventHub = std::make_shared<psibase::UiEventHub>(std::size_t{256} << 20, forEver);
+         eventHub = std::make_shared<psibase::UiEventHub>(std::size_t{1} << 30, forEver);
          eventHub->keepAll     = true;
          eventHub->lagBudgetMs = forEver;
+         // (but a mistake in the hand-off with the indexer stops the test)
+         eventHub->indexWaitLimitMs = 120 * 1000;
          eventHub->tap = [this](const psibase::StreamedBlock& part,
                                 const psibase::EventStream&  stream)
          {

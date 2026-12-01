@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
 #include <tuple>
 
 namespace psibase
@@ -119,7 +122,7 @@ namespace psibase
       return tail_ - size;
    }
 
-   void EventStream::release(std::uint64_t now, std::uint64_t lifetimeMs)
+   void EventStream::release(std::uint64_t now, std::uint64_t lifetimeMs, std::uint64_t keep)
    {
       if (passed_.empty() ? tail_ >= freed_ + releaseStep
                           : tail_ >= passed_.back().pos + releaseStep)
@@ -130,6 +133,10 @@ namespace psibase
          // every reader's time for it has passed: a reader that is still
          // copying it finds that out from the clock when it has copied.
          auto end = passed_.front().pos;
+         // What a reader that loses nothing has not read stays, and is
+         // looked at again the next time
+         if (end > keep)
+            break;
          passed_.pop_front();
          // Not what the writer has come round to since
          const auto claimed = claimed_.load(std::memory_order_relaxed);
@@ -808,10 +815,25 @@ namespace psibase
       // Nobody wants it: it is not written. And what a transaction has
       // written and not published may not come round on itself (the ring
       // is far larger than what a block may emit).
-      const bool wanted = keepAll || wanted_.load(std::memory_order_relaxed) != 0 ||
-                          (keepHistory && kind == EventKind::history);
+      const bool indexed =
+          kind == EventKind::history && indexing_.load(std::memory_order_relaxed);
+      const bool wanted = keepAll || indexed || wanted_.load(std::memory_order_relaxed) != 0;
+      if (wanted && indexing_.load(std::memory_order_relaxed))
+         indexRoom(size);
       if (!wanted || ring.tail() + 2 * size + 1024 > ring.published() + ring.capacity())
       {
+         // History is never dropped, and whether a transaction succeeds
+         // never depends on a node's ring: a transaction whose events do
+         // not fit is this node's failure, not the transaction's. (Out of
+         // reach of the chain's limits with the ring a node has by
+         // default; ringShortOf says so beforehand.)
+         if (indexed)
+         {
+            fatal("event ring too small for this chain's event limits: one transaction emitted "
+                  "more history events than the ring holds; raise the ring's size or lower the "
+                  "chain's maxHistoryEvents");
+            return;
+         }
          w.skipped = true;
          count(counters.skipped);
          return;
@@ -829,6 +851,30 @@ namespace psibase
       ring.event(caller, kind, event);
       ++w.count;
       count(counters.written);
+   }
+
+   void UiEventHub::fatal(const char* message)
+   {
+      if (onFatal)
+      {
+         onFatal(message);
+         return;
+      }
+      std::fprintf(stderr, "Fatal: %s\n", message);
+      std::abort();
+   }
+
+   std::uint64_t UiEventHub::ringShortOf(std::uint64_t eventsPerBlock)
+   {
+      // Every event of a block at its largest, in one transaction, twice
+      // over: the indexer is at most a transaction behind, and a record
+      // may have to start again at the ring's front
+      const std::uint64_t need =
+          2 * (eventsPerBlock * EventStream::eventRecordSize(maxUiEventSize) + 4096);
+      if (need <= dispatcher.stream().capacity() || warnedFor == eventsPerBlock)
+         return 0;
+      warnedFor = eventsPerBlock;
+      return need;
    }
 
    void UiEventHub::rollback(UiEventBlock& block, const UiEventBlock::Mark& m)
@@ -865,14 +911,105 @@ namespace psibase
          w.told = true;
       count(counters.published);
       wake();
+      indexWake();
+   }
+
+   void UiEventHub::chainNotify()
+   {
+      if (chainWaiting_.load(std::memory_order_seq_cst))
+      {
+         {
+            std::lock_guard l{chainMutex};
+         }
+         chainWake.notify_all();
+      }
+   }
+
+   template <typename P>
+   bool UiEventHub::chainWait(std::uint64_t ms, P&& pred)
+   {
+      std::unique_lock l{chainMutex};
+      chainWaiting_.store(true, std::memory_order_seq_cst);
+      bool made = true;
+      if (ms)
+         made = chainWake.wait_for(l, std::chrono::milliseconds{ms}, pred);
+      else
+         chainWake.wait(l, pred);
+      chainWaiting_.store(false, std::memory_order_seq_cst);
+      return made;
+   }
+
+   namespace
+   {
+      std::uint64_t microsSince(std::chrono::steady_clock::time_point start)
+      {
+         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                               std::chrono::steady_clock::now() - start)
+                                               .count());
+      }
+   }  // namespace
+
+   void UiEventHub::indexRoom(std::size_t size)
+   {
+      // The writer never comes round to what the indexer has not read: it
+      // waits. (Twice the size: the record may have to start again at the
+      // ring's front; and room for the records that say what happened.)
+      auto&      ring = dispatcher.stream();
+      const auto need = 2 * size + 1024;
+      auto       full = [&]
+      {
+         return indexing_.load(std::memory_order_seq_cst) &&
+                ring.tail() + need > indexCursor_.load(std::memory_order_seq_cst) + ring.capacity();
+      };
+      if (!full())
+         return;
+      // What this transaction wrote itself the indexer cannot read yet:
+      // waiting would not end (emit says so)
+      if (ring.tail() + need > ring.published() + ring.capacity())
+         return;
+      const auto start = std::chrono::steady_clock::now();
+      if (!chainWait(indexWaitLimitMs, [&] { return !full(); }))
+      {
+         std::fprintf(stderr,
+                      "The history indexer did not make room in the event ring within %llu ms\n",
+                      static_cast<unsigned long long>(indexWaitLimitMs));
+         std::abort();
+      }
+      count(counters.indexRoomWaits);
+      count(counters.indexRoomWaitMicros, microsSince(start));
    }
 
    void UiEventHub::checkLag()
    {
-      // The dispatch thread is to have read the transaction before the
-      // one just published: normally it has, and this is one load
+      // The readers are to have read the transaction before the one just
+      // published: normally they have, and this is one load each
       const auto target = w.lastEnd;
       w.lastEnd         = dispatcher.stream().tail();
+      if (indexLagBudgetMs != 0 && indexing_.load(std::memory_order_relaxed))
+      {
+         if (indexCursor_.load(std::memory_order_seq_cst) >= target)
+            w.indexLate = false;
+         else if (!w.indexLate)
+         {
+            // Within a block the indexer is given the budget, once; at the
+            // block's end it is waited for however long it takes
+            const auto start = std::chrono::steady_clock::now();
+            const bool made  = chainWait(
+                indexLagBudgetMs,
+                [&]
+                {
+                   return indexCursor_.load(std::memory_order_seq_cst) >= target ||
+                          !indexing_.load(std::memory_order_seq_cst);
+                });
+            count(counters.indexLagWaits);
+            count(counters.indexLagWaitMicros, microsSince(start));
+            if (!made)
+            {
+               w.indexLate = true;
+               count(counters.indexLagExceeded);
+            }
+         }
+      }
       if (lagBudgetMs == 0 || !running_.load(std::memory_order_relaxed))
          return;
       if (cursor_.load(std::memory_order_seq_cst) >= target)
@@ -948,7 +1085,100 @@ namespace psibase
       block->token = 0;
       published();
       checkLag();
-      dispatcher.stream().release(eventClockMs(), dispatcher.lifetimeMs);
+      dispatcher.stream().release(eventClockMs(), dispatcher.lifetimeMs,
+                                  indexing_.load(std::memory_order_seq_cst)
+                                      ? indexCursor_.load(std::memory_order_seq_cst)
+                                      : ~std::uint64_t{0});
+   }
+
+   // ---------------------------------------------------------------------
+   // UiEventHub: the history indexer
+
+   void UiEventHub::indexBegin(UiEventBlock& block)
+   {
+      if (!enabled() || !current(block))
+         return;
+      // (`current` took back what a block before it left unpublished)
+      indexCursor_.store(dispatcher.stream().tail(), std::memory_order_seq_cst);
+      w.indexLate = false;
+      indexing_.store(true, std::memory_order_seq_cst);
+   }
+
+   std::uint64_t UiEventHub::indexEnd(UiEventBlock& block)
+   {
+      stream(block);
+      return dispatcher.stream().published();
+   }
+
+   void UiEventHub::indexStop()
+   {
+      indexing_.store(false, std::memory_order_seq_cst);
+      chainNotify();
+   }
+
+   void UiEventHub::indexWake()
+   {
+      if (indexSleeping_.load(std::memory_order_seq_cst))
+      {
+         indexSleeping_.store(0, std::memory_order_seq_cst);
+         indexSleeping_.notify_all();
+      }
+   }
+
+   void UiEventHub::indexWait(const std::function<bool()>& recheck)
+   {
+      indexSleeping_.store(1, std::memory_order_seq_cst);
+      if (dispatcher.stream().published() != indexCursor_.load(std::memory_order_relaxed) ||
+          recheck())
+      {
+         indexSleeping_.store(0, std::memory_order_seq_cst);
+         return;
+      }
+      indexSleeping_.wait(1, std::memory_order_seq_cst);
+   }
+
+   std::uint32_t UiEventHub::indexRead(char*         dest,
+                                       std::uint32_t room,
+                                       std::uint64_t end,
+                                       bool&         full)
+   {
+      auto&         ring  = dispatcher.stream();
+      auto          pos   = indexCursor_.load(std::memory_order_relaxed);
+      const auto    limit = std::min(ring.published(), end);
+      std::uint32_t used  = 0;
+      full                = false;
+      while (pos < limit)
+      {
+         // Nothing here is written over or given back while it is unread:
+         // the records are read in place and trusted
+         const char*   p = ring.at(pos);
+         std::uint32_t size;
+         std::memcpy(&size, p, 4);
+         check(size >= streamRecordHeader && size % 16 == 0 && size <= limit - pos,
+               "the event ring is not what the indexer was promised");
+         if (static_cast<EventRecord>(p[13]) == EventRecord::event &&
+             static_cast<EventKind>(static_cast<unsigned char>(p[12])) == EventKind::history)
+         {
+            const auto pad = static_cast<unsigned char>(p[14]);
+            check(size >= streamRecordHeader + pad, "malformed record in the event ring");
+            const std::uint32_t bytes = size - streamRecordHeader - pad;
+            if (12 + bytes > room - used)
+            {
+               full = true;
+               break;
+            }
+            std::memcpy(dest + used, &bytes, 4);
+            std::memcpy(dest + used + 4, p + 4, 8);
+            std::memcpy(dest + used + 12, p + streamRecordHeader, bytes);
+            used += 12 + bytes;
+         }
+         pos += size;
+      }
+      indexCursor_.store(pos, std::memory_order_seq_cst);
+      // The chain thread may be waiting for room, or for the transaction
+      // before the last
+      chainNotify();
+      return used;
    }
 
    void UiEventHub::abandonWriting()

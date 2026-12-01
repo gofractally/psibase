@@ -112,14 +112,9 @@ namespace psibase
                      std::span<const char> event,
                      const EventMark&      transactionStart);
       // Forgets what was emitted since the mark: the transaction failed.
-      // `indexed`: where the indexer's region stood (indexedEvents) when
-      // the transaction began
-      void          rollbackEvents(const EventMark&          mark,
-                                   std::uint64_t             indexed,
-                                   const UiEventBlock::Mark& streamed);
+      void rollbackEvents(const EventMark& mark, const UiEventBlock::Mark& streamed);
       // Where the ring stands, for a transaction to return to
       UiEventBlock::Mark streamedEvents() const;
-      std::uint64_t indexedEvents() const;
       // The block is the head: its events, for UiEventHub::publish. Null if
       // none were kept.
       std::unique_ptr<UiEventBlock> takeUiEvents(const Checksum256& blockId);

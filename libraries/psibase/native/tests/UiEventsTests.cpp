@@ -99,6 +99,8 @@ namespace
       }
    };
 
+   Checksum256 idOf(int i);
+
    std::string text(const UiEventBody& body)
    {
       return std::string(body.data.begin(), body.data.end());
@@ -1065,10 +1067,11 @@ TEST_CASE("the block event is the last message of its block on a socket", "[uiev
    CHECK(event.blockNum == 3);
 }
 
-// The indexer's region (gofractally/psibase#2311): the chain thread writes
-// a block's history events straight into memory the indexer registered,
-// and the indexer reads them in place, never past what a transaction that
-// succeeded made the block's.
+// The history indexer (gofractally/psibase#2311): the second reader of the
+// event ring. The chain thread writes each event once, into the ring; the
+// indexer's wait, on its own thread, copies the history events that were
+// published into the region it registered. It is never skipped or written
+// over, and the block waits for it at its end.
 namespace
 {
    // What the indexer's side read, as (service, bytes) in order
@@ -1079,14 +1082,22 @@ namespace
       std::vector<std::string>                                  ends;  // per block
       std::uint32_t                                             regionSize = 4096;
       std::atomic<int>                                          restarts{0};
+      // Does not read while set: an index that takes its time
+      std::atomic<bool> hold{false};
+      // Ends at once, with an error: an indexer that cannot run
+      std::atomic<bool> fail{false};
 
       void operator()(psibase::EventIndexer& indexer, psibase::BlockNum, psibase::ConstRevisionPtr)
       {
+         if (fail)
+            throw std::runtime_error("the indexer cannot run");
          std::vector<char> region(regionSize);
          indexer.registerRegion(region.data(), regionSize);
          std::uint32_t consumed = 0;
          for (;;)
          {
+            while (hold)
+               std::this_thread::sleep_for(std::chrono::milliseconds{1});
             auto upTo = indexer.waitEvents(region.data(), consumed);
             if (upTo == psibase::EventIndexer::finished || upTo == psibase::EventIndexer::abandoned)
             {
@@ -1113,148 +1124,336 @@ namespace
             }
          }
       }
+      std::vector<std::string> bodies()
+      {
+         std::lock_guard          l{mutex};
+         std::vector<std::string> got;
+         for (auto& [service, body] : seen)
+            got.push_back(body);
+         return got;
+      }
+   };
+
+   // A chain's ring, its indexer and the block being executed
+   struct IndexedChain
+   {
+      std::shared_ptr<RegionReader> reader = std::make_shared<RegionReader>();
+      std::shared_ptr<UiEventHub>   hub;
+      psibase::EventIndexer         indexer{psibase::EventIndexer::Runner{
+          [reader = reader](auto& i, auto n, auto r) { (*reader)(i, n, r); }}};
+      std::unique_ptr<UiEventBlock> block;
+      std::uint64_t                 indexing = 0;
+
+      explicit IndexedChain(std::size_t ringBytes = std::size_t{1} << 20,
+                            std::uint64_t lifetimeMs = 5000)
+          : hub(std::make_shared<UiEventHub>(ringBytes, lifetimeMs))
+      {
+         // Every wait of the chain thread is bounded: a mistake here stops
+         // the test with a message instead of hanging it
+         indexer.waitLimit     = std::chrono::seconds{20};
+         hub->indexWaitLimitMs = 20000;
+         hub->start(UiEventHub::Mode::manual);
+      }
+      ~IndexedChain()
+      {
+         if (indexing)
+            indexer.abandon(indexing);
+      }
+      void begin(BlockNum num)
+      {
+         block           = hub->open();
+         block->blockNum = num;
+         indexing        = indexer.begin(num, nullptr, *hub, *block);
+      }
+      void history(std::string_view body, std::string_view service = "alice")
+      {
+         block->append(AccountNumber{service}, EventKind::history, {body.data(), body.size()});
+      }
+      void ui(std::string_view body)
+      {
+         block->append(AccountNumber{"alice"}, EventKind::ui, {body.data(), body.size()});
+      }
+      void commit() { hub->stream(*block); }
+      // What BlockContext::writeRevision does, and then ForkDb
+      void finish()
+      {
+         hub->indexEnd(*block);
+         indexer.finish(std::exchange(indexing, 0));
+         block->blockId = idOf(static_cast<int>(block->blockNum));
+         hub->publish(std::move(block));
+      }
+      void abandon()
+      {
+         indexer.abandon(std::exchange(indexing, 0));
+         block.reset();
+      }
    };
 }  // namespace
 
-TEST_CASE("the indexer reads a block's history events in place, one transaction behind",
+TEST_CASE("the indexer reads a block's history events out of the ring, published ones only",
           "[indexer]")
 {
-   auto reader = std::make_shared<RegionReader>();
-   psibase::EventIndexer indexer{
-       psibase::EventIndexer::Runner{[reader](auto& i, auto n, auto r) { (*reader)(i, n, r); }}};
-   indexer.waitLimit = std::chrono::seconds{20};
-   using psibase::AccountNumber;
-   auto text = [](std::string_view s) { return std::span<const char>{s.data(), s.size()}; };
+   IndexedChain chain;
+   auto&        reader = chain.reader;
 
-   auto block = indexer.begin(7, nullptr);
-   // A transaction that succeeds
-   auto start = indexer.position(block);
-   indexer.write(block, AccountNumber{"alice"}, text("one"));
-   indexer.write(block, AccountNumber{"bob"}, text("two"));
-   indexer.publish(block);
-   // One that fails: what it wrote is not the block's and is written over
-   start = indexer.position(block);
-   indexer.write(block, AccountNumber{"carol"}, text("never"));
-   indexer.rollback(block, start);
-   indexer.publish(block);
-   // One that emits nothing wakes nobody, and one more that succeeds
-   indexer.publish(block);
-   indexer.write(block, AccountNumber{"dave"}, text("three"));
-   indexer.publish(block);
-   // What a transaction left unpublished at the end of the block is the block's
-   indexer.write(block, AccountNumber{"erin"}, text("four"));
-   indexer.finish(block);
-
+   chain.begin(7);
+   // A transaction that succeeds. Its UI event is not the indexer's, and
+   // with no socket subscribed is not written at all; its history events
+   // are written whether or not anybody is subscribed.
+   chain.history("one");
+   chain.ui("for sockets");
+   chain.history("two", "bob");
+   chain.commit();
+   // One that fails: what it wrote is taken back, and is never seen
+   auto mark = chain.block->mark();
+   chain.history("never", "carol");
+   chain.block->rollback(mark);
+   chain.commit();
+   // One that emits nothing publishes nothing, and one more that succeeds
+   chain.commit();
+   chain.history("three", "dave");
+   chain.commit();
+   // What was emitted outside a transaction is the block's at its end
+   chain.history("four", "erin");
+   chain.finish();
+   // (five were written; the failed transaction's one was taken back)
+   CHECK(chain.hub->counters.written.load() == 5);
+   CHECK(chain.hub->counters.skipped.load() == 1);
    {
       std::lock_guard l{reader->mutex};
       REQUIRE(reader->seen.size() == 4);
-      CHECK(reader->seen[0] ==
-            std::pair{AccountNumber{"alice"}.value, std::string{"one"}});
-      CHECK(reader->seen[1].second == "two");
+      CHECK(reader->seen[0] == std::pair{AccountNumber{"alice"}.value, std::string{"one"}});
+      CHECK(reader->seen[1] == std::pair{AccountNumber{"bob"}.value, std::string{"two"}});
       CHECK(reader->seen[2] == std::pair{AccountNumber{"dave"}.value, std::string{"three"}});
       CHECK(reader->seen[3].second == "four");
       CHECK(reader->ends == std::vector<std::string>{"finished"});
       reader->seen.clear();
    }
+   // Between blocks nothing is indexed: history is not written for nobody
+   CHECK(chain.hub->counters.indexedBlocks.load() == 1);
+   CHECK(chain.hub->counters.indexEndWaits.load() == 1);
 
-   // A block that is dropped: the indexer is told, and the next block
-   // starts clean
-   block = indexer.begin(8, nullptr);
-   indexer.write(block, AccountNumber{"alice"}, text("dropped"));
-   indexer.publish(block);
-   indexer.abandon(block);
-   block = indexer.begin(9, nullptr);
-   indexer.write(block, AccountNumber{"alice"}, text("kept"));
-   indexer.finish(block);
-   {
-      std::lock_guard l{reader->mutex};
-      CHECK(reader->ends ==
-            std::vector<std::string>{"finished", "abandoned", "finished"});
-      REQUIRE(!reader->seen.empty());
-      CHECK(reader->seen.back().second == "kept");
-      reader->seen.clear();
-   }
-
-   // More than the region holds: the chain thread waits for the indexer
-   // to catch up and the region is used again, with nothing lost and
-   // nothing out of order. A transaction is open across the wrap.
-   block = indexer.begin(10, nullptr);
-   const std::string big(900, 'x');
+   // More than the region holds: it is filled again from its front, with
+   // nothing lost and nothing out of order
+   chain.begin(8);
+   const std::string        big(900, 'x');
    std::vector<std::string> expected;
    for (int i = 0; i < 40; ++i)
    {
       auto body = std::to_string(i) + big;
-      indexer.write(block, AccountNumber{"alice"}, text(body));
+      chain.history(body);
       expected.push_back(body);
       if (i % 3 == 2)
-         indexer.publish(block);
+         chain.commit();
    }
-   // And a failed transaction after the region has wrapped
-   auto mark = indexer.position(block);
-   indexer.write(block, AccountNumber{"alice"}, text("gone" + big));
-   indexer.rollback(block, mark);
-   indexer.finish(block);
-   {
-      std::lock_guard l{reader->mutex};
-      std::vector<std::string> got;
-      for (auto& [service, body] : reader->seen)
-         got.push_back(body);
-      CHECK(got == expected);
-      CHECK(reader->restarts.load() > 0);
-   }
+   mark = chain.block->mark();
+   chain.history("gone" + big);
+   chain.block->rollback(mark);
+   chain.finish();
+   CHECK(reader->bodies() == expected);
+   CHECK(reader->restarts.load() > 0);
+}
 
-   // One transaction that emits more than the whole region holds: none of
-   // it is the block's until it succeeds, and then all of it is, in order.
-   // Before it, one that does the same and fails.
+TEST_CASE("a stalled indexer: the chain thread waits for it and never writes over what it has "
+          "not read",
+          "[indexer]")
+{
+   // 64 KiB of ring, and what is in it may be given back after 20 ms. The
+   // indexer does not read for far longer than that while the chain emits
+   // five times what the ring holds.
+   IndexedChain chain{std::size_t{64} << 10, 20};
+   auto&        reader = chain.reader;
+   auto&        c      = chain.hub->counters;
+   chain.begin(1);
+   reader->hold = true;
+
+   const std::string        big(1000, 'y');
+   std::vector<std::string> expected;
+   std::atomic<int>         emitted{0};
+   std::thread              chainThread{[&]
+                           {
+                              for (int i = 0; i < 320; ++i)
+                              {
+                                 auto body = std::to_string(i) + big;
+                                 chain.history(body);
+                                 expected.push_back(body);
+                                 chain.commit();
+                                 emitted = i + 1;
+                              }
+                           }};
+   std::this_thread::sleep_for(std::chrono::milliseconds{300});
+   // It is waiting: it wrote what the ring holds and no more
+   const int before = emitted;
+   CHECK(before > 20);
+   CHECK(before < 80);
+   CHECK(chain.hub->ring().tail() <= chain.hub->indexCursor() + chain.hub->ring().capacity());
+   // Between transactions it waited once, for the budget, and went on
+   CHECK(c.indexLagExceeded.load() == 1);
+   reader->hold = false;
+   chain.hub->indexWake();
+   chainThread.join();
+   chain.finish();
+   // Everything, in order, intact: nothing was written over or given back
+   CHECK(reader->bodies() == expected);
+   CHECK(c.indexRoomWaits.load() >= 1);
+   CHECK(c.indexRoomWaitMicros.load() >= 150000);
+   CHECK(reader->ends == std::vector<std::string>{"finished"});
+   CHECK(chain.hub->ring().tail() > 4 * chain.hub->ring().capacity());
+
+   // And at the end of a block the chain thread waits for the index
+   // however long it takes
+   chain.begin(2);
+   reader->hold = true;
+   chain.history("slow");
+   chain.commit();
+   const auto  start = std::chrono::steady_clock::now();
+   std::thread release{[&]
+                       {
+                          std::this_thread::sleep_for(std::chrono::milliseconds{200});
+                          reader->hold = false;
+                       }};
+   chain.finish();
+   release.join();
+   CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds{190});
+   CHECK(reader->bodies().back() == "slow");
+}
+
+TEST_CASE("ring memory that a reader has not read is not given back", "[indexer]")
+{
+   EventStream ring{std::size_t{4} << 20};
+   const std::string body(1000, 'z');
+   std::vector<std::uint64_t> at;
+   for (int i = 0; i < 3000; ++i)
+   {
+      auto text = std::to_string(i) + body;
+      at.push_back(ring.event(account("alice"), EventKind::history, {text.data(), text.size()}));
+      ring.publish();
+      // Time passes: everything is older than its lifetime at once
+      if (i % 100 == 99)
+         ring.release(1000 + i, 0, at[1500]);
+   }
+   ring.release(1000000, 0, at[1500]);
+   ring.release(2000000, 0, at[1500]);
+   // From the reader's cursor on every record is as it was written
+   for (int i = 1500; i < 3000; ++i)
+   {
+      auto        text = std::to_string(i) + body;
+      const char* p    = ring.at(at[i]);
+      std::uint32_t size;
+      std::memcpy(&size, p, 4);
+      REQUIRE(size == EventStream::eventRecordSize(text.size()));
+      REQUIRE(std::memcmp(p + streamRecordHeader, text.data(), text.size()) == 0);
+   }
+}
+
+TEST_CASE("the indexer and blocks that are given up, replaced, or cannot be indexed",
+          "[indexer]")
+{
+   IndexedChain chain{std::size_t{64} << 10};
+   auto&        reader = chain.reader;
+   const std::string big(1000, 'w');
+
+   // A block that is dropped: the indexer is told, and the next block
+   // starts clean
+   chain.begin(8);
+   chain.history("dropped");
+   chain.commit();
+   chain.history("not even published");
+   chain.abandon();
+   chain.begin(9);
+   chain.history("kept");
+   chain.finish();
+   // (The indexer's thread may not have taken the dropped block up at
+   // all: then it was never told of it.)
+   auto finished = [&]
    {
       std::lock_guard l{reader->mutex};
+      return std::count(reader->ends.begin(), reader->ends.end(), "finished");
+   };
+   CHECK(finished() == 1);
+   CHECK(reader->ends.back() == "finished");
+   CHECK(reader->bodies().back() == "kept");
+
+   // Dropped while the indexer is busy with it: the chain thread waits
+   // until the indexer has let go, and no longer
+   chain.begin(10);
+   chain.history("a");
+   chain.commit();
+   reader->hold = true;
+   {
+      std::thread release{[&]
+                          {
+                             std::this_thread::sleep_for(std::chrono::milliseconds{100});
+                             reader->hold = false;
+                          }};
+      chain.abandon();
+      release.join();
+   }
+   CHECK(finished() == 1);
+
+   // Another block is begun in its place without the first being given up
+   // (a fork is switched to): the first is given up then, and its handle
+   // going later changes nothing
+   chain.begin(11);
+   chain.history("first fork");
+   chain.commit();
+   auto first      = std::move(chain.block);
+   chain.begin(11);
+   chain.history("second fork");
+   chain.commit();
+   first.reset();
+   chain.history("more");
+   chain.finish();
+   {
+      std::lock_guard l{reader->mutex};
+      CHECK(std::count(reader->ends.begin(), reader->ends.end(), "finished") == 2);
+      CHECK(reader->ends.back() == "finished");
+      REQUIRE(reader->seen.size() >= 2);
+      CHECK(reader->seen[reader->seen.size() - 2].second == "second fork");
+      CHECK(reader->seen.back().second == "more");
       reader->seen.clear();
    }
-   block = indexer.begin(12, nullptr);
-   indexer.write(block, AccountNumber{"alice"}, text("first"));
-   indexer.publish(block);
-   mark = indexer.position(block);
-   for (int i = 0; i < 30; ++i)
-      indexer.write(block, AccountNumber{"alice"}, text("fails" + big));
-   indexer.rollback(block, mark);
-   expected = {"first"};
-   for (int i = 0; i < 30; ++i)
+
+   // An indexer that cannot run: the block is not held up for a reader
+   // that is gone, however much it emits, and has no index
+   reader->fail = true;
+   chain.begin(12);
+   for (int i = 0; i < 300; ++i)
    {
-      auto body = "w" + std::to_string(i) + big;
-      indexer.write(block, AccountNumber{"alice"}, text(body));
-      expected.push_back(body);
+      chain.history(big);
+      chain.commit();
    }
-   {
-      // The indexer runs on its own thread: it is given a moment to take
-      // what was published ("first"), and then must hold nothing else.
-      // What was written since is not the block's yet.
-      for (int i = 0; i < 2000; ++i)
-      {
-         {
-            std::lock_guard l{reader->mutex};
-            if (!reader->seen.empty())
-               break;
-         }
-         std::this_thread::sleep_for(std::chrono::milliseconds{1});
-      }
-      std::lock_guard l{reader->mutex};
-      CHECK(reader->seen.size() == 1);
-   }
-   indexer.publish(block);
-   indexer.write(block, AccountNumber{"alice"}, text("last"));
-   expected.push_back("last");
-   indexer.finish(block);
-   {
-      std::lock_guard l{reader->mutex};
-      std::vector<std::string> got;
-      for (auto& [service, body] : reader->seen)
-         got.push_back(body);
-      CHECK(got == expected);
-   }
+   chain.finish();
+   reader->fail = false;
+   CHECK(reader->bodies().empty());
+
+   // A transaction that emits more than the whole ring holds cannot be
+   // indexed. That is the node's failure, not the transaction's (whether
+   // a transaction succeeds never depends on a node's ring): the node
+   // says why and stops. Here, the test is told instead.
+   CHECK(chain.hub->ringShortOf(8) == 0);
+   CHECK(chain.hub->ringShortOf(65537) > chain.hub->ring().capacity());
+   // (told once for each limit)
+   CHECK(chain.hub->ringShortOf(65537) == 0);
+   std::vector<std::string> fatal;
+   chain.hub->onFatal = [&](const char* message) { fatal.push_back(message); };
+   chain.begin(13);
+   chain.history("before");
+   chain.commit();
+   auto mark = chain.block->mark();
+   for (int i = 0; i < 100 && fatal.empty(); ++i)
+      chain.history(big);
+   REQUIRE(fatal.size() == 1);
+   CHECK(fatal[0].find("event ring too small") != std::string::npos);
+   // Nothing was written over meanwhile: what the indexer has is intact
+   chain.block->rollback(mark);
+   chain.history("after");
+   chain.finish();
+   CHECK(reader->bodies() == std::vector<std::string>{"before", "after"});
 
    // A destroyed chain with a block open does not hang
-   block = indexer.begin(11, nullptr);
-   indexer.write(block, AccountNumber{"alice"}, text("open"));
+   chain.begin(14);
+   chain.history("open");
 }
 
 // Sizing benchmark for delivering a block's events to sockets
@@ -1895,6 +2094,63 @@ TEST_CASE("chain thread: an emit and the end of a transaction take nothing from 
          CHECK(sink->wasReset().empty());
          hub->stop();
       }
+   }
+}
+
+TEST_CASE("chain thread: with the indexer reading the ring, still nothing from the heap",
+          "[uievents][ring][indexer]")
+{
+   const auto event = packed({}, 1, std::string(1000, 'e'), true);
+   const int  n     = 2000;
+   for (int subscribers : {0, 1})
+   {
+      INFO("subscribers: " << subscribers);
+      auto reader = std::make_shared<RegionReader>();
+      auto hub    = std::make_shared<UiEventHub>(std::size_t{1} << 20);
+      psibase::EventIndexer indexer{psibase::EventIndexer::Runner{
+          [reader](auto& i, auto num, auto r) { (*reader)(i, num, r); }}};
+      indexer.waitLimit     = std::chrono::seconds{60};
+      hub->indexWaitLimitMs = 60000;
+      hub->lagBudgetMs      = 60000;
+      hub->start(UiEventHub::Mode::threaded);
+      auto sink = std::make_shared<ThreadSink>();
+      if (subscribers)
+         hub->subscribe(sink, tokensFrom());
+      hub->drain();
+
+      auto block      = hub->open();
+      block->blockNum = 5;
+      auto indexing   = indexer.begin(5, nullptr, *hub, *block);
+      heapCount.store(0);
+      for (int i = 0; i < n; ++i)
+      {
+         CountHeap counting;
+         auto      mark = block->mark();
+         block->append(account("tokens"), EventKind::ui, event);
+         block->append(account("tokens"), EventKind::history, event);
+         if (i % 7 == 3)
+            block->rollback(mark);
+         else
+            hub->stream(*block);
+      }
+      CHECK(heapCount.load() == 0);
+      hub->indexEnd(*block);
+      indexer.finish(indexing);
+      block->blockId = idOf(5);
+      hub->publish(std::move(block));
+      hub->drain();
+      // The indexer was given every history event of the transactions
+      // that succeeded, whether or not a socket was subscribed; the ring
+      // went round meanwhile and nothing of it was lost
+      const auto kept = static_cast<std::size_t>(n - (n + 3) / 7);
+      CHECK(reader->bodies().size() == kept);
+      CHECK(hub->ring().tail() > hub->ring().capacity());
+      if (subscribers)
+         CHECK(sink->seen().size() == 2 * kept);
+      else
+         // UI events were not written for nobody
+         CHECK(hub->counters.skipped.load() == static_cast<std::uint64_t>(n));
+      hub->stop();
    }
 }
 

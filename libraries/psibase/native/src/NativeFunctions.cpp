@@ -1257,7 +1257,7 @@ namespace psibase
       check(psio::validate_strict<UiSubscription>(psio::pssz{}, subscription).ok(),
             "Malformed arguments to socketSubscribe");
       auto& system = transactionContext.blockContext.systemContext;
-      if (!system.uiEvents || !system.uiEvents->enabled())
+      if (!system.uiEvents || !system.uiEvents->enabled() || !system.uiEvents->serveSockets.load())
          return -static_cast<std::int32_t>(wasi_errno_nosys);
       auto socket = system.sockets->get(fd);
       if (!socket)

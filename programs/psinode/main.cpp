@@ -508,13 +508,50 @@ PSIO_REFLECT(MemStats,
              wasmCode,
              unclassified)
 
+// What the chain thread did for the readers of the event ring since the
+// node started (gofractally/psibase#2311): the sockets' dispatch thread
+// and the history indexer. Times are microseconds the chain thread waited.
+struct EventStats
+{
+   std::uint64_t written              = 0;  // events copied into the ring
+   std::uint64_t skipped              = 0;  // events no reader wanted
+   std::uint64_t published            = 0;  // transactions and block ends published
+   std::uint64_t dispatchWaits        = 0;  // waits for the dispatch thread (at most the budget)
+   std::uint64_t dispatchWaitMicros   = 0;
+   std::uint64_t dispatchLate         = 0;  // of those, given up on
+   std::uint64_t dispatchLapped       = 0;  // the dispatch thread was written over
+   std::uint64_t indexedBlocks        = 0;
+   std::uint64_t indexLagWaits        = 0;  // waits for the indexer between transactions
+   std::uint64_t indexLagWaitMicros   = 0;
+   std::uint64_t indexLate            = 0;
+   std::uint64_t indexRoomWaits       = 0;  // waits rather than write over what it had not read
+   std::uint64_t indexRoomWaitMicros  = 0;
+   std::uint64_t indexEndWaitMicros   = 0;  // waits for the index at the end of a block
+};
+PSIO_REFLECT(EventStats,
+             written,
+             skipped,
+             published,
+             dispatchWaits,
+             dispatchWaitMicros,
+             dispatchLate,
+             dispatchLapped,
+             indexedBlocks,
+             indexLagWaits,
+             indexLagWaitMicros,
+             indexLate,
+             indexRoomWaits,
+             indexRoomWaitMicros,
+             indexEndWaitMicros)
+
 struct Perf
 {
    std::int64_t                           timestamp;
    std::optional<MemStats>                memory;
    std::optional<std::vector<ThreadInfo>> tasks;
+   std::optional<EventStats>              events;
 };
-PSIO_REFLECT(Perf, timestamp, memory, tasks)
+PSIO_REFLECT(Perf, timestamp, memory, tasks, events)
 
 // The I-JSON of a reply body. It is written on an HTTP thread, where
 // nothing catches: a value without a JSON text (a string that is not UTF-8,
@@ -1087,6 +1124,28 @@ Perf get_perf(const SharedState& state)
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();
    result.memory    = getMemStats(state);
+   if (auto hub = const_cast<SharedState&>(state).uiEvents())
+   {
+      const auto& c    = hub->counters;
+      auto        read = [](const std::atomic<std::uint64_t>& v)
+      { return v.load(std::memory_order_relaxed); };
+      result.events = EventStats{
+          .written             = read(c.written),
+          .skipped             = read(c.skipped),
+          .published           = read(c.published),
+          .dispatchWaits       = read(c.lagWaits),
+          .dispatchWaitMicros  = read(c.lagWaitMicros),
+          .dispatchLate        = read(c.lagExceeded),
+          .dispatchLapped      = read(c.lapped),
+          .indexedBlocks       = read(c.indexedBlocks),
+          .indexLagWaits       = read(c.indexLagWaits),
+          .indexLagWaitMicros  = read(c.indexLagWaitMicros),
+          .indexLate           = read(c.indexLagExceeded),
+          .indexRoomWaits      = read(c.indexRoomWaits),
+          .indexRoomWaitMicros = read(c.indexRoomWaitMicros),
+          .indexEndWaitMicros  = read(c.indexEndWaitMicros),
+      };
+   }
    std::error_code                     error;
    std::filesystem::directory_iterator tasks("/proc/self/task", error);
    if (!error)
@@ -1489,9 +1548,10 @@ void run(const std::string&              db_path,
    // transaction behind the chain's (gofractally/psibase#2311).
    system->eventIndexer = std::make_shared<psibase::EventIndexer>(
        [sharedState] { return sharedState->getSystemContext(); });
-   // They are in the ring whether or not a socket is subscribed
+   // It reads them out of the node's event ring, which is therefore
+   // there whether or not the node serves sockets
    if (auto hub = sharedState->uiEvents())
-      hub->keepHistory = true;
+      hub->start();
    auto proofSystem = sharedState->getSystemContext();
 
    // Usage metering: continue from the stored counters and tell the

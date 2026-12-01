@@ -401,6 +401,71 @@ class TestUiEvents(unittest.TestCase):
         self.assertTrue(any(seen and seen[0][0] == at + 1 for at, seen in rounds))
 
     @testutil.psinode_test
+    async def test_first_subscriber_reads_again_once(self, cluster):
+        # With no socket subscribed the node does not write UI events at
+        # all. The first socket to subscribe while a block that has already
+        # emitted some is being built cannot be given that block: it is
+        # sent nothing of it and, when the block ends, ONE EventsReset(that
+        # block). From the next block on it is sent everything, exactly.
+        # History events are always written (the indexer reads them), so a
+        # block with only those is whole and brings no reset.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        async def push(method, data):
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
+        async def attempt(n, method, data):
+            # Nobody is subscribed. A transaction emits; a socket subscribes
+            # at once, most often in the same block.
+            await push(method, data)
+            async with websockets.unix_connect(a.socketpath, url) as ws:
+                listener = Listener(ws)
+                await listener.subscribe([{'service': EMITTER}])
+                messages = []
+                end = asyncio.get_running_loop().time() + 2.5
+                while True:
+                    left = end - asyncio.get_running_loop().time()
+                    if left <= 0:
+                        break
+                    try:
+                        messages.append(parse(await asyncio.wait_for(ws.recv(), left)))
+                    except asyncio.TimeoutError:
+                        break
+                # Whatever it was told, it is exact from here on
+                await push('pub', {'bit': 0, 'text': 'after %d' % n})
+                (text, _, block), = await listener.texts(1)
+                self.assertEqual(text, 'after %d' % n)
+                if messages:
+                    self.assertGreater(block, messages[-1][1])
+                self.assertTrue(await listener.quiet(2))
+                return listener.after, messages
+        # Until a subscription has landed in the block of the event before it
+        reset = None
+        for n in range(8):
+            after, messages = await attempt(n, 'pub', {'bit': 0, 'text': 'unseen %d' % n})
+            # Nothing of the incomplete block, and at most one message: the reset
+            self.assertLessEqual(len(messages), 1, messages)
+            for kind, block, _ in messages:
+                self.assertEqual((kind, block), (RESET, after + 1))
+                reset = block
+            if reset is not None:
+                break
+            await asyncio.sleep(0.13)
+        self.assertIsNotNone(reset, 'no subscription landed in the block of the event before it')
+        # A block that emitted only history before its first subscriber is
+        # whole: no reset, however the subscription falls
+        for n in range(3):
+            _, messages = await attempt(100 + n, 'hist',
+                                        {'bit': 0, 'audience': [], 'text': 'stored %d' % n})
+            self.assertEqual([m for m in messages if m[0] == RESET], [])
+            await asyncio.sleep(0.13)
+
+    @testutil.psinode_test
     async def test_block_in_parts(self, cluster):
         # A transaction's events are sent when the transaction has
         # succeeded. The block's own event is the last of its block, sent
