@@ -127,6 +127,46 @@ describe("following the chain", () => {
         expect(scan.next.taproot).toEqual({ receive: 0, change: 0 });
     });
 
+    it("tells what each kind's search found as it finishes, and is not searched until both have", async () => {
+        const store = memoryStore();
+        const { chain, accounts, coins, open } = await setup({ store });
+        chain.fund([{ script: accounts.segwit.address(0, 0).script, value: 10_000n }], { height: 900 });
+        chain.fund([{ script: accounts.taproot.address(0, 0).script, value: 20_000n }], { height: 900 });
+        expect(coins.searched).toBe(false);
+        const seen: [number, number, bigint, boolean][] = [];
+        await coins.sync([chain.base], {
+            onProgress: (done, total) =>
+                seen.push([done, total, coins.snapshot().balance.total, coins.searched]),
+        });
+        expect(seen).toEqual([
+            [1, 2, 10_000n, false],
+            [2, 2, 30_000n, true],
+        ]);
+        expect(coins.searched).toBe(true);
+
+        // A search that stops half way keeps what it found, here and in the
+        // record, and is still not a search of the whole wallet.
+        const other = memoryStore();
+        const half = await Coins.open({ bdk: await testBdk(), network: net, accounts, store: other });
+        await expect(
+            half.sync([chain.base], {
+                onProgress: () => {
+                    chain.down = true;
+                },
+            }),
+        ).rejects.toThrow(EsploraUnavailable);
+        expect(half.searched).toBe(false);
+        expect(half.snapshot().balance.total).toBe(10_000n);
+        const reopened = await Coins.open({ bdk: await testBdk(), network: net, accounts, store: other });
+        expect(reopened.searched).toBe(false);
+        expect(reopened.snapshot().balance.total).toBe(10_000n);
+        chain.down = false;
+        await reopened.sync([chain.base]);
+        expect(reopened.searched).toBe(true);
+        expect(reopened.snapshot().balance.total).toBe(30_000n);
+        expect((await open()).searched).toBe(true);
+    });
+
     it("watches an address that has been shown, and finds what is further on at the next full search", async () => {
         const { chain, accounts, coins } = await setup();
         await coins.sync([chain.base]);
@@ -190,7 +230,7 @@ describe("the record kept between visits", () => {
     it("opens with what was known, per network, without asking again", async () => {
         const store = memoryStore();
         const { chain, accounts, coins, open, sync } = await setup({ store });
-        expect(coins.restored).toBe(false);
+        expect(coins.searched).toBe(false);
         chain.fund([{ script: accounts.segwit.address(0, 2).script, value: 100_000n }], { height: 900 });
         chain.fund([{ script: accounts.taproot.address(0, 0).script, value: 30_000n }]);
         await sync();
@@ -198,7 +238,7 @@ describe("the record kept between visits", () => {
 
         chain.requests.length = 0;
         const again = await open();
-        expect(again.restored).toBe(true);
+        expect(again.searched).toBe(true);
         expect(again.snapshot()).toEqual(before);
         expect(chain.requests).toEqual([]);
 
@@ -214,14 +254,14 @@ describe("the record kept between visits", () => {
             accounts: await mockAccounts("signet"),
             store,
         });
-        expect(signet.restored).toBe(false);
+        expect(signet.searched).toBe(false);
         expect(signet.snapshot().balance.total).toBe(0n);
     });
 
     it("starts afresh from a record it cannot read", async () => {
         const garbage: WalletStore = { get: async () => "{not json", set: async () => undefined };
         const { chain, accounts, coins, sync } = await setup({ store: garbage });
-        expect(coins.restored).toBe(false);
+        expect(coins.searched).toBe(false);
         chain.fund([{ script: accounts.segwit.address(0, 0).script, value: 1_000n }], { height: 900 });
         await sync();
         expect(coins.snapshot().balance.total).toBe(1_000n);

@@ -30,7 +30,7 @@ const ADDRESS_KINDS = (Object.keys(ACCOUNT_TYPES) as AccountType[]).map((value) 
 }));
 
 export const Receive = () => {
-    const { network, account, accountType, setAccountType, scan, scanError, unit } =
+    const { network, account, accountType, setAccountType, scan, searched, scanError, unit } =
         useWallet();
     const [amountText, setAmountText] = useState("");
     const [label, setLabel] = useState("");
@@ -41,7 +41,9 @@ export const Receive = () => {
     // never runs further ahead than the gap limit, beyond which a payment
     // would not be found again by a scan.
     const firstUnused = scan?.nextReceiveIndex ?? 0;
-    const ready = account !== undefined && (scan !== undefined || scanError);
+    // An address needs only the public key: it is here before the wallet
+    // has been searched, and moves on if the search finds it used.
+    const ready = account !== undefined;
     const stored = account
         ? loadReceiveIndex(network.id, accountType, account.xpub)
         : 0;
@@ -86,11 +88,19 @@ export const Receive = () => {
         >
             {address ? (
                 <>
-                    {scanError && (
+                    {scanError ? (
                         <Notice tone="warn">
                             The wallet could not check which addresses have
                             been used, so this one may not be fresh.
                         </Notice>
+                    ) : (
+                        !searched && (
+                            <Notice tone="info">
+                                Still checking which of your addresses have
+                                been used. This one is yours and can be paid
+                                to now.
+                            </Notice>
+                        )
                     )}
                     <div className="bg-card rounded-3xl border p-5 sm:p-6">
                         <div className="mx-auto w-full max-w-[17rem] overflow-hidden rounded-2xl bg-white p-1 shadow-sm">

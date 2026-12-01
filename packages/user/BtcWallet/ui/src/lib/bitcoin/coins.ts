@@ -132,6 +132,12 @@ export interface SyncOptions {
      * watched from now on even though nothing has arrived yet.
      */
     shown?: Partial<Record<AccountType, number>>;
+    /**
+     * Called as each of the two wallets is brought up to date: what it
+     * found is in the next snapshot. BDK's bindings report nothing finer
+     * (no count of addresses checked within a wallet).
+     */
+    onProgress?: (done: number, total: number) => void;
 }
 
 export interface PaymentParams {
@@ -176,15 +182,20 @@ export class Coins {
     /** Copies of a wallet with a not-yet-made transfer applied, by that transfer. */
     private readonly scratch = new Map<string, Wallet>();
 
-    /** True when a record of an earlier visit was found: there is something to show before any server answers. */
-    readonly restored: boolean;
-
-    private constructor(opts: CoinsOptions, halves: Half[], restored: boolean) {
+    private constructor(opts: CoinsOptions, halves: Half[]) {
         this.bdk = opts.bdk;
         this.network = opts.network;
         this.store = opts.store;
         this.halves = halves;
-        this.restored = restored;
+    }
+
+    /**
+     * Whether both kinds of address have been searched to the gap limit, now
+     * or on an earlier visit. Until then a snapshot is what has been found
+     * so far, and an empty one does not mean an empty wallet.
+     */
+    get searched(): boolean {
+        return this.halves.every((h) => h.fullScanAt > 0);
     }
 
     /** The two wallets, from their records where there are any. */
@@ -192,7 +203,6 @@ export class Coins {
         const { bdk, network, store } = opts;
         const halves: Half[] = [];
         const kept: string[] = [];
-        let restored = false;
         for (const type of TYPES) {
             const account = opts.accounts[type];
             const descriptors = accountDescriptors(type, network, account.xpub);
@@ -223,7 +233,6 @@ export class Coins {
                         dirty: false,
                     };
                     kept.push(stored.changes);
-                    restored ||= half.fullScanAt > 0;
                 } catch {
                     // Unreadable: the wallet is found again from the servers.
                     half = undefined;
@@ -241,7 +250,7 @@ export class Coins {
             }
             halves.push(half);
         }
-        const coins = new Coins(opts, halves, restored);
+        const coins = new Coins(opts, halves);
         for (const changes of kept) coins.notePrevouts(changes);
         return coins;
     }
@@ -367,6 +376,7 @@ export class Coins {
             this.keepJustSent(half);
             this.changed();
             await this.persist(half);
+            opts.onProgress?.(this.halves.indexOf(half) + 1, this.halves.length);
         }
     }
 

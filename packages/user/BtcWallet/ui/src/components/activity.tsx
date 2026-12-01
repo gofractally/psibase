@@ -1,14 +1,13 @@
-import { ArrowDownLeft, ArrowUpRight, Inbox, Repeat2 } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Inbox, Loader2, Repeat2 } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { useWallet } from "@/hooks/use-wallet";
 import { shorten } from "@/lib/bitcoin/format";
 import type { WalletTx } from "@/lib/bitcoin/scan";
-import { confirmationsText, relativeTime } from "@/lib/words";
+import { confirmationsText, relativeTime, searchStepText } from "@/lib/words";
 
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
-import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 import { Amount, Notice, PrimaryButton } from "./ui";
 
@@ -141,7 +140,7 @@ const Empty = () => {
 /** The account's history, newest first; or why there is none to show. */
 export const Activity = () => {
     const wallet = useWallet();
-    const { scan, scanning, refresh, refreshing } = wallet;
+    const { scan, searched, searching, searchStep, refresh, refreshing } = wallet;
     // Without the account's public key there is nothing to look up at all.
     const scanError = wallet.accountError ?? wallet.scanError;
     return (
@@ -170,30 +169,38 @@ export const Activity = () => {
                     {scanError.message}
                 </Notice>
             )}
-            {scan ? (
-                scan.history.length === 0 ? (
-                    <Empty />
-                ) : (
-                    <ul>
-                        {scan.history.map((tx) => (
-                            <ActivityRow key={tx.txid} tx={tx} />
-                        ))}
-                    </ul>
-                )
-            ) : scanning ? (
-                <ul aria-busy aria-label="Looking for your transactions">
-                    {[0, 1, 2, 3].map((i) => (
-                        <li key={i} className="flex items-center gap-3 px-3 py-3">
-                            <Skeleton className="size-10 rounded-full" />
-                            <span className="flex-1 space-y-2">
-                                <Skeleton className="h-4 w-28" />
-                                <Skeleton className="h-3 w-44" />
-                            </span>
-                            <Skeleton className="h-4 w-20" />
-                        </li>
+            {scan && scan.history.length > 0 ? (
+                <ul>
+                    {scan.history.map((tx) => (
+                        <ActivityRow key={tx.txid} tx={tx} />
                     ))}
                 </ul>
+            ) : scan && searched ? (
+                <Empty />
             ) : null}
+            {searching && (
+                // The first search of a wallet: what is found is listed
+                // above as it comes; the rest of the wallet is usable.
+                <div
+                    className="text-muted-foreground flex items-start gap-3 px-3 py-6 text-sm"
+                    aria-live="polite"
+                    data-testid="looking-activity"
+                >
+                    <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" />
+                    <p className="leading-relaxed">
+                        <span className="text-foreground font-medium">
+                            Looking for your payments…
+                        </span>
+                        <br />
+                        {searchStepText(searchStep)}. This takes a little
+                        while the first time; you can already{" "}
+                        <Link to="/receive" className="text-foreground underline underline-offset-2">
+                            receive
+                        </Link>
+                        .
+                    </p>
+                </div>
+            )}
         </section>
     );
 };

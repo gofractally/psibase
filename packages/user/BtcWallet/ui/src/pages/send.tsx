@@ -51,7 +51,8 @@ const show = (sats: bigint, unit: Unit) =>
 
 export const Send = () => {
     const wallet = useWallet();
-    const { network, accountType, coins, scan, scanError, fees, feesKnown } = wallet;
+    const { network, accountType, coins, scan, searched, searching, scanError, fees, feesKnown } =
+        wallet;
 
     const [to, setTo] = useState("");
     const [note, setNote] = useState<string>();
@@ -109,7 +110,9 @@ export const Send = () => {
         const target = max ? ("max" as const) : amount.sats;
         return (rate: FeeRate | undefined): { draft?: Draft; error?: string } => {
             // `scan` is the state of the coins the payment is built from.
-            if (!coins || !scan || !recipient.value || rate === undefined)
+            // And only of a wallet searched through: a payment is not
+            // built from part of its coins.
+            if (!coins || !scan || !searched || !recipient.value || rate === undefined)
                 return {};
             if (target === undefined) return {};
             try {
@@ -125,7 +128,7 @@ export const Send = () => {
                 return { error: errorText(e, network) };
             }
         };
-    }, [coins, accountType, scan, recipient.value, amount.sats, max, network]);
+    }, [coins, accountType, scan, searched, recipient.value, amount.sats, max, network]);
 
     const current = useMemo(() => draftAt(feeRate.rate), [draftAt, feeRate.rate]);
     const totals = current.draft ? draftTotals(current.draft) : undefined;
@@ -174,8 +177,8 @@ export const Send = () => {
             />
         );
 
-    const loading = !scan && !scanError;
-    const available = scan?.balance.total ?? 0n;
+    const loading = !searched && !scanError;
+    const available = searched ? (scan?.balance.total ?? 0n) : 0n;
     const amountShown =
         max && current.draft
             ? show(draftTotals(current.draft).sent, amountUnit)
@@ -187,7 +190,7 @@ export const Send = () => {
         amount.error ??
         current.error ??
         // Known to be too much before a recipient has been entered.
-        (scan && amount.sats !== undefined && amount.sats > available
+        (searched && amount.sats !== undefined && amount.sats > available
             ? `Not enough funds. You have ${formatBtc(available)} ${network.unit}.`
             : undefined);
 
@@ -204,6 +207,13 @@ export const Send = () => {
             {scanError && (
                 <Notice tone="error" title="Could not load your wallet">
                     {scanError.message}
+                </Notice>
+            )}
+            {!searched && !scanError && (
+                <Notice tone="info" title="You can send in a moment">
+                    {searching
+                        ? "The wallet is still looking for your payments. Sending opens when it has found them all, so that a payment is made from everything you have."
+                        : "The wallet has not been looked through yet."}
                 </Notice>
             )}
 
@@ -478,7 +488,7 @@ export const Send = () => {
                 <PrimaryButton
                     type="submit"
                     className="w-full"
-                    disabled={!current.draft}
+                    disabled={!current.draft || !searched}
                 >
                     Review
                 </PrimaryButton>

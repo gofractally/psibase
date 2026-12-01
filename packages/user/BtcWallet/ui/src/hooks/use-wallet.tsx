@@ -67,9 +67,19 @@ export interface WalletState {
      */
     coins: Coins | undefined;
 
-    /** The wallet's coins and history, both kinds of address as one. */
+    /**
+     * The wallet's coins and history, both kinds of address as one. While
+     * the wallet is searched for the first time this is what has been
+     * found so far, and undefined while that is nothing: an unfinished
+     * search never reads as an empty wallet.
+     */
     scan: ScanResult | undefined;
-    scanning: boolean;
+    /** Every address has been searched, now or on an earlier visit: `scan` is the whole wallet. */
+    searched: boolean;
+    /** The first search is under way. */
+    searching: boolean;
+    /** How far it is: the kinds of address done, of how many. */
+    searchStep: { done: number; total: number };
     refreshing: boolean;
     scanError: Error | null;
     refresh: () => void;
@@ -183,12 +193,19 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
         retry: 1,
     });
     const coins = coinsQuery.data;
-    // What was known when the wallet was last open, shown until the
-    // servers have answered.
-    const remembered = useMemo(
-        () => (coins?.restored ? coins.snapshot() : undefined),
+    // What was known when the wallet was last open: the whole wallet, shown
+    // until the servers have answered, or the part a search got to.
+    const opened = useMemo(
+        () => (coins ? { searched: coins.searched, scan: coins.snapshot() } : undefined),
         [coins],
     );
+    // What the first search has found so far.
+    const [found, setFound] = useState<{
+        coins: Coins;
+        scan: ScanResult;
+        done: number;
+        total: number;
+    }>();
 
     const scanKey = useMemo(
         () => ["btc", "scan", networkId, xpub, endpoints],
@@ -197,7 +214,14 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
     const scanQuery = useQuery({
         queryKey: scanKey,
         queryFn: async () => {
-            await coins!.sync(endpoints, {
+            const wallet = coins!;
+            await wallet.sync(endpoints, {
+                // The first search takes a while: each kind of address is
+                // shown as it is done.
+                onProgress: wallet.searched
+                    ? undefined
+                    : (done, total) =>
+                          setFound({ coins: wallet, scan: wallet.snapshot(), done, total }),
                 // An address on the Receive screen is watched from then on.
                 shown: {
                     segwit: loadReceiveIndex(networkId, "segwit", xpubs!.segwit),
@@ -237,18 +261,31 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
         },
         [coins, queryClient, scanKey, refetch],
     );
+    const whole: ScanResult | undefined =
+        scanQuery.data ?? (opened?.searched ? opened.scan : undefined);
+    const part = found && found.coins === coins ? found.scan : opened?.scan;
     const scan = useMemo(() => {
-        const all: ScanResult | undefined = scanQuery.data ?? remembered;
+        // Of an unfinished search, only what it found: nothing found yet
+        // is not an empty wallet.
+        const all = whole ?? (part && part.history.length > 0 ? part : undefined);
         if (!all) return undefined;
         // The next fresh addresses are those of the kind in use.
         const next = all.next[accountType];
         return { ...all, nextReceiveIndex: next.receive, nextChangeIndex: next.change };
-    }, [scanQuery.data, remembered, accountType]);
+    }, [whole, part, accountType]);
+    const failed = xpubQuery.error ?? coinsQuery.error ?? scanQuery.error;
+    const searching =
+        usable &&
+        whole === undefined &&
+        (!failed || coinsQuery.isFetching || scanQuery.isFetching);
 
+    const { refetch: reopen } = coinsQuery;
+    const reopenNeeded = coinsQuery.isError;
     const refresh = useCallback(() => {
-        void refetch();
+        // The library itself may be what did not load.
+        void (reopenNeeded ? reopen() : refetch());
         void queryClient.invalidateQueries({ queryKey: ["btc", "fees"] });
-    }, [refetch, queryClient]);
+    }, [reopenNeeded, reopen, refetch, queryClient]);
 
     const value: WalletState = {
         keys,
@@ -267,13 +304,13 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
         source,
         coins,
         scan,
-        scanning:
-            usable &&
-            scan === undefined &&
-            !scanQuery.error &&
-            !coinsQuery.error &&
-            !xpubQuery.error,
-        refreshing: scanQuery.isFetching,
+        searched: whole !== undefined,
+        searching,
+        searchStep: {
+            done: found && found.coins === coins ? found.done : 0,
+            total: found?.total ?? 2,
+        },
+        refreshing: scanQuery.isFetching || coinsQuery.isFetching,
         scanError: scanQuery.error ?? coinsQuery.error,
         refresh,
         fees,

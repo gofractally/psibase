@@ -1,13 +1,12 @@
-import { ArrowDownLeft, ArrowUpRight, Clock, RefreshCw } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Clock, Loader2, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { useWallet } from "@/hooks/use-wallet";
 import { formatBtc, formatSats } from "@/lib/bitcoin/format";
-import { amountText, unitLabel } from "@/lib/words";
+import { amountText, searchStepText, unitLabel } from "@/lib/words";
 
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
-import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 import { NetworkBadge, PrimaryButton, SecondaryButton } from "./ui";
 
@@ -22,7 +21,9 @@ export const Overview = () => {
         unit,
         toggleUnit,
         scan,
-        scanError,
+        searched,
+        searching,
+        searchStep,
         refreshing,
         refresh,
     } = useWallet();
@@ -73,6 +74,21 @@ export const Overview = () => {
                         <p className="text-muted-foreground figures mt-1 text-sm">
                             {amountText(balance.total, network, other)}
                         </p>
+                        {!searched && (
+                            <p
+                                className="text-muted-foreground mt-3 flex items-center gap-2 text-sm"
+                                data-testid="looking"
+                            >
+                                {searching ? (
+                                    <>
+                                        <Loader2 className="size-4 shrink-0 animate-spin" />
+                                        Found so far. Still looking for more…
+                                    </>
+                                ) : (
+                                    "Found so far. Not every address could be checked."
+                                )}
+                            </p>
+                        )}
                         {balance.pending > 0n && (
                             <p className="figures mt-3 inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-300">
                                 <Clock className="size-3.5" />
@@ -81,15 +97,21 @@ export const Overview = () => {
                             </p>
                         )}
                     </>
-                ) : scanError ? (
+                ) : searching ? (
+                    // Not a figure: nothing found yet is not an empty wallet.
+                    <div className="mt-2" aria-live="polite" data-testid="looking">
+                        <p className="flex items-center gap-2 text-xl font-medium">
+                            <Loader2 className="text-muted-foreground size-5 shrink-0 animate-spin" />
+                            Looking for your payments…
+                        </p>
+                        <p className="text-muted-foreground mt-1 text-sm">
+                            {searchStepText(searchStep)}
+                        </p>
+                    </div>
+                ) : (
                     <p className="text-muted-foreground mt-2 text-sm">
                         Balance unavailable.
                     </p>
-                ) : (
-                    <div className="mt-2 space-y-2" aria-busy aria-label="Loading balance">
-                        <Skeleton className="h-11 w-56" />
-                        <Skeleton className="h-4 w-32" />
-                    </div>
                 )}
             </div>
 

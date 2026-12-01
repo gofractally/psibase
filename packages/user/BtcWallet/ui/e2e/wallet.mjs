@@ -182,6 +182,18 @@ const touching = (scriptHash) => {
     return txs.filter((t) => t.vout.some((o) => is(o.scriptpubkey)) || t.vin.some((i) => is(i.prevout?.scriptpubkey)));
 };
 const posted = [];
+/** Address lookups asked so far. */
+let lookups = 0;
+/** While set, address lookups are not answered: the wallet's search stands still. */
+let held = null;
+const hold = () => {
+    let release;
+    held = new Promise((r) => (release = r));
+    return () => {
+        held = null;
+        release();
+    };
+};
 const elsewhere = new Set();
 /** Requests on testnet4 that this script has no answer for. */
 const unplayed = new Set();
@@ -221,7 +233,12 @@ if (!live) await context.route(/^https:\/\/(mempool\.space|blockstream\.info)\//
         return json(Array.from({ length: Math.min(10, from + 1) }, (_, i) => block(from - i)));
     }
     // Everything in the mempool and the confirmed ones (fewer than a page of 25 here).
-    if ((m = /^\/scripthash\/([0-9a-f]{64})\/txs$/.exec(p))) return json(touching(m[1]).reverse());
+    if ((m = /^\/scripthash\/([0-9a-f]{64})\/txs$/.exec(p))) {
+        lookups++;
+        // A slow server: the search of the wallet waits here.
+        if (held) await held;
+        return json(touching(m[1]).reverse());
+    }
     if ((m = /^\/scripthash\/([0-9a-f]{64})\/txs\/chain\/[0-9a-f]{64}$/.exec(p))) return json([]);
     if ((m = /^\/tx\/([0-9a-f]{64})(\/status)?$/.exec(p))) {
         const t = txs.find((x) => x.txid === m[1]);
@@ -320,12 +337,56 @@ const pay = async (to, amount) => {
     return btc.Transaction.fromRaw(hex.decode(posted[posted.length - 1]), { allowUnknownOutputs: true });
 };
 
+// The servers do not answer until the wallet has been looked at as it is
+// before its first search is done.
+const release = live ? () => {} : hold();
 await step(`${A} signs up and opens the wallet: the passkey that made the account made its vault, and the wallet opens with nothing more asked`, async () => {
     await enter(A);
-    await page.getByTestId("balance").waitFor({ timeout: T });
+    await page.getByTestId(live ? "balance" : "looking").first().waitFor({ timeout: T });
     check(prompts(`btcwallet.${root}`) === 0, "the wallet's own page asked for a passkey");
-    await shot("2-empty-wallet");
 });
+
+if (!live) {
+    await step("while the wallet is searched for the first time it is all there to use, says it is still looking, shows no balance of zero, and does not send; then what the search found fills in", async () => {
+        // From the wallet's page starting to load to its being usable.
+        const usable = Math.round(await page.evaluate(() => performance.now()));
+        await page.getByText("Looking for your payments…").first().waitFor({ timeout: T });
+        await page.getByText("Checking your Standard addresses (step 1 of 2)").first().waitFor({ timeout: T });
+        check((await page.getByTestId("balance").count()) === 0, "a balance is shown before the wallet has been searched");
+        check((await page.getByText("No activity yet").count()) === 0, "the wallet says it has no activity before it has been searched");
+        await shot("2-looking");
+        // Receive: an address at once, made from the public key.
+        await page.getByRole("link", { name: "Receive" }).first().click();
+        await page.getByTestId("receive-address").waitFor({ timeout: T });
+        const address = (await page.getByTestId("receive-address").innerText()).replace(/\s+/g, "");
+        check(/^tb1q[0-9a-z]{38}$/.test(address), `the address is ${address}`);
+        await page.getByText("Still checking which of your addresses have been used").waitFor({ timeout: T });
+        await shot("2-looking-receive");
+        // Send: there, and closed with the reason.
+        await page.goBack();
+        await page.getByRole("link", { name: "Send" }).first().click();
+        await page.getByText("You can send in a moment").waitFor({ timeout: T });
+        await page.getByLabel("To", { exact: true }).fill("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx");
+        await page.getByLabel("Amount", { exact: true }).fill("0.0001");
+        check(await page.getByRole("button", { name: "Review" }).isDisabled(), "a payment can be reviewed before the wallet has been searched");
+        // Settings and the network menu.
+        await page.getByRole("link", { name: "Settings" }).first().click();
+        await page.getByRole("button", { name: /Show recovery phrase/ }).waitFor({ timeout: T });
+        check(await page.getByRole("combobox", { name: "Network" }).isEnabled(), "the network cannot be changed");
+        await page.getByRole("link", { name: "Wallet", exact: true }).first().click();
+        await page.getByTestId("looking").first().waitFor({ timeout: T });
+        check(lookups > 0, "the search had not begun");
+        // The servers answer: the search ends and says what it found.
+        const from = Date.now();
+        release();
+        await page.getByTestId("balance").waitFor({ timeout: T });
+        await page.getByText("No activity yet").waitFor({ timeout: T });
+        check((await page.getByTestId("looking").count()) === 0, "the wallet still says it is looking");
+        check(log.filter((l) => l.startsWith("[pageerror]")).length === 0, `errors: ${log.filter((l) => l.startsWith("[pageerror]")).join(" | ")}`);
+        await shot("2-empty-wallet");
+        return `usable ${usable} ms after its page began to load; ${lookups} lookups; found ${Date.now() - from} ms after the servers answered`;
+    });
+} else release();
 
 if (live) {
     await step("against the real servers: testnet4, mainnet and signet each give an empty wallet and an address of the right kind, with no error", async () => {

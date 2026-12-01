@@ -44,6 +44,17 @@ export const dateTime = (seconds: number) =>
 export const confirmationsText = (n: number) =>
     n === 0 ? "Pending" : n === 1 ? "1 confirmation" : `${n > 999 ? "999+" : n} confirmations`;
 
+/**
+ * Where the first search of a wallet is: its Standard addresses are looked
+ * through first, then its Taproot ones.
+ */
+export const searchStepText = (step: { done: number; total: number }) =>
+    step.done === 0
+        ? `Checking your Standard addresses (step 1 of ${step.total})`
+        : step.done < step.total
+          ? `Standard addresses checked. Checking Taproot (step ${step.done + 1} of ${step.total})`
+          : "Finishing";
+
 /** A failure, in words a person can act on. */
 export const errorText = (e: unknown, network: Network): string => {
     const amt = (n: bigint | undefined) =>
