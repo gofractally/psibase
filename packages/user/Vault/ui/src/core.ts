@@ -10,7 +10,9 @@
 import { p256 } from "@noble/curves/p256";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1";
 import { randomBytes } from "@noble/hashes/utils";
-import type { HDKey } from "@scure/bip32";
+import { HDKey } from "@scure/bip32";
+import { mnemonicToSeedSync, validateMnemonic } from "@scure/bip39";
+import { wordlist } from "@scure/bip39/wordlists/english";
 
 import {
     type Scope,
@@ -49,6 +51,20 @@ export class VaultError extends Error {
         this.name = "VaultError";
     }
 }
+
+/**
+ * Names of this form are hierarchies brought in from outside as a BIP39
+ * phrase, which the vault keeps (they cannot be derived). Every other name
+ * is a sub-seed derived from V. The two never share a name, so bringing a
+ * phrase in can never change the keys an app already has.
+ */
+export const IMPORTED = "imported/";
+
+/** A BIP39 phrase in the English word list, normalized; nothing if it is not one. */
+export const cleanPhrase = (text: string): string | undefined => {
+    const phrase = text.trim().toLowerCase().split(/\s+/).join(" ");
+    return validateMnemonic(phrase, wordlist) ? phrase : undefined;
+};
 
 const K1_N = secp256k1.CURVE.n;
 const big = (bytes: Uint8Array) =>
@@ -93,17 +109,38 @@ export class Keys {
     constructor(
         private readonly v: Uint8Array,
         private readonly scope: Scope,
+        /** Phrases brought in from outside, by `${owner}\n${name}`. */
+        private readonly imported: ReadonlyMap<string, string> = new Map(),
     ) {}
 
     private subSeed(owner: string, seed: string) {
+        if (seed.startsWith(IMPORTED))
+            throw new VaultError("unsupported-suite", "an imported phrase is a secp256k1 hierarchy");
         return fixedSubSeed(this.v, this.scope, owner, seed);
+    }
+
+    private importedPhrase(owner: string, seed: string) {
+        const phrase = this.imported.get(`${owner}\n${seed}`);
+        if (!phrase) throw new VaultError("invalid-input", "there is no such imported phrase");
+        return phrase;
     }
 
     private k1Node(owner: string, ref: KeyRef): HDKey {
         const id = `${owner}\n${ref.seed}`;
         let master = this.k1.get(id);
-        if (!master) this.k1.set(id, (master = bip32Master(this.subSeed(owner, ref.seed))));
+        if (!master) {
+            master = ref.seed.startsWith(IMPORTED)
+                ? HDKey.fromMasterSeed(mnemonicToSeedSync(this.importedPhrase(owner, ref.seed)))
+                : bip32Master(this.subSeed(owner, ref.seed));
+            this.k1.set(id, master);
+        }
         return bip32Derive(master, ref.path);
+    }
+
+    /** The owner's imported phrases, by name. */
+    listImported(owner: string): string[] {
+        const prefix = `${owner}\n`;
+        return [...this.imported.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
     }
 
     /** The private scalar a reference names, and its compressed public key. */
@@ -187,7 +224,9 @@ export class Keys {
      * origin. It is not reachable from the frame.
      */
     phrase(owner: string, seed: string): string {
-        return phraseOf(this.subSeed(owner, seed));
+        return seed.startsWith(IMPORTED)
+            ? this.importedPhrase(owner, seed)
+            : phraseOf(this.subSeed(owner, seed));
     }
 
     /** Bytes for the owner's own use, from a sub-seed and a label. */

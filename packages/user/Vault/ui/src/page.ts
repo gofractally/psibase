@@ -1,8 +1,10 @@
 // The vault's own page: make, unlock, lock, back up or restore one
-// account's vault, and show a recovery phrase an app asked to have shown.
+// account's vault; show a recovery phrase an app asked to have shown; take
+// one in that an app asked for.
 //
 //   /?account=<name>&return=<url on this network>
-//   /?account=<name>&export=<ticket>&return=<url>     (the ticket is made through Supervisor)
+//   /?account=<name>&export=<ticket>&return=<url>     (tickets are made through Supervisor)
+//   /?account=<name>&import=<ticket>&return=<url>
 //
 // The account is named by whoever sent the visitor here. It does not have
 // to be proven: a vault is a secret of this browser's own making, and
@@ -13,6 +15,7 @@ import {
     type State,
     backupFile,
     createVault,
+    importPhrase,
     lockVault,
     phraseByPasskey,
     restoreVault,
@@ -66,8 +69,10 @@ const WORDS: Record<State, { state: string; lede: string; act: string }> = {
 
 /** What the page is showing besides the vault's state. */
 let panel: "none" | "backup" | "restore" | "phrase" = "none";
-/** A request to show a phrase, read once from its ticket. */
+/** A request to show a phrase, or to take one in, read once from its ticket. */
 let asked: Ticket | undefined;
+const showing = () => asked?.kind === "export";
+const taking = () => asked?.kind === "import";
 
 const render = async () => {
     $("host").textContent = location.hostname;
@@ -90,12 +95,20 @@ const render = async () => {
     $("backup").hidden = panel !== "backup";
     $("restore").hidden = panel !== "restore";
     $("phrase").hidden = panel !== "phrase";
+    $("import").hidden = !(taking() && state !== "none");
     const plain = panel === "none";
     $("show-backup").hidden = !(plain && state !== "none" && !asked);
     $("show-restore").hidden = !(plain && state === "none");
     $("lock").hidden = !(plain && state === "unlocked" && !asked);
 
-    if (asked && state !== "none" && panel !== "phrase") {
+    if (taking() && state !== "none") {
+        $("title").textContent = "Bring in a recovery phrase";
+        say(
+            "lede",
+            `${asked!.service} asks to use keys you already have. Enter their recovery phrase below. It is kept in this vault; ${asked!.service} does not receive it. You will be asked for your passkey.`,
+        );
+        say("act", "");
+    } else if (asked && showing() && state !== "none" && panel !== "phrase") {
         // An app asked, through Supervisor, that one of its phrases be shown.
         $("title").textContent = "Show a recovery phrase";
         say(
@@ -142,7 +155,7 @@ const run = async (action: () => Promise<void>) => {
 $("act").addEventListener("click", () =>
     run(async () => {
         const state = await stateOf(account);
-        if (asked && state !== "none") {
+        if (asked && showing() && state !== "none") {
             const phrase = await phraseByPasskey(account, asked.service, asked.seed);
             $("words").replaceChildren(
                 ...phrase.split(" ").map((word) => Object.assign(document.createElement("li"), { textContent: word })),
@@ -163,6 +176,17 @@ $("phrase-hide").addEventListener("click", () => {
     panel = "none";
     if (returnTo) location.replace(returnTo);
     else void render();
+});
+
+$("import").addEventListener("submit", (event) => {
+    event.preventDefault();
+    void run(async () => {
+        const words = $<HTMLTextAreaElement>("import-words");
+        await importPhrase(account, asked!.service, asked!.seed, words.value);
+        words.value = "";
+        asked = undefined;
+        if (returnTo) location.replace(returnTo);
+    });
 });
 
 $("lock").addEventListener("click", () => run(() => lockVault(account)));
@@ -221,12 +245,14 @@ $("restore").addEventListener("submit", (event) => {
 });
 
 const start = async () => {
-    const ticket = query.get("export");
+    const kind = query.has("import") ? "import" : "export";
+    const ticket = query.get(kind);
     if (ticket) {
         const found = await takeTicket(ticket);
-        // A ticket for another account, or one that has run out, shows nothing.
-        if (found && found.account === account) asked = found;
-        else say("notice", "That request to show a recovery phrase has run out. Ask again from the app.");
+        // A ticket for another account or of the other kind, or one that
+        // has run out, does nothing.
+        if (found && found.account === account && found.kind === kind) asked = found;
+        else say("notice", "That request has run out. Ask again from the app.");
     }
     await render();
 };

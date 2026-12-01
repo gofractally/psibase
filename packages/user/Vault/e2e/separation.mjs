@@ -268,6 +268,31 @@ await step("a made-up request shows nothing, and one request cannot be used twic
     check((await page.locator("#words li").count()) === 0, "words are shown for a made-up request");
 });
 
+await step("a recovery phrase from elsewhere is typed on the vault's page and becomes this app's keys, as BIP84 gives them", async () => {
+    await page.goto(`${DEMO}/`);
+    await stateIs("unlocked");
+    await page.waitForFunction(() => document.getElementById("imported")?.textContent === "nothing", null, { timeout: T });
+    await page.click("#import");
+    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
+    await page.waitForSelector("#import:not([hidden])", { timeout: T });
+    await page.fill("#import-words", "abandon abandon abandon");
+    await page.click('#import button[type="submit"]');
+    await page.waitForSelector("#notice:not([hidden])", { timeout: T });
+    check((await text("#notice")).includes("not a recovery phrase"), `three words were answered: ${await text("#notice")}`);
+    // The phrase of BIP84's test vectors.
+    await page.fill("#import-words", "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
+    await page.click('#import button[type="submit"]');
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    await page.waitForFunction(() => document.getElementById("imported")?.textContent === "imported/1", null, { timeout: T });
+    await page.waitForFunction(() => document.getElementById("imported-pub")?.textContent !== "—", null, { timeout: T });
+    check(
+        (await text("#imported-pub")) === "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c",
+        `the key is ${await text("#imported-pub")}`,
+    );
+    check((await text("#pub")) === firstKey, "bringing a phrase in changed the app's own key");
+    check(prompts(`vault.${root}`) === 1, "the phrase was taken in without the passkey");
+});
+
 let backup = "";
 await step("a backup file is saved after the passkey, under a password; a short password is refused", async () => {
     await page.goto(`${VAULT}/?account=${A}`);
@@ -309,6 +334,11 @@ await step("with the browser's copy of the vault gone, the file and its password
     await stateIs("unlocked");
     await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
     check((await text("#pub")) === firstKey, "the restored vault has other keys");
+    await page.waitForFunction(() => document.getElementById("imported-pub")?.textContent !== "—", null, { timeout: T });
+    check(
+        (await text("#imported-pub")) === "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c",
+        "the phrase that was brought in did not come back with the vault",
+    );
     fs.rmSync(file);
 });
 

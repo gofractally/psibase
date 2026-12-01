@@ -84,6 +84,11 @@ const refresh = async () => {
         if (!usable) return;
         publicKey = unhex(await vault("publicKey", [KEY]));
         $("pub").textContent = hex(publicKey);
+        const names = await vault("listImported");
+        $("imported").textContent = names.length ? names.join(", ") : "nothing";
+        $("imported-pub").textContent = names.includes("imported/1")
+            ? await vault("publicKey", [{ ...KEY, seed: "imported/1", path: [HARDENED + 84, HARDENED, HARDENED, 0, 0] }])
+            : "—";
         $("s-app").textContent = `${localStorage.length} localStorage entries, none of them a key`;
         probe();
     } catch (e) {
@@ -144,6 +149,18 @@ $("export").addEventListener("click", async () => {
     $("error").hidden = true;
     try {
         const page = await vault("requestExport", ["demo"]);
+        location.assign(`${page}&return=${encodeURIComponent(location.href)}`);
+    } catch (e) {
+        fail(e);
+    }
+});
+
+// The words are typed on the vault's page. This page learns only that a
+// hierarchy now exists under the name it chose.
+$("import").addEventListener("click", async () => {
+    $("error").hidden = true;
+    try {
+        const page = await vault("requestImport", ["imported/1"]);
         location.assign(`${page}&return=${encodeURIComponent(location.href)}`);
     } catch (e) {
         fail(e);

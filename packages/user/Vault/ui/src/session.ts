@@ -3,8 +3,8 @@
 import { scryptAsync } from "@noble/hashes/scrypt";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
-import { Keys } from "./core";
-import { rootFrom, wrapKey } from "./derive";
+import { IMPORTED, Keys, cleanPhrase } from "./core";
+import { rootFrom, stateKey, wrapKey } from "./derive";
 import { createPasskey, readSecret } from "./passkey";
 import * as store from "./store";
 
@@ -35,8 +35,12 @@ export const stateOf = async (account: string): Promise<State> => {
 
 /** The account's keys, if its vault is unlocked in this browser. */
 export const keysOf = async (account: string): Promise<Keys | undefined> => {
-    const v = await store.recall(await idOf(account));
-    return v ? new Keys(v, { chainId: await chainId(), account }) : undefined;
+    const id = await idOf(account);
+    const v = await store.recall(id);
+    if (!v) return undefined;
+    const scope = { chainId: await chainId(), account };
+    const contents = await store.readContents(id, stateKey(v, scope));
+    return new Keys(v, scope, new Map(Object.entries(contents.imported)));
 };
 
 /** Makes the account's vault: a new secret, wrapped under a new passkey. */
@@ -108,7 +112,36 @@ const secretByPasskey = async (account: string): Promise<Uint8Array> => {
 export const phraseByPasskey = async (account: string, service: string, seed: string) => {
     const v = await secretByPasskey(account);
     try {
-        return new Keys(v, { chainId: await chainId(), account }).phrase(service, seed);
+        const scope = { chainId: await chainId(), account };
+        const contents = await store.readContents(await idOf(account), stateKey(v, scope));
+        return new Keys(v, scope, new Map(Object.entries(contents.imported))).phrase(service, seed);
+    } finally {
+        v.fill(0);
+    }
+};
+
+/**
+ * Takes a BIP39 phrase in as one of a service's hierarchies, under a name
+ * of the imported kind, after the passkey. A name is used once: an import
+ * never replaces a phrase, and never changes a key the service already has.
+ */
+export const importPhrase = async (account: string, service: string, name: string, text: string) => {
+    const phrase = cleanPhrase(text);
+    if (!phrase) throw new Error("That is not a recovery phrase: check each word and their order.");
+    if (!name.startsWith(IMPORTED) || name.length > 32) throw new Error("That is not a name for an imported phrase.");
+    const v = await secretByPasskey(account);
+    try {
+        const id = await idOf(account);
+        const key = stateKey(v, { chainId: await chainId(), account });
+        const contents = await store.readContents(id, key);
+        const at = `${service}\n${name}`;
+        if (contents.imported[at]) throw new Error("A phrase was already brought in under that name.");
+        if (Object.entries(contents.imported).some(([k, p]) => k.startsWith(`${service}\n`) && p === phrase))
+            throw new Error("That phrase was brought in before.");
+        contents.imported[at] = phrase;
+        await store.writeContents(id, key, contents);
+        // Usable at once, as after any passkey prompt.
+        await store.remember(id, v);
     } finally {
         v.fill(0);
     }
@@ -137,6 +170,8 @@ interface BackupFile {
     kdf: { name: "scrypt"; N: number; r: number; p: number; salt: string };
     nonce: string;
     data: string;
+    /** The vault's encrypted state, as it is kept: its key comes from V. */
+    state?: { nonce: string; data: string };
 }
 
 const backupAad = (file: Pick<BackupFile, "chainId" | "account">) =>
@@ -176,6 +211,8 @@ export const backupFile = async (account: string, password: string): Promise<str
             nonce: bytesToHex(nonce),
             data: bytesToHex(new Uint8Array(data)),
         };
+        const kept = (await store.load(await idOf(account)))?.state;
+        if (kept) file.state = { nonce: bytesToHex(kept.nonce), data: bytesToHex(kept.data) };
         return JSON.stringify(file, null, 2) + "\n";
     } finally {
         v.fill(0);
@@ -217,12 +254,16 @@ export const restoreVault = async (account: string, text: string, password: stri
     const chainBytes = await chainId();
     const root = rootFrom(chainBytes, secret);
     secret.fill(0);
-    await store.create(id, await store.wrap(id, wrapKey(chainBytes, root, account), credentialId, v));
+    await store.create(
+        id,
+        await store.wrap(id, wrapKey(chainBytes, root, account), credentialId, v),
+        file.state && { nonce: hexToBytes(file.state.nonce), data: hexToBytes(file.state.data) },
+    );
     root.fill(0);
     await store.remember(id, v);
     v.fill(0);
 };
 
-/** A request, made through Supervisor, to show one of a service's phrases. */
-export const exportTicket = async (account: string, service: string, seed: string) =>
-    store.putTicket({ vault: await idOf(account), account, service, seed });
+/** A request, made through Supervisor, to show one of a service's phrases or to take one in. */
+export const ticketFor = async (kind: "export" | "import", account: string, service: string, seed: string) =>
+    store.putTicket({ kind, vault: await idOf(account), account, service, seed });

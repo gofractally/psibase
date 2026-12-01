@@ -6,7 +6,7 @@ import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { HDKey } from "@scure/bip32";
 import { describe, expect, it } from "vitest";
 
-import { Keys, VaultError, tweakXOnly } from "./core";
+import { Keys, VaultError, cleanPhrase, tweakXOnly } from "./core";
 import {
     HARDENED,
     accountNumber,
@@ -174,6 +174,27 @@ describe("the keys of one service", () => {
         const digest = sha256(utf8ToBytes("hello"));
         const sig = keys.signEcdsaDigest("chat", r1, digest);
         expect(p256.verify(sig, digest, keys.publicKey("chat", r1), { lowS: true })).toBe(true);
+    });
+    it("uses a phrase brought in from outside as BIP84 says, for the app it was brought in for only", () => {
+        // BIP84's test vector: the first receive key of this well-known phrase.
+        const phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        expect(cleanPhrase("  Abandon abandon ABANDON abandon abandon abandon abandon abandon abandon abandon abandon   about ")).toBe(phrase);
+        expect(cleanPhrase("abandon abandon abandon")).toBeUndefined();
+        const withImport = new Keys(V, scope, new Map([["btcwallet\nimported/1", phrase]]));
+        const first = { seed: "imported/1", suite: "bip39-bip32-k1-v1" as const, path: [h(84), h(0), h(0), 0, 0] };
+        expect(bytesToHex(withImport.publicKey("btcwallet", first))).toBe(
+            "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c",
+        );
+        expect(withImport.extendedPublic("btcwallet", { ...first, path: [h(84), h(0), h(0)] })).toBe(
+            "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V",
+        );
+        expect(withImport.listImported("btcwallet")).toEqual(["imported/1"]);
+        expect(withImport.listImported("evil")).toEqual([]);
+        expect(() => withImport.publicKey("evil", first)).toThrow(/no such imported/);
+        expect(() => keys.publicKey("btcwallet", first)).toThrow(/no such imported/);
+        expect(withImport.phrase("btcwallet", "imported/1")).toBe(phrase);
+        // The app's derived keys are what they were.
+        expect(bytesToHex(withImport.publicKey("btcwallet", ref))).toBe(bytesToHex(keys.publicKey("btcwallet", ref)));
     });
     it("derived secrets differ by service, seed and label", () => {
         const a = keys.deriveSecret("chat", "s", "one", 32);

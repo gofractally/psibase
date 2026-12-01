@@ -11,9 +11,9 @@
 //   sub-seed or V.
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
-import { type KeyRef, VaultError } from "./core";
+import { IMPORTED, type KeyRef, VaultError } from "./core";
 import { accountNumber } from "./derive";
-import { exportTicket, keysOf, stateOf, supervisorOrigin } from "./session";
+import { keysOf, stateOf, supervisorOrigin, ticketFor } from "./session";
 
 interface WireRef {
     seed: string;
@@ -37,7 +37,10 @@ type Op =
       }
     | { op: "derive-secret"; seed: string; label: string; length: number }
     /** Asks that the vault's own page show one of the caller's phrases. */
-    | { op: "export-ticket"; seed: string };
+    | { op: "export-ticket"; seed: string }
+    /** Asks that the vault's own page take a phrase in, under a name of the imported kind. */
+    | { op: "import-ticket"; seed: string }
+    | { op: "list-imported" };
 
 interface Request {
     type: "vault-request";
@@ -63,14 +66,18 @@ const answer = async (service: string, account: string, request: Op): Promise<un
         throw new VaultError("invalid-input", "the caller is not named");
     if (request.op === "status") return { state: await stateOf(account) };
 
-    if (request.op === "export-ticket") {
-        // Nothing private is returned: only the id of a request that the
-        // vault's page will put to the user, who must then use the passkey.
+    if (request.op === "export-ticket" || request.op === "import-ticket") {
+        // Nothing private is returned or taken here: only the id of a
+        // request that the vault's page will put to the user, who must
+        // then use the passkey.
         if ((await stateOf(account)) === "none")
-            throw new VaultError("locked", "there is no vault to export from");
+            throw new VaultError("locked", "this account has no vault yet");
         if (typeof request.seed !== "string" || !request.seed || request.seed.length > 32)
-            throw new VaultError("invalid-input", "a sub-seed's name is 1 to 32 bytes");
-        return { ticket: await exportTicket(account, service, request.seed) };
+            throw new VaultError("invalid-input", "a name is 1 to 32 bytes");
+        const importing = request.op === "import-ticket";
+        if (importing && !request.seed.startsWith(IMPORTED))
+            throw new VaultError("invalid-input", `an imported phrase's name starts with ${IMPORTED}`);
+        return { ticket: await ticketFor(importing ? "import" : "export", account, service, request.seed) };
     }
 
     const keys = await keysOf(account);
@@ -93,6 +100,8 @@ const answer = async (service: string, account: string, request: Op): Promise<un
                 ),
             };
         }
+        case "list-imported":
+            return { names: keys.listImported(service) };
         case "derive-secret":
             return {
                 secret: bytesToHex(keys.deriveSecret(service, request.seed, request.label, request.length)),

@@ -12,9 +12,9 @@
 // Both are in this origin's IndexedDB. Script on any other origin,
 // Supervisor's included, cannot read either.
 //
-// NOT BUILT YET: the copy kept by the node, the encrypted state (erasable
-// sub-seeds, stored secrets) and the backup file. Until then a vault exists
-// in the browser it was made in and nowhere else.
+// NOT BUILT YET: the copy kept by the node, erasable sub-seeds and secrets
+// stored for apps. Until the first, a vault exists in the browser it was
+// made in and in the backup files its owner saved.
 
 const DB = "psibase-vault";
 const STORE = "vaults";
@@ -41,7 +41,19 @@ export interface VaultRecord {
     id: string;
     revision: number;
     wrappers: Wrapper[];
+    /**
+     * What cannot be derived, encrypted under the state key (which comes
+     * from V): AES-256-GCM(state key, nonce, JSON), with the vault's id as
+     * additional data. Absent while there is nothing to keep.
+     */
+    state?: { nonce: Uint8Array; data: Uint8Array };
     cache?: Cache;
+}
+
+/** What the encrypted state holds. */
+export interface Contents {
+    /** BIP39 phrases brought in from outside, by `${service}\n${name}`. */
+    imported: Record<string, string>;
 }
 
 export const vaultId = (chainIdHex: string, account: string) => `${chainIdHex}:${account}`;
@@ -98,10 +110,34 @@ export const unwrap = async (id: string, wrapKey: Uint8Array, wrapper: Wrapper):
         ),
     );
 
-/** A new vault: its first wrapper. Never over one that exists. */
-export const create = async (id: string, wrapper: Wrapper) => {
+/** A new vault: its first wrapper, and its state if it is being restored. Never over one that exists. */
+export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"]) => {
     if (await load(id)) throw new Error("This account already has a vault in this browser.");
-    await save({ id, revision: 1, wrappers: [wrapper] });
+    await save({ id, revision: 1, wrappers: [wrapper], state });
+};
+
+export const readContents = async (id: string, stateKey: Uint8Array): Promise<Contents> => {
+    const record = await load(id);
+    if (!record?.state) return { imported: {} };
+    const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: record.state.nonce as BufferSource, additionalData: aad(id) },
+        await aes(stateKey, ["decrypt"]),
+        record.state.data as BufferSource,
+    );
+    return JSON.parse(new TextDecoder().decode(plain)) as Contents;
+};
+
+/** Replaces the state, as the next revision. */
+export const writeContents = async (id: string, stateKey: Uint8Array, contents: Contents) => {
+    const record = await load(id);
+    if (!record) throw new Error("No vault to write to.");
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: nonce, additionalData: aad(id) },
+        await aes(stateKey, ["encrypt"]),
+        new TextEncoder().encode(JSON.stringify(contents)),
+    );
+    await save({ ...record, revision: record.revision + 1, state: { nonce, data: new Uint8Array(data) } });
 };
 
 /** Keeps V usable across page loads, until `UNLOCKED_MS` from now. */
@@ -144,6 +180,8 @@ const TICKET_MS = 5 * 60 * 1000;
 
 export interface Ticket {
     id: string;
+    /** Show a phrase, or take one in. */
+    kind: "export" | "import";
     vault: string;
     account: string;
     service: string;

@@ -65,6 +65,17 @@ interface keys {
     /// words on the vault's origin. The caller never receives them.
     request-export: func(seed: string) -> result<string, error>;
 
+    /// Asks that the vault take in a BIP39 recovery phrase as one of the
+    /// caller's hierarchies, under `name`, which must start with
+    /// "imported/". Gives the address of the vault's page for it (add
+    /// `&return=<url>`): the user types the words there, on the vault's
+    /// origin, and the caller never sees them. A name is used once.
+    /// Afterwards `name` is a seed like any other in a key-ref.
+    request-import: func(name: string) -> result<string, error>;
+
+    /// The names of the phrases taken in for the caller.
+    list-imported: func() -> result<list<string>, error>;
+
     /// Bytes for the caller's own use, from one of its sub-seeds and a
     /// label; 1 to 64 of them.
     derive-secret: func(seed: string, label: string, length: u32) -> result<string, error>;

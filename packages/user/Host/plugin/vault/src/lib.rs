@@ -120,6 +120,16 @@ impl Keys for HostVault {
         Ok(format!("{}&export={}", text(&value, "page")?, text(&value, "ticket")?))
     }
 
+    fn request_import(name: String) -> Result<String, Error> {
+        let value = ask(json!({ "op": "import-ticket", "seed": name }))?;
+        Ok(format!("{}&import={}", text(&value, "page")?, text(&value, "ticket")?))
+    }
+
+    fn list_imported() -> Result<Vec<String>, Error> {
+        let value = ask(json!({ "op": "list-imported" }))?;
+        serde_json::from_value(value["names"].clone()).map_err(|e| VaultUnavailable(e.to_string()).into())
+    }
+
     fn derive_secret(seed: String, label: String, length: u32) -> Result<String, Error> {
         text(
             &ask(json!({ "op": "derive-secret", "seed": seed, "label": label, "length": length }))?,
