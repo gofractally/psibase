@@ -2215,6 +2215,8 @@ TEST_CASE("no subscriber: nothing is written; the first one is told to read agai
           "[uievents][ring]")
 {
    auto hub = std::make_shared<UiEventHub>();
+   // (No grace after the last subscriber: this is about the moment itself)
+   hub->idleGraceMs = 0;
    hub->start(UiEventHub::Mode::manual);
    auto open = [&](BlockNum num, const Checksum256& previous)
    {
@@ -2481,6 +2483,7 @@ TEST_CASE("subscribers: the node takes so many; one more is refused and the othe
 {
    auto hub            = std::make_shared<UiEventHub>();
    hub->maxSubscribers = 3;
+   hub->idleGraceMs    = 0;
    hub->start(UiEventHub::Mode::manual);
    std::vector<std::shared_ptr<QueueSink>> sinks;
    for (int i = 0; i < 5; ++i)
@@ -2612,5 +2615,200 @@ TEST_CASE("dispatch thread over its budget: the connections with the most waitin
    CHECK(ended() == std::vector<int>{7, 30, 100, 200});
    CHECK(sinks[0]->received.size() == 6);
    CHECK(sinks[0]->resets.empty());
+   hub->stop();
+}
+
+TEST_CASE("subscribers: the count is of the sinks that are alive, however one ended",
+          "[uievents][limits]")
+{
+   auto hub            = std::make_shared<UiEventHub>();
+   hub->maxSubscribers = 1;
+   hub->idleGraceMs    = 0;
+   hub->start(UiEventHub::Mode::manual);
+   // A subscription as a query makes it: with a starting block, so that
+   // the sink is sent nothing until an event comes
+   auto query = [](int sub) { return tokensFrom(1000, static_cast<std::uint32_t>(sub)); };
+   for (int round = 0; round < 20; ++round)
+   {
+      INFO("round " << round);
+      auto one = std::make_shared<QueueSink>();
+      hub->subscribe(one, query(round + 1));
+      hub->pump();
+      CHECK(!one->refused);
+      CHECK(hub->subscribers() == 1);
+      // At the limit: one more is refused, and is not counted
+      auto two = std::make_shared<QueueSink>();
+      hub->subscribe(two, query(round + 1));
+      hub->pump();
+      CHECK(two->refused);
+      CHECK(hub->subscribers() == 1);
+      // The one that is counted ends, in one of the ways there are
+      switch (round % 4)
+      {
+         case 0:  // it goes without a word (its peer went away)
+            one.reset();
+            break;
+         case 1:  // it says so
+            hub->unsubscribe(one.get());
+            one.reset();
+            break;
+         case 2:  // it unsubscribes from everything and stays connected
+            hub->subscribe(one, UiSubscription{});
+            break;
+         case 3:  // it says so twice, and its going races a request of its own
+            hub->subscribe(one, query(round + 1));
+            hub->unsubscribe(one.get());
+            hub->unsubscribe(one.get());
+            one.reset();
+            break;
+      }
+      // And there is room for the next, at once
+      auto three = std::make_shared<QueueSink>();
+      hub->subscribe(three, query(round + 1));
+      hub->pump();
+      CHECK(!three->refused);
+      CHECK(hub->subscribers() == 1);
+      hub->unsubscribe(three.get());
+      hub->pump();
+      CHECK(hub->subscribers() == 0);
+   }
+   CHECK(hub->counters.refused.load() == 20);
+   // A sink that went without a word is not what events are written for,
+   // once a block has gone by
+   auto ghost = std::make_shared<QueueSink>();
+   hub->subscribe(ghost, tokensFrom());
+   hub->pump();
+   ghost.reset();
+   auto block      = hub->open();
+   block->blockNum = 1;
+   block->blockId  = idOf(1);
+   hub->publish(std::move(block));
+   hub->pump();
+   CHECK(hub->subscribers() == 0);
+   block             = hub->open();
+   block->blockNum   = 2;
+   const auto before = hub->counters.written.load();
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "nobody", true));
+   CHECK(hub->counters.written.load() == before);
+   hub->stop();
+}
+
+TEST_CASE("after the last subscriber has gone, events are written a moment longer",
+          "[uievents][limits]")
+{
+   auto hub         = std::make_shared<UiEventHub>();
+   hub->idleGraceMs = 150;
+   hub->start(UiEventHub::Mode::manual);
+   Checksum256 previous = {};
+   BlockNum    num      = 0;
+   auto        open     = [&]
+   {
+      auto block      = hub->open();
+      block->blockNum = ++num;
+      block->previous = previous;
+      return block;
+   };
+   auto finish = [&](std::unique_ptr<UiEventBlock> block)
+   {
+      block->blockId = idOf(static_cast<int>(num));
+      previous       = block->blockId;
+      hub->publish(std::move(block));
+      hub->pump();
+   };
+   auto emit = [&](UiEventBlock& block, std::string_view data)
+   {
+      block.append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+      hub->stream(block);
+      hub->pump();
+   };
+   auto texts = [](const TestSink& sink)
+   {
+      std::vector<std::string> result;
+      for (const auto& r : sink.received)
+         for (const auto& e : r.events)
+            result.push_back(std::to_string(r.block) + ":" + text(e));
+      return result;
+   };
+   // Never anybody: nothing is written
+   auto block = open();
+   emit(*block, "nobody yet");
+   CHECK(hub->counters.written.load() == 0);
+   finish(std::move(block));
+
+   auto a = std::make_shared<TestSink>();
+   hub->subscribe(a, tokensFrom());
+   hub->pump();
+   block = open();
+   emit(*block, "one");
+   // The only subscriber leaves in the middle of the block, and another
+   // comes a moment later: what was emitted between was written, the
+   // block is whole, and nobody is told to read again
+   hub->unsubscribe(a.get());
+   hub->pump();
+   CHECK(hub->subscribers() == 0);
+   emit(*block, "between");
+   auto b = std::make_shared<TestSink>();
+   hub->subscribe(b, tokensFrom(num));
+   hub->pump();
+   emit(*block, "three");
+   finish(std::move(block));
+   CHECK(texts(*b) == std::vector<std::string>{"2:one", "2:between", "2:three"});
+   CHECK(b->resets.empty());
+   CHECK(hub->counters.skipped.load() == 1);
+
+   // Longer than the moment with nobody: no more is written
+   hub->unsubscribe(b.get());
+   hub->pump();
+   block = open();
+   emit(*block, "in the moment");
+   const auto written = hub->counters.written.load();
+   std::this_thread::sleep_for(std::chrono::milliseconds{200});
+   emit(*block, "after it");
+   CHECK(hub->counters.written.load() == written);
+   // and whoever comes now, in a block that has a hole, reads again
+   auto c = std::make_shared<TestSink>();
+   hub->subscribe(c, tokensFrom(num));
+   hub->pump();
+   emit(*block, "late");
+   finish(std::move(block));
+   CHECK(c->resets == std::vector<std::pair<BlockNum, bool>>{{3, false}});
+   hub->stop();
+}
+
+TEST_CASE("a sink that was refused and only answers queries is not subscribed again",
+          "[uievents][limits]")
+{
+   struct AnswerOnly : QueueSink
+   {
+      bool uiAnswerOnly() const override { return refused; }
+   };
+   auto hub            = std::make_shared<UiEventHub>();
+   hub->maxSubscribers = 1;
+   hub->idleGraceMs    = 0;
+   hub->start(UiEventHub::Mode::manual);
+   auto first = std::make_shared<QueueSink>();
+   auto over  = std::make_shared<AnswerOnly>();
+   hub->subscribe(first, tokensFrom());
+   hub->subscribe(over, tokensFrom());
+   hub->pump();
+   CHECK(over->refused);
+   CHECK(hub->subscribers() == 1);
+   // Each query on it asks for its subscription again: not honoured, not
+   // counted, not told anything, and not refused a second time
+   hub->subscribe(over, tokensFrom(5, 2));
+   hub->pump();
+   CHECK(hub->counters.refused.load() == 1);
+   // not even when there is room
+   hub->unsubscribe(first.get());
+   hub->pump();
+   hub->subscribe(over, tokensFrom(5, 3));
+   hub->pump();
+   CHECK(hub->subscribers() == 0);
+   CHECK(over->subscribed.empty());
+   // and nothing is written for it
+   auto block      = hub->open();
+   block->blockNum = 1;
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "nobody", true));
+   CHECK(hub->counters.written.load() == 0);
    hub->stop();
 }

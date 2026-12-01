@@ -520,6 +520,8 @@ struct EventStats
    std::uint64_t dispatchWaitMicros   = 0;
    std::uint64_t dispatchLate         = 0;  // of those, given up on
    std::uint64_t dispatchLapped       = 0;  // the dispatch thread was written over
+   std::uint64_t subscribers          = 0;  // sockets subscribed now: counted against the limit
+   std::uint64_t answerOnly           = 0;  // sockets over the limit that only answer queries, now
    std::uint64_t socketsShed          = 0;  // connections closed "too slow" for their backlog
    std::uint64_t socketsRefused       = 0;  // subscriptions over --max-websockets
    std::uint64_t indexedBlocks        = 0;
@@ -538,6 +540,8 @@ PSIO_REFLECT(EventStats,
              dispatchWaitMicros,
              dispatchLate,
              dispatchLapped,
+             subscribers,
+             answerOnly,
              socketsShed,
              socketsRefused,
              indexedBlocks,
@@ -745,6 +749,21 @@ void write_om_events(const Perf& perf, auto& stream)
            count(e.dispatchLate));
    counter("psinode_events_dispatch_lapped", "",
            "Times the socket dispatch thread was written over", count(e.dispatchLapped));
+   {
+      write_om_descriptor("psinode_events_subscribers", "gauge", "",
+                          "Sockets subscribed to events now (counted against --max-websockets)",
+                          stream);
+      auto line = "psinode_events_subscribers " + std::to_string(e.subscribers) + "\n";
+      stream.write(line.data(), line.size());
+   }
+   {
+      write_om_descriptor("psinode_events_answer_only_sockets", "gauge", "",
+                          "Sockets over --max-websockets that only answer queries until they "
+                          "are closed, now",
+                          stream);
+      auto line = "psinode_events_answer_only_sockets " + std::to_string(e.answerOnly) + "\n";
+      stream.write(line.data(), line.size());
+   }
    counter("psinode_events_sockets_shed", "",
            "Connections closed as too slow while the socket dispatch thread was behind",
            count(e.socketsShed));
@@ -1202,6 +1221,8 @@ Perf get_perf(const SharedState& state)
           .dispatchWaitMicros  = read(c.lagWaitMicros),
           .dispatchLate        = read(c.lagExceeded),
           .dispatchLapped      = read(c.lapped),
+          .subscribers         = hub->subscribers(),
+          .answerOnly          = psibase::eventLimits().answerOnly.load(),
           .socketsShed         = read(c.shed),
           .socketsRefused      = read(c.refused),
           .indexedBlocks       = read(c.indexedBlocks),
@@ -2514,8 +2535,10 @@ int main(int argc, char* argv[])
    opt("max-websockets",
        po::value<std::uint32_t>()->default_value(4096)->value_name("num")->notifier(
            [](std::uint32_t n) { psibase::eventLimits().maxSubscribers = n; }),
-       "The most WebSocket connections that are subscribed to events at once. One more is closed "
-       "with the reason \"too many subscribers\". (When the thread that serves them falls more "
+       "The most WebSocket connections that are subscribed to events at once. One more is not "
+       "subscribed: its queries are answered, and it is closed (1013, \"too many subscribers\") "
+       "when it has asked nothing for 2 s, at the latest after 10 s; and no more of those are "
+       "held at once than this number either. (When the thread that serves them falls more "
        "than 50 ms behind the chain, the hundredth of them with the most waiting is closed with "
        "the reason \"too slow\")");
    opt("socket-lag-budget",

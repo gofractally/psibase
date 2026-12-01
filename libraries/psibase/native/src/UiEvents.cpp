@@ -621,6 +621,17 @@ namespace psibase
              body.template get<1>().set(type | eventKindBit(kind));
    }
 
+   std::size_t UiEventDispatcher::prune()
+   {
+      std::vector<const UiEventSink*> gone;
+      for (const auto& [key, indexes] : bySink)
+         if (subs[indexes.front()].sink.expired())
+            gone.push_back(key);
+      for (auto key : gone)
+         unsubscribe(key);
+      return gone.size();
+   }
+
    std::size_t UiEventDispatcher::shed(BlockNum block)
    {
       std::vector<std::pair<std::size_t, std::shared_ptr<UiEventSink>>> behind;
@@ -846,7 +857,11 @@ namespace psibase
       // is far larger than what a block may emit).
       const bool indexed =
           kind == EventKind::history && indexing_.load(std::memory_order_relaxed);
-      const bool wanted = keepAll || indexed || wanted_.load(std::memory_order_relaxed) != 0;
+      // One load: for ever while anybody is subscribed, and a moment
+      // longer (the clock is read only in that moment)
+      const auto until  = wantedUntil_.load(std::memory_order_relaxed);
+      const bool wanted = keepAll || indexed || until == forEver ||
+                          (until != 0 && eventClockMs() < until);
       if (wanted && indexing_.load(std::memory_order_relaxed))
          indexRoom(size);
       if (!wanted || ring.tail() + 2 * size + 1024 > ring.published() + ring.capacity())
@@ -1277,7 +1292,10 @@ namespace psibase
          // gets to it: whoever is told that it is subscribed, or sends a
          // transaction after its query was answered, finds events written
          if (r.sink)
+         {
             wanted_.fetch_add(1, std::memory_order_seq_cst);
+            wantedUntil_.store(forEver, std::memory_order_seq_cst);
+         }
          requests.push_back(std::move(r));
          ++requestsMade;
          requested_.store(true, std::memory_order_seq_cst);
@@ -1339,6 +1357,8 @@ namespace psibase
          taken.swap(requests);
          requested_.store(false, std::memory_order_seq_cst);
       }
+      // The limit counts the sinks that are alive
+      dispatcher.prune();
       std::int64_t asked = 0;
       for (auto& r : taken)
       {
@@ -1556,8 +1576,26 @@ namespace psibase
       // and not yet made
       const auto now = static_cast<std::int64_t>(dispatcher.subscribers());
       if (now != counted || asked)
-         wanted_.fetch_add(now - counted - asked, std::memory_order_seq_cst);
+      {
+         const auto left =
+             wanted_.fetch_add(now - counted - asked, std::memory_order_seq_cst) + now - counted -
+             asked;
+         // Nobody is left: events are wanted a moment longer, in case
+         // somebody comes straight back. (A subscription asked for at
+         // this very moment says "for ever" itself, and if this store
+         // comes after that one, the moment covers the time until the
+         // request is taken up, which says it again.)
+         if (left == 0)
+         {
+            if (wantedUntil_.load(std::memory_order_seq_cst) == forEver)
+               wantedUntil_.store(idleGraceMs ? eventClockMs() + idleGraceMs : 0,
+                                  std::memory_order_seq_cst);
+         }
+         else
+            wantedUntil_.store(forEver, std::memory_order_seq_cst);
+      }
       counted = now;
+      subscribersNow_.store(static_cast<std::uint32_t>(now), std::memory_order_relaxed);
    }
 
    void UiEventHub::forgetExpired()
@@ -1609,6 +1647,9 @@ namespace psibase
       lastNum  = c.blockNum;
       lastId   = c.blockId;
       forgetExpired();
+      // Once a block: the sinks that went without saying so are not
+      // counted, and are not what events are written for
+      dispatcher.prune();
    }
 
    void UiEventHub::begin(std::uint64_t token, BlockNum blockNum, const Checksum256& previous)
@@ -1702,6 +1743,9 @@ namespace psibase
    void UiEventHub::subscribeNow(const std::shared_ptr<UiEventSink>& sink,
                                  const UiSubscription&               subscription)
    {
+      // A sink that was refused only answers queries until it closes
+      if (sink->uiAnswerOnly())
+         return;
       // The node takes so many subscribers and no more
       const auto most = maxSubscribers ? maxSubscribers
                                        : eventLimits().maxSubscribers.load(std::memory_order_relaxed);
