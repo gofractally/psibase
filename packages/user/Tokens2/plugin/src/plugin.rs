@@ -16,11 +16,14 @@ use exports::issuer::Guest as Issuer;
 use exports::live::Guest as Live;
 use exports::queries::Guest as Queries;
 use exports::settings::Guest as Settings;
+use exports::standing::Guest as Standing;
 use exports::transfer::Guest as Transfer;
 use exports::types;
 
+use crate::standing::{self as rules, Listed, Permission, Refusal};
 use psibase::AccountNumber;
-use psibase_plugin::host::server;
+use psibase_plugin::host::store::{Bucket, Database, DbMode, StorageDuration};
+use psibase_plugin::host::{client, server};
 use psibase_plugin::{trust::*, *};
 use std::collections::BTreeMap;
 use tokens2::{Address, Wrapper as Tokens2};
@@ -571,6 +574,202 @@ impl Helpers for Tokens2Plugin {
     #[psibase_plugin::authorized(None)]
     fn u64_to_decimal(token_id: u32, amount: u64) -> Result<String, Error> {
         Ok(tokens2_core::decimal::format(amount, fetch_token(token_id)?.precision))
+    }
+}
+
+// ---------------------------------------------------------------------
+// Standing permissions (standing.rs has the rules)
+
+// Not transactional: a permission is saved by a call that sends nothing,
+// and a payment is counted whatever becomes of its transaction.
+fn standing_store(name: &str) -> Bucket {
+    Bucket::new(
+        Database { mode: DbMode::NonTransactional, duration: StorageDuration::Persistent },
+        name,
+    )
+}
+
+/// The permissions, by user, app and token.
+fn permissions() -> Bucket {
+    standing_store("standing-v1")
+}
+
+/// Which permissions each user gave: the store cannot be listed.
+fn permission_lists() -> Bucket {
+    standing_store("standing-list-v1")
+}
+
+/// Seconds since 1970. A clock that cannot be read says 0, on which
+/// everything that was taken counts.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or(0)
+}
+
+/// None also for one that cannot be read: then nothing is allowed.
+fn permission_of(user: &str, app: &str, token_id: u32) -> Option<Permission> {
+    permissions()
+        .get(&rules::key(user, app, token_id))
+        .and_then(|bytes| psio::from_pssz::<Permission>(&bytes).ok())
+}
+
+fn save_permission(user: &str, permission: &Permission) {
+    permissions().set(
+        &rules::key(user, &permission.app, permission.token_id),
+        &psio::to_pssz(permission),
+    );
+}
+
+fn listed(user: &str) -> Vec<Listed> {
+    permission_lists()
+        .get(user)
+        .and_then(|bytes| psio::from_pssz::<Vec<Listed>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn drop_permission(user: &str, app: &str, token_id: u32) {
+    permissions().delete(&rules::key(user, app, token_id));
+    let mut list = listed(user);
+    rules::list_remove(&mut list, app, token_id);
+    permission_lists().set(user, &psio::to_pssz(&list));
+}
+
+fn refusal(why: Refusal, precision: u8) -> Error {
+    let text = |amount| tokens2_core::decimal::format(amount, precision);
+    match why {
+        Refusal::Limits | Refusal::Days => ErrorType::BadLimits,
+        Refusal::Zero => ErrorType::AmountIsZero,
+        Refusal::OverEach(each) => ErrorType::OverEach(text(each)),
+        Refusal::OverTotal(left) => ErrorType::OverTotal(text(left)),
+    }
+    .into()
+}
+
+fn standing_permission(permission: &Permission, info: &TokenInfo, now: u64) -> types::StandingPermission {
+    let text = |amount| tokens2_core::decimal::format(amount, info.precision);
+    types::StandingPermission {
+        app: permission.app.clone(),
+        token_id: permission.token_id,
+        symbol: logic::account_name(info.symbol),
+        precision: info.precision,
+        each: text(permission.each),
+        total: text(permission.total),
+        days: permission.days,
+        taken: text(permission.taken(now)),
+        left: text(permission.left(now)),
+        since: permission.since,
+        payments: permission
+            .recent
+            .iter()
+            .rev()
+            .map(|paid| types::StandingPayment {
+                at: paid.at,
+                amount: text(paid.amount),
+                memo: paid.memo.clone(),
+            })
+            .collect(),
+    }
+}
+
+impl Standing for Tokens2Plugin {
+    // Nobody is asked: what the user allowed this app is the check.
+    #[psibase_plugin::authorized(None)]
+    fn pay(token_id: u32, amount: String, memo_text: String, expected_user: String) -> Result<(), Error> {
+        let app = client::get_sender();
+        let user = current_user()?;
+        if !rules::may_ask(&client::get_active_app(), &app, &user, &expected_user) {
+            return Err(ErrorType::NotAsShown.into());
+        }
+        let Some(mut permission) = permission_of(&user, &app, token_id) else {
+            return Err(ErrorType::NoStanding(app).into());
+        };
+        let said = memo_text.clone();
+        let memo_text = memo(memo_text)?;
+        let info = fetch_token(token_id)?;
+        let amount = logic::parse_nonzero(&amount, info.precision)?;
+        let now = now();
+        permission.check(amount, now).map_err(|why| refusal(why, info.precision))?;
+        let from = Address::own(account(&user)?);
+        let to = Address::own(account(&app)?);
+        // Counted before it is sent, and for good.
+        permission.record(amount, &said, now);
+        save_permission(&user, &permission);
+        Tokens2::add_to_tx().transfer(token_id, from, to, units(amount), memo_text, vec![], false);
+        Ok(())
+    }
+
+    // What the calling app is told is its own permission, nobody else's.
+    #[psibase_plugin::authorized(None)]
+    fn mine(token_id: u32) -> Result<Option<types::StandingPermission>, Error> {
+        let Some(user) = accounts::get_current_user() else {
+            return Ok(None);
+        };
+        let Some(permission) = permission_of(&user, &client::get_sender(), token_id) else {
+            return Ok(None);
+        };
+        Ok(Some(standing_permission(&permission, &fetch_token(token_id)?, now())))
+    }
+
+    #[psibase_plugin::authorized(None)]
+    fn give_up(token_id: u32) -> Result<(), Error> {
+        drop_permission(&current_user()?, &client::get_sender(), token_id);
+        Ok(())
+    }
+
+    // The wallet's own page saves what the user allowed on it.
+    #[psibase_plugin::authorized(Max)]
+    fn allow(app: String, token_id: u32, each: String, total: String, days: u32) -> Result<(), Error> {
+        let user = current_user()?;
+        // The name as the chain writes it, which is how the app is known
+        // when it calls.
+        let app = account(&app)?.to_string();
+        if app == logic::SERVICE {
+            return Err(ErrorType::StandingForSelf.into());
+        }
+        let info = fetch_token(token_id)?;
+        let each = logic::parse_amount(&each, info.precision)?;
+        let total = logic::parse_amount(&total, info.precision)?;
+        let now = now();
+        let permission = match permission_of(&user, &app, token_id) {
+            Some(had) => had.with_limits(each, total, days, now),
+            None => Permission::new(&app, token_id, each, total, days, now),
+        }
+        .map_err(|why| refusal(why, info.precision))?;
+        let mut list = listed(&user);
+        if !rules::list_add(&mut list, &app, token_id) {
+            return Err(ErrorType::TooManyStanding.into());
+        }
+        permission_lists().set(&user, &psio::to_pssz(&list));
+        save_permission(&user, &permission);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(Max)]
+    fn revoke(app: String, token_id: u32) -> Result<(), Error> {
+        drop_permission(&current_user()?, &app, token_id);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(Max)]
+    fn all() -> Result<Vec<types::StandingPermission>, Error> {
+        let user = current_user()?;
+        let given: Vec<Permission> = listed(&user)
+            .iter()
+            .filter_map(|listed| permission_of(&user, &listed.app, listed.token_id))
+            .collect();
+        let mut ids: Vec<u32> = given.iter().map(|permission| permission.token_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let tokens: BTreeMap<u32, TokenInfo> = fetch_tokens(&ids)?.into_iter().collect();
+        let now = now();
+        Ok(given
+            .iter()
+            .filter_map(|permission| {
+                tokens.get(&permission.token_id).map(|info| standing_permission(permission, info, now))
+            })
+            .collect())
     }
 }
 

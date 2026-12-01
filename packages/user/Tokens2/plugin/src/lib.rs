@@ -6,6 +6,7 @@
 
 pub mod errors;
 pub mod logic;
+pub mod standing;
 
 #[cfg(target_family = "wasm")]
 #[allow(warnings)]

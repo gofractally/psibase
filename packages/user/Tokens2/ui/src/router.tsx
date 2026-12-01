@@ -4,6 +4,7 @@ import { History } from "@/pages/history";
 import { Home } from "@/pages/home";
 import { InvoicePage } from "@/pages/invoice";
 import { Issuer } from "@/pages/issuer";
+import { PermissionRequestPage } from "@/pages/permission-request";
 import { Receive } from "@/pages/receive";
 import { Request } from "@/pages/request";
 import { Send } from "@/pages/send";
@@ -24,6 +25,10 @@ export const router = createBrowserRouter([
             { path: "receive", element: <Receive /> },
             { path: "request", element: <Request /> },
             { path: "invoice", element: <InvoicePage /> },
+            {
+                path: "permission-request",
+                element: <PermissionRequestPage />,
+            },
             { path: "history", element: <History /> },
             { path: "token/:id", element: <TokenPage /> },
             { path: "settings", element: <SettingsPage /> },

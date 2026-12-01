@@ -15,8 +15,10 @@ import {
 import { activityChanged, mergeHead } from "./history-merge";
 import {
     buildRequestLink,
+    daysText,
     invoiceReturn,
     parseInvoice,
+    parsePermissionRequest,
     parseRequest,
 } from "./request-link";
 import { type Wallet, zWallet } from "./schemas";
@@ -602,5 +604,109 @@ describe("an invoice from another app", () => {
         expect(
             invoiceReturn("https://storeapp.x/thanks?status=paid", "declined"),
         ).toBe("https://storeapp.x/thanks?status=declined");
+    });
+});
+
+describe("an app's request to take payments without asking", () => {
+    const ROOT = "psibase.localhost:8080";
+    const read = (query: string) =>
+        parsePermissionRequest(new URLSearchParams(query), ROOT);
+    const ALL = "app=storeapp&token=3&each=5.00&total=50&days=30";
+
+    it("says which app, which token, both limits and over how many days", () => {
+        expect(read(`${ALL}&user=alice`)).toEqual({
+            request: {
+                app: "storeapp",
+                token: 3,
+                each: "5.00",
+                total: "50",
+                days: 30,
+                user: "alice",
+            },
+        });
+        // A token by its symbol, either way of naming it.
+        for (const query of [
+            "app=storeapp&token=CFE&each=1&total=2&days=1",
+            "app=storeapp&symbol=CFE&each=1&total=2&days=1",
+        ]) {
+            const got = read(query);
+            expect("request" in got && got.request.symbol, query).toBe("cfe");
+            expect("request" in got && got.request.token, query).toBe(
+                undefined,
+            );
+        }
+    });
+
+    it("is not a request unless it says everything", () => {
+        const without = (name: string) =>
+            read(
+                ALL.split("&")
+                    .filter((part) => !part.startsWith(`${name}=`))
+                    .join("&"),
+            );
+        expect(without("app")).toEqual({
+            problem: "It does not say which app asks.",
+        });
+        expect(read(ALL.replace("storeapp", "Store+App"))).toEqual({
+            problem: "It does not say which app asks.",
+        });
+        expect(without("token")).toEqual({
+            problem: "It does not say which token.",
+        });
+        expect(without("each")).toEqual({
+            problem: "It does not say how much one payment may be.",
+        });
+        expect(without("total")).toEqual({
+            problem: "It does not say how much may be taken in all.",
+        });
+        for (const total of ["0", "0.00", "-5", "lots", "1e9"])
+            expect(
+                read(ALL.replace("total=50", `total=${total}`)),
+                total,
+            ).toEqual({
+                problem: "It does not say how much may be taken in all.",
+            });
+        for (const days of ["", "0", "367", "1000", "30.5", "-1", "many"])
+            expect(read(ALL.replace("days=30", `days=${days}`)), days).toEqual({
+                problem: "It does not say over how many days, from 1 to 366.",
+            });
+        expect(read(ALL.replace("days=30", "days=366"))).toHaveProperty(
+            "request.days",
+            366,
+        );
+        expect(read(`${ALL}&user=NOT+ONE`)).toEqual({
+            problem: "It does not say whose account it asks about.",
+        });
+    });
+
+    it("goes back only to the site of the app that asks", () => {
+        const back = (address: string) => {
+            const got = read(`${ALL}&return=${encodeURIComponent(address)}`);
+            if (!("request" in got)) throw new Error("not a request");
+            return got.request;
+        };
+        expect(back(`https://storeapp.${ROOT}/account`).returnTo).toBe(
+            `https://storeapp.${ROOT}/account`,
+        );
+        for (const elsewhere of [
+            `https://otherapp.${ROOT}/account`,
+            `https://storeapp.${ROOT}.evil.example/`,
+            `http://storeapp.${ROOT}/account`,
+            "javascript:alert(1)",
+        ]) {
+            expect(back(elsewhere).returnTo, elsewhere).toBeUndefined();
+            expect(back(elsewhere).refusedReturn, elsewhere).toBe(elsewhere);
+        }
+        expect(
+            invoiceReturn(
+                `https://storeapp.${ROOT}/account?tab=pay`,
+                "allowed",
+            ),
+        ).toBe(`https://storeapp.${ROOT}/account?tab=pay&status=allowed`);
+    });
+
+    it("writes a stretch of days as a person does", () => {
+        expect(daysText(1)).toBe("1 day");
+        expect(daysText(30)).toBe("30 days");
     });
 });

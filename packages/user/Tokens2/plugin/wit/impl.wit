@@ -16,6 +16,7 @@ world impl {
     export issuer;
     export queries;
     export helpers;
+    export standing;
     export authorized;
     // For a home page: a card and notices, from the same view.
     export host:home/view@0.1.0;

@@ -30,4 +30,18 @@ pub enum ErrorType {
     BadCursor(String),
     #[error("At most 100 tokens may be watched")]
     TooManyWatched,
+    #[error("{0} has no permission to take payments in this token. It asks for one at the wallet.")]
+    NoStanding(String),
+    #[error("One payment may be at most {0}")]
+    OverEach(String),
+    #[error("More than is left of what the app may take for now: {0}")]
+    OverTotal(String),
+    #[error("Not limits a permission can have: one payment more than nothing, the total at least one payment, over 1 to 366 days")]
+    BadLimits,
+    #[error("A payment is taken by the app the user is in, from the account its page showed")]
+    NotAsShown,
+    #[error("Too many apps have a permission on this browser. Take one back first.")]
+    TooManyStanding,
+    #[error("An app has no permission from itself")]
+    StandingForSelf,
 }

@@ -640,6 +640,143 @@ await step("f", "no console error, page error or failed request on the home page
     check(problems.length === 0, problems.join(" | "));
 });
 
+// An app takes payments within a standing permission. The home page's own
+// app (www) stands for it: B is in it, and its account is the one paid.
+// The app's calls are made from a second tab of it, through the
+// supervisor, as any app's page makes them.
+const fromApp = (page, intf, method, params) =>
+    page.evaluate(
+        async ({ intf, method, params }) => {
+            const lib = await import("/common/common-lib.js");
+            try {
+                return { ok: await lib.getSupervisor().functionCall({ service: "tokens2", plugin: "plugin", intf, method, params }) };
+            } catch (e) {
+                return { error: String(e?.message ?? e) };
+            }
+        },
+        { intf, method, params },
+    );
+let appTab;
+// What the plugin returns has 64-bit numbers in it (times).
+const show = (value) => JSON.stringify(value, (_, x) => (typeof x === "bigint" ? Number(x) : x));
+const pay = (amount, memo, as = B) => fromApp(appTab, "standing", "pay", [token, amount, memo, as]);
+const balanceOfB = async () => {
+    const got = await fromApp(appTab, "helpers", "getUserBalances", []);
+    check(!got.error, `B's balances: ${got.error}`);
+    return got.ok.find((line) => line.tokenId === token)?.balance ?? "0";
+};
+const standingRow = () => main(bWallet).locator('[data-testid="standing-row"]', { hasText: "www" });
+
+await step("s1", "an app B gave no permission is refused a payment, is told of none, and can neither allow itself one nor read what B allowed others", b, async () => {
+    appTab = await b.newPage();
+    await enter(appTab, `${HOME}/`, B);
+    const mine = await fromApp(appTab, "standing", "mine", [token]);
+    check(!mine.error && (mine.ok === null || mine.ok === undefined), `mine: ${show(mine)}`);
+    const refused = await pay("1.5", "coffee");
+    check(/has no permission to take payments/.test(refused.error ?? ""), `a payment with no permission: ${show(refused)}`);
+    const self = await fromApp(appTab, "standing", "allow", ["www", token, "100", "1000", 30]);
+    check(self.error, "an app allowed itself a permission");
+    const all = await fromApp(appTab, "standing", "all", []);
+    check(all.error, `an app was told what B allowed: ${show(all.ok)}`);
+    const still = await pay("1.5", "coffee");
+    check(/has no permission to take payments/.test(still.error ?? ""), `after trying to allow itself: ${show(still)}`);
+    check(new URL(appTab.url()).host === new URL(HOME).host, `the app's tab was taken to ${appTab.url()}`);
+    return `"${refused.error.slice(0, 90)}"; allowing itself: "${self.error.slice(0, 60)}"`;
+});
+
+await step("s2", "the app sends B to the wallet to ask: the wallet shows the app, the token and both limits; a request that does not say everything, or asks as another account, cannot be allowed; B allows it and is sent back to the app's site", b, async () => {
+    const back = `${HOME}/?shop=1`;
+    const ask = (query) => `${WALLET}/permission-request?app=www&token=${token}&${query}`;
+    const allow = main(bWallet).getByRole("button", { name: "Allow", exact: true });
+    await bWallet.goto(ask("each=2&days=30"));
+    await main(bWallet).locator('[data-testid="permission-problem"]').getByText("It does not say how much may be taken in all.").waitFor({ timeout: 60000 });
+    check((await allow.count()) === 0, "a request that does not say everything can be allowed");
+    // Asked as an account this wallet is not.
+    await bWallet.goto(ask(`each=2&total=5&days=30&user=${A}`));
+    await main(bWallet).locator('[data-testid="permission-other-account"]').getByText(`asked as ${A}`).waitFor({ timeout: 60000 });
+    check(await allow.isDisabled(), "a request made as another account can be allowed");
+    // Less in all than one payment.
+    await bWallet.goto(ask("each=6&total=5&days=30"));
+    await main(bWallet).locator('[data-testid="permission-problem"]').getByText("less in all than for one payment").waitFor({ timeout: 60000 });
+    check(await allow.isDisabled(), "limits that make no sense can be allowed");
+    // As the app asks it.
+    await bWallet.goto(ask(`each=2&total=5&days=30&user=${B}&return=${encodeURIComponent(back)}`));
+    const box = main(bWallet).locator('[data-testid="permission-request"]');
+    await box.getByText("www", { exact: true }).waitFor({ timeout: 60000 });
+    await box.locator('[data-testid="permission-each"]').getByText(`2.0000 Token #${token}`).waitFor({ timeout: T });
+    await box.locator('[data-testid="permission-total"]').getByText(`5.0000 Token #${token}`).waitFor({ timeout: T });
+    check((await box.locator('[data-testid="permission-total"]').innerText()).includes("in any 30 days"), "the days are not shown");
+    await main(bWallet).locator('[data-testid="permission-return"]').getByText(`you go back to www.${root}`).waitFor({ timeout: T });
+    const file = await shot(bWallet, "08-permission-request");
+    // Nothing is allowed by opening the page.
+    const before = await pay("1", "too soon");
+    check(/has no permission/.test(before.error ?? ""), `before B allowed anything: ${show(before)}`);
+    const left = bWallet.waitForRequest((r) => r.url().startsWith(`${back}&status=allowed`), { timeout: 60000 });
+    await allow.click();
+    const went = (await left).url();
+    await bWallet.goto(`${WALLET}/settings`);
+    await standingRow().getByText(`Up to 2.0000 Token #${token} in one payment, 5.0000 in any 30 days`).waitFor({ timeout: 60000 });
+    await standingRow().locator('[data-testid="standing-taken"]').getByText("Taken: 0.0000").waitFor({ timeout: T });
+    return `sent back to ${went}; ${file}`;
+});
+
+await step("s3", "the app takes payments with nobody asked and no visit to the wallet, each within one payment's limit and all within the total; more than either is refused and counts for nothing; a page that shows another account is refused", b, async () => {
+    const had = Number(await balanceOfB());
+    const navigations = appTab.seen.requests.filter((r) => r.navigation && r.main).length;
+    const one = await pay("1.5", "coffee");
+    check(!one.error, `the first payment: ${one.error}`);
+    const tooMuch = await pay("2.5", "too much at once");
+    check(/One payment may be at most 2\.0000/.test(tooMuch.error ?? ""), `more than one payment may be: ${show(tooMuch)}`);
+    const two = await pay("2", "tea");
+    check(!two.error, `the second payment: ${two.error}`);
+    const overAll = await pay("2", "over the total");
+    check(/More than is left.*1\.5000/.test(overAll.error ?? ""), `more than is left: ${show(overAll)}`);
+    const other = await pay("1", "as somebody else", A);
+    check(/from the account its page showed/.test(other.error ?? ""), `as another account: ${show(other)}`);
+    const mine = await fromApp(appTab, "standing", "mine", [token]);
+    check(mine.ok?.taken === "3.5000" && mine.ok?.left === "1.5000", `the app is told: ${show(mine.ok ?? mine.error)}`);
+    check(mine.ok.payments.map((paid) => paid.memo).join(",") === "tea,coffee", `the payments kept: ${show(mine.ok.payments)}`);
+    // B's balance is less by the two payments and by nothing else.
+    const end = Date.now() + 60000;
+    let has;
+    for (;;) {
+        has = Number(await balanceOfB());
+        if (Math.abs(had - has - 3.5) < 1e-9) break;
+        check(Date.now() < end, `B had ${had} and has ${has}: not 3.5 less`);
+        await appTab.waitForTimeout(500);
+    }
+    check(new URL(appTab.url()).host === new URL(HOME).host, `the app's tab was taken to ${appTab.url()}`);
+    check(appTab.seen.requests.filter((r) => r.navigation && r.main).length === navigations, "the app's tab went somewhere to pay");
+    // The wallet shows what was taken, with what each was for.
+    await bWallet.goto(`${WALLET}/settings`);
+    await standingRow().locator('[data-testid="standing-taken"]').getByText("Taken: 3.5000").waitFor({ timeout: 60000 });
+    await standingRow().locator('[data-testid="standing-taken"]').getByText("Left for now: 1.5000").waitFor({ timeout: T });
+    await standingRow().locator('[data-testid="standing-payments"] summary').click();
+    for (const memo of ["coffee", "tea"]) await standingRow().locator('[data-testid="standing-payments"] li', { hasText: memo }).waitFor({ timeout: T });
+    check((await standingRow().locator('[data-testid="standing-payments"] li').count()) === 2, "a refused payment is listed");
+    return `B had ${had} and has ${has}; refused: "${tooMuch.error.slice(0, 50)}", "${overAll.error.slice(0, 70)}", "${other.error.slice(0, 70)}"; ${await shot(bWallet, "09-standing-in-settings")}`;
+});
+
+await step("s4", "asked again with wider limits, the wallet says what the app already may take and has taken, and what it took stays counted; B takes the permission back in Settings and the app is refused at once", b, async () => {
+    await bWallet.goto(`${WALLET}/permission-request?app=www&token=${token}&each=3&total=10&days=7`);
+    const existing = main(bWallet).locator('[data-testid="permission-existing"]');
+    await existing.getByText("has taken 3.5000 of that").waitFor({ timeout: 60000 });
+    await main(bWallet).getByRole("button", { name: "Allow", exact: true }).click();
+    await main(bWallet).locator('[data-testid="permission-allowed"]').waitFor({ timeout: 60000 });
+    const wider = await fromApp(appTab, "standing", "mine", [token]);
+    check(wider.ok?.each === "3.0000" && wider.ok?.taken === "3.5000" && wider.ok?.left === "6.5000" && wider.ok?.days === 7, `after asking again: ${show(wider.ok ?? wider.error)}`);
+    await bWallet.goto(`${WALLET}/settings`);
+    await standingRow().getByRole("button", { name: "Take back" }).click();
+    await standingRow().waitFor({ state: "detached", timeout: 60000 });
+    await main(bWallet).locator('[data-testid="standing"]').getByText("No app takes payments without asking you.").waitFor({ timeout: T });
+    const after = await pay("1", "after it was taken back");
+    check(/has no permission to take payments/.test(after.error ?? ""), `after it was taken back: ${show(after)}`);
+    const mine = await fromApp(appTab, "standing", "mine", [token]);
+    check(!mine.error && (mine.ok === null || mine.ok === undefined), `the app is still told of one: ${show(mine)}`);
+    await appTab.close();
+    return `wider: ${wider.ok.each} a payment, ${wider.ok.left} left of ${wider.ok.total}; then "${after.error.slice(0, 60)}"`;
+});
+
 // Signed out. With the identity gate on the node itself sends a signed-out
 // visitor to sign in (step 0b); with it off the page is served and says so.
 const X_HTTP = `https://x-http.${root}/identity_gate`;

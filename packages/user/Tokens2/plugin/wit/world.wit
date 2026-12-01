@@ -67,6 +67,38 @@ interface types {
         icon-hash: string,
     }
 
+    /// A payment an app took under a standing permission.
+    record standing-payment {
+        /// Seconds since 1970.
+        at: u64,
+        amount: string,
+        memo: string,
+    }
+
+    /// What the user lets an app take from their balance without being
+    /// asked each time (see `standing`). Amounts are decimals with the
+    /// token's places.
+    record standing-permission {
+        app: string,
+        token-id: u32,
+        /// The token's symbol; empty if it has none.
+        symbol: string,
+        precision: u8,
+        /// The most one payment may be.
+        each: string,
+        /// The most the app may take in any `days` days.
+        total: string,
+        days: u32,
+        /// What it took that counts against the total now, and what it
+        /// may still take.
+        taken: string,
+        left: string,
+        /// When the user allowed it, seconds since 1970.
+        since: u64,
+        /// The latest payments, newest first, 32 at most.
+        payments: list<standing-payment>,
+    }
+
     /// A transfer that waits: `creditor` sent it to `debitor`, who has
     /// not accepted it. It is accepted, cancelled or sent back whole.
     record pending-transfer {
@@ -279,7 +311,6 @@ interface queries {
     history: func(token-id: u32, first: u32, after: string) -> result<activity-page, error>;
 }
 
-/// Authorized queries to this app's own query service.
 /// For other apps: what an app that shows or moves tokens needs without
 /// keeping a live view of its own. A token by its number or symbol is
 /// `queries.token` and `queries.find-token`.
@@ -303,6 +334,63 @@ interface helpers {
     u64-to-decimal: func(token-id: u32, amount: u64) -> result<string, error>;
 }
 
+/// A standing permission: what the user lets an app take from their
+/// balance without being asked each time.
+///
+/// An app that wants one sends the visitor to the wallet's own page,
+/// `https://tokens2.<network>/permission-request?app=<the app>&token=<its
+/// number, or symbol=...>&each=<the most one payment may be>&total=<the
+/// most in any stretch>&days=<how many days a stretch is>&user=<who the
+/// app shows as signed in>&return=<a page of the app>`. The wallet shows
+/// that to the user, who allows or declines there; the visitor comes back
+/// to `return` with `status=allowed` or `status=declined`. After that the
+/// app calls `pay`, and the user is not asked again within the limits.
+/// For one payment without a permission, send the visitor to `/invoice`.
+///
+/// The permission is kept by this plugin in the user's browser, for this
+/// network. The chain holds nothing about it: its limits are nobody
+/// else's to read, and the user takes it back in the wallet's Settings
+/// with no transaction. On another browser the app asks again.
+interface standing {
+    use host:types/types.{error};
+    use types.{standing-permission};
+
+    /// The calling app takes `amount` of the token from the user's
+    /// balance, to the app's own account. Nobody is asked. It fails
+    /// unless the user gave this app a permission for this token, the
+    /// amount is within what one payment may be and within what is left
+    /// for now, the caller is the app the user is in, and the user is
+    /// `expected-user`: the account the app's page showed when the
+    /// payment was asked for, so that a page left open across a change of
+    /// account charges nobody else.
+    ///
+    /// The payment counts against the limits from the moment it is asked
+    /// for, whatever becomes of its transaction.
+    pay: func(token-id: u32, amount: string, memo: string, expected-user: string) -> result<_, error>;
+
+    /// What the user lets the calling app take in this token, and what
+    /// is left of it for now. None: nothing.
+    mine: func(token-id: u32) -> result<option<standing-permission>, error>;
+
+    /// The calling app gives up what it was allowed in this token.
+    give-up: func(token-id: u32) -> result<_, error>;
+
+    // The three below are the wallet's own, for its pages; another app
+    // is refused.
+
+    /// Saves a permission for `app`, replacing the one it had for this
+    /// token; what the app took before stays counted. `each` and `total`
+    /// are decimals in the token's places, `days` 1 to 366.
+    allow: func(app: string, token-id: u32, each: string, total: string, days: u32) -> result<_, error>;
+
+    /// Takes it back.
+    revoke: func(app: string, token-id: u32) -> result<_, error>;
+
+    /// Every permission the signed-in user gave on this browser.
+    all: func() -> result<list<standing-permission>, error>;
+}
+
+/// Authorized queries to this app's own query service.
 interface authorized {
     use host:types/types.{error};
     graphql: func(query: string) -> result<string, error>;
@@ -316,5 +404,6 @@ world imports {
     import issuer;
     import queries;
     import helpers;
+    import standing;
     import authorized;
 }
