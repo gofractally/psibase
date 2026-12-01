@@ -466,6 +466,63 @@ class TestUiEvents(unittest.TestCase):
             await asyncio.sleep(0.13)
 
     @testutil.psinode_test
+    async def test_subscriber_limit(self, cluster):
+        # A node takes so many subscribed sockets (--max-websockets). One
+        # more is closed, and told why; the ones that are subscribed go on,
+        # and when one of them leaves there is room again.
+        (a,) = cluster.complete(*testutil.generate_names(1), extra_args=['--max-websockets', '2'])
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        async def push(text):
+            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'pub',
+                                    {'bit': 0, 'text': text})
+        async def refused(ws):
+            # Subscribes and is closed with the reason
+            await ws.send(request(subscribe=filters([{'service': EMITTER}])))
+            try:
+                while True:
+                    await asyncio.wait_for(ws.recv(), 10)
+            except websockets.exceptions.ConnectionClosed as e:
+                return e.rcvd.reason if e.rcvd is not None else None
+        async with websockets.unix_connect(a.socketpath, url) as one, \
+                   websockets.unix_connect(a.socketpath, url) as two:
+            first, second = Listener(one), Listener(two)
+            await first.subscribe([{'service': EMITTER}])
+            await second.subscribe([{'service': EMITTER}])
+            async with websockets.unix_connect(a.socketpath, url) as three:
+                self.assertEqual(await refused(three), 'too many subscribers')
+            # A socket that does not subscribe is not counted or refused
+            async with websockets.unix_connect(a.socketpath, url) as idle:
+                await push('both')
+                self.assertEqual([t[0] for t in await first.texts(1)], ['both'])
+                self.assertEqual([t[0] for t in await second.texts(1)], ['both'])
+                await idle.ping()
+        # Both have left: two more may come
+        async with websockets.unix_connect(a.socketpath, url) as one, \
+                   websockets.unix_connect(a.socketpath, url) as two:
+            first, second = Listener(one), Listener(two)
+            await first.subscribe([{'service': EMITTER}])
+            await second.subscribe([{'service': EMITTER}])
+            # (the first subscriber after nobody may be told to read again)
+            await asyncio.sleep(1.5)
+            await push('again')
+            for listener in (first, second):
+                while True:
+                    kind, block, events = parse(await asyncio.wait_for(listener.websocket.recv(), 15))
+                    # (and a block still being built is given from its start)
+                    if kind == EVENTS:
+                        texts = [e[2] for e in events]
+                        self.assertTrue(set(texts) <= {b'both', b'again'}, texts)
+                        if b'again' in texts:
+                            break
+                    else:
+                        self.assertEqual(kind, RESET)
+
+    @testutil.psinode_test
     async def test_block_in_parts(self, cluster):
         # A transaction's events are sent when the transaction has
         # succeeded. The block's own event is the last of its block, sent

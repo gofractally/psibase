@@ -45,6 +45,12 @@ namespace psibase
       }
    }  // namespace
 
+   EventLimits& eventLimits()
+   {
+      static EventLimits limits;
+      return limits;
+   }
+
    std::uint64_t eventClockMs()
    {
       static const auto start = std::chrono::steady_clock::now();
@@ -613,6 +619,29 @@ namespace psibase
       auto                                    body = writable.template get<1>().get();
       return body.template get<0>().set(caller) &&
              body.template get<1>().set(type | eventKindBit(kind));
+   }
+
+   std::size_t UiEventDispatcher::shed(BlockNum block)
+   {
+      std::vector<std::pair<std::size_t, std::shared_ptr<UiEventSink>>> behind;
+      for (const auto& [key, indexes] : bySink)
+         if (auto sink = subs[indexes.front()].sink.lock())
+            if (auto backlog = sink->uiBacklog())
+               behind.push_back({backlog, std::move(sink)});
+      if (behind.empty())
+         return 0;
+      // A hundredth of everybody, at least one, and no more than are behind
+      const auto n = std::min(behind.size(), std::max<std::size_t>(1, bySink.size() / 100));
+      std::partial_sort(behind.begin(), behind.begin() + n, behind.end(),
+                        [](const auto& a, const auto& b) { return a.first > b.first; });
+      for (std::size_t i = 0; i < n; ++i)
+      {
+         auto& sink = behind[i].second;
+         unsubscribe(sink.get());
+         given.erase(sink.get());
+         sink->uiReset(block, true);
+      }
+      return n;
    }
 
    void UiEventDispatcher::reset(BlockNum after)
@@ -1372,6 +1401,22 @@ namespace psibase
          p.expires  = writtenMs + dispatcher.lifetimeMs;
          part(std::move(p));
       }
+      // How far behind the chain thread this thread is: from when the
+      // transaction was published to now, when its events have been
+      // handed out. Over the budget, the connections with the most
+      // waiting go, until a transaction is on time again. (A block held
+      // back for a fork switch is late by design.)
+      if (lagBudgetMs && cur.active && !cur.deferred)
+      {
+         if (eventClockMs() > writtenMs + lagBudgetMs)
+         {
+            overloaded_.store(true, std::memory_order_relaxed);
+            if (auto n = dispatcher.shed(cur.blockNum))
+               counters.shed.fetch_add(n, std::memory_order_relaxed);
+         }
+         else
+            overloaded_.store(false, std::memory_order_relaxed);
+      }
    }
 
    void UiEventHub::process()
@@ -1656,6 +1701,16 @@ namespace psibase
    void UiEventHub::subscribeNow(const std::shared_ptr<UiEventSink>& sink,
                                  const UiSubscription&               subscription)
    {
+      // The node takes so many subscribers and no more
+      const auto most = maxSubscribers ? maxSubscribers
+                                       : eventLimits().maxSubscribers.load(std::memory_order_relaxed);
+      if (!subscription.filters.empty() && !dispatcher.subscribed(sink.get()) &&
+          dispatcher.subscribers() >= most)
+      {
+         counters.refused.fetch_add(1, std::memory_order_relaxed);
+         sink->uiRefused();
+         return;
+      }
       auto added    = dispatcher.subscribe(sink, subscription);
       bool fromNext = false;
       forgetExpired();
