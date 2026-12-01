@@ -26,8 +26,12 @@ export class NoSecret extends Error {
 }
 
 const asCancelled = (e: unknown): never => {
-    if (e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "AbortError"))
+    if (e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "AbortError")) {
+        // The browser gives one name to a closed dialog and to several
+        // refusals of its own; its words say which.
+        console.warn(`passkey: ${e.name}: ${e.message}`);
         throw new Cancelled();
+    }
     throw e;
 };
 

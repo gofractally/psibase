@@ -18,6 +18,7 @@ import {
     importPhrase,
     lockVault,
     phraseByPasskey,
+    replacePasskey,
     restoreVault,
     rootHost,
     stateOf,
@@ -99,6 +100,7 @@ const render = async () => {
     const plain = panel === "none";
     $("show-backup").hidden = !(plain && state !== "none" && !asked);
     $("show-restore").hidden = !(plain && state === "none");
+    $("replace-passkey").hidden = !(plain && state !== "none" && !asked);
     $("lock").hidden = !(plain && state === "unlocked" && !asked);
 
     if (taking() && state !== "none") {
@@ -145,7 +147,16 @@ const run = async (action: () => Promise<void>) => {
     try {
         await action();
     } catch (e) {
-        if (!(e instanceof Cancelled)) say("notice", e instanceof Error ? e.message : String(e));
+        // A closed passkey dialog and a device that would not make or use
+        // one look the same to a page; either way nothing was changed.
+        say(
+            "notice",
+            e instanceof Cancelled
+                ? "No passkey was used, so nothing was changed. If your device refused, it may be unable to hold another passkey."
+                : e instanceof Error
+                  ? e.message
+                  : String(e),
+        );
     } finally {
         busy(false);
     }
@@ -190,6 +201,13 @@ $("import").addEventListener("submit", (event) => {
 });
 
 $("lock").addEventListener("click", () => run(() => lockVault(account)));
+
+$("replace-passkey").addEventListener("click", () =>
+    run(async () => {
+        await replacePasskey(account, (stage) => say("lede", stage));
+        say("notice", "");
+    }),
+);
 
 $("show-backup").addEventListener("click", () => {
     panel = "backup";

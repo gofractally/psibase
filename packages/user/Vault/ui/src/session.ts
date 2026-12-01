@@ -147,6 +147,63 @@ export const importPhrase = async (account: string, service: string, name: strin
     }
 };
 
+/**
+ * Replaces the vault's passkey (section 10). The secret, and so every key,
+ * stays what it is; only what unlocks it changes.
+ *
+ * 1. the present passkey opens the vault;
+ * 2. a new passkey is made and a wrapper of the same secret under it is
+ *    added, beside the old one;
+ * 3. the new passkey alone is used to open what is stored, and what it
+ *    opens is compared with the secret;
+ * 4. only then are the old wrappers dropped.
+ *
+ * Stopping anywhere before the last step leaves the vault openable by the
+ * old passkey, and after step 2 by either.
+ */
+export const replacePasskey = async (account: string, say: (stage: string) => void) => {
+    const id = await idOf(account);
+    say("First, your present passkey.");
+    const v = await secretByPasskey(account);
+    try {
+        const chainBytes = await chainId();
+        say("Now create the new passkey.");
+        const made = await createPasskey(rootHost().replace(/:\d+$/, ""), account, () =>
+            say("One more touch: confirm with the passkey you just made."),
+        );
+        const root = rootFrom(chainBytes, made.secret);
+        made.secret.fill(0);
+        await store.addWrapper(id, await store.wrap(id, wrapKey(chainBytes, root, account), made.credentialId, v));
+        root.fill(0);
+
+        say("Last, use the new passkey once more, to be sure it opens the vault.");
+        const check = await readSecret([made.credentialId]);
+        const again = rootFrom(chainBytes, check.secret);
+        check.secret.fill(0);
+        const stored = (await store.load(id))?.wrappers.find(
+            (w) => bytesToHex(w.credentialId) === bytesToHex(made.credentialId),
+        );
+        let opened: Uint8Array | undefined;
+        try {
+            opened = stored && (await store.unwrap(id, wrapKey(chainBytes, again, account), stored));
+        } catch {
+            opened = undefined;
+        } finally {
+            again.fill(0);
+        }
+        if (!opened || bytesToHex(opened) !== bytesToHex(v))
+            throw new Error("The new passkey did not open the vault. Your present passkey still does; nothing was removed.");
+        opened.fill(0);
+        await store.keepOnlyWrapper(id, made.credentialId);
+        await store.remember(id, v);
+    } finally {
+        v.fill(0);
+    }
+};
+
+/** How many passkeys open the account's vault. */
+export const passkeyCount = async (account: string) => (await store.load(await idOf(account)))?.wrappers.length ?? 0;
+
 // ------------------------------------------------------------ backup file
 //
 // The whole vault, for the user to keep wherever they like (section 9): V

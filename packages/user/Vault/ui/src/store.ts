@@ -116,6 +116,23 @@ export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["
     await save({ id, revision: 1, wrappers: [wrapper], state });
 };
 
+/** One more way to unlock: a wrapper of the same V under another passkey. */
+export const addWrapper = async (id: string, wrapper: Wrapper) => {
+    const record = await load(id);
+    if (!record) throw new Error("No vault to add a passkey to.");
+    await save({ ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] });
+};
+
+/** Drops every wrapper but one passkey's. Only once that one is known to work. */
+export const keepOnlyWrapper = async (id: string, credentialId: Uint8Array) => {
+    const record = await load(id);
+    if (!record) return;
+    const same = (a: Uint8Array) => a.length === credentialId.length && a.every((v, i) => v === credentialId[i]);
+    const kept = record.wrappers.filter((w) => same(w.credentialId));
+    if (kept.length !== 1) throw new Error("The passkey to keep is not one of this vault's.");
+    await save({ ...record, revision: record.revision + 1, wrappers: kept });
+};
+
 export const readContents = async (id: string, stateKey: Uint8Array): Promise<Contents> => {
     const record = await load(id);
     if (!record?.state) return { imported: {} };

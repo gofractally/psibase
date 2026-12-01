@@ -60,7 +60,7 @@ page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
 page.on("request", (r) => r.url().startsWith(`${VAULT}/frame.html`) && frames.push(r.url()));
 const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
+const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: {
         protocol: "ctap2",
         ctap2Version: "ctap2_1",
@@ -293,6 +293,40 @@ await step("a recovery phrase from elsewhere is typed on the vault's page and be
     check(prompts(`vault.${root}`) === 1, "the phrase was taken in without the passkey");
 });
 
+await step("the passkey is replaced: the new one is used to open the vault before the old is dropped, and no key changes", async () => {
+    await page.goto(`${VAULT}/?account=${A}&return=${encodeURIComponent(`${DEMO}/`)}`);
+    await page.waitForSelector("#replace-passkey:not([hidden])", { timeout: T });
+    const wrappers = () =>
+        page.evaluate(
+            () =>
+                new Promise((resolve) => {
+                    const open = indexedDB.open("psibase-vault");
+                    open.onsuccess = () => {
+                        const all = open.result.transaction("vaults").objectStore("vaults").getAll();
+                        all.onsuccess = () => resolve(all.result.filter((r) => r.wrappers).map((r) => r.wrappers.length));
+                    };
+                }),
+        );
+    check(String(await wrappers()) === "1", `before: ${await wrappers()} passkeys`);
+    await page.click("#replace-passkey");
+    // The present passkey, a new one, and the new one again.
+    await page.waitForFunction(() => !document.getElementById("replace-passkey")?.disabled, null, { timeout: T });
+    await page.waitForSelector("#replace-passkey:not([hidden])", { timeout: T });
+    check(!(await visible("#notice")), `it said: ${await text("#notice").catch(() => "")}`);
+    check(String(await wrappers()) === "1", `after: ${await wrappers()} passkeys`);
+    const made = log.filter((l) => l.includes("PASSKEY_PROMPT create")).length;
+    const used = log.filter((l) => l.includes("PASSKEY_PROMPT get")).length;
+    check(made === 1 && used >= 2, `passkeys made: ${made}; used: ${used}`);
+    // Locked and unlocked with the new passkey: the same key as ever.
+    await page.click("#lock");
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Locked", null, { timeout: T });
+    await page.click("#act");
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    await stateIs("unlocked");
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
+    check((await text("#pub")) === firstKey, "the key changed with the passkey");
+});
+
 let backup = "";
 await step("a backup file is saved after the passkey, under a password; a short password is refused", async () => {
     await page.goto(`${VAULT}/?account=${A}`);
@@ -320,6 +354,12 @@ await step("with the browser's copy of the vault gone, the file and its password
     );
     await page.reload();
     await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "No vault yet", null, { timeout: T });
+    // The vault's old passkeys open nothing now; they are taken off the
+    // device, as their owner would. (The test device also holds only a
+    // few passkeys, and refuses to make another when it is full.)
+    for (const c of (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials)
+        if (c.rpId === `vault.${root.replace(/:\d+$/, "")}`)
+            await cdp.send("WebAuthn.removeCredential", { authenticatorId, credentialId: c.credentialId });
     await page.click("#show-restore");
     const file = `${shots}/backup.json`;
     fs.writeFileSync(file, backup);
