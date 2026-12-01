@@ -11,6 +11,7 @@ use bindings::sites::plugin::api as sites;
 use bindings::sites::plugin::types::File;
 use bindings::exports::host::home::view as home;
 use exports::authorized::Guest as Authorized;
+use exports::helpers::Guest as Helpers;
 use exports::issuer::Guest as Issuer;
 use exports::live::Guest as Live;
 use exports::queries::Guest as Queries;
@@ -539,6 +540,37 @@ impl Queries for Tokens2Plugin {
                 .collect(),
             next: page.next,
         })
+    }
+}
+
+impl Helpers for Tokens2Plugin {
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    fn get_user_balances() -> Result<Vec<types::UserBalance>, Error> {
+        let user = current_user()?;
+        let json = server::post_graphql_get_json(&logic::snapshot_query(Some(&user), &[])?)?;
+        let view = logic::view_from_snapshot(&json, current_account()?, 0, &[])?;
+        let wallet = logic::wallet(&view);
+        Ok(logic::user_balances(&wallet)
+            .into_iter()
+            .map(|line| types::UserBalance {
+                token_id: line.token_id,
+                balance: line.balance,
+                symbol: line.symbol,
+                precision: line.precision,
+                icon_hash: line.icon_hash,
+            })
+            .collect())
+    }
+
+    // A token's decimal places are public.
+    #[psibase_plugin::authorized(None)]
+    fn decimal_to_u64(token_id: u32, amount: String) -> Result<u64, Error> {
+        Ok(logic::parse_amount(&amount, fetch_token(token_id)?.precision)?)
+    }
+
+    #[psibase_plugin::authorized(None)]
+    fn u64_to_decimal(token_id: u32, amount: u64) -> Result<String, Error> {
+        Ok(tokens2_core::decimal::format(amount, fetch_token(token_id)?.precision))
     }
 }
 

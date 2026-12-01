@@ -63,6 +63,18 @@ export type PendingTransfer = {
  * Tokens `custodian` (normally a service, such as an exchange or the
  * resource service) holds for `account`.
  */
+/** One token the user holds some of, as another app shows it. */
+export type UserBalance = {
+    tokenId: TID;
+    /** What the user can spend, as a decimal with the token's places. */
+    balance: Decimal;
+    /** The token's symbol ("cfe"); empty if it has none. */
+    symbol: string;
+    precision: number;
+    /** Hex sha-256 of the icon; empty for none. */
+    iconHash: string;
+};
+
 export type Held = {
     custodian: string;
     account: string;
@@ -314,12 +326,37 @@ class Queries extends PluginInterface {
     }
 }
 
+/** For other apps: the user's balances, and amounts as decimals. */
+class Helpers extends PluginInterface {
+    protected override readonly _intf = "helpers" as const;
+
+    /** What the signed-in user can spend, a line per token they hold. */
+    get getUserBalances() {
+        return this._call<[], UserBalance[]>("getUserBalances");
+    }
+
+    /** "100.00" of a token with 4 decimal places is 1000000. */
+    get decimalToU64() {
+        return this._call<[tokenId: TID, amount: Decimal], number | bigint>(
+            "decimalToU64",
+        );
+    }
+
+    /** 1000000 of a token with 4 decimal places is "100.0000". */
+    get u64ToDecimal() {
+        return this._call<[tokenId: TID, amount: number | bigint], Decimal>(
+            "u64ToDecimal",
+        );
+    }
+}
+
 export class Plugin {
     readonly live: Live;
     readonly transfer: Transfer;
     readonly settings: Settings;
     readonly issuer: Issuer;
     readonly queries: Queries;
+    readonly helpers: Helpers;
     readonly authorized: Authorized;
 
     constructor(readonly service: Account) {
@@ -328,6 +365,7 @@ export class Plugin {
         this.settings = new Settings();
         this.issuer = new Issuer();
         this.queries = new Queries();
+        this.helpers = new Helpers();
         this.authorized = new Authorized();
 
         const instances = [
@@ -336,6 +374,7 @@ export class Plugin {
             this.settings,
             this.issuer,
             this.queries,
+            this.helpers,
             this.authorized,
         ] as PluginInterface[];
 

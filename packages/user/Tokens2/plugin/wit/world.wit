@@ -54,6 +54,19 @@ interface types {
         state: token-state,
     }
 
+    /// One token the user holds some of, as another app shows it.
+    record user-balance {
+        token-id: u32,
+        /// What the user can spend, as a decimal with the token's places.
+        balance: string,
+        /// The token's symbol ("cfe"); empty if it has none.
+        symbol: string,
+        precision: u8,
+        /// Hex sha-256 of the icon, served at /icon/<id> on the tokens2
+        /// site; empty for none.
+        icon-hash: string,
+    }
+
     /// A transfer that waits: `creditor` sent it to `debitor`, who has
     /// not accepted it. It is accepted, cancelled or sent back whole.
     record pending-transfer {
@@ -267,6 +280,29 @@ interface queries {
 }
 
 /// Authorized queries to this app's own query service.
+/// For other apps: what an app that shows or moves tokens needs without
+/// keeping a live view of its own. A token by its number or symbol is
+/// `queries.token` and `queries.find-token`.
+interface helpers {
+    use host:types/types.{error};
+    use types.{user-balance};
+
+    /// What the signed-in user can spend, a line per token they hold some
+    /// of, with what is needed to show it. Balances are private: only the
+    /// signed-in user's own are read, and the user is asked before an app
+    /// other than the wallet reads them.
+    get-user-balances: func() -> result<list<user-balance>, error>;
+
+    /// An amount of a token written as a decimal, in the token's smallest
+    /// unit: "100" and "100.00" of a token with 4 decimal places are
+    /// 1000000. More decimal places than the token has is an error.
+    decimal-to-u64: func(token-id: u32, amount: string) -> result<u64, error>;
+
+    /// The other way: 1000000 of a token with 4 decimal places is
+    /// "100.0000".
+    u64-to-decimal: func(token-id: u32, amount: u64) -> result<string, error>;
+}
+
 interface authorized {
     use host:types/types.{error};
     graphql: func(query: string) -> result<string, error>;
@@ -279,5 +315,6 @@ world imports {
     import settings;
     import issuer;
     import queries;
+    import helpers;
     import authorized;
 }
