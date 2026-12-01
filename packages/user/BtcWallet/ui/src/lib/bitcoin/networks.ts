@@ -41,7 +41,7 @@ export const NETWORKS: Record<NetworkId, Network> = {
         coinType: 0,
         unit: "BTC",
         address: NETWORK,
-        esplora: ["https://mempool.space/api", "https://blockstream.info/api"],
+        esplora: ["https://blockstream.info/api", "https://mempool.space/api"],
         explorer: "https://mempool.space",
     },
     testnet4: {
@@ -65,8 +65,8 @@ export const NETWORKS: Record<NetworkId, Network> = {
         unit: "sBTC",
         address: TEST_NETWORK,
         esplora: [
-            "https://mempool.space/signet/api",
             "https://blockstream.info/signet/api",
+            "https://mempool.space/signet/api",
         ],
         explorer: "https://mempool.space/signet",
         faucet: "https://signetfaucet.com",

@@ -28,19 +28,25 @@ describe("scanning an account", async () => {
     const r = (i: number) => account.address(0, i);
     const c = (i: number) => account.address(1, i);
 
-    it("finds nothing in an unused wallet after one gap of each chain", async () => {
+    it("finds nothing in an unused wallet after one gap of receive addresses, and asks about few of them again", async () => {
         const chain = new FakeChain();
-        const scan = await scanAccount(account, chain, { concurrency: 4 });
+        const seen = new Map<string, true>();
+        const memory = { has: (a: string) => seen.has(a), add: (a: string) => void seen.set(a, true) };
+        const scan = await scanAccount(account, chain, { concurrency: 4, recentlyEmpty: memory });
         expect(scan.used).toEqual([]);
         expect(scan.nextReceiveIndex).toBe(0);
         expect(scan.nextChangeIndex).toBe(0);
         expect(scan.balance).toEqual({ confirmed: 0n, pending: 0n, total: 0n });
         expect(scan.history).toEqual([]);
         expect(scan.complete).toBe(true);
-        // 20 receive + 20 change lookups and the tip.
-        expect(chain.requests).toBe(41);
-        // Two chains are scanned side by side, each within the limit.
-        expect(chain.maxInFlight).toBeLessThanOrEqual(9);
+        // 20 receive lookups and the tip. An account that never received
+        // has no change, so its change addresses are not asked about.
+        expect(chain.requests).toBe(21);
+        expect(chain.maxInFlight).toBeLessThanOrEqual(5);
+        // A moment later only the nearest addresses are asked about again.
+        const again = await scanAccount(account, chain, { concurrency: 4, recentlyEmpty: memory });
+        expect(again.used).toEqual([]);
+        expect(chain.requests).toBe(21 + 2 + 1);
     });
 
     it("follows the gap limit, and reports coins, balance and history", async () => {
@@ -222,6 +228,7 @@ describe("the Esplora client", () => {
     it("validates answers and turns amounts into bigints", async () => {
         const calls: string[] = [];
         const api = new Esplora(["https://a.example/api/"], {
+            retryWaitsMs: [],
             fetch: async (url) => {
                 calls.push(url);
                 if (url.endsWith("/utxo")) return respond(utxoJson);
@@ -256,6 +263,7 @@ describe("the Esplora client", () => {
         ]) {
             const calls: string[] = [];
             const api = new Esplora(["https://a.example", "https://b.example"], {
+                retryWaitsMs: [],
                 fetch: async (url) => {
                     calls.push(url);
                     return url.startsWith("https://a.") ? failure() : respond(utxoJson);
@@ -268,13 +276,27 @@ describe("the Esplora client", () => {
 
     it("gives up clearly when no endpoint answers, and on a timeout", async () => {
         const down = new Esplora(["https://a.example", "https://b.example"], {
+            retryWaitsMs: [],
             fetch: async () => {
                 throw new TypeError("network down");
             },
         });
         await expect(down.tipHeight()).rejects.toThrow(EsploraUnavailable);
 
+        // A server that refuses twice and then answers is waited for.
+        let tries = 0;
+        const flaky = new Esplora(["https://a.example"], {
+            retryWaitsMs: [1, 1],
+            fetch: async () => {
+                if (++tries < 3) throw new TypeError("Failed to fetch");
+                return new Response("100000", { status: 200 });
+            },
+        });
+        expect(await flaky.tipHeight()).toBe(100000);
+        expect(tries).toBe(3);
+
         const hung = new Esplora(["https://a.example"], {
+            retryWaitsMs: [],
             timeoutMs: 10,
             fetch: (_url, init) =>
                 new Promise((_resolve, reject) =>
@@ -291,6 +313,7 @@ describe("the Esplora client", () => {
         const body =
             'sendrawtransaction RPC error: {"code":-26,"message":"min relay fee not met, 110 < 141"}';
         const api = new Esplora(["https://a.example", "https://b.example"], {
+            retryWaitsMs: [],
             fetch: async (url, init) => {
                 calls.push({ url, init });
                 return init?.body === "beef"

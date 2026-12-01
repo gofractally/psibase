@@ -103,7 +103,11 @@ const fund = (address, value) => {
 };
 const posted = [];
 const elsewhere = new Set();
-await context.route(/^https:\/\/(mempool\.space|blockstream\.info)\//, async (route) => {
+// LIVE=1: the real servers answer, and the run stops after looking (it has
+// nothing to spend). It shows that the wallet's requests are allowed by
+// its content policy and that real answers are read.
+const live = !!process.env.LIVE;
+if (!live) await context.route(/^https:\/\/(mempool\.space|blockstream\.info)\//, async (route) => {
     const url = new URL(route.request().url());
     if (!url.href.startsWith("https://mempool.space/testnet4/api")) {
         elsewhere.add(url.origin + url.pathname.split("/").slice(0, 3).join("/"));
@@ -230,6 +234,29 @@ await step(`${A} signs up and opens the wallet: it asks for a vault, the vault i
     await page.getByTestId("balance").waitFor({ timeout: T });
     await shot("2-empty-wallet");
 });
+
+if (live) {
+    await step("against the real servers: testnet4, mainnet and signet each give an empty wallet and an address of the right kind, with no error", async () => {
+        const seen = [];
+        for (const [name, prefix] of [["Testnet4", "tb1q"], ["Mainnet", "bc1q"], ["Signet", "tb1q"]]) {
+            await page.goto(`${WALLET}/`);
+            await page.getByRole("combobox").first().click();
+            await page.getByRole("option", { name: new RegExp(name, "i") }).first().click();
+            await page.getByTestId("balance").waitFor({ timeout: T });
+            await page.getByText("No activity yet").waitFor({ timeout: T });
+            const address = await receiveAddress();
+            check(address.startsWith(prefix), `${name}: the address is ${address}`);
+            seen.push(`${name} ${address.slice(0, 12)}…`);
+            await shot(`live-${name.toLowerCase()}`);
+        }
+        const errors = log.filter((l) => l.startsWith("[pageerror]") || /Content Security Policy|Failed to fetch/.test(l));
+        check(errors.length === 0, `errors: ${errors.join(" | ")}`);
+        return seen.join("; ");
+    });
+    console.log(`\n${passed} passed, 0 failed (live: looked only)`);
+    await browser.close();
+    process.exit(0);
+}
 
 let segwit;
 let coin;

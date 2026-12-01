@@ -29,6 +29,7 @@ import {
 import {
     type LocalPending,
     type ScanResult,
+    recentlyEmpty,
     scanAccount,
     withLocalPending,
 } from "@/lib/bitcoin/scan";
@@ -153,9 +154,14 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
 
     const source = useMemo(() => new Esplora(endpoints), [endpoints]);
 
+    // Unused addresses far ahead are remembered for a while, per account.
+    const emptyMemory = useMemo(
+        () => (account ? recentlyEmpty(`btcwallet.unused.${account.address(0, 0).address}`) : undefined),
+        [account],
+    );
     const scanQuery = useQuery({
         queryKey: ["btc", "scan", networkId, accountType, xpub, endpoints],
-        queryFn: () => scanAccount(account!, source),
+        queryFn: () => scanAccount(account!, source, { recentlyEmpty: emptyMemory }),
         enabled: account !== undefined,
         staleTime: 20_000,
         refetchInterval: 60_000,

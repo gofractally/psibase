@@ -112,18 +112,23 @@ type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 export interface EsploraOptions {
     fetch?: FetchLike;
     timeoutMs?: number;
+    /** Waits before each retry of a request that could not be answered; none: no retries. */
+    retryWaitsMs?: number[];
 }
 
 export class Esplora implements ChainSource {
     private readonly bases: string[];
     private readonly fetch: FetchLike;
     private readonly timeoutMs: number;
+    /** How long to wait before each further round of the endpoints. */
+    private readonly waits: number[];
 
     constructor(bases: string[], opts: EsploraOptions = {}) {
         if (bases.length === 0) throw new Error("No Esplora endpoint.");
         this.bases = bases.map((b) => b.replace(/\/+$/, ""));
         this.fetch = opts.fetch ?? ((i, init) => globalThis.fetch(i, init));
         this.timeoutMs = opts.timeoutMs ?? 15_000;
+        this.waits = opts.retryWaitsMs ?? [400, 1200, 3000];
     }
 
     /**
@@ -138,27 +143,37 @@ export class Esplora implements ChainSource {
         init?: RequestInit,
     ): Promise<T> {
         let last: unknown;
-        for (const base of this.bases) {
-            const abort = new AbortController();
-            const timer = setTimeout(() => abort.abort(), this.timeoutMs);
-            try {
-                const res = await this.fetch(`${base}${path}`, {
-                    ...init,
-                    signal: abort.signal,
-                    // Nothing identifying travels with a request.
-                    credentials: "omit",
-                    referrerPolicy: "no-referrer",
-                });
-                if (res.ok) return await parse(res);
-                const body = (await res.text()).trim();
-                if (res.status >= 400 && res.status < 500 && res.status !== 429)
-                    throw new EsploraRejected(res.status, body);
-                last = new Error(`${base} answered ${res.status}`);
-            } catch (e) {
-                if (e instanceof EsploraRejected) throw e;
-                last = e;
-            } finally {
-                clearTimeout(timer);
+        // A public server answers a burst of lookups with a refusal for a
+        // moment (and a refusal that a browser reports only as a failed
+        // request). So each round of the endpoints is followed by a
+        // longer wait before the next, a few times.
+        for (let attempt = 0; attempt < this.waits.length + 1; ++attempt) {
+            if (attempt > 0)
+                await new Promise((r) =>
+                    setTimeout(r, this.waits[attempt - 1] * (0.75 + Math.random() / 2)),
+                );
+            for (const base of this.bases) {
+                const abort = new AbortController();
+                const timer = setTimeout(() => abort.abort(), this.timeoutMs);
+                try {
+                    const res = await this.fetch(`${base}${path}`, {
+                        ...init,
+                        signal: abort.signal,
+                        // Nothing identifying travels with a request.
+                        credentials: "omit",
+                        referrerPolicy: "no-referrer",
+                    });
+                    if (res.ok) return await parse(res);
+                    const body = (await res.text()).trim();
+                    if (res.status >= 400 && res.status < 500 && res.status !== 429)
+                        throw new EsploraRejected(res.status, body);
+                    last = new Error(`${base} answered ${res.status}`);
+                } catch (e) {
+                    if (e instanceof EsploraRejected) throw e;
+                    last = e;
+                } finally {
+                    clearTimeout(timer);
+                }
             }
         }
         throw new EsploraUnavailable(

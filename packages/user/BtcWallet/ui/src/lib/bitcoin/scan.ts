@@ -88,7 +88,55 @@ export interface ScanOptions {
     concurrency?: number;
     /** Pages of 25 confirmed transactions read per address. */
     maxPagesPerAddress?: number;
+    /**
+     * Addresses found unused a short while ago. Those far past the last
+     * used one are not asked about again until the memory of them lapses,
+     * so a wallet that is merely open does not put the whole look-ahead to
+     * a public server every minute.
+     */
+    recentlyEmpty?: RecentlyEmpty;
 }
+
+/** How many addresses past the last used one are asked about on every scan. */
+const NEAR = 2;
+
+export interface RecentlyEmpty {
+    has(address: string): boolean;
+    add(address: string): void;
+}
+
+/**
+ * A memory of unused addresses that lasts `ttlMs`, kept in the browser's
+ * storage under `key` where there is one. It holds addresses only, which
+ * the servers asked about them already know.
+ */
+export const recentlyEmpty = (key: string, ttlMs = 10 * 60 * 1000): RecentlyEmpty => {
+    let seen: Record<string, number> = {};
+    const store = (() => {
+        try {
+            return globalThis.localStorage;
+        } catch {
+            return undefined;
+        }
+    })();
+    try {
+        seen = JSON.parse(store?.getItem(key) ?? "{}");
+    } catch {
+        seen = {};
+    }
+    return {
+        has: (address) => (seen[address] ?? 0) > Date.now() - ttlMs,
+        add: (address) => {
+            seen[address] = Date.now();
+            for (const a of Object.keys(seen)) if (seen[a] <= Date.now() - ttlMs) delete seen[a];
+            try {
+                store?.setItem(key, JSON.stringify(seen));
+            } catch {
+                // Not kept; the next scan asks again.
+            }
+        },
+    };
+};
 
 /** Run `fn` over `items`, at most `limit` at a time, keeping the order. */
 export const mapLimit = async <T, R>(
@@ -205,7 +253,8 @@ export const scanAccount = async (
     opts: ScanOptions = {},
 ): Promise<ScanResult> => {
     const gap = opts.gapLimit ?? GAP_LIMIT;
-    const concurrency = opts.concurrency ?? 6;
+    // Few at a time: a public server refuses a burst.
+    const concurrency = opts.concurrency ?? 3;
     const maxPages = opts.maxPagesPerAddress ?? 20;
     let complete = true;
 
@@ -231,19 +280,31 @@ export const scanAccount = async (
         return all;
     };
 
+    const memory = opts.recentlyEmpty;
     const scanChain = async (chain: Chain) => {
         const found: { address: WalletAddress; txs: EsploraTx[] }[] = [];
         let next = 0;
         let lastUsed = -1;
-        // Look ahead until `gap` addresses past the last used one are empty.
+        // Look ahead until `gap` addresses past the last used one are
+        // empty, a few at a time: each small batch moves the frontier
+        // before the next is asked about.
         while (next < lastUsed + 1 + gap) {
             const batch: WalletAddress[] = [];
-            for (; next < lastUsed + 1 + gap; next++) {
+            const end = Math.min(lastUsed + 1 + gap, next + concurrency);
+            for (; next < end; next++) {
                 const a = account.address(chain, next);
                 derived.set(hex.encode(a.script), a);
                 batch.push(a);
             }
-            const results = await mapLimit(batch, concurrency, history);
+            const frontier = lastUsed + 1;
+            const results = await mapLimit(batch, concurrency, async (a) => {
+                // Far past the last used address and seen unused a moment
+                // ago: taken as still unused.
+                if (memory && a.index >= frontier + NEAR && memory.has(a.address)) return [];
+                const txs = await history(a);
+                if (txs.length === 0) memory?.add(a.address);
+                return txs;
+            });
             results.forEach((txs, i) => {
                 if (txs.length === 0) return;
                 found.push({ address: batch[i], txs });
@@ -253,11 +314,10 @@ export const scanAccount = async (
         return { found, nextIndex: lastUsed + 1 };
     };
 
-    const [tipHeight, receive, change] = await Promise.all([
-        source.tipHeight(),
-        scanChain(0),
-        scanChain(1),
-    ]);
+    const [tipHeight, receive] = await Promise.all([source.tipHeight(), scanChain(0)]);
+    // Change comes only from spending, and there is nothing to spend on an
+    // account that never received: its change addresses are not asked about.
+    const change = receive.found.length ? await scanChain(1) : { found: [], nextIndex: 0 };
     const found = [...receive.found, ...change.found];
 
     const utxoLists = await mapLimit(found, concurrency, async ({ address }) =>
