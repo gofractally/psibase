@@ -40,4 +40,14 @@ void TestService::fillActivity(std::uint32_t first, std::uint32_t count)
       emit().history().activity(row.token_id, row.kind, row.a, row.b, row.c, row.d, row.memo);
    }
 }
+
+void TestService::fillLedger(std::uint32_t first, std::uint32_t count)
+{
+   for (std::uint32_t i = first; i != first + count; ++i)
+   {
+      auto row = ledgerRow(i);
+      emit().history().ledger(row.token_id, row.kind, row.a, row.b, row.c, row.d, row.from_kind,
+                              row.to_kind, row.tag, row.amount, row.memo);
+   }
+}
 PSIBASE_DISPATCH(TestService)

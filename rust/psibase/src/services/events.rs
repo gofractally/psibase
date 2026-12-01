@@ -57,6 +57,19 @@ mod service {
         unimplemented!()
     }
 
+    /// Requests an index over two columns (see Events.hpp): what
+    /// `any_account = ? AND second = ?` is answered from.
+    #[action]
+    fn addCompositeIndex(
+        db: EventDb,
+        service: AccountNumber,
+        event: MethodNumber,
+        column: u8,
+        second: u8,
+    ) {
+        unimplemented!()
+    }
+
     /// Writes an event to the event log
     #[action]
     fn event(db: EventDb, r#type: MethodNumber, rawData: Vec<u8>) -> u64 {
