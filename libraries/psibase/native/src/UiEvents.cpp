@@ -588,7 +588,7 @@ namespace psibase
             // The sink is too far behind: every subscription of it ends
             unsubscribe(sink.get());
             given.erase(sink.get());
-            sink->uiReset(streamed.blockNum, true);
+            sink->uiEnded(streamed.blockNum, "queue full");
          }
       }
       return true;
@@ -639,7 +639,7 @@ namespace psibase
          auto& sink = behind[i].second;
          unsubscribe(sink.get());
          given.erase(sink.get());
-         sink->uiReset(block, true);
+         sink->uiEnded(block, "shed");
       }
       return n;
    }
@@ -1394,21 +1394,15 @@ namespace psibase
       pendingParts.clear();
       if (!cur.active)
          return;
-      for (auto& p : parts)
-      {
-         p.blockNum = cur.blockNum;
-         p.previous = cur.previous;
-         p.expires  = writtenMs + dispatcher.lifetimeMs;
-         part(std::move(p));
-      }
       // How far behind the chain thread this thread is: from when the
-      // transaction was published to now, when its events have been
-      // handed out. Over the budget, the connections with the most
-      // waiting go, until a transaction is on time again. (A block held
-      // back for a fork switch is late by design.)
-      if (lagBudgetMs && cur.active && !cur.deferred)
+      // transaction was published to now, when this thread comes to it.
+      // Over the budget, the connections that have the most waiting from
+      // before go, before this transaction is handed out, and so on until
+      // a transaction is on time again. (A block held back for a fork
+      // switch is late by design.)
+      if (!cur.deferred)
       {
-         if (eventClockMs() > writtenMs + lagBudgetMs)
+         if (eventClockMs() >= writtenMs + lagBudgetMs)
          {
             overloaded_.store(true, std::memory_order_relaxed);
             if (auto n = dispatcher.shed(cur.blockNum))
@@ -1416,6 +1410,13 @@ namespace psibase
          }
          else
             overloaded_.store(false, std::memory_order_relaxed);
+      }
+      for (auto& p : parts)
+      {
+         p.blockNum = cur.blockNum;
+         p.previous = cur.previous;
+         p.expires  = writtenMs + dispatcher.lifetimeMs;
+         part(std::move(p));
       }
    }
 
