@@ -1325,19 +1325,68 @@ if (!cli) {
 
     // Buying a symbol where the token is. A symbol is paid for in the
     // token the symbol service names (the token service has no token of
-    // the network's: each service says which it takes). For this run the
-    // symbol service names A's first token, and puts seven-letter symbols
-    // on sale at 2.5000 of it. On a chain an earlier run left them on sale
-    // on, the price is whatever it has come to since (it moves with
-    // demand), so the price is read from what the wallet says.
+    // the network's: each service says which it takes), and that token
+    // cannot be changed while symbols are on sale, their prices being
+    // amounts of it. So it is not a token of this run. The first run on a
+    // chain makes an account the command line acts as, `symseller`, which
+    // creates a token; the symbol service names that token and puts
+    // seven-letter symbols on sale at 2.5000 of it. Every run has A sent
+    // some of it, which A accepts in the wallet. On a chain an earlier run
+    // left symbols on sale on, the price is whatever it has come to since
+    // (it moves with demand), so the price is read from what the wallet
+    // says.
     {
-        let price = 25000;
-        cli.push([{ sender: "symbol", service: "symbol", method: "setSaleToken", data: { token_id: token } }]);
-        try {
+        const SELLER = "symseller";
+        const FUNDS = 1000000; // 100.0000 of the seller's token, for A
+        // What an action returned, from a pushed transaction's trace.
+        const pushed = (actions) => JSON.parse(cli.run(["push", "--trace", "json", "-"], JSON.stringify(actions)));
+        const returned = (trace, sender, method) => {
+            let found;
+            const walk = (x) => {
+                if (found !== undefined || x === null || typeof x !== "object") return;
+                if (!Array.isArray(x) && x.action?.sender === sender && x.action?.method === method && x.retval != null) found = x.retval;
+                else for (const v of Array.isArray(x) ? x : Object.values(x)) walk(v);
+            };
+            walk(trace);
+            return found;
+        };
+        const number = (value) => Number(typeof value === "object" && value !== null ? value.value : value);
+        let price;
+        let saleToken = number(returned(pushed([{ sender: "symbol", service: "symbol", method: "getSaleToken", data: {} }]), "symbol", "getSaleToken") ?? 0);
+        if (!saleToken) {
+            try {
+                cli.run(["create", "-i", SELLER]);
+            } catch {
+                // There from a run that got no further.
+            }
+            saleToken = number(returned(pushed([{ sender: SELLER, service: "tokens2", method: "create", data: { precision: 4, max_issued: { value: 1e15 } } }]), SELLER, "create"));
+            if (!saleToken) throw new Error("the seller's token could not be made");
+            cli.push([{ sender: SELLER, service: "tokens2", method: "mint", data: { token_id: saleToken, amount: { value: 1e13 }, memo: "" } }]);
+            cli.push([{ sender: "symbol", service: "symbol", method: "setSaleToken", data: { token_id: saleToken } }]);
+            price = 25000;
             cli.push([{ sender: "symbol", service: "symbol", method: "sellLength", data: { length: 7, initial_price: { value: price }, target: 24, floor_price: { value: price } } }]);
-        } catch {
-            price = undefined;
         }
+        try {
+            cli.push([{ sender: SELLER, service: "tokens2", method: "transfer", data: { token_id: saleToken, from: own(SELLER), to: own(A), amount: { value: FUNDS }, memo: "to buy a symbol with", data: "", requireAck: false } }]);
+        } catch (e) {
+            throw new Error(`symbols on this chain are sold for token #${saleToken}, which ${SELLER} cannot send A (a chain from before the seller was made needs to be started again): ${String(e.message ?? e).split("\n")[0]}`);
+        }
+        let has = 0;
+        await step("3s.7b", `A is sent 100.0000 of the token symbols are sold for (Token #${saleToken}, of an account outside this run) and accepts it`, a, async (page) => {
+            await nav(page, "Wallet");
+            await tokenRow(page, saleToken).getByText("+100.0000 waiting").waitFor({ timeout: 60000 });
+            await tokenRow(page, saleToken).click();
+            await card(page, "Waiting for you").getByRole("button", { name: /^(Agree and accept|Accept)$/ }).click();
+            await toast(page, "Accepted");
+            // A has not held this token before, so the wallet asks whether
+            // to accept it always; A says no.
+            const asked = offer(page, saleToken);
+            await asked.getByRole("button", { name: "Just this once" }).click({ timeout: T });
+            await asked.waitFor({ state: "detached", timeout: T });
+            has = FUNDS;
+            await balanceIs(page, amount(has));
+            a.loads = 0;
+        });
         const bought = `s${rand()}`;
         const BOUGHT = bought.toUpperCase();
         const buyRow = (page) => main(page).locator(`[data-testid="owned-token"][data-token="${other}"] [data-testid="buy-symbol"]`);
@@ -1358,7 +1407,7 @@ if (!cli) {
             await says(page).getByText(`${NAME} is taken.`).waitFor({ timeout: T });
             if (!(await button.isDisabled())) throw new Error("a symbol that is taken can be bought");
             await entry.fill(bought);
-            const quoted = says(page).getByText(new RegExp(`^${BOUGHT} is free\\. It costs [\\d,]+\\.\\d{4} Token #${token}\\.$`));
+            const quoted = says(page).getByText(new RegExp(`^${BOUGHT} is free\\. It costs [\\d,]+\\.\\d{4} Token #${saleToken}\\.$`));
             await quoted.waitFor({ timeout: T });
             const costs = Number((await quoted.innerText()).match(/It costs ([\d,.]+) /)[1].replace(/[,.]/g, ""));
             if (price !== undefined && costs !== price) throw new Error(`put on sale at ${amount(price)}, and the wallet says ${amount(costs)}`);
@@ -1388,7 +1437,7 @@ if (!cli) {
                 asked.push(...(await throughPrompts(a)));
                 await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: 60000 });
             }
-            bal.a -= price;
+            has -= price;
             const owned = main(page).locator(`[data-testid="owned-token"][data-token="${other}"]`);
             await owned.locator('[data-testid="token-symbol"]').getByText(BOUGHT, { exact: true }).waitFor({ timeout: T });
             await owned.locator('[data-testid="token-symbol"]').getByRole("button", { name: "Take it off" }).waitFor({ timeout: T });
@@ -1397,8 +1446,8 @@ if (!cli) {
             await tokenRow(page, other).locator('[data-testid="token-name"]', { hasText: BOUGHT }).waitFor({ timeout: T });
             // Paid in full: the price is gone from the balance and nothing
             // is left held at the symbol service.
-            await tokenRow(page, token).getByText(amount(bal.a), { exact: true }).waitFor({ timeout: T });
-            if (await tokenRow(page, token).getByText("held", { exact: false }).count()) throw new Error("something of A's is still held by the symbol service");
+            await tokenRow(page, saleToken).getByText(amount(has), { exact: true }).waitFor({ timeout: T });
+            if (await tokenRow(page, saleToken).getByText("held", { exact: false }).count()) throw new Error("something of A's is still held by the symbol service");
             a.loads = 0;
             return `${asked.length ? "A was asked: " + asked.join(", ") : "A was not asked for permission"}; ${file}`;
         });
