@@ -6,6 +6,7 @@ import { AccountMenuItems } from "@shared/components/account-menu";
 import { Avatar } from "@shared/components/avatar";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useProfile } from "@shared/hooks/use-profile";
+import { useOneAccountInEveryTab } from "@shared/hooks/use-switch-account";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -32,6 +33,7 @@ interface Props {
 export function UserSidebarNavFooter({ onProfile, children }: Props = {}) {
     const { isMobile } = useSidebar();
     const { data: user, isPending: isPendingUser } = useCurrentUser();
+    useOneAccountInEveryTab();
     const { data: profile } = useProfile(user);
     const displayName = profile?.profile?.displayName?.trim();
 
