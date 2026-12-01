@@ -1,0 +1,7 @@
+package host:vault;
+
+world impl {
+    include supervisor:bridge/imports;
+
+    export keys;
+}

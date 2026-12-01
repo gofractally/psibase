@@ -1,0 +1,102 @@
+<!doctype html>
+<!--
+    A page that shows the vault at work (gofractally/psibase#2334). It is an
+    ordinary app's page, served at vaultdemo.<root>: it holds no key. It asks
+    host:vault, through Supervisor, for a public key and a signature with
+    this app's own keys, and checks the signature itself.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="color-scheme" content="dark light" />
+        <title>Vault demo</title>
+        <style>
+            :root { --bg:#070a12; --card:#0f1422; --ink:#eef1f8; --soft:#a6b0c5; --dim:#6f7a92; --line:rgba(255,255,255,.1); --a:#36d6c3; --b:#7c8cff; --bad:#ff8a7a; }
+            @media (prefers-color-scheme: light) { :root { --bg:#f4f6fa; --card:#fff; --ink:#121826; --soft:#4b5568; --dim:#7a8496; --line:rgba(15,23,42,.12); --a:#0e9f8f; --b:#4658e0; --bad:#c5302c; } }
+            * { box-sizing: border-box; }
+            body { margin:0; padding:32px 20px 60px; background:var(--bg); color:var(--ink); font:15.5px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+            main { max-width:860px; margin:0 auto; }
+            h1 { margin:0 0 6px; font-size:28px; letter-spacing:-.02em; }
+            .lede { margin:0 0 26px; color:var(--soft); max-width:640px; }
+            .flow { display:grid; grid-template-columns:1fr 34px 1fr 34px 1fr; align-items:stretch; margin-bottom:26px; }
+            .box { padding:16px; border:1px solid var(--line); border-radius:14px; background:var(--card); }
+            .box small { display:block; margin-bottom:6px; color:var(--b); font-size:12px; font-weight:650; letter-spacing:.08em; text-transform:uppercase; }
+            .box b { display:block; font:13px ui-monospace,Menlo,monospace; margin-bottom:8px; word-break:break-all; }
+            .box p { margin:0; color:var(--soft); font-size:13.5px; }
+            .box.vault { border-color: color-mix(in srgb, var(--a) 55%, transparent); }
+            .box.vault small { color:var(--a); }
+            .arrow { align-self:center; text-align:center; color:var(--dim); }
+            section { margin-top:18px; padding:20px; border:1px solid var(--line); border-radius:16px; background:var(--card); }
+            h2 { margin:0 0 12px; font-size:17px; }
+            dl { display:grid; grid-template-columns:170px 1fr; gap:8px 16px; margin:0; }
+            dt { color:var(--dim); }
+            dd { margin:0; font:13px ui-monospace,Menlo,monospace; word-break:break-all; }
+            dd.ok { color:var(--a); } dd.bad { color:var(--bad); }
+            .row { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+            input { flex:1 1 260px; height:42px; padding:0 12px; border:1px solid var(--line); border-radius:10px; background:transparent; color:inherit; font:inherit; }
+            button, a.btn { display:inline-flex; align-items:center; height:42px; padding:0 18px; border:1px solid var(--line); border-radius:10px; background:transparent; color:var(--ink); font:inherit; font-weight:600; text-decoration:none; cursor:pointer; }
+            button.primary, a.btn.primary { border:0; color:#06101a; background:linear-gradient(100deg,var(--a),var(--b)); }
+            button:disabled { opacity:.55; cursor:default; }
+            .note { margin:12px 0 0; color:var(--dim); font-size:13.5px; }
+            .err { color:var(--bad); }
+            [hidden] { display:none !important; }
+            @media (max-width:700px) { .flow { grid-template-columns:1fr; } .arrow { transform:rotate(90deg); padding:4px; } dl { grid-template-columns:1fr; } }
+        </style>
+    </head>
+    <body>
+        <main>
+            <h1>Vault demo</h1>
+            <p class="lede">This page is an ordinary app. It holds no key. It asks for a public key and a signature, and the vault, on an origin of its own, is the only place the private key exists.</p>
+
+            <div class="flow" aria-label="Who holds what">
+                <div class="box"><small>This app</small><b id="o-app"></b><p>Asks for a public key and a signature. Receives only those.</p></div>
+                <div class="arrow">→</div>
+                <div class="box"><small>Supervisor</small><b id="o-sup"></b><p>Runs plugins. Tells the vault which app is asking. Holds no key.</p></div>
+                <div class="arrow">→</div>
+                <div class="box vault"><small>Vault</small><b id="o-vault"></b><p>Holds the passkey and the keys. Derives, signs, answers.</p></div>
+            </div>
+
+            <section>
+                <h2>The vault, as this app sees it</h2>
+                <dl>
+                    <dt>Signed in as</dt><dd id="account">…</dd>
+                    <dt>Vault</dt><dd id="state">…</dd>
+                </dl>
+                <div class="row">
+                    <a class="btn primary" id="unlock" hidden></a>
+                    <a class="btn" id="sign-in" hidden>Sign in</a>
+                    <button id="refresh">Check again</button>
+                </div>
+                <p class="note err" id="error" hidden></p>
+            </section>
+
+            <section id="use" hidden>
+                <h2>Use this app's key</h2>
+                <dl>
+                    <dt>Key</dt><dd>seed "demo", BIP32 secp256k1, path m/0'/0</dd>
+                    <dt>Public key</dt><dd id="pub">…</dd>
+                    <dt>SHA-256 of the message</dt><dd id="digest">—</dd>
+                    <dt>Signature (r || s)</dt><dd id="sig">—</dd>
+                    <dt>Checked on this page</dt><dd id="verified">—</dd>
+                    <dt>Time for the signature</dt><dd id="ms">—</dd>
+                </dl>
+                <div class="row">
+                    <input id="message" value="pay bob 25 PSI" aria-label="Message to sign" />
+                    <button class="primary" id="sign">Sign with the vault</button>
+                </div>
+                <p class="note">The signature is verified here with the public key, using this browser's own code. The private key was never on this page or in Supervisor.</p>
+            </section>
+
+            <section id="see" hidden>
+                <h2>What each origin can read</h2>
+                <dl>
+                    <dt>This page's storage</dt><dd id="s-app">…</dd>
+                    <dt>Messaging the vault directly</dt><dd id="s-direct">…</dd>
+                </dl>
+                <p class="note">An app cannot reach the vault at all: the vault answers Supervisor's origin and no other. Open the browser's storage inspector on each origin to see for yourself: keys are only under the vault's.</p>
+            </section>
+        </main>
+        <script type="module" src="./demo.js"></script>
+    </body>
+</html>

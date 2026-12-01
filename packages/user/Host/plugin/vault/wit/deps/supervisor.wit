@@ -1,0 +1,13 @@
+package supervisor:bridge;
+
+interface intf {
+    /// Asks the vault, on its own origin, for one operation with the keys
+    /// of the service that is calling. `request` and the answer are JSON.
+    /// Supervisor adds who is calling and for which account; neither is in
+    /// the request.
+    vault-call: func(request: string) -> string;
+}
+
+world imports {
+    import intf;
+}

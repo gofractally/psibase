@@ -337,6 +337,7 @@ export class PluginHost implements HostInterface {
                     this.supervisor.importKeyTransient(privateKey),
                 deleteKey: (publicKey) => this.supervisor.deleteKey(publicKey),
                 getClientKey: () => this.supervisor.getClientKey(),
+                vaultCall: (request) => this.supervisor.vaultCall(request),
             },
             "supervisor:bridge/database": {
                 get: (duration, key) => this.dbGet(duration, key),

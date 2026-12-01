@@ -1,0 +1,241 @@
+// The vault and Supervisor as two origins, end to end (gofractally/
+// psibase#2334). In Chromium with a virtual passkey, against a running node
+// with the vault's site, host:vault and the demo page installed at
+// `vaultdemo` and `vaultdemo2`, whose sign-up uses a stand-in provider with
+// a page (#login, #approve) or the development provider.
+//
+//   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node separation.mjs <port> [name]
+//
+// What it holds the pages to:
+//   - an app's page gets a public key and a signature through Supervisor,
+//     and the signature is valid; the private key is in no storage but the
+//     vault origin's;
+//   - an app's page that messages the vault directly gets no answer;
+//   - the same key reference is another key for another app;
+//   - a page load asks for no passkey, and loads no vault frame until a key
+//     is asked for; a locked vault signs nothing.
+//
+// Every step prints "ok" or "FAIL"; the first failure ends the run.
+import { chromium } from "playwright-core";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const S = "https";
+const rand = () =>
+    Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+const port = process.argv[2] ?? "8443";
+const A = process.argv[3] ?? `va${rand()}1`;
+const root = `psibase.localhost:${port}`;
+const DEMO = `${S}://vaultdemo.${root}`;
+const DEMO2 = `${S}://vaultdemo2.${root}`;
+const VAULT = `${S}://vault.${root}`;
+const SUPERVISOR = `${S}://supervisor.${root}`;
+const shots = process.env.SHOTS ?? "/tmp/vault-shots";
+fs.mkdirSync(shots, { recursive: true });
+const exe =
+    process.env.CHROME ??
+    path.join(
+        os.homedir(),
+        "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
+        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    );
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+await context.addInitScript(() => {
+    if (!navigator.credentials) return;
+    for (const m of ["get", "create"]) {
+        const orig = navigator.credentials[m].bind(navigator.credentials);
+        navigator.credentials[m] = (o) => {
+            if (o && o.publicKey && o.uiMode !== "immediate") console.log(`PASSKEY_PROMPT ${m} ${location.host}`);
+            return orig(o);
+        };
+    }
+});
+const page = await context.newPage();
+const log = [];
+const frames = [];
+page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
+page.on("request", (r) => r.url().startsWith(`${VAULT}/frame.html`) && frames.push(r.url()));
+const cdp = await context.newCDPSession(page);
+await cdp.send("WebAuthn.enable");
+await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+        protocol: "ctap2",
+        ctap2Version: "ctap2_1",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        hasPrf: true,
+        hasLargeBlob: true,
+        automaticPresenceSimulation: true,
+    },
+});
+
+let passed = 0;
+const step = async (label, fn) => {
+    log.length = 0;
+    frames.length = 0;
+    try {
+        const out = await fn();
+        passed++;
+        console.log(`ok   ${label}${out ? " — " + out : ""}`);
+    } catch (e) {
+        const shot = `${shots}/fail.png`;
+        await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+        console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
+        console.log(`     at ${page.url()}  (${shot})`);
+        const text = await page.locator("body").innerText().catch(() => "");
+        console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
+        for (const l of log.slice(-25)) console.log("     " + l);
+        console.log(`\n${passed} passed, 1 failed`);
+        await browser.close();
+        process.exit(1);
+    }
+};
+const check = (ok, what) => {
+    if (!ok) throw new Error(what);
+};
+const T = 30000;
+const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
+const text = async (sel) => ((await page.locator(sel).innerText()) ?? "").trim();
+const prompts = (host) => log.filter((l) => l.includes("PASSKEY_PROMPT") && (!host || l.includes(host))).length;
+const stateIs = (want) =>
+    page.waitForFunction((w) => document.getElementById("state")?.textContent === w, want, { timeout: T });
+
+/** Through the sign-in page to `host`, doing each thing a visitor would once. */
+const enter = async (url, name) => {
+    await page.goto(url);
+    const host = new URL(url).host;
+    const did = [];
+    const once = async (what, run) => {
+        if (did.includes(what)) return;
+        did.push(what);
+        await run();
+    };
+    const end = Date.now() + 90000;
+    for (;;) {
+        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${did.join(", ") || "nothing"}`);
+        if (new URL(page.url()).host === host && (await visible("#state"))) return did;
+        if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.includes("start")) {
+            await once("start", async () => {
+                await page.fill("#start-name", name);
+                await page.click("#btn-create");
+            });
+        } else if (await visible(`#acct-list button:has-text("${name}")`)) {
+            await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
+        } else if (await visible("#acct-providers button")) {
+            await once("provider", () => page.click("#acct-providers button >> nth=0"));
+        } else if (await visible("#login")) {
+            await once("provider-page", async () => {
+                await page.fill("#login", name);
+                await page.click("#approve");
+            });
+        }
+        await page.waitForTimeout(300);
+    }
+};
+
+await step(`${A} signs up and opens the demo app: no vault yet, and the vault was not loaded to find that out twice`, async () => {
+    await enter(`${DEMO}/`, A);
+    await stateIs("this account has no vault in this browser yet");
+    check((await text("#account")) === A, `signed in as ${await text("#account")}`);
+    check(await visible("#unlock"), "no way to make a vault is offered");
+    check(!(await visible("#use")), "the key is offered with no vault");
+});
+
+await step("the vault is made on the vault's own page, with a passkey of the vault's host, and the app is unlocked on return", async () => {
+    await page.click("#unlock");
+    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
+    check((await text("#state-text")) === "No vault yet", `the vault page says ${await text("#state-text")}`);
+    await page.click("#act");
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    await stateIs("unlocked");
+    check(prompts(`vault.${root}`) >= 1, "no passkey was made on the vault's host");
+    check(prompts(`supervisor.${root}`) === 0 && prompts(`vaultdemo.${root}`) === 0, "a passkey was asked for outside the vault's origin");
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
+    return `public key ${(await text("#pub")).slice(0, 18)}…`;
+});
+
+let firstKey = "";
+await step("the app asks for a signature; it gets one, and it is valid for the public key", async () => {
+    firstKey = await text("#pub");
+    await page.click("#sign");
+    await page.waitForFunction(() => document.getElementById("verified")?.textContent !== "—", null, { timeout: T });
+    check((await text("#verified")) === "valid for the public key above", `the check says: ${await text("#verified")}`);
+    check(/^[0-9a-f]{128}$/.test(await text("#sig")), "the signature is not 64 bytes");
+    check(prompts() === 0, "a signature asked for the passkey");
+    await page.screenshot({ path: `${shots}/demo-signed.png`, fullPage: true });
+    return `signed in ${await text("#ms")}`;
+});
+
+await step("the app's page cannot reach the vault itself", async () => {
+    await page.waitForFunction(() => document.getElementById("s-direct")?.textContent !== "…", null, { timeout: T });
+    check((await text("#s-direct")) === "refused: no answer to this page", `the page says: ${await text("#s-direct")}`);
+});
+
+await step("the secret is in the vault origin's storage and in no other", async () => {
+    const dbs = async (origin, at) => {
+        const p = await context.newPage();
+        await p.goto(`${origin}${at}`);
+        const found = await p.evaluate(async () => ({
+            dbs: (await indexedDB.databases()).map((d) => d.name),
+            local: Object.keys(localStorage),
+        }));
+        await p.close();
+        return found;
+    };
+    const vault = await dbs(VAULT, "/frame.html");
+    const supervisor = await dbs(SUPERVISOR, "/signed-in.html");
+    const app = await dbs(DEMO, "/");
+    check(vault.dbs.includes("psibase-vault"), `the vault's origin has ${vault.dbs}`);
+    check(!supervisor.dbs.includes("psibase-vault") && !app.dbs.includes("psibase-vault"), "the vault's store is visible elsewhere");
+    return `vault: [${vault.dbs}]; supervisor: [${supervisor.dbs}]; app: [${app.dbs}]`;
+});
+
+await step("a page load asks for no passkey and loads the vault only because this page asks for a key", async () => {
+    await page.goto(`${DEMO}/`);
+    await stateIs("unlocked");
+    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
+    check((await text("#pub")) === firstKey, "the public key changed between page loads");
+    // A page of the network that asks for no key creates no vault frame.
+    frames.length = 0;
+    await page.goto(`${S}://www.${root}/`);
+    await page.waitForTimeout(2500);
+    check(frames.length === 0, `a page that asked for no key loaded the vault ${frames.length} times`);
+});
+
+await step("the same key reference is another key for another app", async () => {
+    await enter(`${DEMO2}/`, A);
+    await stateIs("unlocked");
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
+    const other = await text("#pub");
+    check(other !== firstKey, "two apps got the same key");
+    await page.click("#sign");
+    await page.waitForFunction(() => document.getElementById("verified")?.textContent !== "—", null, { timeout: T });
+    check((await text("#verified")) === "valid for the public key above", "the second app's signature is not valid");
+    return `${firstKey.slice(0, 14)}… and ${other.slice(0, 14)}…`;
+});
+
+await step("locked, the vault signs nothing, and unlocking takes its passkey", async () => {
+    await page.goto(`${VAULT}/?account=${A}&return=${encodeURIComponent(`${DEMO}/`)}`);
+    await page.waitForSelector("#lock:not([hidden])", { timeout: T });
+    await page.click("#lock");
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Locked", null, { timeout: T });
+    await page.goto(`${DEMO}/`);
+    await stateIs("locked");
+    check(!(await visible("#use")), "the key is offered while the vault is locked");
+    await page.click("#unlock");
+    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
+    await page.click("#act");
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    await stateIs("unlocked");
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
+    check((await text("#pub")) === firstKey, "the key is another one after unlocking");
+    check(prompts(`vault.${root}`) === 1, `unlocking asked for the passkey ${prompts(`vault.${root}`)} times`);
+});
+
+console.log(`\n${passed} passed, 0 failed`);
+await browser.close();

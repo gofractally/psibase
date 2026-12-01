@@ -40,6 +40,7 @@ import { Plugins } from "./plugin/plugins";
 import { warm } from "./plugin/prefetch";
 import { getServiceMap } from "./plugin/service-context";
 import { withTransactionLock } from "./transaction-lock";
+import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import {
     OriginationData,
     assert,
@@ -91,6 +92,27 @@ class PromptSignal extends Error {
         this.name = "PromptSignal";
     }
 }
+
+// Thrown out of a plugin call that asked the vault for something it has not
+// answered yet. A plugin runs to completion without waiting, and the vault
+// is another origin that can only be asked by message, so the call is cut
+// off here, the vault is asked, and the call is made again with the answer
+// in hand (`lockedEntry`). Like PromptSignal it extends Error and defines
+// no "payload", so the transpiled glue passes it through.
+class VaultSignal extends Error {
+    constructor(
+        readonly key: string,
+        readonly service: string,
+        readonly account: string,
+        readonly request: unknown,
+    ) {
+        super("vault-signal");
+        this.name = "VaultSignal";
+    }
+}
+
+/** How many separate things one call may ask the vault for. */
+const MAX_VAULT_ROUNDS = 16;
 
 // The supervisor facilitates all communication
 export class Supervisor implements AppInterface {
@@ -361,6 +383,42 @@ export class Supervisor implements AppInterface {
         return this.supervisorCall(
             getCallArgs("webcrypto", "plugin", "api", "sign", [msg, publicKey]),
         );
+    }
+
+    /** The vault's answers to what the call in progress has asked so far. */
+    private vaultAnswers = new Map<string, VaultAnswer>();
+
+    /**
+     * One operation of the vault, for the plugin that is calling
+     * (gofractally/psibase#2334). `request` and the answer are JSON.
+     *
+     * Who is calling is read from the call stack, which only Supervisor
+     * writes: the frame below host:vault's own. It is the service whose
+     * plugin, or whose page, called host:vault; nothing the caller passes
+     * can name another. The account is the one that app is signed in as.
+     */
+    vaultCall(request: string): string {
+        assertTruthy(this.context, "Uninitialized call context");
+        const service = this.context.stack.peek(1)?.service;
+        assertTruthy(service, "The vault was not called by a plugin or a page");
+        const signedOut = { ok: false, code: "signed-out", message: "nobody is signed in" };
+        const account: string | undefined = this.supervisorCall(
+            getCallArgs("host", "accounts", "api", "get-current-user", []),
+        );
+        if (!account) return JSON.stringify(signedOut);
+
+        const key = `${service}\n${account}\n${request}`;
+        const answer = this.vaultAnswers.get(key);
+        if (!answer) throw new VaultSignal(key, service, account, JSON.parse(request));
+        // The page for making or unlocking the vault goes with a status,
+        // so that an app need not know where the vault is.
+        if (JSON.parse(request).op === "status") {
+            return JSON.stringify({
+                ...answer,
+                value: { ...(answer.value as object), account, page: vaultPage(account) },
+            });
+        }
+        return JSON.stringify(answer);
     }
 
     requestPrompt(): never {
@@ -712,27 +770,51 @@ export class Supervisor implements AppInterface {
             // nothing else. Everything inside is synchronous, so the lock
             // cannot be held across a wait: a tab whose plugins never finish
             // loading (above) never takes it, and cannot stop another tab.
-            const result = await withTransactionLock(async () => {
-                this.context = this.getCallContext();
+            //
+            // A call that asks the vault for something is cut off at the
+            // question (VaultSignal), the vault is asked outside the lock,
+            // and the call is made again from the start with the answer
+            // there for it. What a plugin did before the question is done
+            // again, as after a prompt; a plugin that uses the vault asks
+            // early and asks for everything at once.
+            this.vaultAnswers.clear();
+            let result: any;
+            for (let round = 0; ; ++round) {
+                try {
+                    result = await withTransactionLock(async () => {
+                        this.context = this.getCallContext();
 
-                // Starts the tx context.
-                this.supervisorCall(
-                    getCallArgs("transact", "admin", "admin", "start-tx", []),
-                );
+                        // Starts the tx context.
+                        this.supervisorCall(
+                            getCallArgs("transact", "admin", "admin", "start-tx", []),
+                        );
 
-                // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
-                //   preloaded.
-                const result = this.call(args);
+                        // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
+                        //   preloaded.
+                        const result = this.call(args);
 
-                // Closes the current tx context. If actions were added, tx is submitted.
-                const txResult = this.supervisorCall(
-                    getCallArgs("transact", "admin", "admin", "finish-tx", []),
-                );
-                if (txResult !== null && txResult !== undefined) {
-                    console.warn(txResult);
+                        // Closes the current tx context. If actions were added, tx is submitted.
+                        const txResult = this.supervisorCall(
+                            getCallArgs("transact", "admin", "admin", "finish-tx", []),
+                        );
+                        if (txResult !== null && txResult !== undefined) {
+                            console.warn(txResult);
+                        }
+                        return result;
+                    });
+                    break;
+                } catch (e) {
+                    if (!(e instanceof VaultSignal) || round >= MAX_VAULT_ROUNDS) throw e;
+                    this.vaultAnswers.set(
+                        e.key,
+                        await vaultRequest(e.service, e.account, e.request),
+                    );
+                    // The plugins were stopped part way: they start afresh.
+                    this.plugins.disposeAll();
+                    this.context = undefined;
+                    await this.plugins.instantiateAll();
                 }
-                return result;
-            });
+            }
 
             // Send plugin result to parent window
             this.replyToParent(id, result);
@@ -767,6 +849,7 @@ export class Supervisor implements AppInterface {
             }
             this.replyToParent(id, result);
         } finally {
+            this.vaultAnswers.clear();
             this.plugins.disposeAll();
             this.cleanupSessionState();
         }

@@ -1,0 +1,68 @@
+package host:vault;
+
+/// Keys that are kept in the vault, on an origin of its own
+/// (gofractally/psibase#2334). A caller uses its own keys and nobody
+/// else's: the owner of every key named here is the service whose plugin
+/// (or page) is calling, as Supervisor knows it. No private key is ever
+/// returned.
+///
+/// Bytes are lower-case hex.
+interface keys {
+    use host:types/types.{error};
+
+    /// A key, by where it comes from: a sub-seed of the caller's, by the
+    /// caller's own name for it, a suite and a path under it.
+    record key-ref {
+        seed: string,
+        /// "bip39-bip32-k1-v1" (BIP32 on secp256k1 from a 24-word phrase)
+        /// or "slip10-p256-v1" (SLIP-0010 on NIST P-256).
+        suite: string,
+        /// At most 32 steps; a hardened step has bit 31 set.
+        path: list<u32>,
+        /// secp256k1 only: an x-only tweak (32 bytes) added at use.
+        tweak: option<string>,
+        /// Refused unless the key is this one (compressed SEC1).
+        expected: option<string>,
+    }
+
+    record sign-request {
+        /// "ecdsa": over the 32-byte digest in `payload`, as it is.
+        /// "schnorr": BIP340 over the 32-byte message in `payload`.
+        kind: string,
+        key: key-ref,
+        payload: string,
+    }
+
+    record vault-status {
+        /// The account the calling app is signed in as, if any.
+        account: option<string>,
+        /// "signed-out", "none" (no vault in this browser), "locked",
+        /// "unlocked" or "unavailable" (the vault could not be reached).
+        state: string,
+        /// The vault's page for this account, where a vault is made or
+        /// unlocked; add `&return=<url>` to come back.
+        page: string,
+    }
+
+    /// Whether the caller's account has a vault here, and whether it is unlocked.
+    status: func() -> result<vault-status, error>;
+
+    /// The public key, compressed SEC1.
+    public-key: func(key: key-ref) -> result<string, error>;
+
+    /// The extended public key at a path of a secp256k1 hierarchy, in
+    /// BIP32's serialization. It reveals every non-hardened key below it.
+    extended-public: func(key: key-ref) -> result<string, error>;
+
+    /// Signatures, in the order asked; all or none. ECDSA: 64 bytes,
+    /// r || s, low S. Schnorr: 64 bytes. At most 256 at once.
+    sign: func(requests: list<sign-request>) -> result<list<string>, error>;
+
+    /// Bytes for the caller's own use, from one of its sub-seeds and a
+    /// label; 1 to 64 of them.
+    derive-secret: func(seed: string, label: string, length: u32) -> result<string, error>;
+}
+
+world imports {
+    import keys;
+}

@@ -44,6 +44,7 @@ export interface BridgeImports {
         importKeyTransient: (privateKey: string) => string;
         deleteKey: (publicKey: Uint8Array) => void;
         getClientKey: () => Uint8Array;
+        vaultCall: (request: string) => string;
     };
     "supervisor:bridge/database": {
         get: (duration: number, key: string) => Uint8Array | null;

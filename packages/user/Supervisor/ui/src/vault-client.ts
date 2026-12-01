@@ -1,0 +1,105 @@
+// Supervisor's side of the vault (gofractally/psibase#2334, section 1).
+//
+// The vault is another origin, vault.<root>. It holds the passkey and every
+// private key; this origin holds none and never receives one. What crosses
+// is a request (which service is calling, for which account, which
+// operation) and an answer that is a public key, a signature or derived
+// bytes.
+//
+// The vault's frame is made the first time something asks for a key and
+// kept for the life of this page. A page that only reads never loads it
+// (section 8).
+import { siblingUrl } from "@psibase/common-lib";
+
+export interface VaultAnswer {
+    ok: boolean;
+    value?: unknown;
+    /** "locked", "unavailable", or the vault's own code for a refusal. */
+    code?: string;
+    message?: string;
+}
+
+const LOAD_MS = 15_000;
+const ANSWER_MS = 30_000;
+
+const origin = () => siblingUrl(null, "vault", null);
+
+/** The vault's page for an account: where its vault is made or unlocked. */
+export const vaultPage = (account: string) =>
+    `${origin()}/?${new URLSearchParams({ account })}`;
+
+let frame: Promise<Window> | undefined;
+
+const open = (): Promise<Window> =>
+    (frame ??= new Promise<Window>((resolve, reject) => {
+        const el = document.createElement("iframe");
+        el.hidden = true;
+        el.title = "";
+        el.setAttribute("aria-hidden", "true");
+        const fail = (why: string) => {
+            window.removeEventListener("message", ready);
+            el.remove();
+            frame = undefined;
+            reject(new Error(why));
+        };
+        const timer = window.setTimeout(() => fail("the vault did not answer"), LOAD_MS);
+        const ready = (event: MessageEvent) => {
+            if (
+                event.origin !== origin() ||
+                event.source !== el.contentWindow ||
+                event.data?.type !== "vault-ready"
+            )
+                return;
+            window.clearTimeout(timer);
+            window.removeEventListener("message", ready);
+            resolve(el.contentWindow!);
+        };
+        window.addEventListener("message", ready);
+        el.addEventListener("error", () => fail("the vault could not be loaded"));
+        el.src = `${origin()}/frame.html`;
+        document.body.append(el);
+    }));
+
+/**
+ * One operation for `service` acting as `account`. Both are Supervisor's
+ * own knowledge of who is calling; the vault takes its word for them, and
+ * for nothing else. Never rejects: a vault that cannot be reached is an
+ * answer too.
+ */
+export const vaultRequest = async (
+    service: string,
+    account: string,
+    request: unknown,
+): Promise<VaultAnswer> => {
+    let target: Window;
+    try {
+        target = await open();
+    } catch (e) {
+        return { ok: false, code: "unavailable", message: (e as Error).message };
+    }
+    const id = window.crypto.randomUUID();
+    return new Promise<VaultAnswer>((resolve) => {
+        const done = (answer: VaultAnswer) => {
+            window.clearTimeout(timer);
+            window.removeEventListener("message", heard);
+            resolve(answer);
+        };
+        const timer = window.setTimeout(
+            () => done({ ok: false, code: "unavailable", message: "the vault did not answer" }),
+            ANSWER_MS,
+        );
+        const heard = (event: MessageEvent) => {
+            if (
+                event.origin !== origin() ||
+                event.source !== target ||
+                event.data?.type !== "vault-reply" ||
+                event.data.id !== id
+            )
+                return;
+            const { ok, value, code, message } = event.data;
+            done({ ok: ok === true, value, code, message });
+        };
+        window.addEventListener("message", heard);
+        target.postMessage({ type: "vault-request", id, service, account, request }, origin());
+    });
+};
