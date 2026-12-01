@@ -195,22 +195,80 @@ export const runAccountStep = async (ctx: PageContext) => {
         ]);
     };
 
+    // What a new account costs the account that creates it, on a network
+    // that bills: the creator buys the new account its first fuel, in the
+    // transaction that creates it (auth-sig's plugin adds that; without
+    // fuel the new account could send nothing). The resource service's
+    // plugin says how much and whether the account it is asked as has it.
+    // `undefined` where nothing is charged, and where it cannot be asked:
+    // then nothing is said about fuel, and the network itself refuses a
+    // creation it will not fuel.
+    type Fuel = { cost: string; affordable: boolean };
+    const fuelFor = async (account: string): Promise<Fuel | undefined> => {
+        try {
+            // Asked as the account that would pay.
+            await loginFor("supervisor", account);
+            const got = (await callPlugin({
+                service: "vserver",
+                plugin: "plugin",
+                intf: "billing",
+                method: "newAccountFuel",
+                params: [],
+            })) as { amount?: unknown; symbol?: unknown; affordable?: unknown } | null | undefined;
+            if (!got || typeof got.amount !== "string" || !got.amount) return undefined;
+            const unit =
+                typeof got.symbol === "string" && got.symbol
+                    ? got.symbol.toUpperCase()
+                    : "of the network's token";
+            return { cost: `${got.amount} ${unit}`, affordable: got.affordable !== false };
+        } catch (e) {
+            console.warn(`What ${account} would pay to fuel a new account could not be asked:`, e);
+            return undefined;
+        }
+    };
+    // One after another: each is asked as the account itself.
+    const fuelsFor = async (accounts: string[]) => {
+        const found = new Map<string, Fuel | undefined>();
+        for (const account of accounts) found.set(account, await fuelFor(account));
+        return found;
+    };
+    /** "pays 24.4150 PSI for its fuel", or "pays for it" where nothing is charged. */
+    const pays = (fuel?: Fuel) => (fuel ? `pays ${fuel.cost} for its fuel` : "pays for it");
+    const tooLittle = (account: string, fuel: Fuel) =>
+        `${account} has too little to fuel a new account: ${fuel.cost} is needed.`;
+    /** A button for one creating account, off with the reason when it cannot pay. */
+    const creatorButton = (label: string, account: string, fuel: Fuel | undefined, run: () => void) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "si-btn si-provider";
+        button.dataset.creator = account;
+        if (fuel && !fuel.affordable) {
+            button.disabled = true;
+            button.textContent = tooLittle(account, fuel);
+        } else {
+            button.textContent = label;
+            button.addEventListener("click", run);
+        }
+        return button;
+    };
+    /** What every account that could create it would pay: the price is the network's, the same for each. */
+    const anyFuel = (fuels: Map<string, Fuel | undefined>) =>
+        [...fuels.values()].find((fuel) => fuel !== undefined);
+
     // A new account is created, and paid for, by one the visitor already
     // has. With more than one, they say which.
-    const showCreators = (accounts: string[]) => {
+    const showCreators = (accounts: string[], fuels: Map<string, Fuel | undefined>) => {
         frame(
             "Which of your accounts creates the new one?",
-            "A new account is created by one you already have. That account pays for it and becomes its recovery partner, which you can change afterwards. That connects the two on the network, so pick one you don't mind being linked to the new account. You name the new account next.",
+            `A new account is created by one you already have. That account ${pays(anyFuel(fuels))} and becomes its recovery partner, which you can change afterwards. That connects the two on the network, so pick one you don't mind being linked to the new account. You name the new account next.`,
         );
         const list = $("acct-list");
         list.textContent = "";
         for (const account of accounts) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = "si-btn si-provider";
-            button.textContent = `Create with ${account}`;
-            button.addEventListener("click", () => showName(account));
-            list.append(button);
+            const fuel = fuels.get(account);
+            list.append(
+                creatorButton(`Create with ${account}`, account, fuel, () => showName(account, fuel)),
+            );
         }
         list.hidden = false;
         links(backLink);
@@ -219,26 +277,32 @@ export const runAccountStep = async (ctx: PageContext) => {
     // The visitor already said what the new account is called (the first
     // screen). One screen says what will happen and who pays; the name is
     // not asked for again.
-    const showCreateNamed = (name: string, accounts: string[]) => {
+    const showCreateNamed = (
+        name: string,
+        accounts: string[],
+        fuels: Map<string, Fuel | undefined>,
+    ) => {
         const only = accounts.length === 1 ? accounts[0] : undefined;
         frame(
             `Create ${name}`,
             (only
-                ? `${name} is free. Your account ${only} creates it: ${only} pays for it and becomes its recovery partner, which you can change afterwards.`
-                : `${name} is free. One of your accounts creates it: that account pays for it and becomes its recovery partner, which you can change afterwards. That connects the two on the network, so pick one you don't mind being linked to ${name}.`) +
+                ? `${name} is free. Your account ${only} creates it: ${only} ${pays(fuels.get(only))} and becomes its recovery partner, which you can change afterwards.`
+                : `${name} is free. One of your accounts creates it: that account ${pays(anyFuel(fuels))} and becomes its recovery partner, which you can change afterwards. That connects the two on the network, so pick one you don't mind being linked to ${name}.`) +
                 ` You'll be signed in to ${ctx.app} as ${name}. The name can't be changed later.`,
         );
         const list = $("acct-list");
         list.textContent = "";
         accounts.forEach((account, i) => {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = i === 0 && only ? "si-btn si-primary" : "si-btn si-provider";
-            button.textContent = `Create ${name} with ${account}`;
-            button.addEventListener("click", () => {
-                creator = account;
-                void create(name);
-            });
+            const button = creatorButton(
+                `Create ${name} with ${account}`,
+                account,
+                fuels.get(account),
+                () => {
+                    creator = account;
+                    void create(name);
+                },
+            );
+            if (i === 0 && only && !button.disabled) button.className = "si-btn si-primary";
             list.append(button);
         });
         list.hidden = false;
@@ -553,11 +617,19 @@ export const runAccountStep = async (ctx: PageContext) => {
      * account that creates it. (A first account is never named here: it is
      * named on the first screen, where its passkey is made for that name.)
      */
-    const showName = (by: string) => {
+    const showName = (by: string, fuel?: Fuel) => {
         creator = by;
+        if (fuel && !fuel.affordable) {
+            // Nothing to name: the one account that could create it cannot pay.
+            frame(
+                "Your account cannot create another yet",
+                `A new account is created by one you already have, which ${pays(fuel)}. ${tooLittle(by, fuel)}`,
+            );
+            return links(backLink);
+        }
         frame(
             "Name your new account",
-            `${by} creates it and becomes its recovery partner. You'll be signed in to ${ctx.app} as the new account. The name can't be changed later.`,
+            `${by} creates it${fuel ? `, ${pays(fuel)}` : ""} and becomes its recovery partner. You'll be signed in to ${ctx.app} as the new account. The name can't be changed later.`,
         );
         nameForm({
             label: "Your name on this network",
@@ -1085,13 +1157,18 @@ export const runAccountStep = async (ctx: PageContext) => {
         const status = await api<Status>("/status");
         const device = loadDevice();
         const held = heldAccounts();
-        // One account creates the next; with several, the visitor says which.
-        const ownAccount = () =>
-            wantedName
-                ? showCreateNamed(wantedName, held)
+        // One account creates the next; with several, the visitor says
+        // which. Each is first asked what it would pay for the new
+        // account's fuel, and whether it has it.
+        const ownAccount = async () => {
+            ctx.working("One moment");
+            const fuels = await fuelsFor(held);
+            return wantedName
+                ? showCreateNamed(wantedName, held, fuels)
                 : held.length > 1
-                  ? showCreators(held)
-                  : showName(held[0]);
+                  ? showCreators(held, fuels)
+                  : showName(held[0], fuels.get(held[0]));
+        };
         if (status.link?.account) {
             // The provider sign-in already has its account. If this browser
             // does not hold it yet, bring it here first.
