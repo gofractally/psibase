@@ -368,6 +368,36 @@ namespace SystemService
          return false;
       }
 
+      // Who a request is from, as the transaction service reads its
+      // tokens (RTransact::getSession), or nobody if its answer cannot be
+      // read (gofractally/psibase#2338).
+      //
+      // Every request passes through here before anything else is looked
+      // at, and the answer is a record both services must agree on. They
+      // are separate packages: when only one of them has been upgraded and
+      // the record has changed, a typed call aborts, and with it every
+      // request to the chain, the transaction that would finish the upgrade
+      // included. So the answer is read by hand: one that does not decode
+      // as this service's SessionInfo is taken for "nobody". The node then
+      // behaves as for a signed-out visitor, and `/push_transaction`, which
+      // needs no session, still gets through.
+      //
+      // `reentry` is the caller's `recurse()`: it lets the transaction
+      // service call back into this one while it lives.
+      template <typename Guard>
+      SessionInfo sessionOf(const HttpRequest& req, const Guard& /*reentry*/)
+      {
+         // One buffer, as a typed call makes it: a request can carry a body
+         // of megabytes, and a second copy of it does not fit in memory.
+         auto action = psio::reflect<RTransact>::proxy<ActionViewProxy>{HttpServer::service,
+                                                                        RTransact::service}
+                           .getSession(req);
+         auto bytes = psibase::call(action.bytes());
+         if (!psio::validate_pssz<SessionInfo>(bytes).ok())
+            return {};
+         return psio::from_pssz<SessionInfo>(bytes);
+      }
+
       // Whether `app` made itself public (setPublic): it serves someone who
       // is not signed in to an account, and is who such a request is
       // charged to (gofractally/psibase#2329, #2328).
@@ -530,7 +560,7 @@ namespace SystemService
       std::erase_if(req.headers,
                     [](const auto& header) { return header.matches(XHttp::gateHeader); });
 
-      auto session = recurse().to<RTransact>().getSession(req);
+      auto session = sessionOf(req, recurse());
       auto user    = session.user;
 
       // A page of one app asking another app's host. Browsers send this
@@ -839,7 +869,7 @@ namespace SystemService
 
       // Who is asking: the token the query was sent with, or nobody. (A
       // page's cookie is never here: the socket's owner attaches a token.)
-      auto session = recurse().to<RTransact>().getSession(req);
+      auto session = sessionOf(req, recurse());
       auto user    = session.user;
       http_detail::stripAuthenticationHeaders(req);
 
