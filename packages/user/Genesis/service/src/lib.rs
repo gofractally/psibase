@@ -27,6 +27,16 @@ pub const MAX_ISSUED: u64 = 1_000_000_000 * PSI;
 /// The token's symbol.
 pub const SYMBOL: psibase::AccountNumber = psibase::account!("psi");
 
+/// The lengths of symbol that are put on sale at boot, and the price each
+/// starts at and never falls below (it moves with demand from there, toward
+/// `SYMBOL_SALE_TARGET` sales a day). These are the symbol service's own
+/// decisions, made as that service; the boot makes them while nothing is
+/// billed yet, so that the service never has to send a transaction, and so
+/// never needs fuel, to open its shop.
+pub const SYMBOL_SALE_LENGTHS: std::ops::RangeInclusive<u8> = 3..=7;
+pub const SYMBOL_SALE_PRICE: u64 = 5 * PSI;
+pub const SYMBOL_SALE_TARGET: u32 = 24;
+
 /// What `welcome` gives a new account to spend. As fuel it gives one
 /// standard resource buffer, whatever that costs at the time
 /// (`vserver.std_buffer_cost`): the pages refill an account's fuel from its
@@ -56,7 +66,8 @@ pub const SPONSOR_FUEL: u64 = 1_000 * PSI;
 pub mod service {
     use crate::tables::tables::{ConfigRow, ConfigTable, SponsorRow, SponsorTable};
     use crate::{
-        ACCOUNTS_FUEL, MAX_ISSUED, PRECISION, PRODUCER_FUEL, PSI, ROOT_FUEL, SPONSOR_FUEL, SYMBOL, TREASURY,
+        ACCOUNTS_FUEL, MAX_ISSUED, PRECISION, PRODUCER_FUEL, PSI, ROOT_FUEL, SPONSOR_FUEL, SYMBOL,
+        SYMBOL_SALE_LENGTHS, SYMBOL_SALE_PRICE, SYMBOL_SALE_TARGET, TREASURY,
         WELCOME_BALANCE,
     };
     use psibase::services::{
@@ -115,8 +126,8 @@ pub mod service {
         table.put(&ConfigRow { token, started: false }).unwrap();
     }
 
-    /// Puts the symbol `psi` on the default token, and makes it the token
-    /// symbols are sold for. Runs as the `symbol` service, which alone may
+    /// Puts the symbol `psi` on the default token, makes it the token
+    /// symbols are sold for, and puts symbols of 3 to 7 letters on sale. Runs as the `symbol` service, which alone may
     /// create a symbol without a sale.
     #[action]
     fn set_symbol() {
@@ -132,6 +143,15 @@ pub mod service {
         Nft::call().credit(symbol.ownerNft, Symbol::SERVICE, "symbol for a token".into());
         Symbol::call().assign(token, SYMBOL);
         Symbol::call_as(Symbol::SERVICE).setSaleToken(token);
+        // And the shop is opened: symbols of these lengths are on sale.
+        for length in SYMBOL_SALE_LENGTHS {
+            Symbol::call_as(Symbol::SERVICE).sellLength(
+                length,
+                Quantity::new(SYMBOL_SALE_PRICE),
+                SYMBOL_SALE_TARGET,
+                Quantity::new(SYMBOL_SALE_PRICE),
+            );
+        }
     }
 
     /// Sets the chain's resource billing to take the default token, with the

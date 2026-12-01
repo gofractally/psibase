@@ -91,6 +91,16 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
         Symbol::push_from(&chain, PRODUCER_ACCOUNT).getSaleToken().get()?,
         token
     );
+    // The shop is open from the boot: every length is on sale at its price,
+    // and the symbol service was never billed for opening it.
+    for length in crate::SYMBOL_SALE_LENGTHS {
+        assert_eq!(
+            Symbol::push_from(&chain, PRODUCER_ACCOUNT).getPrice(length).get()?.value,
+            crate::SYMBOL_SALE_PRICE,
+            "length {length}"
+        );
+    }
+    assert_eq!(fuel(&chain, token, Symbol::SERVICE), 0);
 
     let vserver = VirtualServer::push_from(&chain, PRODUCER_ACCOUNT);
     assert!(vserver.is_billing_enabled().get()?);

@@ -12,7 +12,7 @@ flags = ["isPrivileged"]
 # Each step runs as the service whose authority it needs.
 postinstall = [
     { sender = "genesis", service = "genesis", method = "create_token" },
-    { sender = "symbol", service = "transact", method = "runAs", data = { action = { sender = "symbol", service = "genesis", method = "set_symbol", data = {} }, allowedActions = [{ service = "symbol", method = "admin_create" }, { service = "symbol", method = "setSaleToken" }] } },
+    { sender = "symbol", service = "transact", method = "runAs", data = { action = { sender = "symbol", service = "genesis", method = "set_symbol", data = {} }, allowedActions = [{ service = "symbol", method = "admin_create" }, { service = "symbol", method = "setSaleToken" }, { service = "symbol", method = "sellLength" }] } },
     { sender = "vserver", service = "transact", method = "runAs", data = { action = { sender = "vserver", service = "genesis", method = "init_billing", data = {} }, allowedActions = [{ service = "vserver", method = "init_billing" }] } },
 ]
 # At the end of a boot, once every package is installed and the system
