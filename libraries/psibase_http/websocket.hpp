@@ -5,6 +5,7 @@
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/core/stream_traits.hpp>
 #include <boost/beast/websocket/error.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
 #include <deque>
@@ -45,6 +46,10 @@ namespace psibase::http
       // The socket only answers queries from now on: it is closed when it
       // has asked nothing for a while, or has been so for long enough
       virtual void startAnswerOnly(std::shared_ptr<WebSocket>&& self) = 0;
+      // The node has decided to end the connection, whatever its peer
+      // does: if it is not closed within the deadline, its transport is
+      // ended
+      virtual void startCloseDeadline(std::shared_ptr<WebSocket>&& self) = 0;
    };
 
    struct WebSocket : AutoCloseSocket,
@@ -296,7 +301,22 @@ namespace psibase::http
                                    << (why[0] ? " (" : "") << why << (why[0] ? ")" : "");
          uiClosed();
          close(close_code::error);
+         // A close waits for the write in flight and then for the peer to
+         // answer the close frame. A peer that does not read (which is
+         // why it is too slow) does neither: so the connection is ended
+         // on a deadline, and what it holds is given back whatever the
+         // peer does.
+         bool armed;
+         {
+            std::lock_guard l{mutex};
+            armed = !!impl;
+         }
+         if (armed)
+            impl->startCloseDeadline(shared_from_this());
       }
+      // For how long a connection the node has ended for being too slow,
+      // or one too many, may take to close before its transport is ended
+      static constexpr std::chrono::milliseconds uiCloseDeadline{1000};
       // The packed EventsOfBlock for the entries at the front of the queue
       // that are of one block and one subscription: each run is copied out
       // of stream memory into this socket's own buffer, between two looks
@@ -554,6 +574,53 @@ namespace psibase::http
          boost::asio::dispatch(
              stream.get_executor(), [self = std::move(self)]() mutable
              { static_cast<WebSocketImpl*>(self->impl.get())->writeLoop(std::move(self)); });
+      }
+      // The close deadline: the connection's own timer, on its own
+      // executor like everything else of it
+      std::optional<boost::asio::steady_timer> closeDeadlineTimer;
+      void startCloseDeadline(std::shared_ptr<WebSocket>&& self) override
+      {
+         boost::asio::post(
+             stream.get_executor(),
+             [self = std::move(self)]() mutable
+             {
+                auto ptr = static_cast<WebSocketImpl*>(self->impl.get());
+                // Armed once, at the first decision
+                if (ptr->closeDeadlineTimer)
+                   return;
+                ptr->closeDeadlineTimer.emplace(ptr->stream.get_executor());
+                ptr->closeDeadlineTimer->expires_after(WebSocket::uiCloseDeadline);
+                ptr->closeDeadlineTimer->async_wait(
+                    [self = std::move(self)](const std::error_code& ec) mutable
+                    {
+                       if (ec)
+                          return;
+                       {
+                          std::lock_guard l{self->mutex};
+                          // It closed in time
+                          if (self->state == WebSocket::StateType::error)
+                             return;
+                       }
+                       // The peer has not let it close: the transport is
+                       // ended. What is in flight on it (a write, the
+                       // close, the read) ends with an error, and the
+                       // socket's ordinary end follows, once.
+                       auto ptr = static_cast<WebSocketImpl*>(self->impl.get());
+                       PSIBASE_LOG(self->logger, info)
+                           << "The peer did not take the close: ending the connection";
+                       ptr->endTransport();
+                       self->error(make_error_code(boost::asio::error::timed_out));
+                    });
+             });
+      }
+      void endTransport()
+      {
+         auto&                     lowest = boost::beast::get_lowest_layer(stream);
+         boost::system::error_code ignored;
+         if constexpr (requires { lowest.socket().close(ignored); })
+            lowest.socket().close(ignored);
+         else
+            lowest.close(ignored);
       }
       // The connection's own timer, on its own executor
       std::optional<boost::asio::steady_timer> answerOnlyTimer;
