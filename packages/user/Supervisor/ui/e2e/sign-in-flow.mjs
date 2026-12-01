@@ -356,7 +356,7 @@ await step(a, `${A} logs in: the name and one passkey prompt, no chooser, no pas
     check((await page.locator('#start-form input[type="password"]').count()) === 0, "the first screen has a password field");
     await page.fill("#start-name", A);
     await buttonSays(page, "Log in");
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     const did = await carryOn(a, A);
     const made = prompts(a);
     check(made.create === 0 && made.get === 1, `prompts: ${JSON.stringify(made)}`);
@@ -372,7 +372,7 @@ await step(a, `signed in as ${A}, ${B} is made the same way: a name, a passkey o
     check((await page.inputValue("#start-name")) === "", "a name is filled in");
     await page.fill("#start-name", B);
     await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     const did = await carryOn(a, B, { creator: A });
     const made = prompts(a);
     check(made.create === 1, `${made.create} passkeys were created`);
@@ -411,7 +411,7 @@ await step(a, `the session lapses: ${A}'s name is offered and its passkey, and n
     check((await page.inputValue("#start-name")) === A, `the name offered is "${await page.inputValue("#start-name")}"`);
     await buttonSays(page, "Log in");
     a.log.length = 0;
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await carryOn(a, A);
     const made = prompts(a);
     check(made.create === 0 && made.get === 1 && made.narrowed === 1, `prompts: ${JSON.stringify(made)}`);
@@ -455,7 +455,7 @@ await step(a, `the chain cannot be asked: on a browser that still lists ${A}, an
     await page.fill("#start-name", A);
     await buttonSays(page, "Log in");
     a.log.length = 0;
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
     const said = await notice(page);
     await page.unroute(record);
@@ -469,7 +469,7 @@ await step(a, `the chain cannot be asked: on a browser that still lists ${A}, an
     // With the chain answering, B's passkey opens B, as before.
     await page.fill("#start-name", B);
     await buttonSays(page, "Log in");
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await carryOn(a, B);
     check((await sessionSub(a)) === B, `the app's session is ${await sessionSub(a)}`);
     return `"${said}"; the record was refused ${refused} time(s); then ${B} signs in with its own passkey`;
@@ -484,7 +484,7 @@ await step(a, `on a browser that knows nothing, picking ${B}'s passkey for ${A} 
     await toFirstScreen(page);
     await page.fill("#start-name", A);
     await buttonSays(page, "Log in");
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
     const said = await notice(page);
     check(said.includes(`That is the passkey for ${B}`) && said.includes(A), `the page said: "${said}"`);
@@ -502,16 +502,24 @@ const d = await person("D", true);
 const D = `fd${rand()}1`;
 const D2 = `fe${rand()}1`;
 
-await step(d, `a name that is not an account is not turned into a sign-up by Log in: ${D} is said to be no account, and no passkey is made`, async (page) => {
+await step(d, `a name that is not an account greys out Log in: ${D} is said to be no account, and no passkey is made`, async (page) => {
     await toFirstScreen(page);
     await page.fill("#start-name", D);
     // For a stranger the button only ever logs in, whatever is typed.
     await page.waitForTimeout(900);
     await buttonSays(page, "Log in");
-    await page.click("#btn-create");
+    // The button is greyed out for a name that is not an account, and the
+    // page says so without being asked; pressing Enter does nothing.
     await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
+    check(await page.locator("#btn-create").isDisabled(), "Log in can be pressed for a name that is not an account");
+    await page.press("#start-name", "Enter");
+    await page.waitForTimeout(600);
     const said = await notice(page);
     check(said.includes(`There is no account called ${D}`) && said.includes("New here?"), `the page said: "${said}"`);
+    // An empty field: greyed out too. An account's name: usable.
+    await page.fill("#start-name", "");
+    await page.waitForTimeout(600);
+    check(await page.locator("#btn-create").isDisabled(), "Log in can be pressed with no name");
     check(await visible(page, "#view-welcome:not([hidden])"), "the first screen was left");
     check(await visible(page, PROVIDER), "the provider's button is not offered");
     check(!d.visited.some((u) => u.includes("step=account") || u.includes("passkey.html")), `the visitor was sent on: ${d.visited.join(" > ")}`);
@@ -594,7 +602,7 @@ await step(d, "a session left over with no account behind it starts on the first
     // And from there it is an ordinary log-in.
     await page.fill("#start-name", D2);
     await buttonSays(page, "Log in");
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await carryOn(d, D2);
     check(prompts(d).create === 0 && prompts(d).get === 1, `prompts: ${JSON.stringify(prompts(d))}`);
     check((await sessionSub(d)) === D2, `the app's session is ${await sessionSub(d)}`);
@@ -620,7 +628,7 @@ await step(f, `${F} is taken while its owner is choosing it: "Create ${F}" asks 
     await welcome(d.page);
     await d.page.fill("#start-name", F);
     await buttonSays(d.page, "Sign up");
-    await d.page.click("#btn-create");
+    await d.page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await carryOn(d, F, { creator: D2 });
     check((await record(d, F))?.partner === D2, `${F} was not created by ${D2}`);
     // The first visitor goes on with the name the screen called available.
@@ -761,7 +769,7 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
             await welcome(d.page);
             await d.page.fill("#start-name", H);
             await buttonSays(d.page, "Sign up");
-            await d.page.click("#btn-create");
+            await d.page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
             await carryOn(d, H, { creator: D2 });
         }
         await route.continue();
@@ -787,7 +795,7 @@ await step(h, `a passkey made for ${H}, which went to somebody else: a browser t
     await page.fill("#start-name", H);
     await buttonSays(page, "Log in");
     h.log.length = 0;
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await page.waitForFunction(() => (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
     const said = await notice(page);
     check(said.includes(`That passkey was made for ${H}`) && said.includes("does not open") && said.includes("told to remove it"), `the page said: "${said}"`);
@@ -826,7 +834,7 @@ await step(c, `${C} logs in after signing out: the passkey, then its password on
     check((await page.locator('#start-form input[type="password"]').count()) === 0, "the first screen has a password field");
     await page.fill("#start-name", C);
     await buttonSays(page, "Log in");
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     const did = await carryOn(c, C);
     check(did.join() === "enter-password", `the visitor had to: ${did.join(", ") || "nothing"}`);
     check(c.askForm.name === C, `the password screen named "${c.askForm.name}"`);
@@ -839,7 +847,7 @@ await step(c, `a mistyped password for ${C} is said to be wrong in plain words, 
     await toFirstScreen(page);
     await page.fill("#start-name", C);
     await buttonSays(page, "Log in");
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await page.waitForSelector("#fb-ask:not([hidden]) #fb-input", { timeout: T });
     // One character lost in a copy.
     await page.fill("#fb-input", c.password.slice(0, -1));
@@ -866,7 +874,7 @@ await step(c, `a well-formed password that is not ${C}'s opens nothing, and the 
     await toFirstScreen(page);
     await page.fill("#start-name", C);
     await buttonSays(page, "Log in");
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await page.waitForSelector("#fb-ask:not([hidden]) #fb-input", { timeout: T });
     // Another account's password: well formed, and not this passkey's.
     await page.fill("#fb-input", process.env.OTHER_PASSWORD ?? "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn");

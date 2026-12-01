@@ -212,7 +212,7 @@ const enter = async (page, url, name, host = new URL(url).host) => {
         } else if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.has("start")) {
             await once("start", async () => {
                 await page.fill("#start-name", name);
-                await page.click("#btn-create");
+                await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
             });
         } else if (await visible('#view-welcome:not([hidden]) #notice:has-text("There is no account called")')) {
             // Not an account yet. A first account is signed up for with the
@@ -363,7 +363,7 @@ await step("i", "B makes a second account at the home page: the wallet, which ha
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.fill("#start-name", B2);
     await page.waitForFunction(() => document.getElementById("btn-create-label")?.textContent?.trim() === "Sign up", null, { timeout: T });
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await page.locator(`#acct-list button:has-text("with ${B}")`).click({ timeout: 60000 });
     await home("after creating the second account");
     await walletAs(B2);

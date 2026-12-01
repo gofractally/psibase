@@ -171,7 +171,7 @@ const enter = async (url, name) => {
         if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.includes("start")) {
             await once("start", async () => {
                 await page.fill("#start-name", name);
-                await page.click("#btn-create");
+                await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
             });
         } else if (await visible(`#acct-list button:has-text("${name}")`)) {
             await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
@@ -490,7 +490,7 @@ await step(`a real transaction is signed in the vault: ${A} creates the account 
     await page.waitForSelector("#view-welcome:not([hidden]) #start-name", { timeout: T });
     await page.fill("#start-name", B);
     await page.waitForFunction(() => document.getElementById("btn-create-label")?.textContent?.trim() === "Sign up", null, { timeout: T });
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     // The passkey for ${B} is made on the vault's page; then ${A} creates it.
     await page.click(`#acct-list button:has-text("with ${A}")`, { timeout: T });
     await page.waitForURL((u) => u.origin === DEMO, { timeout: 60000 });

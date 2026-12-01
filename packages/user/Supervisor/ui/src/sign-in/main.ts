@@ -241,25 +241,70 @@ const cleanName = (typed: string) =>
         .replace(/^@/, "")
         .replace(/\s+\+\d+$/, "");
 
+/**
+ * The first screen's button follows the name in the field.
+ *
+ * Logging in is for an account that exists: on a browser with no account
+ * of its own the button is greyed out until the name typed is one, and a
+ * name that is not is said to be none, with the way to make an account.
+ * (If the network cannot be asked, the button is left usable.)
+ *
+ * On a browser that has an account, the same field also names a further
+ * account to make, and the button says which of the two it will do.
+ */
+/** The name the button was last settled for (and in which mode). */
+let labelled: string | undefined;
 const labelButtonForName = async (delay = 0) => {
+    const button = $<HTMLButtonElement>("btn-create");
+    const name = cleanName($<HTMLInputElement>("start-name").value);
+    const loginOnly = !mayCreateAnother();
+    // Asked about this very name already, and nothing else since: the
+    // button stays as it is. (Leaving the field to press the button says
+    // "changed" once more; greying the button out for a moment then would
+    // swallow the press.)
+    if (labelled === `${loginOnly}:${name}`) return;
+    labelled = undefined;
     const seq = ++labelSeq;
     window.clearTimeout(labelTimer);
-    const name = cleanName($<HTMLInputElement>("start-name").value);
-    if (!ANY_NAME_RULE.test(name) || !mayCreateAnother()) {
+    if (!ANY_NAME_RULE.test(name)) {
         setButton(neutralButton());
+        button.disabled = loginOnly;
         return;
     }
+    // Not known yet whether it is an account.
+    button.disabled = loginOnly;
+    if (loginOnly) setButton(neutralButton());
     await new Promise((r) => (labelTimer = window.setTimeout(r, delay)));
     if (seq !== labelSeq) return;
     let label = neutralButton();
+    let usable = true;
+    let missing = false;
     try {
         const found = await lookUpName(name);
         if (found.exists) label = "Log in";
-        else if (!found.problem && NAME_RULE.test(name) && !name.endsWith("-")) label = "Sign up";
+        else if (loginOnly) {
+            usable = false;
+            missing = true;
+        } else if (!found.problem && NAME_RULE.test(name) && !name.endsWith("-")) label = "Sign up";
     } catch {
-        // Not known; the button stays neutral.
+        // Not known; the button stays neutral, and usable.
     }
-    if (seq === labelSeq && !$("view-welcome").hidden) setButton(label);
+    if (seq !== labelSeq || $("view-welcome").hidden) return;
+    setButton(label);
+    button.disabled = !usable;
+    labelled = `${loginOnly}:${name}`;
+    if (missing) {
+        const providers = await signupProviders();
+        if (seq !== labelSeq || $("view-welcome").hidden) return;
+        setNotice(
+            `There is no account called ${name}. ` +
+                (providers.length
+                    ? `New here? Use ${providers.length === 1 ? `"${providerButtonLabel(providers[0])}"` : "one of the buttons"} below to make an account.`
+                    : "Check the spelling."),
+        );
+    } else if (loginOnly && /^There is no account called /.test($("notice").textContent ?? "")) {
+        setNotice();
+    }
 };
 
 // ------------------------------------------------- "New here?": signing up

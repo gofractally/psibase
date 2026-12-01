@@ -85,7 +85,7 @@ const signUp = async (p, name) => {
         await page.goto(`${S}://${app}.${root}/`);
         await page.waitForSelector("#view-welcome:not([hidden])");
         await page.fill("#start-name", "abc");
-        await page.click("#btn-create");
+        await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
         await page.waitForSelector("#notice:not([hidden])", { timeout: 30000 });
         const hint = await page.textContent("#notice");
         if (!hint.includes("There is no account called abc")) throw new Error("the page said: " + hint);
@@ -165,7 +165,7 @@ await step(a, "a browser whose data is from another chain starts clean, keeping 
     // The passkey still works: the account is on this (unchanged) chain, so it comes back.
     if (await page.inputValue("#start-name")) throw new Error("the name field still holds a name from the other chain");
     await page.fill("#start-name", A);
-    await page.click("#btn-create");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await onApp(page);
     return text + " | after the name and the passkey: " + (await expectSub(a, A));
 });

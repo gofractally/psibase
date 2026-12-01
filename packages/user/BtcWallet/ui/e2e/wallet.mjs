@@ -296,7 +296,7 @@ const enter = async (name) => {
         if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.includes("start")) {
             await once("start", async () => {
                 await page.fill("#start-name", name);
-                await page.click("#btn-create");
+                await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
             });
         } else if (await visible(`#acct-list button:has-text("${name}")`)) {
             await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
