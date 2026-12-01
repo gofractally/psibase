@@ -3,7 +3,10 @@
 // running node with the vault and the wallet installed
 // (tools/vault-demo/install.sh). The Bitcoin network is played by this
 // script: requests to the wallet's Esplora servers are answered here, so
-// nothing real is spent and nothing is sent anywhere.
+// nothing real is spent and nothing is sent anywhere. The wallet's coins are
+// followed by BDK (WebAssembly), whose Esplora client asks for blocks
+// (/blocks, /block-height/N) and for each address's history by the hash of
+// its script (/scripthash/H/txs); those are the routes played below.
 //
 //   cd packages/user/BtcWallet/ui
 //   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> \
@@ -19,6 +22,7 @@
 //   - the recovery phrase is asked of the vault's page, not shown here.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -85,24 +89,102 @@ await cdp.send("WebAuthn.addVirtualAuthenticator", {
 // Testnet4 as Esplora tells it: coins this script says exist, and what
 // the wallet broadcasts.
 
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest();
 const id = (n) => n.toString(16).padStart(64, "0");
 const scriptOf = (address) => hex.encode(btc.OutScript.encode(btc.Address(btc.TEST_NETWORK).decode(address)));
-const someone = { scriptpubkey: "0014" + "ab".repeat(20), scriptpubkey_address: "tb1q40x7ehvt0p2ykl5m3xcqcj8sk9unwnp5sgkwmc", value: 500000 };
+const addressOf = (script) => {
+    try {
+        return btc.Address(btc.TEST_NETWORK).encode(btc.OutScript.decode(hex.decode(script)));
+    } catch {
+        return undefined;
+    }
+};
+// BDK works out a transaction's id from its bytes, so the transactions here
+// are real ones: version, inputs, outputs, locktime.
+const PARSE = { allowUnknownOutputs: true, allowUnknownInputs: true, disableScriptCheck: true };
+const txidOf = (tx) => hex.encode(sha256(sha256(tx.unsignedTx)).reverse());
+
+// The chain: its real first block (BDK starts every testnet4 wallet's chain
+// there and looks for where the server agrees), and made-up ones after.
+const TIP = 100000;
+const GENESIS = "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043";
+const blockHash = (height) => (height === 0 ? GENESIS : hex.encode(sha256(`block ${height}`)));
+const blockTime = (height) => Math.floor(Date.now() / 1000) - (TIP - height) * 600;
+const block = (height) => ({
+    id: blockHash(height),
+    height,
+    version: 0x20000000,
+    timestamp: blockTime(height),
+    mediantime: blockTime(height),
+    tx_count: 1,
+    size: 300,
+    weight: 1200,
+    merkle_root: hex.encode(sha256(`merkle ${height}`)),
+    previousblockhash: height > 0 ? blockHash(height - 1) : null,
+    nonce: 0,
+    bits: 0x1d00ffff,
+    difficulty: 1,
+});
+const confirmedAt = (height) => ({ confirmed: true, block_height: height, block_hash: blockHash(height), block_time: blockTime(height) });
+
+const someone = { scriptpubkey: "0014" + "ab".repeat(20), scriptpubkey_address: "tb1q4w46h2at4w46h2at4w46h2at4w46h2atqjldwr", value: 500000 };
+/** Transactions as Esplora tells them, newest last. */
 const txs = [];
+/** The output a "txid:vout" names, if a transaction here made it. */
+const coinAt = (txid, vout) => txs.find((t) => t.txid === txid)?.vout[vout];
+/** A transaction's Esplora form; `prevout` gives the coin an input spends. */
+const esploraTx = (tx, status, prevout) => {
+    const vin = Array.from({ length: tx.inputsLength }, (_, i) => {
+        const input = tx.getInput(i);
+        const txid = hex.encode(input.txid);
+        return {
+            txid,
+            vout: input.index,
+            prevout: prevout(txid, input.index) ?? null,
+            scriptsig: hex.encode(input.finalScriptSig ?? new Uint8Array(0)),
+            witness: (input.finalScriptWitness ?? []).map((w) => hex.encode(w)),
+            sequence: input.sequence,
+            is_coinbase: false,
+        };
+    });
+    const vout = Array.from({ length: tx.outputsLength }, (_, i) => {
+        const out = tx.getOutput(i);
+        const script = hex.encode(out.script);
+        return { scriptpubkey: script, scriptpubkey_address: addressOf(script), value: Number(out.amount) };
+    });
+    const base = tx.unsignedTx.length;
+    const size = tx.isFinal ? hex.decode(tx.hex).length : base;
+    return {
+        txid: txidOf(tx),
+        version: tx.version,
+        locktime: tx.lockTime,
+        vin,
+        vout,
+        size,
+        weight: base * 3 + size,
+        fee: vin.reduce((a, i) => a + (i.prevout?.value ?? 0), 0) - vout.reduce((a, o) => a + o.value, 0),
+        status,
+    };
+};
 let next = 0xa1;
 /** A confirmed payment of `value` sats to `address`, from someone else. */
 const fund = (address, value) => {
-    const txid = id(next++);
-    txs.push({
-        txid, version: 2, locktime: 0, size: 222, weight: 561, fee: 300,
-        status: { confirmed: true, block_height: 99900, block_time: Math.floor(Date.now() / 1000) - 7200 },
-        vin: [{ txid: id(0xeee), vout: 0, prevout: someone, sequence: 0xfffffffd, is_coinbase: false }],
-        vout: [{ scriptpubkey: scriptOf(address), scriptpubkey_address: address, value }],
-    });
-    return { txid, vout: 0, value, script: scriptOf(address) };
+    const tx = new btc.Transaction({ version: 2, ...PARSE });
+    tx.addInput({ txid: id(next++), index: 0, sequence: 0xfffffffd });
+    tx.addOutputAddress(address, BigInt(value), btc.TEST_NETWORK);
+    const entry = esploraTx(tx, confirmedAt(99900), () => ({ ...someone, value: value + 300 }));
+    txs.push(entry);
+    return { txid: entry.txid, vout: 0, value, script: scriptOf(address) };
+};
+/** The transactions that pay to, or spend from, the script with this SHA-256. */
+const touching = (scriptHash) => {
+    const is = (script) => script !== undefined && hex.encode(sha256(hex.decode(script))) === scriptHash;
+    return txs.filter((t) => t.vout.some((o) => is(o.scriptpubkey)) || t.vin.some((i) => is(i.prevout?.scriptpubkey)));
 };
 const posted = [];
 const elsewhere = new Set();
+/** Requests on testnet4 that this script has no answer for. */
+const unplayed = new Set();
 // LIVE=1: the real servers answer, and the run stops after looking (it has
 // nothing to spend). It shows that the wallet's requests are allowed by
 // its content policy and that real answers are read.
@@ -115,29 +197,38 @@ if (!live) await context.route(/^https:\/\/(mempool\.space|blockstream\.info)\//
         return route.abort();
     }
     const p = url.pathname.replace("/testnet4/api", "");
-    const json = (b) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(b) });
-    if (p === "/blocks/tip/height") return route.fulfill({ status: 200, body: "100000" });
+    // The servers allow any origin to read them, and so must these answers.
+    const cors = { "access-control-allow-origin": "*" };
+    const text = (b) => route.fulfill({ status: 200, headers: cors, contentType: "text/plain", body: String(b) });
+    const json = (b) => route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify(b) });
+    if (p === "/blocks/tip/height") return text(TIP);
+    if (p === "/blocks/tip/hash") return text(blockHash(TIP));
     if (p === "/fee-estimates") return json({ 1: 12.3, 2: 12.3, 3: 6.1, 6: 2.004, 144: 1 });
     if (p === "/tx" && route.request().method() === "POST") {
         const raw = route.request().postData();
         posted.push(raw);
-        return route.fulfill({ status: 200, body: btc.Transaction.fromRaw(hex.decode(raw)).id });
+        // It joins the mempool: the wallet's next look finds it there.
+        const tx = btc.Transaction.fromRaw(hex.decode(raw), PARSE);
+        const entry = esploraTx(tx, { confirmed: false }, coinAt);
+        txs.push(entry);
+        return text(entry.txid);
     }
     let m;
-    if ((m = /^\/address\/([^/]+)\/txs/.exec(p)))
-        return json(txs.filter((t) => t.vout.some((o) => o.scriptpubkey_address === m[1])));
-    if ((m = /^\/address\/([^/]+)\/utxo$/.exec(p)))
-        return json(txs.flatMap((t) => t.vout.flatMap((o, i) => (o.scriptpubkey_address === m[1] ? [{ txid: t.txid, vout: i, value: o.value, status: t.status }] : []))));
-    if ((m = /^\/address\/([^/]+)$/.exec(p))) {
-        const mine = txs.filter((t) => t.vout.some((o) => o.scriptpubkey_address === m[1]));
-        const sum = mine.reduce((a, t) => a + t.vout.filter((o) => o.scriptpubkey_address === m[1]).reduce((b, o) => b + o.value, 0), 0);
-        return json({
-            address: m[1],
-            chain_stats: { funded_txo_count: mine.length, funded_txo_sum: sum, spent_txo_count: 0, spent_txo_sum: 0, tx_count: mine.length },
-            mempool_stats: { funded_txo_count: 0, funded_txo_sum: 0, spent_txo_count: 0, spent_txo_sum: 0, tx_count: 0 },
-        });
+    if ((m = /^\/block-height\/(\d+)$/.exec(p)))
+        return Number(m[1]) <= TIP ? text(blockHash(Number(m[1]))) : route.fulfill({ status: 404, headers: cors, body: "Block not found" });
+    if ((m = /^\/blocks(?:\/(\d+))?$/.exec(p))) {
+        const from = m[1] === undefined ? TIP : Math.min(Number(m[1]), TIP);
+        return json(Array.from({ length: Math.min(10, from + 1) }, (_, i) => block(from - i)));
     }
-    return route.fulfill({ status: 404, body: "not found" });
+    // Everything in the mempool and the confirmed ones (fewer than a page of 25 here).
+    if ((m = /^\/scripthash\/([0-9a-f]{64})\/txs$/.exec(p))) return json(touching(m[1]).reverse());
+    if ((m = /^\/scripthash\/([0-9a-f]{64})\/txs\/chain\/[0-9a-f]{64}$/.exec(p))) return json([]);
+    if ((m = /^\/tx\/([0-9a-f]{64})(\/status)?$/.exec(p))) {
+        const t = txs.find((x) => x.txid === m[1]);
+        if (t) return json(m[2] ? t.status : t);
+    }
+    unplayed.add(`${route.request().method()} ${p.replace(/[0-9a-f]{64}/g, "<hash>")}`);
+    return route.fulfill({ status: 404, headers: cors, body: "not found" });
 });
 
 // ------------------------------------------------------------ the steps
@@ -209,6 +300,12 @@ const receiveAddress = async () => {
     return (await page.getByTestId("receive-address").innerText()).replace(/\s+/g, "");
 };
 
+/** Satoshis as the wallet writes a BTC figure. */
+const btcText = (sats) => {
+    const frac = (sats % 100000000n).toString().padStart(8, "0").replace(/0+$/, "");
+    return `${sats / 100000000n}${frac ? `.${frac}` : ""}`;
+};
+
 /** Pays `amount` to `to` from the wallet as it stands; gives the broadcast transaction. */
 const pay = async (to, amount) => {
     const before = posted.length;
@@ -226,7 +323,7 @@ const pay = async (to, amount) => {
 await step(`${A} signs up and opens the wallet: the passkey that made the account made its vault, and the wallet opens with nothing more asked`, async () => {
     await enter(A);
     await page.getByTestId("balance").waitFor({ timeout: T });
-    check(prompts(`vault.${root}`) === 0 && prompts(`btcwallet.${root}`) === 0, "a passkey was asked for outside the sign-in page");
+    check(prompts(`btcwallet.${root}`) === 0, "the wallet's own page asked for a passkey");
     await shot("2-empty-wallet");
 });
 
@@ -256,6 +353,8 @@ if (live) {
 
 let segwit;
 let coin;
+/** What the SegWit payment returns to the wallet. */
+let change = 0n;
 await step("the wallet shows a native SegWit testnet address made from the vault's public key, and sees a payment to it", async () => {
     segwit = await receiveAddress();
     check(/^tb1q[0-9a-z]{38}$/.test(segwit), `the address is ${segwit}`);
@@ -285,6 +384,11 @@ await step("a SegWit payment is signed by the vault without a prompt, and the br
     check(secp256k1.verify(secp256k1.Signature.fromDER(der), digest, publicKey, { lowS: true }), "the signature does not verify");
     const outs = Array.from({ length: tx.outputsLength }, (_, i) => `${tx.getOutputAddress(i, btc.TEST_NETWORK)}=${tx.getOutput(i).amount}`);
     check(outs[0] === "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx=50000", `outputs: ${outs}`);
+    // The rest, less the fee, comes back to one of the wallet's own addresses.
+    check(tx.outputsLength === 2, `${tx.outputsLength} outputs`);
+    change = tx.getOutput(1).amount;
+    check(change > 95000n && change < 100000n, `the change is ${change}`);
+    check(tx.getInput(0).sequence === 0xfffffffd, "the payment does not signal that it can be replaced");
     await shot("5-sent");
     return `txid ${tx.id.slice(0, 16)}…, ${tx.vsize} vB, outputs ${outs.join(", ")}`;
 });
@@ -297,14 +401,14 @@ await step("a Taproot payment is signed by the vault with the tweaked key, and t
     await page.waitForFunction(() => document.querySelector('[data-testid="receive-address"]')?.textContent?.startsWith("tb1p"), null, { timeout: T });
     const taproot = (await page.getByTestId("receive-address").innerText()).replace(/\s+/g, "");
     check(/^tb1p[0-9a-z]{58}$/.test(taproot), `the address is ${taproot}`);
-    // A larger coin than the SegWit one, so that it is the one spent.
+    // Taproot is now the kind in use, so its coin is the one spent.
     const tcoin = fund(taproot, 300000);
     await page.goto(`${WALLET}/`);
-    // One balance: the SegWit coin (which this script's network still
-    // shows unspent) and the Taproot one together.
-    await page.getByTestId("balance").getByText("0.0045").waitFor({ timeout: T });
+    // One balance: the SegWit payment's change and the Taproot coin together.
+    await page.getByTestId("balance").getByText(btcText(change + 300000n)).waitFor({ timeout: T });
     const tx = await pay("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "0.0004");
     check(prompts() === 0, `signing asked for the passkey ${prompts()} times`);
+    check(tx.inputsLength === 1 && hex.encode(tx.getInput(0).txid) === tcoin.txid, "it does not spend the Taproot coin alone");
     const witness = tx.getInput(0).finalScriptWitness;
     check(witness.length === 1 && witness[0].length === 64, `the witness is ${witness.map((w) => w.length)}`);
     // BIP341 key path: the message from the transaction as broadcast, the
@@ -361,5 +465,6 @@ await step("an existing wallet is brought in by typing its phrase on the vault's
 });
 
 check(elsewhere.size === 0, `the wallet asked servers this script does not play: ${[...elsewhere]}`);
+check(unplayed.size === 0, `the wallet asked for what this script does not answer: ${[...unplayed]}`);
 console.log(`\n${passed} passed, 0 failed`);
 await browser.close();

@@ -1,6 +1,6 @@
-// Fee rates and transaction sizes. A rate is a bigint of satoshis per 1000
-// virtual bytes, so "1.5 sat/vB" is exact and a fee is integer arithmetic.
-import type { AccountType } from "./accounts";
+// Fee rates as the screens speak of them. A rate is a bigint of satoshis per
+// 1000 virtual bytes, so "1.5 sat/vB" is exact. The fee of a transaction is
+// worked out by BDK when it builds one (coins.ts).
 import type { FeeEstimates } from "./esplora";
 
 /** Satoshis per 1000 vB. */
@@ -11,9 +11,13 @@ export const MIN_FEE_RATE: FeeRate = 1000n;
 /** Far above any fee market there has been; a typo, not a choice. */
 export const MAX_FEE_RATE: FeeRate = 5_000_000n;
 
-/** The fee for a size at a rate, rounded up so the rate is never undershot. */
-export const feeFor = (vsize: number, rate: FeeRate): bigint =>
-    (BigInt(vsize) * rate + 999n) / 1000n;
+/**
+ * The rate a transaction is built at: the next whole sat/vB. The published
+ * BDK bindings take a fee rate in whole sat/vB only, so a rate between two
+ * is paid at the higher.
+ */
+export const wholeRate = (rate: FeeRate): FeeRate =>
+    ((rate + 999n) / 1000n) * 1000n;
 
 /** "12.5" for 12500n. */
 export const formatRate = (rate: FeeRate): string => {
@@ -53,8 +57,8 @@ const TIERS: Omit<FeeTier, "rate">[] = [
 
 /**
  * Three choices from a server's estimates. The estimate for the nearest
- * target at or beyond the tier's is used; a slower tier never costs more
- * than a faster one, and none goes below the relay floor.
+ * target at or beyond the tier's is used, in whole sat/vB; a slower tier
+ * never costs more than a faster one, and none goes below the relay floor.
  */
 export const feeTiers = (estimates: FeeEstimates): FeeTier[] => {
     const targets = Object.entries(estimates)
@@ -65,7 +69,7 @@ export const feeTiers = (estimates: FeeEstimates): FeeTier[] => {
         const hit =
             targets.find(([k]) => k >= blocks) ?? targets[targets.length - 1];
         // The one place a float is read: a rate estimate, not an amount.
-        const rate = hit ? BigInt(Math.ceil(hit[1] * 1000)) : MIN_FEE_RATE;
+        const rate = hit ? wholeRate(BigInt(Math.ceil(hit[1] * 1000))) : MIN_FEE_RATE;
         return rate < MIN_FEE_RATE
             ? MIN_FEE_RATE
             : rate > MAX_FEE_RATE
@@ -79,41 +83,4 @@ export const feeTiers = (estimates: FeeEstimates): FeeTier[] => {
         ceiling = rate;
         return { ...t, rate };
     });
-};
-
-// ---- Sizes, in weight units (4 per non-witness byte, 1 per witness byte) ----
-
-/** version, locktime, the two counts; plus the segwit marker and flag. */
-const OVERHEAD_WEIGHT = (4 + 4 + 1 + 1) * 4 + 2;
-/** outpoint 36, empty scriptSig 1, sequence 4. */
-const INPUT_BASE_WEIGHT = 41 * 4;
-
-/**
- * A signed input's weight. P2WPKH's witness is a count, a signature of up to
- * 72 bytes with its sighash byte, and a 33-byte key; P2TR's is a count and a
- * 64-byte signature.
- */
-export const inputWeight = (type: AccountType): number =>
-    type === "segwit"
-        ? INPUT_BASE_WEIGHT + 1 + (1 + 72) + (1 + 33)
-        : INPUT_BASE_WEIGHT + 1 + (1 + 64);
-
-/** value 8, script length 1, the script. */
-export const outputWeight = (scriptLength: number): number =>
-    (8 + 1 + scriptLength) * 4;
-
-const count = (n: number) => (n < 0xfd ? 0 : 2 * 4);
-
-/** The virtual size a transaction will have once signed (an upper bound). */
-export const estimateVsize = (
-    inputs: AccountType[],
-    outputScriptLengths: number[],
-): number => {
-    const weight =
-        OVERHEAD_WEIGHT +
-        count(inputs.length) +
-        count(outputScriptLengths.length) +
-        inputs.reduce((w, t) => w + inputWeight(t), 0) +
-        outputScriptLengths.reduce((w, l) => w + outputWeight(l), 0);
-    return Math.ceil(weight / 4);
 };

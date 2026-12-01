@@ -174,19 +174,11 @@ export const Activity = () => {
                 scan.history.length === 0 ? (
                     <Empty />
                 ) : (
-                    <>
-                        <ul>
-                            {scan.history.map((tx) => (
-                                <ActivityRow key={tx.txid} tx={tx} />
-                            ))}
-                        </ul>
-                        {!scan.complete && (
-                            <p className="text-muted-foreground px-3 pt-4 text-sm">
-                                Older activity is not shown here. Your balance
-                                is complete.
-                            </p>
-                        )}
-                    </>
+                    <ul>
+                        {scan.history.map((tx) => (
+                            <ActivityRow key={tx.txid} tx={tx} />
+                        ))}
+                    </ul>
                 )
             ) : scanning ? (
                 <ul aria-busy aria-label="Looking for your transactions">

@@ -15,6 +15,7 @@ import {
     accountFromXpub,
     accountPath,
 } from "@/lib/bitcoin/accounts";
+import type { Coins } from "@/lib/bitcoin/coins";
 import { type ChainSource, Esplora } from "@/lib/bitcoin/esplora";
 import { type FeeTier, feeTiers } from "@/lib/bitcoin/fees";
 import {
@@ -26,18 +27,14 @@ import {
     saveEndpoints,
     saveNetworkId,
 } from "@/lib/bitcoin/networks";
-import {
-    type LocalPending,
-    type ScanResult,
-    recentlyEmpty,
-    scanAccounts,
-    withLocalPending,
-} from "@/lib/bitcoin/scan";
+import type { ScanResult } from "@/lib/bitcoin/scan";
+import type { Draft, SignedTx } from "@/lib/bitcoin/tx";
 import type { KeysStatus, WalletKeys } from "@/lib/keys";
 import { getKeys } from "@/lib/keys-select";
 import {
     type Unit,
     loadAccountType,
+    loadReceiveIndex,
     loadUnit,
     saveAccountType,
     saveUnit,
@@ -62,9 +59,15 @@ export interface WalletState {
     /** The open account, once its xpub has arrived. */
     account: Account | undefined;
     accountError: Error | null;
+    /** Fee estimates and broadcasting. */
     source: ChainSource;
+    /**
+     * The wallet's coins, kept by BDK: it builds payments. Undefined until
+     * the library has loaded and the wallet is open.
+     */
+    coins: Coins | undefined;
 
-    /** The account's coins and history, with just-sent payments applied. */
+    /** The wallet's coins and history, both kinds of address as one. */
     scan: ScanResult | undefined;
     scanning: boolean;
     refreshing: boolean;
@@ -76,7 +79,7 @@ export interface WalletState {
     feesKnown: boolean;
 
     /** Record a payment this wallet just broadcast. */
-    addPending: (pending: LocalPending) => void;
+    addPending: (signed: SignedTx, draft: Draft) => void;
 }
 
 const Ctx = createContext<WalletState | null>(null);
@@ -168,21 +171,42 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
 
     const source = useMemo(() => new Esplora(endpoints), [endpoints]);
 
-    // Unused addresses far ahead are remembered for a while, per account.
-    const emptyMemory = useMemo(
-        () =>
-            accounts
-                ? recentlyEmpty(`btcwallet.unused.${accounts.segwit.address(0, 0).address}`)
-                : undefined,
-        [accounts],
+    // BDK, and the wallet's record from an earlier visit if there is one.
+    // Loaded here, after the page is up and the keys have answered.
+    const coinsQuery = useQuery({
+        queryKey: ["btc", "coins", networkId, xpub],
+        queryFn: async () =>
+            (await import("@/lib/bitcoin/bdk-web")).openCoins(network, accounts!),
+        enabled: accounts !== undefined,
+        staleTime: Infinity,
+        gcTime: Infinity,
+        retry: 1,
+    });
+    const coins = coinsQuery.data;
+    // What was known when the wallet was last open, shown until the
+    // servers have answered.
+    const remembered = useMemo(
+        () => (coins?.restored ? coins.snapshot() : undefined),
+        [coins],
+    );
+
+    const scanKey = useMemo(
+        () => ["btc", "scan", networkId, xpub, endpoints],
+        [networkId, xpub, endpoints],
     );
     const scanQuery = useQuery({
-        queryKey: ["btc", "scan", networkId, xpub, endpoints],
-        queryFn: () =>
-            scanAccounts([accounts!.segwit, accounts!.taproot], source, {
-                recentlyEmpty: emptyMemory,
-            }),
-        enabled: accounts !== undefined,
+        queryKey: scanKey,
+        queryFn: async () => {
+            await coins!.sync(endpoints, {
+                // An address on the Receive screen is watched from then on.
+                shown: {
+                    segwit: loadReceiveIndex(networkId, "segwit", xpubs!.segwit),
+                    taproot: loadReceiveIndex(networkId, "taproot", xpubs!.taproot),
+                },
+            });
+            return coins!.snapshot();
+        },
+        enabled: coins !== undefined && xpubs !== undefined,
         staleTime: 20_000,
         refetchInterval: 60_000,
         retry: 1,
@@ -201,31 +225,25 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
         [feesQuery.data],
     );
 
-    // Kept per account, in memory: after a reload the server knows the
-    // transaction and the scan reports it.
-    const [pending, setPending] = useState<Record<string, LocalPending[]>>({});
-    const pendingKey = `${networkId}:${xpub ?? ""}`;
     const { refetch } = scanQuery;
     const addPending = useCallback(
-        (p: LocalPending) => {
-            setPending((all) => ({
-                ...all,
-                [pendingKey]: [p, ...(all[pendingKey] ?? [])],
-            }));
+        (signed: SignedTx, draft: Draft) => {
+            if (!coins) return;
+            // The wallets know it at once; keeping the record follows.
+            void coins.sent(signed, draft);
+            queryClient.setQueryData(scanKey, coins.snapshot());
             // Give the server a moment to index it, then look again.
             setTimeout(() => void refetch(), 4000);
         },
-        [pendingKey, refetch],
+        [coins, queryClient, scanKey, refetch],
     );
     const scan = useMemo(() => {
-        if (!scanQuery.data) return undefined;
-        const all = withLocalPending(scanQuery.data, pending[pendingKey] ?? []);
+        const all: ScanResult | undefined = scanQuery.data ?? remembered;
+        if (!all) return undefined;
         // The next fresh addresses are those of the kind in use.
         const next = all.next[accountType];
-        return next
-            ? { ...all, nextReceiveIndex: next.receive, nextChangeIndex: next.change }
-            : all;
-    }, [scanQuery.data, pending, pendingKey, accountType]);
+        return { ...all, nextReceiveIndex: next.receive, nextChangeIndex: next.change };
+    }, [scanQuery.data, remembered, accountType]);
 
     const refresh = useCallback(() => {
         void refetch();
@@ -247,10 +265,16 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
         account,
         accountError: xpubQuery.error,
         source,
+        coins,
         scan,
-        scanning: usable && scan === undefined && !scanQuery.error && !xpubQuery.error,
+        scanning:
+            usable &&
+            scan === undefined &&
+            !scanQuery.error &&
+            !coinsQuery.error &&
+            !xpubQuery.error,
         refreshing: scanQuery.isFetching,
-        scanError: scanQuery.error,
+        scanError: scanQuery.error ?? coinsQuery.error,
         refresh,
         fees,
         feesKnown: feesQuery.data !== undefined,

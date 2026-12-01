@@ -1,77 +1,15 @@
-// A client for the Esplora REST API (mempool.space, blockstream.info, or a
-// node the user runs). Only public data goes out: addresses, txids and, to
-// broadcast, a signed transaction. Every answer is checked before it is used,
-// since the wallet's balance is only as good as what it is told.
+// The two things the wallet asks an Esplora server (mempool.space,
+// blockstream.info, or a node the user runs) itself: what fees are going,
+// and to take a signed transaction. Finding the wallet's coins and history
+// is BDK's work, through its own Esplora client (coins.ts). These two stay
+// here because each endpoint is tried in turn and a refusal's own words are
+// kept, which is what a person needs when a payment is not accepted.
 import { z } from "zod";
 
-const sats = z
-    .number()
-    .int()
-    .nonnegative()
-    .max(Number.MAX_SAFE_INTEGER)
-    .transform((n) => BigInt(n));
-const hex = z.string().regex(/^([0-9a-f]{2})*$/);
 const txid = z.string().regex(/^[0-9a-f]{64}$/);
-
-const status = z.object({
-    confirmed: z.boolean(),
-    block_height: z.number().int().nullish(),
-    block_time: z.number().int().nullish(),
-});
-
-const txOut = z.object({
-    scriptpubkey: hex,
-    scriptpubkey_address: z.string().nullish(),
-    value: sats,
-});
-
-const tx = z.object({
-    txid,
-    version: z.number().int(),
-    locktime: z.number().int(),
-    vin: z.array(
-        z.object({
-            txid,
-            vout: z.number().int(),
-            // A coinbase input spends nothing.
-            prevout: txOut.nullable(),
-            sequence: z.number().int(),
-            is_coinbase: z.boolean().optional(),
-        }),
-    ),
-    vout: z.array(txOut),
-    size: z.number().int(),
-    weight: z.number().int(),
-    fee: sats,
-    status,
-});
-
-const chainStats = z.object({
-    funded_txo_count: z.number().int(),
-    funded_txo_sum: sats,
-    spent_txo_count: z.number().int(),
-    spent_txo_sum: sats,
-    tx_count: z.number().int(),
-});
-
-const addressStats = z.object({
-    address: z.string(),
-    chain_stats: chainStats,
-    mempool_stats: chainStats,
-});
-
-const utxo = z.object({
-    txid,
-    vout: z.number().int().nonnegative(),
-    value: sats,
-    status,
-});
 
 const feeEstimates = z.record(z.string(), z.number().nonnegative());
 
-export type EsploraTx = z.infer<typeof tx>;
-export type EsploraUtxo = z.infer<typeof utxo>;
-export type EsploraAddressStats = z.infer<typeof addressStats>;
 /** Confirmation target in blocks → sat/vB. */
 export type FeeEstimates = z.infer<typeof feeEstimates>;
 
@@ -88,24 +26,12 @@ export class EsploraRejected extends Error {
 /** No configured server could be reached, or none gave a usable answer. */
 export class EsploraUnavailable extends Error {}
 
-/** What the wallet needs from a chain data source; faked in tests. */
+/** What the wallet asks of a server directly; faked in tests. */
 export interface ChainSource {
-    addressStats(address: string): Promise<EsploraAddressStats>;
-    /** Newest first: everything in the mempool, then one page of confirmed. */
-    addressTxs(address: string): Promise<EsploraTx[]>;
-    /** The page of confirmed transactions after `lastSeenTxid`. */
-    addressTxsAfter(address: string, lastSeenTxid: string): Promise<EsploraTx[]>;
-    utxos(address: string): Promise<EsploraUtxo[]>;
-    tx(txid: string): Promise<EsploraTx>;
-    txHex(txid: string): Promise<string>;
     feeEstimates(): Promise<FeeEstimates>;
-    tipHeight(): Promise<number>;
     /** Returns the txid the network knows the transaction by. */
     broadcast(txHex: string): Promise<string>;
 }
-
-/** Confirmed transactions come 25 to a page from every Esplora server. */
-export const CONFIRMED_PAGE = 25;
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -186,40 +112,8 @@ export class Esplora implements ChainSource {
         return this.request(path, async (res) => schema.parse(await res.json()));
     }
 
-    addressStats(address: string) {
-        return this.json(`/address/${address}`, addressStats);
-    }
-    addressTxs(address: string) {
-        return this.json(`/address/${address}/txs`, z.array(tx));
-    }
-    addressTxsAfter(address: string, lastSeenTxid: string) {
-        return this.json(
-            `/address/${address}/txs/chain/${lastSeenTxid}`,
-            z.array(tx),
-        );
-    }
-    utxos(address: string) {
-        return this.json(`/address/${address}/utxo`, z.array(utxo));
-    }
-    tx(id: string) {
-        return this.json(`/tx/${id}`, tx);
-    }
-    txHex(id: string) {
-        return this.request(`/tx/${id}/hex`, async (res) =>
-            hex.parse((await res.text()).trim()),
-        );
-    }
     feeEstimates() {
         return this.json("/fee-estimates", feeEstimates);
-    }
-    tipHeight() {
-        return this.request("/blocks/tip/height", async (res) =>
-            z.coerce
-                .number()
-                .int()
-                .nonnegative()
-                .parse((await res.text()).trim()),
-        );
     }
     broadcast(txHex: string) {
         return this.request(

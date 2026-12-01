@@ -34,12 +34,7 @@ import {
     parseBtc,
     parseSats,
 } from "@/lib/bitcoin/format";
-import {
-    type Draft,
-    type SignedTx,
-    draftPayment,
-    draftTotals,
-} from "@/lib/bitcoin/tx";
+import { type Draft, type SignedTx, draftTotals } from "@/lib/bitcoin/tx";
 import type { Unit } from "@/lib/prefs";
 import { errorText } from "@/lib/words";
 
@@ -56,7 +51,7 @@ const show = (sats: bigint, unit: Unit) =>
 
 export const Send = () => {
     const wallet = useWallet();
-    const { network, account, scan, scanError, fees, feesKnown } = wallet;
+    const { network, accountType, coins, scan, scanError, fees, feesKnown } = wallet;
 
     const [to, setTo] = useState("");
     const [note, setNote] = useState<string>();
@@ -113,25 +108,24 @@ export const Send = () => {
     const draftAt = useMemo(() => {
         const target = max ? ("max" as const) : amount.sats;
         return (rate: FeeRate | undefined): { draft?: Draft; error?: string } => {
-            if (!account || !scan || !recipient.value || rate === undefined)
+            // `scan` is the state of the coins the payment is built from.
+            if (!coins || !scan || !recipient.value || rate === undefined)
                 return {};
             if (target === undefined) return {};
             try {
                 return {
-                    draft: draftPayment({
-                        account,
-                        utxos: scan.utxos,
-                        nextChangeIndex: scan.nextChangeIndex,
+                    draft: coins.draftPayment({
                         recipient: recipient.value,
                         amount: target,
                         feeRate: rate,
+                        changeType: accountType,
                     }),
                 };
             } catch (e) {
                 return { error: errorText(e, network) };
             }
         };
-    }, [account, scan, recipient.value, amount.sats, max, network]);
+    }, [coins, accountType, scan, recipient.value, amount.sats, max, network]);
 
     const current = useMemo(() => draftAt(feeRate.rate), [draftAt, feeRate.rate]);
     const totals = current.draft ? draftTotals(current.draft) : undefined;

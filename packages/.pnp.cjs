@@ -584,6 +584,15 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["@bitcoindevkit/bdk-wallet-web", [\
+      ["npm:0.4.0", {\
+        "packageLocation": "../.caches/yarn/@bitcoindevkit-bdk-wallet-web-npm-0.4.0-1c2f0a91fa-18abdae543.zip/node_modules/@bitcoindevkit/bdk-wallet-web/",\
+        "packageDependencies": [\
+          ["@bitcoindevkit/bdk-wallet-web", "npm:0.4.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["@bytecodealliance/componentize-js", [\
       ["npm:0.19.3", {\
         "packageLocation": "../.caches/yarn/@bytecodealliance-componentize-js-npm-0.19.3-b2d4d1537c-9d1185d694.zip/node_modules/@bytecodealliance/componentize-js/",\
@@ -2999,6 +3008,7 @@ const RAW_RUNTIME_STATE =
       ["workspace:user/BtcWallet/ui", {\
         "packageLocation": "./user/BtcWallet/ui/",\
         "packageDependencies": [\
+          ["@bitcoindevkit/bdk-wallet-web", "npm:0.4.0"],\
           ["@noble/curves", "npm:1.9.7"],\
           ["@noble/hashes", "npm:1.8.0"],\
           ["@psibase/btcwallet-ui", "workspace:user/BtcWallet/ui"],\

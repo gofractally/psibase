@@ -30,7 +30,6 @@ import {
     type Draft,
     type SignedTx,
     canBump,
-    draftBump,
     minBumpRate,
 } from "@/lib/bitcoin/tx";
 import { confirmationsText, dateTime, errorText } from "@/lib/words";
@@ -91,7 +90,7 @@ const SpeedUp = ({
     tx: WalletTx;
     onReview: (draft: Draft) => void;
 }) => {
-    const { network, fees } = useWallet();
+    const { network, fees, coins } = useWallet();
     const floor = minBumpRate(tx);
     const suggested = fees[0].rate > floor ? fees[0].rate : floor;
     const [open, setOpen] = useState(false);
@@ -106,12 +105,13 @@ const SpeedUp = ({
             return {
                 error: `A replacement must pay at least ${formatRate(floor)} sat/vB.`,
             };
+        if (!coins) return {};
         try {
-            return { draft: draftBump(tx, rate) };
+            return { draft: coins.draftBump(tx, rate) };
         } catch (e) {
             return { error: errorText(e, network) };
         }
-    }, [text, tx, floor, network]);
+    }, [text, tx, floor, network, coins]);
 
     if (!open)
         return (
@@ -130,7 +130,8 @@ const SpeedUp = ({
                 <h2 className="font-semibold">Speed up this payment</h2>
                 <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
                     The payment is sent again with a higher fee, taken from
-                    your change. The recipient gets the same amount. It is
+                    your change or, if that is not enough, from more of your
+                    coins. The recipient gets the same amount. It is
                     paying {formatRate(rateOf(tx.fee, tx.vsize))} sat/vB now.
                 </p>
             </div>

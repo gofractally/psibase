@@ -11,7 +11,6 @@ import {
     type Draft,
     type SignedTx,
     draftTotals,
-    pendingFromDraft,
     signDraft,
 } from "@/lib/bitcoin/tx";
 import { errorText } from "@/lib/words";
@@ -61,10 +60,10 @@ export const Review = ({
             setBusy("signing");
             const signed = await signDraft(draft, keys);
             setBusy("sending");
-            await broadcastTx(source, signed.hex, signed.txid);
-            addPending(
-                pendingFromDraft(draft, signed, Math.floor(Date.now() / 1000)),
-            );
+            // In order: a payment may spend the transaction before it.
+            for (const tx of signed.txs)
+                await broadcastTx(source, tx.hex, tx.txid);
+            addPending(signed, draft);
             onSent(signed);
         } catch (e) {
             setError(errorText(e, network));
@@ -146,6 +145,14 @@ export const Review = ({
                 </Row>
             </div>
 
+            {draft.steps.length > 1 && (
+                <Notice tone="info">
+                    This payment needs both your Standard and your Taproot
+                    coins. They are first brought together in a transaction
+                    of their own, so two transactions are sent and the fee
+                    shown is for both.
+                </Notice>
+            )}
             {feeHeavy && (
                 <Notice tone="warn">
                     The fee is more than a quarter of the amount you are

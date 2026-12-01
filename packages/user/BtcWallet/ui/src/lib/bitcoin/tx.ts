@@ -1,33 +1,46 @@
-// From "pay this address this much" to a signed transaction. The wallet
-// builds the transaction and computes what must be signed for each input;
-// the keys only ever see 32-byte digests and return signatures, each of
-// which is checked against the public key it should be from before it is
-// put in a witness.
+// From an unsigned transaction to a signed one. BDK chooses the coins, works
+// out the fee and the change, and lays the transaction out as a PSBT
+// (coins.ts). Here the wallet computes what must be signed for each input,
+// asks the keys for the signatures, and puts them in. The keys only ever see
+// 32-byte digests and return signatures, each of which is checked against
+// the public key it should be from before it goes into a witness.
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
-import { hex } from "@scure/base";
+import { base64 } from "@scure/base";
 import { OutScript, SigHash, Transaction } from "@scure/btc-signer";
 import { hash160 } from "@scure/btc-signer/utils.js";
 
 import type { SignRequest, WalletKeys } from "../keys";
-import type { Account, WalletAddress } from "./accounts";
-import type { Recipient } from "./address";
-import {
-    CHANGE_DUST,
-    SpendError,
-    ownScriptLength,
-    selectCoins,
-} from "./coinselect";
-import {
-    type FeeRate,
-    MIN_FEE_RATE,
-    estimateVsize,
-    feeFor,
-    rateOf,
-} from "./fees";
-import type { LocalPending, WalletTx, WalletUtxo } from "./scan";
+import type { WalletAddress } from "./accounts";
+import { type FeeRate, MIN_FEE_RATE, rateOf, wholeRate } from "./fees";
+import type { WalletTx } from "./scan";
 
 /** Opts in to replace-by-fee (BIP125), so a stuck payment can be sped up. */
 export const RBF_SEQUENCE = 0xfffffffd;
+
+export type SpendErrorCode =
+    | "no-funds"
+    | "insufficient"
+    | "dust"
+    | "zero"
+    | "bump-unavailable"
+    | "bump-too-low";
+
+/** Why a payment cannot be built, with the figures to explain it. */
+export class SpendError extends Error {
+    constructor(
+        readonly code: SpendErrorCode,
+        readonly figures: {
+            available?: bigint;
+            needed?: bigint;
+            fee?: bigint;
+            dust?: bigint;
+            /** The lowest rate that would do. */
+            rate?: FeeRate;
+        } = {},
+    ) {
+        super(code);
+    }
+}
 
 export interface DraftOutput {
     address: string;
@@ -37,12 +50,30 @@ export interface DraftOutput {
     change?: WalletAddress;
 }
 
-/** A payment decided but not yet signed: exactly what the review shows. */
-export interface Draft {
-    inputs: WalletUtxo[];
-    outputs: DraftOutput[];
+/** One unsigned transaction, as BDK built it. */
+export interface DraftStep {
+    /** BIP174, base64. */
+    psbt: string;
+    /** The wallet's address behind each input, in input order. */
+    signers: WalletAddress[];
     fee: bigint;
     /** Estimated; the signed size is at most this. */
+    vsize: number;
+}
+
+/**
+ * A payment decided but not yet signed: exactly what the review shows. It
+ * is one transaction, except when it needs coins of both kinds of address:
+ * then a first transaction moves one kind's coins to the other, and the
+ * second, spending that, is the payment (see coins.ts).
+ */
+export interface Draft {
+    /** In the order they must be broadcast; the last is the payment. */
+    steps: DraftStep[];
+    /** The payment's outputs. */
+    outputs: DraftOutput[];
+    /** Of all the steps together. */
+    fee: bigint;
     vsize: number;
     /** The pending transaction this one replaces, for a fee bump. */
     replaces?: string;
@@ -61,131 +92,28 @@ export const draftTotals = (draft: Draft) => {
     };
 };
 
-export interface PaymentParams {
-    account: Account;
-    utxos: WalletUtxo[];
-    /** The change chain's first unused index. */
-    nextChangeIndex: number;
-    recipient: Recipient;
-    amount: bigint | "max";
-    feeRate: FeeRate;
-}
-
-/** Choose coins and lay out the outputs. Throws SpendError when it cannot. */
-export const draftPayment = (p: PaymentParams): Draft => {
-    const sel = selectCoins({
-        utxos: p.utxos,
-        recipientScript: p.recipient.script,
-        amount: p.amount,
-        feeRate: p.feeRate,
-        changeType: p.account.type,
-    });
-    const outputs: DraftOutput[] = [
-        {
-            address: p.recipient.address,
-            script: p.recipient.script,
-            amount: sel.amount,
-        },
-    ];
-    if (sel.change > 0n) {
-        const change = p.account.address(1, p.nextChangeIndex);
-        outputs.push({
-            address: change.address,
-            script: change.script,
-            amount: sel.change,
-            change,
-        });
-    }
-    return { inputs: sel.inputs, outputs, fee: sel.fee, vsize: sel.vsize };
-};
-
-/** Whether a transaction in the history can have its fee raised by us. */
+/**
+ * Whether a transaction in the history can have its fee raised by us: it is
+ * still waiting, it said it may be replaced, every coin it spends is ours
+ * and of one kind (one BDK wallet rebuilds it), and nothing of ours is
+ * built on it that a replacement would undo.
+ */
 export const canBump = (tx: WalletTx) =>
     !tx.confirmed &&
     tx.rbf &&
     tx.feePaidByUs &&
-    tx.inputs.every((i) => i.mine) &&
-    tx.outputs.some((o) => o.mine?.chain === 1) &&
-    tx.outputs.length > 1;
-
-/** The lowest rate a replacement may pay: the old rate plus the relay floor. */
-export const minBumpRate = (tx: WalletTx): FeeRate =>
-    (tx.fee * 1000n + BigInt(tx.vsize) - 1n) / BigInt(tx.vsize) + MIN_FEE_RATE;
+    !tx.spentByPending &&
+    tx.inputs.every((i) => i.mine && i.mine.type === tx.inputs[0].mine?.type);
 
 /**
- * The same payment at a higher fee: the same inputs, the same payees, and
- * the difference taken out of the change. BIP125 requires the replacement to
- * pay more in total, by at least the relay floor for its own size.
+ * The lowest rate worth offering for a replacement: the old rate plus the
+ * relay floor, in whole sat/vB. BDK holds the replacement to BIP125 itself.
  */
-export const draftBump = (tx: WalletTx, feeRate: FeeRate): Draft => {
-    if (!canBump(tx)) throw new SpendError("bump-no-change");
-    const inputs = tx.inputs.map(
-        (i): WalletUtxo => ({
-            txid: i.txid,
-            vout: i.vout,
-            value: i.value,
-            confirmed: true,
-            address: i.mine!,
-        }),
+export const minBumpRate = (tx: WalletTx): FeeRate =>
+    wholeRate(
+        (tx.fee * 1000n + BigInt(tx.vsize) - 1n) / BigInt(Math.max(1, tx.vsize)) +
+            MIN_FEE_RATE,
     );
-    const changeIndex = tx.outputs.findIndex((o) => o.mine?.chain === 1);
-    const oldChange = tx.outputs[changeIndex];
-    const kept = tx.outputs
-        .filter((_, i) => i !== changeIndex)
-        .map(
-            (o): DraftOutput => ({
-                address: o.address ?? "",
-                script: hex.decode(o.script),
-                amount: o.value,
-                // An output to one of our receive addresses stays as it was.
-                change: o.mine,
-            }),
-        );
-    const types = inputs.map((i) => i.address.type);
-    const keptLengths = kept.map((o) => o.script.length);
-    const changeLength = ownScriptLength(oldChange.mine!.type);
-
-    const vsize = estimateVsize(types, [...keptLengths, changeLength]);
-    const fee = feeFor(vsize, feeRate);
-    const floor = tx.fee + feeFor(vsize, MIN_FEE_RATE);
-    if (fee < floor)
-        throw new SpendError("bump-too-low", { needed: floor, fee });
-    const budget = tx.fee + oldChange.value;
-    const change = budget - fee;
-    if (change >= CHANGE_DUST)
-        return {
-            inputs,
-            outputs: [
-                ...kept,
-                {
-                    address: oldChange.address ?? "",
-                    script: hex.decode(oldChange.script),
-                    amount: change,
-                    change: oldChange.mine,
-                },
-            ],
-            fee,
-            vsize,
-            replaces: tx.txid,
-        };
-    // Too little change would be left to be worth an output: all of it
-    // becomes fee, if that is enough for the smaller transaction.
-    const vsizeNoChange = estimateVsize(types, keptLengths);
-    const needed = feeFor(vsizeNoChange, feeRate);
-    if (budget < needed || budget < tx.fee + feeFor(vsizeNoChange, MIN_FEE_RATE))
-        throw new SpendError("insufficient", {
-            available: budget,
-            needed: fee,
-            fee,
-        });
-    return {
-        inputs,
-        outputs: kept,
-        fee: budget,
-        vsize: vsizeNoChange,
-        replaces: tx.txid,
-    };
-};
 
 export interface Unsigned {
     tx: Transaction;
@@ -193,47 +121,39 @@ export interface Unsigned {
     requests: SignRequest[];
 }
 
+const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+    a.length === b.length && a.every((v, i) => v === b[i]);
+
 /**
- * The unsigned transaction for a draft, and what must be signed for each
- * input: the BIP143 digest for P2WPKH (SIGHASH_ALL), and for P2TR the BIP341
- * key-path signature message (SIGHASH_DEFAULT) with the address's tweak.
+ * The transaction of a step and what must be signed for each input: the
+ * BIP143 digest for P2WPKH (SIGHASH_ALL), and for P2TR the BIP341 key-path
+ * signature message (SIGHASH_DEFAULT) with the address's tweak. The coin
+ * each input spends is the one the PSBT names, and must be at the address
+ * the step says signs for it.
  */
-export const buildUnsigned = (draft: Draft): Unsigned => {
-    if (draft.inputs.length === 0) throw new Error("Nothing to spend.");
-    const inTotal = draft.inputs.reduce((s, i) => s + i.value, 0n);
-    const outTotal = draft.outputs.reduce((s, o) => s + o.amount, 0n);
-    if (inTotal - outTotal !== draft.fee || draft.fee < 0n)
-        throw new Error("The payment's amounts do not add up.");
-
-    const tx = new Transaction({ version: 2, lockTime: 0 });
-    for (const input of draft.inputs)
-        tx.addInput({
-            txid: input.txid,
-            index: input.vout,
-            sequence: RBF_SEQUENCE,
-            witnessUtxo: { script: input.address.script, amount: input.value },
-            ...(input.address.taproot
-                ? { tapInternalKey: input.address.taproot.internalKey }
-                : {}),
-        });
-    for (const output of draft.outputs)
-        tx.addOutput({ script: output.script, amount: output.amount });
-
+export const unsignedStep = (step: DraftStep): Unsigned => {
+    const tx = Transaction.fromPSBT(base64.decode(step.psbt));
+    if (tx.inputsLength === 0) throw new Error("Nothing to spend.");
+    if (tx.inputsLength !== step.signers.length)
+        throw new Error("The payment's inputs are not all this wallet's.");
+    const coins = step.signers.map((address, idx) => {
+        const input = tx.getInput(idx);
+        const coin = input.witnessUtxo;
+        if (!coin || !sameBytes(coin.script, address.script))
+            throw new Error("The payment's inputs are not all this wallet's.");
+        if (input.sequence !== RBF_SEQUENCE)
+            throw new Error("The payment does not signal that it can be replaced.");
+        return coin;
+    });
     // A taproot signature commits to every input's script and amount.
-    const scripts = draft.inputs.map((i) => i.address.script);
-    const amounts = draft.inputs.map((i) => i.value);
-    const requests = draft.inputs.map((input, idx): SignRequest => {
-        const a = input.address;
+    const scripts = coins.map((c) => c.script);
+    const amounts = coins.map((c) => c.amount);
+    const requests = step.signers.map((a, idx): SignRequest => {
         if (a.taproot)
             return {
                 kind: "schnorr",
                 path: a.path,
-                message: tx.preimageWitnessV1(
-                    idx,
-                    scripts,
-                    SigHash.DEFAULT,
-                    amounts,
-                ),
+                message: tx.preimageWitnessV1(idx, scripts, SigHash.DEFAULT, amounts),
                 tweak: a.taproot.tweak,
             };
         // BIP143: a P2WPKH input signs as if its script were the P2PKH
@@ -245,22 +165,21 @@ export const buildUnsigned = (draft: Draft): Unsigned => {
         return {
             kind: "ecdsa",
             path: a.path,
-            digest: tx.preimageWitnessV0(
-                idx,
-                scriptCode,
-                SigHash.ALL,
-                input.value,
-            ),
+            digest: tx.preimageWitnessV0(idx, scriptCode, SigHash.ALL, amounts[idx]),
         };
     });
     return { tx, requests };
 };
 
 export interface SignedTx {
+    /** The payment itself. */
     hex: string;
     txid: string;
+    /** Of everything signed. */
     vsize: number;
     fee: bigint;
+    /** Every transaction to broadcast, in order; the payment is the last. */
+    txs: { hex: string; txid: string }[];
 }
 
 /** The keys returned something that is not a valid signature for an input. */
@@ -323,90 +242,44 @@ const witnessSignature = (
     return out;
 };
 
-/** Sign a draft through the keys and return the transaction to broadcast. */
+/**
+ * Sign a draft through the keys and return what to broadcast. Every step's
+ * digests go to the keys in one request.
+ */
 export const signDraft = async (
     draft: Draft,
     keys: Pick<WalletKeys, "sign">,
 ): Promise<SignedTx> => {
-    const { tx, requests } = buildUnsigned(draft);
+    if (draft.steps.length === 0) throw new Error("Nothing to sign.");
+    const unsigned = draft.steps.map(unsignedStep);
+    const requests = unsigned.flatMap((u) => u.requests);
     const signatures = await keys.sign(requests);
     if (!Array.isArray(signatures) || signatures.length !== requests.length)
         throw new SignatureError(
             "The vault returned the wrong number of signatures. Nothing was sent.",
         );
-    draft.inputs.forEach((input, idx) => {
-        const a = input.address;
-        const sig = witnessSignature(requests[idx], signatures[idx], a, idx);
-        tx.updateInput(
-            idx,
-            a.taproot
-                ? { tapKeySig: sig }
-                : { partialSig: [[a.publicKey, sig]] },
-            true,
-        );
+    let at = 0;
+    let vsize = 0;
+    let fee = 0n;
+    const txs = draft.steps.map((step, s) => {
+        const { tx, requests: asked } = unsigned[s];
+        step.signers.forEach((a, idx) => {
+            const sig = witnessSignature(asked[idx], signatures[at++], a, idx);
+            tx.updateInput(
+                idx,
+                a.taproot
+                    ? { tapKeySig: sig }
+                    : { partialSig: [[a.publicKey, sig]] },
+                true,
+            );
+        });
+        tx.finalize();
+        if (tx.fee !== step.fee)
+            throw new Error("The signed transaction's fee is not the one reviewed.");
+        vsize += tx.vsize;
+        fee += tx.fee;
+        return { hex: tx.hex, txid: tx.id };
     });
-    tx.finalize();
-    if (tx.fee !== draft.fee)
-        throw new Error("The signed transaction's fee is not the one reviewed.");
-    return { hex: tx.hex, txid: tx.id, vsize: tx.vsize, fee: tx.fee };
-};
-
-/**
- * How a just-broadcast draft appears in the wallet until a scan finds it.
- * `now` is the time in seconds.
- */
-export const pendingFromDraft = (
-    draft: Draft,
-    signed: SignedTx,
-    now: number,
-): LocalPending => {
-    const external = draft.outputs.filter((o) => !o.change);
-    const toReceive = draft.outputs.filter((o) => o.change?.chain === 0);
-    const spent = draft.inputs.reduce((s, i) => s + i.value, 0n);
-    const back = draft.outputs
-        .filter((o) => o.change)
-        .reduce((s, o) => s + o.amount, 0n);
-    const sum = (list: DraftOutput[]) => list.reduce((s, o) => s + o.amount, 0n);
-    const changeIndex = draft.outputs.findIndex((o) => o.change?.chain === 1);
-    const change = draft.outputs[changeIndex];
-    return {
-        tx: {
-            txid: signed.txid,
-            direction: external.length > 0 ? "sent" : "self",
-            amount: external.length > 0 ? sum(external) : sum(toReceive),
-            net: back - spent,
-            fee: signed.fee,
-            feePaidByUs: true,
-            confirmed: false,
-            confirmations: 0,
-            time: now,
-            counterparty: (external[0] ?? toReceive[0])?.address,
-            rbf: true,
-            vsize: signed.vsize,
-            inputs: draft.inputs.map((i) => ({
-                txid: i.txid,
-                vout: i.vout,
-                address: i.address.address,
-                script: hex.encode(i.address.script),
-                value: i.value,
-                mine: i.address,
-            })),
-            outputs: draft.outputs.map((o) => ({
-                address: o.address,
-                script: hex.encode(o.script),
-                value: o.amount,
-                mine: o.change,
-            })),
-        },
-        change: change?.change
-            ? {
-                  txid: signed.txid,
-                  vout: changeIndex,
-                  value: change.amount,
-                  confirmed: false,
-                  address: change.change,
-              }
-            : undefined,
-        replaces: draft.replaces,
-    };
+    const payment = txs[txs.length - 1];
+    return { hex: payment.hex, txid: payment.txid, vsize, fee, txs };
 };

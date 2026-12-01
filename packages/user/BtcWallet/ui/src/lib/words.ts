@@ -1,15 +1,15 @@
 // The wallet's wording for amounts, times and failures, in one place so the
 // screens say the same thing the same way.
 import { AddressError } from "./bitcoin/address";
-import { SpendError } from "./bitcoin/coinselect";
 import {
     EsploraRejected,
     EsploraUnavailable,
     rejectionReason,
 } from "./bitcoin/esplora";
+import { formatRate } from "./bitcoin/fees";
 import { AmountError, formatBtc, formatSats } from "./bitcoin/format";
 import type { Network } from "./bitcoin/networks";
-import { SignatureError } from "./bitcoin/tx";
+import { SignatureError, SpendError } from "./bitcoin/tx";
 import type { Unit } from "./prefs";
 
 /** "sats" must not read as real money on a test network either. */
@@ -57,14 +57,18 @@ export const errorText = (e: unknown, network: Network): string => {
                 return "Enter an amount.";
             case "dust":
                 return f.available !== undefined
-                    ? `After the ${amt(f.fee)} network fee, what is left is too small to send.`
+                    ? "After the network fee, what is left is too small to send."
                     : `This amount is too small to send. The smallest the network relays to this address is ${formatSats(f.dust ?? 546n)} sats.`;
             case "insufficient":
-                return `Not enough funds. You have ${amt(f.available)}, and this needs ${amt(f.needed)} including the ${amt(f.fee)} network fee.`;
+                return f.needed !== undefined
+                    ? `Not enough funds. You have ${amt(f.available)}, and this needs ${amt(f.needed)} including the ${amt(f.fee)} network fee.`
+                    : `Not enough funds. You have ${amt(f.available)}.`;
             case "bump-too-low":
-                return `A replacement has to pay a fee of at least ${formatSats(f.needed ?? 0n)} sats. Choose a higher rate.`;
-            case "bump-no-change":
-                return "This payment has no change to take a higher fee from, so it cannot be sped up here.";
+                return f.rate !== undefined
+                    ? `A replacement has to pay at least ${formatRate(f.rate)} sat/vB. Choose a higher rate.`
+                    : "A replacement has to pay a higher fee than the payment it replaces. Choose a higher rate.";
+            case "bump-unavailable":
+                return "This payment cannot be sped up here.";
         }
     }
     if (e instanceof EsploraRejected)

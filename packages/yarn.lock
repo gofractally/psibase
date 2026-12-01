@@ -281,6 +281,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@bitcoindevkit/bdk-wallet-web@npm:0.4.0":
+  version: 0.4.0
+  resolution: "@bitcoindevkit/bdk-wallet-web@npm:0.4.0"
+  checksum: 10c0/18abdae543eb765b1d798fe25bec63b13e6b3b24e9e62d4482432b1d2a0ac52aba23958a07b5cfbb40b32b0ea2354b8fc1063851f0fe1b7ac69554862db41603
+  languageName: node
+  linkType: hard
+
 "@bytecodealliance/componentize-js-0-19-3@npm:@bytecodealliance/componentize-js@^0.19.3":
   version: 0.19.3
   resolution: "@bytecodealliance/componentize-js@npm:0.19.3"
@@ -2023,6 +2030,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@psibase/btcwallet-ui@workspace:user/BtcWallet/ui"
   dependencies:
+    "@bitcoindevkit/bdk-wallet-web": "npm:0.4.0"
     "@noble/curves": "npm:^1.9.0"
     "@noble/hashes": "npm:^1.8.0"
     "@scure/base": "npm:^1.2.6"
