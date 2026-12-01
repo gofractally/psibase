@@ -1,0 +1,548 @@
+//! The executor: one task per incoming request, woken by the reply it waits
+//! for. Single-threaded; nothing blocks.
+//!
+//! The module's whole contact with its host is here: the three imports
+//! (`psi.send`, `psi.log`, `psi.now_ms`) and what the three exports
+//! (`alloc`, `deliver`, `schema`) do. Built natively, the imports are a
+//! thread-local outbox and clock ([`testing`]), so a plugin's logic is tested
+//! without a host.
+
+use crate::envelope::{Envelope, ERROR, LOGIN, NEXT, OK};
+use crate::{Error, Result};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, RawWaker, RawWakerVTable, Waker};
+
+/// How long a request waits for its reply unless its caller says otherwise.
+pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+
+pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
+
+/// An incoming request or notification, as a dispatcher sees it.
+#[derive(Debug, Clone)]
+pub struct Incoming {
+    /// Who sent it, as the broker says.
+    pub from: String,
+    pub method: String,
+    pub body: Vec<u8>,
+}
+
+/// Decodes an incoming message, calls the module's `async fn` for it and
+/// returns the packed result.
+pub type Dispatcher = fn(Incoming) -> LocalFuture<Result<Vec<u8>>>;
+
+/// What belongs to a task rather than to the module: on whose behalf it runs.
+#[derive(Debug, Clone, Default)]
+pub struct TaskContext {
+    /// Who sent the request this task serves ("" for a task of the module's own).
+    pub sender: String,
+    /// The app whose view started the chain of requests.
+    pub origin: String,
+    /// The request this task serves (0: none).
+    pub request: u64,
+}
+
+struct Task {
+    future: LocalFuture<()>,
+    context: TaskContext,
+}
+
+/// A reply as it waits to be taken by the task that asked.
+pub(crate) struct Reply {
+    pub method: String,
+    pub body: Vec<u8>,
+}
+
+struct Wait {
+    /// 0: no deadline.
+    deadline: u64,
+    replies: VecDeque<Reply>,
+    waker: Option<Waker>,
+}
+
+#[derive(Default)]
+struct Runtime {
+    instance: u64,
+    user: String,
+    service: String,
+    chain: String,
+    next_request: u64,
+    next_task: u64,
+    tasks: HashMap<u64, Task>,
+    waits: HashMap<u64, Wait>,
+    stale_dropped: u64,
+}
+
+thread_local! {
+    static RT: RefCell<Runtime> = RefCell::new(Runtime::default());
+    static READY: RefCell<VecDeque<u64>> = RefCell::new(VecDeque::new());
+    static CURRENT: RefCell<Option<TaskContext>> = const { RefCell::new(None) };
+}
+
+// ---------------------------------------------------------------------
+// The imports
+
+#[cfg(target_arch = "wasm32")]
+mod psi {
+    #[link(wasm_import_module = "psi")]
+    extern "C" {
+        pub fn send(ptr: *const u8, len: usize);
+        pub fn log(ptr: *const u8, len: usize);
+        pub fn now_ms() -> u64;
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn raw_send(bytes: &[u8]) {
+    unsafe { psi::send(bytes.as_ptr(), bytes.len()) }
+}
+
+/// A line for the developer.
+#[cfg(target_arch = "wasm32")]
+pub fn log(text: &str) {
+    unsafe { psi::log(text.as_ptr(), text.len()) }
+}
+
+/// The clock, in milliseconds.
+#[cfg(target_arch = "wasm32")]
+pub fn now_ms() -> u64 {
+    unsafe { psi::now_ms() }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn raw_send(bytes: &[u8]) {
+    let envelope = psio::from_pssz::<Envelope>(bytes).expect("a module sends envelopes");
+    testing::OUTBOX.with(|o| o.borrow_mut().push_back(envelope));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn log(text: &str) {
+    testing::LOG.with(|l| l.borrow_mut().push(text.to_string()));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn now_ms() -> u64 {
+    testing::NOW.with(|n| n.get())
+}
+
+// ---------------------------------------------------------------------
+// Who and where
+
+/// The signed-in account; empty for nobody.
+pub fn user() -> String {
+    RT.with(|rt| rt.borrow().user.clone())
+}
+
+/// The service this wasm was fetched from: the module's own name.
+pub fn service() -> String {
+    RT.with(|rt| rt.borrow().service.clone())
+}
+
+/// The network, as its chain id in hex.
+pub fn chain() -> String {
+    RT.with(|rt| rt.borrow().chain.clone())
+}
+
+pub fn instance() -> u64 {
+    RT.with(|rt| rt.borrow().instance)
+}
+
+/// Who sent the request the running task serves: `<app>/view` for one of an
+/// app's views, `<app>` for that app's plugin, `host` for the broker.
+pub fn sender() -> String {
+    CURRENT.with(|c| c.borrow().as_ref().map(|c| c.sender.clone()).unwrap_or_default())
+}
+
+/// The app whose view started the chain of requests the running task is
+/// part of.
+pub fn origin() -> String {
+    CURRENT.with(|c| c.borrow().as_ref().map(|c| c.origin.clone()).unwrap_or_default())
+}
+
+fn current_request() -> u64 {
+    CURRENT.with(|c| c.borrow().as_ref().map(|c| c.request).unwrap_or(0))
+}
+
+/// Replies that arrived for a request nobody waits for any more (it timed
+/// out or its task was dropped) and were dropped.
+pub fn stale_dropped() -> u64 {
+    RT.with(|rt| rt.borrow().stale_dropped)
+}
+
+// ---------------------------------------------------------------------
+// Out
+
+fn send(envelope: &Envelope) {
+    raw_send(&psio::to_pssz(envelope));
+}
+
+/// Sends a request and registers the wait for its reply. Returns its id.
+pub(crate) fn send_request(to: &str, method: &str, body: Vec<u8>, timeout_ms: u64) -> u64 {
+    let (id, instance) = RT.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        rt.next_request += 1;
+        let id = rt.next_request;
+        let deadline = if timeout_ms == 0 { 0 } else { now_ms().saturating_add(timeout_ms).max(1) };
+        rt.waits.insert(id, Wait { deadline, replies: VecDeque::new(), waker: None });
+        (id, rt.instance)
+    });
+    let on_behalf_of = Some(current_request()).filter(|r| *r != 0);
+    send(&Envelope {
+        instance,
+        request: id,
+        to: to.to_string(),
+        method: method.to_string(),
+        body,
+        on_behalf_of,
+        ..Envelope::default()
+    });
+    id
+}
+
+/// Sends a notification: no reply is expected.
+pub fn notify(to: &str, method: &str, body: Vec<u8>) {
+    let on_behalf_of = Some(current_request()).filter(|r| *r != 0);
+    send(&Envelope {
+        instance: instance(),
+        to: to.to_string(),
+        method: method.to_string(),
+        body,
+        on_behalf_of,
+        ..Envelope::default()
+    });
+}
+
+pub(crate) enum Taken {
+    Reply(Reply),
+    Pending,
+    TimedOut,
+    /// The wait is gone: taken to its end already.
+    Gone,
+}
+
+/// The next reply to `request`, if one has been delivered. Leaves the waker
+/// of the running task otherwise.
+pub(crate) fn take_reply(request: u64, waker: &Waker) -> Taken {
+    RT.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        let Some(wait) = rt.waits.get_mut(&request) else { return Taken::Gone };
+        if let Some(reply) = wait.replies.pop_front() {
+            return Taken::Reply(reply);
+        }
+        if wait.deadline != 0 && now_ms() >= wait.deadline {
+            rt.waits.remove(&request);
+            return Taken::TimedOut;
+        }
+        wait.waker = Some(waker.clone());
+        Taken::Pending
+    })
+}
+
+/// A stream's first item arrived: what follows comes when it comes.
+pub(crate) fn clear_deadline(request: u64) {
+    RT.with(|rt| {
+        if let Some(wait) = rt.borrow_mut().waits.get_mut(&request) {
+            wait.deadline = 0;
+        }
+    })
+}
+
+/// Nobody waits for `request` any more: a reply that still comes is stale.
+pub(crate) fn forget(request: u64) {
+    // Not while the thread's state is being torn down.
+    let _ = RT.try_with(|rt| {
+        if let Ok(mut rt) = rt.try_borrow_mut() {
+            rt.waits.remove(&request);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------
+// Tasks
+
+const VTABLE: RawWakerVTable = RawWakerVTable::new(
+    |data| RawWaker::new(data, &VTABLE),
+    |data| wake(data as usize as u64),
+    |data| wake(data as usize as u64),
+    |_| {},
+);
+
+fn wake(task: u64) {
+    let _ = READY.try_with(|r| r.borrow_mut().push_back(task));
+}
+
+fn waker_of(task: u64) -> Waker {
+    // The task's number is the whole waker: nothing is owned, nothing is freed.
+    unsafe { Waker::from_raw(RawWaker::new(task as usize as *const (), &VTABLE)) }
+}
+
+fn spawn_with(context: TaskContext, future: impl Future<Output = ()> + 'static) {
+    let id = RT.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        rt.next_task += 1;
+        let id = rt.next_task;
+        rt.tasks.insert(id, Task { future: Box::pin(future), context });
+        id
+    });
+    wake(id);
+}
+
+/// Starts a task of the module's own (a subscription's loop, something to
+/// finish after the reply). It runs for the same sender and origin as the
+/// task that starts it. A failure is logged.
+pub fn spawn(future: impl Future<Output = Result<()>> + 'static) {
+    let context = CURRENT.with(|c| c.borrow().clone()).unwrap_or_default();
+    spawn_with(TaskContext { request: 0, ..context }, async move {
+        if let Err(error) = future.await {
+            log(&format!("task failed: {error}"));
+        }
+    });
+}
+
+/// Runs every task that can run until all of them wait.
+fn run() {
+    loop {
+        let Some(id) = READY.with(|r| r.borrow_mut().pop_front()) else { break };
+        // Out of the table while it runs: the task may spawn, send and wait.
+        let Some(mut task) = RT.with(|rt| rt.borrow_mut().tasks.remove(&id)) else { continue };
+        let waker = waker_of(id);
+        let previous = CURRENT.with(|c| c.replace(Some(task.context.clone())));
+        let poll = task.future.as_mut().poll(&mut Context::from_waker(&waker));
+        CURRENT.with(|c| *c.borrow_mut() = previous);
+        if poll.is_pending() {
+            RT.with(|rt| rt.borrow_mut().tasks.insert(id, task));
+        }
+    }
+}
+
+/// Wakes whoever waits past its deadline: it finds the time gone when it runs.
+fn expire() {
+    let now = now_ms();
+    let wakers: Vec<Waker> = RT.with(|rt| {
+        rt.borrow_mut()
+            .waits
+            .values_mut()
+            .filter(|w| w.deadline != 0 && now >= w.deadline)
+            .filter_map(|w| w.waker.take())
+            .collect()
+    });
+    for waker in wakers {
+        waker.wake();
+    }
+}
+
+/// One envelope in. Runs tasks until all wait.
+pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
+    expire();
+    if let Some(request) = envelope.in_reply_to {
+        let waker = RT.with(|rt| {
+            let mut rt = rt.borrow_mut();
+            match rt.waits.get_mut(&request) {
+                Some(wait) => {
+                    wait.replies.push_back(Reply { method: envelope.method, body: envelope.body });
+                    wait.waker.take()
+                }
+                None => {
+                    rt.stale_dropped += 1;
+                    None
+                }
+            }
+        });
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        run();
+        return;
+    }
+    if envelope.method == LOGIN && envelope.from == crate::envelope::HOST {
+        // Once in an instance's life: who, as what, on which network.
+        if let Ok((user, service, chain)) = psio::from_pssz::<(String, String, String)>(&envelope.body) {
+            RT.with(|rt| {
+                let mut rt = rt.borrow_mut();
+                rt.instance = envelope.instance;
+                rt.user = user;
+                rt.service = service;
+                rt.chain = chain;
+            });
+        }
+    }
+    let context = TaskContext {
+        sender: envelope.from.clone(),
+        origin: envelope.origin.clone().unwrap_or_default(),
+        request: envelope.request,
+    };
+    let (request, from, method) = (envelope.request, envelope.from.clone(), envelope.method.clone());
+    let incoming = Incoming { from: envelope.from, method: envelope.method, body: envelope.body };
+    spawn_with(context, async move {
+        let result = dispatcher(incoming).await;
+        if request == 0 {
+            // A notification has nobody to tell. A module need not know
+            // every notification it is sent (a login it does nothing on).
+            if let Err(error) = result {
+                if !error.is_unknown_method() {
+                    log(&format!("{method}: {error}"));
+                }
+            }
+            return;
+        }
+        let (method, body) = match result {
+            Ok(body) => (OK, body),
+            Err(error) => (ERROR, psio::to_pssz(&error.to_string())),
+        };
+        send(&Envelope {
+            instance: instance(),
+            in_reply_to: Some(request),
+            to: from,
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        });
+    });
+    run();
+}
+
+/// A reply's meaning.
+pub(crate) fn outcome(reply: Reply) -> (bool, Result<Vec<u8>>) {
+    match reply.method.as_str() {
+        OK => (true, Ok(reply.body)),
+        NEXT => (false, Ok(reply.body)),
+        _ => (
+            true,
+            Err(Error::from(psio::from_pssz::<String>(&reply.body).unwrap_or_else(|_| "failed".to_string()))),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------
+// The exports (see `export!`)
+
+pub fn alloc(len: usize) -> *mut u8 {
+    let mut buffer = Vec::<u8>::with_capacity(len.max(1));
+    let ptr = buffer.as_mut_ptr();
+    std::mem::forget(buffer);
+    ptr
+}
+
+/// # Safety
+/// `ptr` came from [`alloc`] with at least `len`, and `len` bytes were written.
+pub unsafe fn deliver_raw(ptr: *mut u8, len: usize, dispatcher: Dispatcher) {
+    let bytes = Vec::from_raw_parts(ptr, len, len.max(1));
+    match psio::from_pssz::<Envelope>(&bytes) {
+        Ok(envelope) => deliver(envelope, dispatcher),
+        Err(error) => log(&format!("not an envelope: {error}")),
+    }
+}
+
+/// # Safety
+/// `out` is 0, or came from [`alloc`] with at least the length this returns.
+pub unsafe fn schema_raw(out: *mut u8, schema: &[u8]) -> usize {
+    if !out.is_null() {
+        std::ptr::copy_nonoverlapping(schema.as_ptr(), out, schema.len());
+    }
+    schema.len()
+}
+
+// ---------------------------------------------------------------------
+
+/// The host, for a module built natively: what it sent, and the clock.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod testing {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static OUTBOX: RefCell<VecDeque<Envelope>> = RefCell::new(VecDeque::new());
+        pub(super) static LOG: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        pub(super) static NOW: Cell<u64> = const { Cell::new(1_000) };
+    }
+
+    /// A module as new: no tasks, no waits, nothing sent, nobody signed in.
+    pub fn reset() {
+        RT.with(|rt| *rt.borrow_mut() = Runtime::default());
+        READY.with(|r| r.borrow_mut().clear());
+        OUTBOX.with(|o| o.borrow_mut().clear());
+        LOG.with(|l| l.borrow_mut().clear());
+        NOW.with(|n| n.set(1_000));
+        crate::table::reset_transient();
+    }
+
+    pub fn set_now(ms: u64) {
+        NOW.with(|n| n.set(ms));
+    }
+
+    pub fn advance(ms: u64) {
+        NOW.with(|n| n.set(n.get() + ms));
+    }
+
+    /// What the module sent since the last call, in order.
+    pub fn sent() -> Vec<Envelope> {
+        OUTBOX.with(|o| o.borrow_mut().drain(..).collect())
+    }
+
+    pub fn logged() -> Vec<String> {
+        LOG.with(|l| l.borrow_mut().drain(..).collect())
+    }
+
+    pub fn tasks() -> usize {
+        RT.with(|rt| rt.borrow().tasks.len())
+    }
+
+    pub fn waits() -> usize {
+        RT.with(|rt| rt.borrow().waits.len())
+    }
+
+    /// The broker's first message.
+    pub fn login(dispatcher: Dispatcher, user: &str, service: &str, chain: &str) {
+        let args = (user.to_string(), service.to_string(), chain.to_string());
+        deliver(
+            Envelope {
+                instance: 1,
+                from: crate::envelope::HOST.to_string(),
+                to: service.to_string(),
+                method: LOGIN.to_string(),
+                body: psio::to_pssz(&args),
+                ..Envelope::default()
+            },
+            dispatcher,
+        );
+    }
+
+    /// A request from `from`, numbered `request` by the broker.
+    pub fn request(dispatcher: Dispatcher, from: &str, request: u64, method: &str, body: Vec<u8>) {
+        deliver(
+            Envelope {
+                instance: instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(crate::envelope::app_of(from).to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            dispatcher,
+        );
+    }
+
+    /// A reply to what the module asked as request `to_request`.
+    pub fn reply(dispatcher: Dispatcher, to_request: u64, method: &str, body: Vec<u8>) {
+        deliver(
+            Envelope {
+                instance: instance(),
+                in_reply_to: Some(to_request),
+                from: crate::envelope::HOST.to_string(),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            dispatcher,
+        );
+    }
+
+    /// Lets time be noticed: what a delivery does before anything else.
+    pub fn tick() {
+        expire();
+        run();
+    }
+}

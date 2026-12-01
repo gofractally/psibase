@@ -1,0 +1,219 @@
+//! Tables: a module's state, declared and used as a service's is.
+//!
+//! Two kinds, one API. A *transient* table is in the module's linear memory
+//! (a mirror of chain state, rebuilt from the node). A *persistent* table is
+//! kept by the host, for the device, and every operation on it is a message.
+//! Which kind a table is, is one word of its declaration ([`table!`]); every
+//! call is `async` for both (a transient table answers at once).
+//!
+//! Between two awaits another task may run. A read, a wait, then a write of
+//! the same row can lose somebody else's update: use [`Table::put_if`] (a
+//! write conditional on what was read) or a [`Batch`] (writes applied
+//! together, or not at all).
+
+use crate::host;
+use crate::page::{Connection, Page};
+use crate::store::{Store, Write};
+use crate::{Error, Result};
+use psio::key::KeyPack;
+use psio::pssz::{PsszPack, PsszUnpack};
+use psio::Pssz;
+use std::cell::RefCell;
+use std::marker::PhantomData;
+
+/// A row type and the table it lives in.
+pub trait Row: PsszPack<Pssz> + PsszUnpack<Pssz> + Sized {
+    /// The table's name: unique within the module.
+    const NAME: &'static str;
+    /// Kept by the host (true) or in linear memory (false).
+    const PERSISTENT: bool;
+    type Key: KeyPack;
+    fn key(&self) -> Self::Key;
+}
+
+thread_local! {
+    static TRANSIENT: RefCell<Store> = RefCell::new(Store::default());
+}
+
+pub(crate) fn reset_transient() {
+    TRANSIENT.with(|s| *s.borrow_mut() = Store::default());
+}
+
+/// Empties every transient table: before rebuilding from the node.
+pub fn clear_transient() {
+    reset_transient();
+}
+
+/// The handle of a table. It holds nothing: `Table::<Balance>::new()`
+/// anywhere names the same table.
+pub struct Table<R: Row>(PhantomData<R>);
+
+impl<R: Row> Default for Table<R> {
+    fn default() -> Self {
+        Table(PhantomData)
+    }
+}
+
+fn unpack<R: Row>(bytes: &[u8]) -> Result<R> {
+    psio::from_pssz::<R>(bytes).map_err(Error::from)
+}
+
+async fn apply(persistent: bool, writes: Vec<Write>) -> Result<bool> {
+    if persistent {
+        host::proxy().table_apply(writes).await
+    } else {
+        Ok(TRANSIENT.with(|s| s.borrow_mut().apply(&writes)))
+    }
+}
+
+impl<R: Row> Table<R> {
+    pub const fn new() -> Table<R> {
+        Table(PhantomData)
+    }
+
+    pub async fn get(&self, key: &R::Key) -> Result<Option<R>> {
+        let key = psio::to_key(key);
+        let row = if R::PERSISTENT {
+            host::proxy().table_get(R::NAME.to_string(), key).await?
+        } else {
+            TRANSIENT.with(|s| s.borrow().get(R::NAME, &key))
+        };
+        row.map(|bytes| unpack::<R>(&bytes)).transpose()
+    }
+
+    /// Writes the row under its key, replacing what was there.
+    pub async fn put(&self, row: &R) -> Result<()> {
+        apply(R::PERSISTENT, vec![self.write(row)]).await.map(|_| ())
+    }
+
+    pub async fn erase(&self, key: &R::Key) -> Result<()> {
+        apply(R::PERSISTENT, vec![self.erasure(key)]).await.map(|_| ())
+    }
+
+    /// Writes `row` only if the row under its key is still `expected`
+    /// (`None`: still absent). `false`: somebody changed it; read again.
+    pub async fn put_if(&self, row: &R, expected: Option<&R>) -> Result<bool> {
+        let mut write = self.write(row);
+        write.check = true;
+        write.expect = expected.map(|row| psio::to_pssz(row));
+        apply(R::PERSISTENT, vec![write]).await
+    }
+
+    /// A page of the table in the order of its primary key.
+    pub async fn range(&self, page: Page) -> Result<Connection<R>> {
+        let rows = if R::PERSISTENT {
+            host::proxy().table_range(R::NAME.to_string(), page).await?
+        } else {
+            TRANSIENT.with(|s| s.borrow().range(R::NAME, &page))?
+        };
+        rows.try_map(|bytes| unpack::<R>(&bytes))
+    }
+
+    /// How many rows a transient table holds. (A persistent table is not
+    /// counted: it need not fit in anything.)
+    pub fn len(&self) -> usize {
+        if R::PERSISTENT {
+            0
+        } else {
+            TRANSIENT.with(|s| s.borrow().len(R::NAME))
+        }
+    }
+
+    /// The write `put` makes, for a [`Batch`].
+    pub fn write(&self, row: &R) -> Write {
+        Write {
+            table: R::NAME.to_string(),
+            key: psio::to_key(&row.key()),
+            value: Some(psio::to_pssz(row)),
+            check: false,
+            expect: None,
+        }
+    }
+
+    pub fn erasure(&self, key: &R::Key) -> Write {
+        Write { table: R::NAME.to_string(), key: psio::to_key(key), value: None, check: false, expect: None }
+    }
+}
+
+/// Writes applied together: all, or (if a condition fails) none. A batch is
+/// of transient tables or of persistent ones, not of both: the two are kept
+/// in different places.
+#[derive(Default)]
+pub struct Batch {
+    writes: Vec<Write>,
+    persistent: Option<bool>,
+    mixed: bool,
+}
+
+impl Batch {
+    pub fn new() -> Batch {
+        Batch::default()
+    }
+
+    fn kind<R: Row>(&mut self) {
+        match self.persistent {
+            None => self.persistent = Some(R::PERSISTENT),
+            Some(kind) if kind != R::PERSISTENT => self.mixed = true,
+            _ => {}
+        }
+    }
+
+    pub fn put<R: Row>(mut self, row: &R) -> Batch {
+        self.kind::<R>();
+        self.writes.push(Table::<R>::new().write(row));
+        self
+    }
+
+    /// The whole batch is applied only if this row is still `expected`.
+    pub fn put_if<R: Row>(mut self, row: &R, expected: Option<&R>) -> Batch {
+        self.kind::<R>();
+        let mut write = Table::<R>::new().write(row);
+        write.check = true;
+        write.expect = expected.map(|row| psio::to_pssz(row));
+        self.writes.push(write);
+        self
+    }
+
+    pub fn erase<R: Row>(mut self, key: &R::Key) -> Batch {
+        self.kind::<R>();
+        self.writes.push(Table::<R>::new().erasure(key));
+        self
+    }
+
+    /// `false`: a condition failed and nothing was written.
+    pub async fn commit(self) -> Result<bool> {
+        if self.mixed {
+            return Err(Error::new("a batch is of transient tables or of persistent ones, not both"));
+        }
+        apply(self.persistent.unwrap_or(false), self.writes).await
+    }
+}
+
+/// Declares the table a row type lives in.
+///
+/// ```ignore
+/// #[derive(Clone, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+/// pub struct Balance { pub token: u32, pub own: u64 }
+/// table!(Balance, transient, u32, |row| row.token);
+/// table!(Watched, persistent, u32, |row| row.token);
+/// ```
+#[macro_export]
+macro_rules! table {
+    ($row:ty, transient, $key:ty, |$r:ident| $expr:expr) => {
+        $crate::table!(@impl $row, false, $key, $r, $expr);
+    };
+    ($row:ty, persistent, $key:ty, |$r:ident| $expr:expr) => {
+        $crate::table!(@impl $row, true, $key, $r, $expr);
+    };
+    (@impl $row:ty, $persistent:expr, $key:ty, $r:ident, $expr:expr) => {
+        impl $crate::table::Row for $row {
+            const NAME: &'static str = stringify!($row);
+            const PERSISTENT: bool = $persistent;
+            type Key = $key;
+            fn key(&self) -> $key {
+                let $r = self;
+                $expr
+            }
+        }
+    };
+}

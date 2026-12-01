@@ -1,0 +1,302 @@
+//! A terminal view's side of the screen.
+//!
+//! A view is a module like its plugin: keys, mouse, resizes and its plugin's
+//! events come in; frames for its part of the screen and requests to its
+//! plugin go out. The client owns the terminal: it puts the frame on the
+//! screen inside its own border, and draws every question itself.
+//!
+//! The interface is low level, a grid of cells; a view brings its widgets.
+//! With the feature `view`, [`Screen`] is a `ratatui` terminal whose back
+//! end draws into a [`Frame`] and sends it.
+
+use crate::call::Notify;
+use crate::envelope::HOST;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// A colour of a cell, as one number: 0 the terminal's default; 1 to 16 the
+/// named colours (black, red, green, yellow, blue, magenta, cyan, gray,
+/// dark gray, light red, light green, light yellow, light blue, light
+/// magenta, light cyan, white); `0x0100_00NN` colour NN of the 256;
+/// `0x02RR_GGBB` true colour.
+///
+/// One band of hues (caution orange) is the client's own: a cell a view
+/// draws in it is moved to the nearest colour outside it.
+pub type Color = u32;
+
+pub const COLOR_DEFAULT: Color = 0;
+pub const fn indexed(n: u8) -> Color {
+    0x0100_0000 | n as u32
+}
+pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    0x0200_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32
+}
+
+pub mod style {
+    pub const BOLD: u16 = 1;
+    pub const DIM: u16 = 2;
+    pub const ITALIC: u16 = 4;
+    pub const UNDERLINE: u16 = 8;
+    pub const REVERSE: u16 = 16;
+}
+
+/// Text in one style starting at one cell. It stays on its row.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Run {
+    pub x: u16,
+    pub y: u16,
+    pub text: String,
+    pub fg: Color,
+    pub bg: Color,
+    pub style: u16,
+}
+
+/// What a view's region shows: everything, each time (cells no run covers
+/// are blank).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Frame {
+    pub cols: u16,
+    pub rows: u16,
+    pub runs: Vec<Run>,
+    /// Where the text cursor is shown, if it is.
+    pub cursor: Option<(u16, u16)>,
+}
+
+/// A key. `code` is the character typed ("a", "A", ":", " ") or a name:
+/// Enter, Esc, Tab, BackTab, Backspace, Delete, Up, Down, Left, Right, Home,
+/// End, PageUp, PageDown, F1 to F12.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Key {
+    pub code: String,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+/// The mouse, in cells of the view's region. `kind`: down, up, drag,
+/// scroll-up, scroll-down.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Mouse {
+    pub kind: String,
+    pub x: u16,
+    pub y: u16,
+}
+
+pub mod view {
+    use super::*;
+    crate::interface! {
+        /// What the client tells a view.
+        pub trait Api = "view" {
+            /// The size of the view's region: first once, then at every change.
+            fn resize(cols: u16, rows: u16);
+            fn key(key: Key);
+            fn mouse(mouse: Mouse);
+        }
+    }
+}
+
+pub mod screen {
+    use super::*;
+    crate::interface! {
+        /// What a view tells the client. All are notifications.
+        pub trait Api = "term" {
+            /// The view's region, whole.
+            fn frame(frame: Frame);
+            /// A line for the client's status bar: the keys that do something here.
+            fn hint(text: String);
+            /// The view is done; the client leaves it.
+            fn quit();
+        }
+    }
+}
+
+/// The client's screen, for a view: `term::client().frame(frame)`.
+pub fn client() -> screen::api::Proxy<Notify> {
+    screen::api::Proxy(Notify::new(HOST))
+}
+
+#[cfg(feature = "view")]
+pub use ratatui_backend::{FrameBackend, Screen};
+
+#[cfg(feature = "view")]
+mod ratatui_backend {
+    use super::*;
+    use ratatui::backend::{Backend, ClearType, WindowSize};
+    use ratatui::buffer::{Buffer, Cell};
+    use ratatui::layout::{Position, Rect, Size};
+    use ratatui::style::{Color as RColor, Modifier};
+    use std::io;
+
+    fn color(c: RColor) -> Color {
+        match c {
+            RColor::Reset => COLOR_DEFAULT,
+            RColor::Black => 1,
+            RColor::Red => 2,
+            RColor::Green => 3,
+            RColor::Yellow => 4,
+            RColor::Blue => 5,
+            RColor::Magenta => 6,
+            RColor::Cyan => 7,
+            RColor::Gray => 8,
+            RColor::DarkGray => 9,
+            RColor::LightRed => 10,
+            RColor::LightGreen => 11,
+            RColor::LightYellow => 12,
+            RColor::LightBlue => 13,
+            RColor::LightMagenta => 14,
+            RColor::LightCyan => 15,
+            RColor::White => 16,
+            RColor::Indexed(n) => indexed(n),
+            RColor::Rgb(r, g, b) => rgb(r, g, b),
+        }
+    }
+
+    fn modifiers(m: Modifier) -> u16 {
+        let mut bits = 0;
+        for (modifier, bit) in [
+            (Modifier::BOLD, style::BOLD),
+            (Modifier::DIM, style::DIM),
+            (Modifier::ITALIC, style::ITALIC),
+            (Modifier::UNDERLINED, style::UNDERLINE),
+            (Modifier::REVERSED, style::REVERSE),
+        ] {
+            if m.contains(modifier) {
+                bits |= bit;
+            }
+        }
+        bits
+    }
+
+    /// The frame a buffer shows: runs of cells in one style, blanks in the
+    /// default style left out.
+    pub fn frame_of(buffer: &Buffer, cursor: Option<(u16, u16)>) -> Frame {
+        let area = buffer.area;
+        let mut runs: Vec<Run> = Vec::new();
+        for y in 0..area.height {
+            let mut open: Option<Run> = None;
+            let mut next_x = 0u16;
+            for x in 0..area.width {
+                let cell = &buffer[(area.x + x, area.y + y)];
+                let symbol = cell.symbol();
+                let (fg, bg, st) = (color(cell.fg), color(cell.bg), modifiers(cell.modifier));
+                let blank = (symbol == " " || symbol.is_empty()) && bg == 0 && st & (style::REVERSE | style::UNDERLINE) == 0;
+                if blank {
+                    if let Some(run) = open.take() {
+                        runs.push(run);
+                    }
+                    continue;
+                }
+                match &mut open {
+                    Some(run) if run.fg == fg && run.bg == bg && run.style == st && next_x == x => {
+                        run.text.push_str(symbol);
+                    }
+                    _ => {
+                        if let Some(run) = open.take() {
+                            runs.push(run);
+                        }
+                        open = Some(Run { x, y, text: symbol.to_string(), fg, bg, style: st });
+                    }
+                }
+                next_x = x + 1;
+            }
+            if let Some(run) = open.take() {
+                runs.push(run);
+            }
+        }
+        Frame { cols: area.width, rows: area.height, runs, cursor }
+    }
+
+    /// A ratatui back end that draws into a buffer and, when flushed, sends
+    /// it to the client as a frame.
+    pub struct FrameBackend {
+        buffer: Buffer,
+        cursor: Position,
+        cursor_shown: bool,
+    }
+
+    impl FrameBackend {
+        pub fn new(cols: u16, rows: u16) -> FrameBackend {
+            FrameBackend {
+                buffer: Buffer::empty(Rect::new(0, 0, cols, rows)),
+                cursor: Position::new(0, 0),
+                cursor_shown: false,
+            }
+        }
+        pub fn resize(&mut self, cols: u16, rows: u16) {
+            self.buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
+        }
+        pub fn frame(&self) -> Frame {
+            frame_of(&self.buffer, self.cursor_shown.then_some((self.cursor.x, self.cursor.y)))
+        }
+    }
+
+    impl Backend for FrameBackend {
+        fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+        where
+            I: Iterator<Item = (u16, u16, &'a Cell)>,
+        {
+            let area = self.buffer.area;
+            for (x, y, cell) in content {
+                if x < area.width && y < area.height {
+                    self.buffer[(x, y)] = cell.clone();
+                }
+            }
+            Ok(())
+        }
+        fn hide_cursor(&mut self) -> io::Result<()> {
+            self.cursor_shown = false;
+            Ok(())
+        }
+        fn show_cursor(&mut self) -> io::Result<()> {
+            self.cursor_shown = true;
+            Ok(())
+        }
+        fn get_cursor_position(&mut self) -> io::Result<Position> {
+            Ok(self.cursor)
+        }
+        fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+            self.cursor = position.into();
+            Ok(())
+        }
+        fn clear(&mut self) -> io::Result<()> {
+            self.buffer.reset();
+            Ok(())
+        }
+        fn clear_region(&mut self, _clear_type: ClearType) -> io::Result<()> {
+            self.buffer.reset();
+            Ok(())
+        }
+        fn size(&self) -> io::Result<Size> {
+            Ok(Size::new(self.buffer.area.width, self.buffer.area.height))
+        }
+        fn window_size(&mut self) -> io::Result<WindowSize> {
+            let size = Size::new(self.buffer.area.width, self.buffer.area.height);
+            Ok(WindowSize { columns_rows: size, pixels: Size::new(0, 0) })
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            client().frame(self.frame());
+            Ok(())
+        }
+    }
+
+    /// A view's screen: a ratatui terminal on the client's region.
+    pub struct Screen {
+        terminal: ratatui::Terminal<FrameBackend>,
+    }
+
+    impl Screen {
+        pub fn new(cols: u16, rows: u16) -> Screen {
+            Screen { terminal: ratatui::Terminal::new(FrameBackend::new(cols, rows)).expect("a buffer") }
+        }
+        pub fn resize(&mut self, cols: u16, rows: u16) {
+            self.terminal.backend_mut().resize(cols, rows);
+            let _ = self.terminal.resize(Rect::new(0, 0, cols, rows));
+        }
+        pub fn size(&self) -> (u16, u16) {
+            let size = self.terminal.backend().size().unwrap_or_default();
+            (size.width, size.height)
+        }
+        /// Draws and sends the frame.
+        pub fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) {
+            let _ = self.terminal.draw(render);
+        }
+    }
+}
