@@ -156,6 +156,24 @@ const step = async (id, label, p, fn) => {
         return false;
     }
 };
+/**
+ * Opens `url` in `page`. A page that is in the middle of taking itself
+ * somewhere (an app having itself entered again goes by way of the
+ * sign-in page and back) cuts a navigation short; it is let finish and
+ * the navigation is made again.
+ */
+const visit = async (page, url, options) => {
+    for (let attempt = 0; ; ++attempt) {
+        try {
+            return await page.goto(url, options);
+        } catch (e) {
+            if (attempt >= 3 || !/interrupted by another navigation/.test(e.message)) throw e;
+            await page.waitForLoadState("load").catch(() => {});
+            await page.waitForTimeout(500);
+        }
+    }
+};
+
 const check = (condition, message) => {
     if (!condition) throw new Error(message);
 };
@@ -171,7 +189,7 @@ const shot = async (page, name, options = {}) => {
  * exist on this device, choosing it if it does.
  */
 const enter = async (page, url, name, host = new URL(url).host) => {
-    await page.goto(url);
+    await visit(page, url);
     const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
     const end = Date.now() + 120000;
     const did = new Set();
@@ -289,7 +307,7 @@ if (
     !(await step("0b", `B, not signed in, visits ${HOME}/ and is served the landing page (www is public, gofractally/psibase#2329); signs up as ${B} from it and lands on the home page`, b, async (page) => {
         const first = await api.get(`${HOME}/`, { maxRedirects: 0, headers: { Accept: "text/html" } });
         check(first.status() === 200 && (await first.text()).includes('id="landing"'), `a signed-out GET answered ${first.status()} ${first.headers()["location"] ?? ""}`);
-        await page.goto(`${HOME}/`);
+        await visit(page, `${HOME}/`);
         const signIn = await page.locator("#landing .lp-hero [data-sign-in]").first().getAttribute("href");
         check(signIn?.includes(`${SUPERVISOR_HOST}/sign-in.html`), `the landing page's call to action goes to ${signIn}`);
         await enter(page, signIn, B, new URL(HOME).host);
@@ -336,7 +354,7 @@ await step("i", "B makes a second account at the home page: the wallet, which ha
         await w.getByText(name, { exact: true }).first().waitFor({ timeout: T });
         await w.close();
     };
-    await page.goto(`${signIn}?step=manage&app=www&path=/&account=${B}`);
+    await visit(page, `${signIn}?step=manage&app=www&path=/&account=${B}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     // A new account is always made the same way: a name on the first
     // screen, a passkey of its own, then created by the account signed in.
@@ -348,7 +366,7 @@ await step("i", "B makes a second account at the home page: the wallet, which ha
     await page.locator(`#acct-list button:has-text("with ${B}")`).click({ timeout: 60000 });
     await home("after creating the second account");
     await walletAs(B2);
-    await page.goto(`${signIn}?step=account&app=www&path=/`);
+    await visit(page, `${signIn}?step=account&app=www&path=/`);
     await page.click(`text=Continue as ${B}`);
     await home("after switching back");
     const sub = async (host) => {
@@ -361,7 +379,7 @@ await step("i", "B makes a second account at the home page: the wallet, which ha
     await walletAs(B2);
     // Switched at the wallet, it is the first; the home page is not touched.
     const w = await b.newPage();
-    await w.goto(`${signIn}?step=account&app=tokens2&path=/`);
+    await visit(w, `${signIn}?step=account&app=tokens2&path=/`);
     await w.click(`text=Continue as ${B}`);
     await w.waitForURL((u) => u.host === new URL(WALLET).host, { timeout: 60000 });
     await see(w, "Your tokens", 60000);
@@ -426,7 +444,7 @@ await step("i2", "the wallet's account menu lists the other account it has been 
     // An address cannot switch an app to an account it has never been
     // entered as: the sign-in app asks, as for any first entry.
     const probe = await b.newPage();
-    await probe.goto(`https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=chainmail&path=/&switch=${B2}`);
+    await visit(probe, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=chainmail&path=/&switch=${B2}`);
     await probe.locator('#acct-list button:has-text("Continue as")').first().waitFor({ timeout: T });
     await probe.waitForTimeout(1500);
     check(new URL(probe.url()).host === SUPERVISOR_HOST, `the app was entered without asking: ${probe.url()}`);
@@ -460,7 +478,7 @@ const holdSupervisor = async (route) => {
 await home.route((url) => url.host === SUPERVISOR_HOST, holdSupervisor);
 
 await step("a", "the shell is painted BEFORE the supervisor's frame has loaded: header, status strip saying Connecting, the three sections, placeholders, Featured", b, async (page) => {
-    await page.goto(`${HOME}/`, { waitUntil: "domcontentloaded" });
+    await visit(page, `${HOME}/`, { waitUntil: "domcontentloaded" });
     // The page asks for the supervisor's frame only after it has painted;
     // the request is held here and not answered.
     const end = Date.now() + 20000;
@@ -605,7 +623,7 @@ await step("h", "How this page loaded lists the supervisor's counters; the page 
     try {
         await phone.setViewportSize({ width: 390, height: 844 });
         await phone.emulateMedia({ colorScheme: "dark" });
-        await phone.goto(`${HOME}/`);
+        await visit(phone, `${HOME}/`);
         await tokensCard(phone).and(phone.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
         await phone.getByText("Nothing has happened since you opened this page").waitFor({ timeout: T });
         const fits = await phone.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
@@ -693,19 +711,19 @@ await step("s2", "the app sends B to the wallet to ask: the wallet shows the app
     const back = `${HOME}/?shop=1`;
     const ask = (query) => `${WALLET}/permission-request?app=www&token=${token}&${query}`;
     const allow = main(bWallet).getByRole("button", { name: "Allow", exact: true });
-    await bWallet.goto(ask("each=2&days=30"));
+    await visit(bWallet, ask("each=2&days=30"));
     await main(bWallet).locator('[data-testid="permission-problem"]').getByText("It does not say how much may be taken in all.").waitFor({ timeout: 60000 });
     check((await allow.count()) === 0, "a request that does not say everything can be allowed");
     // Asked as an account this wallet is not.
-    await bWallet.goto(ask(`each=2&total=5&days=30&user=${A}`));
+    await visit(bWallet, ask(`each=2&total=5&days=30&user=${A}`));
     await main(bWallet).locator('[data-testid="permission-other-account"]').getByText(`asked as ${A}`).waitFor({ timeout: 60000 });
     check(await allow.isDisabled(), "a request made as another account can be allowed");
     // Less in all than one payment.
-    await bWallet.goto(ask("each=6&total=5&days=30"));
+    await visit(bWallet, ask("each=6&total=5&days=30"));
     await main(bWallet).locator('[data-testid="permission-problem"]').getByText("less in all than for one payment").waitFor({ timeout: 60000 });
     check(await allow.isDisabled(), "limits that make no sense can be allowed");
     // As the app asks it.
-    await bWallet.goto(ask(`each=2&total=5&days=30&user=${B}&return=${encodeURIComponent(back)}`));
+    await visit(bWallet, ask(`each=2&total=5&days=30&user=${B}&return=${encodeURIComponent(back)}`));
     const box = main(bWallet).locator('[data-testid="permission-request"]');
     await box.getByText("www", { exact: true }).waitFor({ timeout: 60000 });
     await box.locator('[data-testid="permission-each"]').getByText(`2.0000 Token #${token}`).waitFor({ timeout: T });
@@ -719,7 +737,7 @@ await step("s2", "the app sends B to the wallet to ask: the wallet shows the app
     const left = bWallet.waitForRequest((r) => r.url().startsWith(`${back}&status=allowed`), { timeout: 60000 });
     await allow.click();
     const went = (await left).url();
-    await bWallet.goto(`${WALLET}/settings`);
+    await visit(bWallet, `${WALLET}/settings`);
     await standingRow().getByText(`Up to 2.0000 Token #${token} in one payment, 5.0000 in any 30 days`).waitFor({ timeout: 60000 });
     await standingRow().locator('[data-testid="standing-taken"]').getByText("Taken: 0.0000").waitFor({ timeout: T });
     return `sent back to ${went}; ${file}`;
@@ -753,7 +771,7 @@ await step("s3", "the app takes payments with nobody asked and no visit to the w
     check(new URL(appTab.url()).host === new URL(HOME).host, `the app's tab was taken to ${appTab.url()}`);
     check(appTab.seen.requests.filter((r) => r.navigation && r.main).length === navigations, "the app's tab went somewhere to pay");
     // The wallet shows what was taken, with what each was for.
-    await bWallet.goto(`${WALLET}/settings`);
+    await visit(bWallet, `${WALLET}/settings`);
     await standingRow().locator('[data-testid="standing-taken"]').getByText("Taken: 3.5000").waitFor({ timeout: 60000 });
     await standingRow().locator('[data-testid="standing-taken"]').getByText("Left for now: 1.5000").waitFor({ timeout: T });
     await standingRow().locator('[data-testid="standing-payments"] summary').click();
@@ -763,14 +781,14 @@ await step("s3", "the app takes payments with nobody asked and no visit to the w
 });
 
 await step("s4", "asked again with wider limits, the wallet says what the app already may take and has taken, and what it took stays counted; B takes the permission back in Settings and the app is refused at once", b, async () => {
-    await bWallet.goto(`${WALLET}/permission-request?app=www&token=${token}&each=3&total=10&days=7`);
+    await visit(bWallet, `${WALLET}/permission-request?app=www&token=${token}&each=3&total=10&days=7`);
     const existing = main(bWallet).locator('[data-testid="permission-existing"]');
     await existing.getByText("has taken 3.5000 of that").waitFor({ timeout: 60000 });
     await main(bWallet).getByRole("button", { name: "Allow", exact: true }).click();
     await main(bWallet).locator('[data-testid="permission-allowed"]').waitFor({ timeout: 60000 });
     const wider = await fromApp(appTab, "standing", "mine", [token]);
     check(wider.ok?.each === "3.0000" && wider.ok?.taken === "3.5000" && wider.ok?.left === "6.5000" && wider.ok?.days === 7, `after asking again: ${show(wider.ok ?? wider.error)}`);
-    await bWallet.goto(`${WALLET}/settings`);
+    await visit(bWallet, `${WALLET}/settings`);
     await standingRow().getByRole("button", { name: "Take back" }).click();
     await standingRow().waitFor({ state: "detached", timeout: 60000 });
     await main(bWallet).locator('[data-testid="standing"]').getByText("No app takes payments without asking you.").waitFor({ timeout: T });
@@ -803,7 +821,7 @@ await step("w1", "the wallet's session cookie is lost while its page is open: th
         if (frame === bWallet.mainFrame()) visits.push(new URL(frame.url()).host);
     };
     try {
-        await bWallet.goto(`${WALLET}/`);
+        await visit(bWallet, `${WALLET}/`);
         await see(bWallet, "Your tokens", 60000);
         check(await session(), "the wallet has no session cookie to lose");
         check((await whoami()).account === B, `the node takes the wallet for ${show(await whoami())}`);
@@ -836,7 +854,7 @@ await step("w1", "the wallet's session cookie is lost while its page is open: th
     } finally {
         bWallet.off("framenavigated", seen);
         // Leave the wallet with a session, whatever happened above.
-        await bWallet.goto(`https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens2&path=/&switch=${B}`).catch(() => {});
+        await visit(bWallet, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens2&path=/&switch=${B}`).catch(() => {});
         await bWallet.waitForURL((u) => u.host === walletHost, { timeout: 20000 }).catch(() => {});
     }
 });
@@ -855,7 +873,7 @@ await step("w2", "the wallet's cookie names another account while its page shows
         if (frame === bWallet.mainFrame()) visits.push(new URL(frame.url()).host);
     };
     try {
-        await bWallet.goto(`${WALLET}/`);
+        await visit(bWallet, `${WALLET}/`);
         await see(bWallet, "Your tokens", 60000);
         check((await whoami()).account === B, `the node takes the wallet for ${show(await whoami())}`);
         // As if the ten minutes since the page last had itself entered
@@ -878,7 +896,7 @@ await step("w2", "the wallet's cookie names another account while its page shows
         return `whoami said ${A}; entered again by way of ${SUPERVISOR_HOST}; whoami says ${B}`;
     } finally {
         bWallet.off("framenavigated", seen);
-        await bWallet.goto(`https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens2&path=/&switch=${B}`).catch(() => {});
+        await visit(bWallet, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens2&path=/&switch=${B}`).catch(() => {});
         await bWallet.waitForURL((u) => u.host === walletHost, { timeout: 20000 }).catch(() => {});
     }
 });
@@ -898,7 +916,7 @@ await step("g", "with the identity gate off too, a signed-out visitor gets the l
         const problems = [];
         page.on("console", (m) => m.type() === "error" && problems.push(m.text().slice(0, 200)));
         page.on("pageerror", (e) => problems.push(e.message.slice(0, 200)));
-        await page.goto(`${HOME}/`);
+        await visit(page, `${HOME}/`);
         // The landing page, whether or not the node requires an identity
         // (gofractally/psibase#2329): the home page is for an account.
         await page.locator("#landing h1").waitFor({ state: "visible", timeout: 60000 });
