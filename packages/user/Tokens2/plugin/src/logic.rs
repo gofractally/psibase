@@ -239,9 +239,10 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
         }
         args.push_str(&format!(", before: \"{after}\""));
     }
+    // `headBlock` beside it: the block both were read at.
     Ok(format!(
         "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         tokenId kind a b c d fromKind toKind tag amount memo }} }} pageInfo {{ hasPreviousPage }} }} }}"
+         tokenId kind a b c d fromKind toKind tag amount memo }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
     ))
 }
 
@@ -990,12 +991,15 @@ struct HistoryJson {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HistoryData {
     history: HistoryJson,
+    head_block: u32,
 }
 
-/// A page of history as the service answered: oldest first.
-pub struct RawHistory(HistoryJson);
+/// A page of history as the service answered: oldest first, and the
+/// block it was read at.
+pub struct RawHistory(HistoryJson, u32);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivityLine {
@@ -1020,11 +1024,13 @@ pub struct ActivityLine {
 pub struct ActivityPageData {
     pub items: Vec<ActivityLine>,
     pub next: String,
+    /// The block the page was read at: the history is complete up to it.
+    pub block: u32,
 }
 
 pub fn history_from_json(json: &str) -> Result<RawHistory> {
     let data: HistoryData = data(json)?;
-    Ok(RawHistory(data.history))
+    Ok(RawHistory(data.history, data.head_block))
 }
 
 impl RawHistory {
@@ -1073,7 +1079,7 @@ impl RawHistory {
             Some(oldest) if self.0.page_info.has_previous_page => oldest.cursor.clone(),
             _ => String::new(),
         };
-        Ok(ActivityPageData { items, next })
+        Ok(ActivityPageData { items, next, block: self.1 })
     }
 }
 

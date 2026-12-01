@@ -69,6 +69,17 @@ mod service {
         Ok(watch.into_iter().filter(|id| *id != 0).collect())
     }
 
+    /// The head block's number, as of this request: what every read made
+    /// while answering it sees.
+    fn head_block() -> u32 {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        kv_get::<StatusRow, _>(&native, &status_key())
+            .ok()
+            .flatten()
+            .and_then(|status| status.head)
+            .map_or(0, |head| head.header.blockNum)
+    }
+
     fn read_token(chain: &Chain, id: u32) -> Option<Token> {
         view::read_token(chain, id).map(|info| Token::new(id, &info))
     }
@@ -176,6 +187,17 @@ mod service {
                 .collect();
             found.reverse();
             found
+        }
+
+        /// The block this answer was read at: the head block. `history`
+        /// is complete up to it and no further. A block's history can be
+        /// read once the block is the head, and the event that tells a
+        /// page of a movement is sent before that, while its block is
+        /// still being built. So a page that was told of a movement in
+        /// block N asks for this beside `history`, and asks again while
+        /// it is below N.
+        async fn headBlock(&self) -> u32 {
+            head_block()
         }
 
         /// The stored history of `user`'s holdings: the events that name

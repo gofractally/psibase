@@ -572,6 +572,7 @@ impl Queries for Tokens2Plugin {
                 })
                 .collect(),
             next: page.next,
+            block: page.block,
         })
     }
 }

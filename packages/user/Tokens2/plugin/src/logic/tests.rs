@@ -392,7 +392,7 @@ fn history_names_each_movement_by_where_it_went() {
           "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"tag":"ab","amount":"2550","memo":"rent"}},
         {"cursor":9,"node":{"block":null,"tokenId":1,"kind":5,
           "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"tag":"ab","amount":"2550","memo":""}}
-      ],"pageInfo":{"hasPreviousPage":true}}}}"#;
+      ],"pageInfo":{"hasPreviousPage":true}},"headBlock":412}}"#;
     let raw = history_from_json(json).unwrap();
     assert_eq!(raw.token_ids(), vec![1]);
     let page = raw.page("bob", &BTreeMap::from([(1, 2)])).unwrap();
@@ -409,6 +409,13 @@ fn history_names_each_movement_by_where_it_went() {
     );
     assert_eq!((page.items[1].amount.as_str(), page.items[1].memo.as_str(), page.next.as_str()), ("25.50", "rent", "7"));
     assert_eq!(page.items[1].time, "2026-11-30T01:00:00Z");
+    // The block the page was read at, which the query asks for beside it:
+    // a reader told of a movement in a later block reads again.
+    assert_eq!(page.block, 412);
+    assert!(history_query("alice", 0, 0, "").unwrap().ends_with("headBlock }"));
+    // An answer without it is not a page: nothing could be said of how
+    // far it goes.
+    assert!(history_from_json(r#"{"data":{"history":{"edges":[],"pageInfo":{"hasPreviousPage":false}}}}"#).is_err());
 
     assert!(history_query("alice", 0, 0, "").unwrap().contains("last: 50"));
     assert!(history_query("alice", 3, 500, "42").unwrap().contains(r#"last: 100, tokenId: 3, before: "42""#));

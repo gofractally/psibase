@@ -100,7 +100,7 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
             // block": a block's events come a transaction at a time, so
             // the wallet can change twice within one block.
             if (before && activityChanged(before, wallet)) {
-                void refreshHistoryHead(queryClient, user);
+                void refreshHistoryHead(queryClient, user, wallet.block);
             }
         };
 

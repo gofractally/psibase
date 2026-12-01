@@ -2,9 +2,10 @@ import {
     type InfiniteData,
     type QueryClient,
     useInfiniteQuery,
+    useQueryClient,
 } from "@tanstack/react-query";
 
-import { mergeHead, readUntilSettled } from "@/lib/history-merge";
+import { mergeHead, readUntilAt } from "@/lib/history-merge";
 import QueryKey from "@/lib/query-keys";
 import { type ActivityPage, zActivityPage } from "@/lib/schemas";
 
@@ -33,27 +34,43 @@ const fetchPage = async (tokenId: number, after: string) => {
  * It is never refetched on a timer or on focus. `refreshHistoryHead` puts
  * new entries in front when the live wallet shows that something moved.
  */
-export const useHistory = (user: string, tokenId: number) =>
-    useInfiniteQuery({
+export const useHistory = (user: string, tokenId: number) => {
+    const queryClient = useQueryClient();
+    return useInfiniteQuery({
         queryKey: QueryKey.history(user, tokenId),
-        queryFn: ({ pageParam }) => fetchPage(tokenId, pageParam),
+        queryFn: async ({ pageParam }) => {
+            const page = await fetchPage(tokenId, pageParam);
+            // A list that is first read just after the wallet was told of
+            // a movement can be a block short like any other: it is read
+            // again once this answer is in place.
+            const block = wanted.get(user) ?? 0;
+            if (pageParam === "" && page.block < block) {
+                setTimeout(
+                    () => void refreshHistoryHead(queryClient, user, block),
+                    0,
+                );
+            }
+            return page;
+        },
         initialPageParam: "",
         getNextPageParam: (last) => last.next || undefined,
         staleTime: Infinity,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
     });
+};
 
 /**
  * Reads the first page again for each history list on screen and puts the
  * new entries in front. Lists that are not on screen are dropped, and are
- * read when they are next shown. Says whether any list gained an entry.
+ * read when they are next shown. Returns the block the answers were read
+ * at (the earliest, if they differ); `undefined` if nothing was read.
  */
 async function refreshOnce(
     queryClient: QueryClient,
     user: string,
-): Promise<boolean> {
-    let gained = false;
+): Promise<number | undefined> {
+    let at: number | undefined;
     const queries = queryClient
         .getQueryCache()
         .findAll({ queryKey: QueryKey.historyOf(user) });
@@ -63,64 +80,57 @@ async function refreshOnce(
             queryClient.removeQueries({ queryKey: key, exact: true });
             continue;
         }
-        // Not loaded yet: the read in progress gets the newest anyway.
+        // Not loaded yet: its own first read sees to it (`useHistory`).
         if (query.state.data === undefined) continue;
         try {
             const fresh = await fetchPage(key[2] as number, "");
             queryClient.setQueryData<InfiniteData<ActivityPage, string>>(
                 key,
-                (old) => {
-                    const merged = mergeHead(old, fresh);
-                    if (merged !== old) gained = true;
-                    return merged;
-                },
+                (old) => mergeHead(old, fresh),
             );
+            at = Math.min(at ?? fresh.block, fresh.block);
         } catch {
-            // The list stays as it was; the next change tries again.
+            // The list stays as it was; counted as not there yet, so that
+            // it is read again.
+            at = 0;
         }
     }
-    return gained;
+    return at;
 }
 
-// The node stores a block's history a moment after it streams the block's
-// events, so a read made the instant an event arrives can come back
-// without the entry the event is about. Seen in a browser: of 24
-// transfers in a row, the last was missing from the open list.
-//
-// And one read that gains an entry need not have gained the newest: the
-// events of a block come a transaction at a time, and a read made between
-// two of them, or one that an earlier call's read was still in flight
-// for, brings the first movement and not the second. So the lists are
-// read until a read that gains nothing follows one that gained. And that
-// only counts once the node has had time to store what it announced: an
-// event is sent when its transaction runs, its history is stored when the
-// block it ends up in is done, and between the two there can be most of
-// two blocks (seen: more than 1.7 s). A read before that which gains
-// nothing says nothing if an earlier read gained an OLDER entry: stopping
-// there lost the newest of two movements a second apart, and of a run of
-// transfers now and then. So: reads at 0, 0.7, 2 and 3.5 s, not called
-// caught up before 3 s, and once more at 6 s if nothing had come by then.
-const RETRY_AFTER_MS = [0, 700, 1300, 1500, 2500];
-const SETTLE_AFTER_MS = 3000;
+// A history entry can be read once its block is the head (the node adopts
+// a block's history with the block). The event that tells the wallet of a
+// movement is sent before that, while the block is being built, so a read
+// made because of the event is usually a block short. The answer says
+// which block it was read at (the query service's `headBlock`), and the
+// wallet knows which block its view has come to: the lists are read again
+// while the first is before the second. A block is a second long, so the
+// second or third read has it; the later waits are for a node that has
+// fallen behind. (The supervisor does not answer these reads from what it
+// remembers: an event empties and pauses that.)
+const BEHIND_WAITS_MS = [400, 400, 600, 1000, 1500, 2500, 4000];
 const latest = new Map<string, number>();
+/** The newest block in which the wallet was shown that something moved. */
+const wanted = new Map<string, number>();
 
 /**
- * Brings the history lists on screen up to date after the live wallet
- * showed that something moved. It reads until the lists have gained
- * something and then gain nothing more, four or five times over a few
- * seconds; a later call takes over from an earlier one.
+ * Brings the history lists on screen up to the block the live wallet has
+ * come to, `block`, after it showed that something moved. A later call
+ * takes over from an earlier one.
  */
 export async function refreshHistoryHead(
     queryClient: QueryClient,
     user: string,
+    block: number,
 ): Promise<void> {
     const turn = (latest.get(user) ?? 0) + 1;
     latest.set(user, turn);
-    await readUntilSettled(
+    const upTo = Math.max(block, wanted.get(user) ?? 0);
+    wanted.set(user, upTo);
+    await readUntilAt(
         () => refreshOnce(queryClient, user),
+        upTo,
         () => latest.get(user) === turn,
-        RETRY_AFTER_MS,
-        undefined,
-        SETTLE_AFTER_MS,
+        BEHIND_WAITS_MS,
     );
 }

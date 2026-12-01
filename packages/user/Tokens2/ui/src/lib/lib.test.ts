@@ -12,7 +12,7 @@ import {
     sumAmounts,
     toUnits,
 } from "./decimal";
-import { activityChanged, mergeHead, readUntilSettled } from "./history-merge";
+import { activityChanged, mergeHead, readUntilAt } from "./history-merge";
 import {
     buildRequestLink,
     daysText,
@@ -749,84 +749,60 @@ describe("an app's request to take payments without asking", () => {
 });
 
 describe("a history list catching up with what the wallet showed", () => {
-    const run = async (gains: boolean[], stillCurrent = () => true) => {
+    const WAITS = [400, 400, 600];
+    /** Reads that answer as of the given blocks, one after another. */
+    const run = async (
+        answers: (number | undefined)[],
+        block: number,
+        stillCurrent: () => boolean = () => true,
+    ) => {
         const waited: number[] = [];
         let i = 0;
-        const reads = await readUntilSettled(
-            async () => gains[i++] ?? false,
+        const reads = await readUntilAt(
+            async () => answers[i++],
+            block,
             stillCurrent,
-            [0, 600, 2000],
+            WAITS,
             async (ms) => void waited.push(ms),
         );
         return { reads, waited };
     };
 
-    it("reads once more after a read that gained, in case that was not the newest", async () => {
-        // One movement: the first read has it, the second confirms.
-        expect(await run([true, false])).toEqual({ reads: 2, waited: [600] });
-        // Two movements in one block, the second stored a moment later.
-        expect(await run([true, true, false])).toEqual({
-            reads: 3,
-            waited: [600, 2000],
-        });
-    });
-
-    it("keeps reading while the node has not stored the entry yet, and gives up in the end", async () => {
-        expect(await run([false, true])).toEqual({
-            reads: 3,
-            waited: [600, 2000],
-        });
-        expect(await run([false, false, false])).toEqual({
-            reads: 3,
-            waited: [600, 2000],
-        });
-    });
-
-    it("is not caught up by a read that gains nothing if it comes before the source has had time to store the newest", async () => {
-        // As the wallet reads: at 0, 0.7, 2, 3.5 and 6 s, and not caught
-        // up before 3 s.
-        const run = async (gains: boolean[]) => {
-            const waited: number[] = [];
-            let i = 0;
-            const reads = await readUntilSettled(
-                async () => gains[i++] ?? false,
-                () => true,
-                [0, 700, 1300, 1500, 2500],
-                async (ms) => void waited.push(ms),
-                3000,
-            );
-            return { reads, waited };
-        };
-        // What was seen: the read at 0.7 s gained an older entry, the one
-        // at 2 s nothing, and the newest was stored after that.
-        expect(await run([false, true, false, true])).toEqual({
-            reads: 5,
-            waited: [700, 1300, 1500, 2500],
-        });
-        // One movement, there at once: confirmed by the read at 3.5 s.
-        expect(await run([true, false, false, false])).toEqual({
+    it("reads again while the answer is of a block before the one the wallet has come to, and no longer", async () => {
+        // The event came while block 12 was being built: the first answer
+        // is as of 11, the next as of 12.
+        expect(await run([11, 12], 12)).toEqual({ reads: 2, waited: [400] });
+        // Already there (the read came after the block was done): one read.
+        expect(await run([12], 12)).toEqual({ reads: 1, waited: [] });
+        expect(await run([15], 12)).toEqual({ reads: 1, waited: [] });
+        // A node that is slow to finish the block: it goes on asking.
+        expect(await run([11, 11, 11, 12], 12)).toEqual({
             reads: 4,
-            waited: [700, 1300, 1500],
+            waited: [400, 400, 600],
         });
-        // Nothing by 3.5 s: read once more.
-        expect(await run([false, false, false, false, true])).toEqual({
-            reads: 5,
-            waited: [700, 1300, 1500, 2500],
+    });
+
+    it("gives up after the last wait, and has nothing to wait for when no list is shown", async () => {
+        expect(await run([11, 11, 11, 11, 11], 12)).toEqual({
+            reads: 4,
+            waited: [400, 400, 600],
         });
+        expect(await run([undefined], 12)).toEqual({ reads: 1, waited: [] });
     });
 
     it("stops when a later change has taken over", async () => {
         let current = true;
         const waited: number[] = [];
-        const reads = await readUntilSettled(
-            async () => true,
+        const reads = await readUntilAt(
+            async () => 11,
+            12,
             () => current,
-            [0, 600, 2000],
+            WAITS,
             async (ms) => {
                 waited.push(ms);
                 current = false;
             },
         );
-        expect({ reads, waited }).toEqual({ reads: 1, waited: [600] });
+        expect({ reads, waited }).toEqual({ reads: 1, waited: [400] });
     });
 });

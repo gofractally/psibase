@@ -201,6 +201,11 @@ interface types {
         items: list<activity>,
         /// Pass as `after` for the next page; empty at the end.
         next: string,
+        /// The block the page was read at. The history is complete up to
+        /// it: a reader that was told of a movement in a later block (the
+        /// live wallet's `block`) reads again, since a block's history can
+        /// be read once the block is done and its events come before that.
+        block: u32,
     }
 
     enum token-flag {
