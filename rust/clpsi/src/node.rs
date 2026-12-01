@@ -66,6 +66,10 @@ impl Node {
         let cacert = cacert.map(|path| std::fs::read(path).with_context(|| format!("reading {path}"))).transpose()?;
         let mut builder = psibase::apply_proxy(reqwest::Client::builder(), &proxy)?
             .gzip(true)
+            // A connection the node has closed while it lay idle fails the
+            // next request on it, and a transaction is not something to
+            // send twice on a guess: every request gets its own connection.
+            .pool_max_idle_per_host(0)
             .dns_resolver(Arc::new(LocalhostResolver));
         if let Some(pem) = &cacert {
             builder = builder.add_root_certificate(reqwest::Certificate::from_pem(pem)?);

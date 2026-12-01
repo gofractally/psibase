@@ -245,6 +245,9 @@ impl Drop for Restore {
 /// The app, full screen, until the user leaves it.
 pub async fn interactive(driver: Driver, service: &str, network: &str) -> Result<()> {
     let size = crossterm::terminal::size()?;
+    if size.0 == 0 || size.1 == 0 {
+        bail!("this is not a terminal: for scripts there are `clpsi call` and `clpsi open --headless`");
+    }
     let mut app = App::start(driver, service, network, size)?;
     crossterm::terminal::enable_raw_mode()?;
     let _restore = Restore;
