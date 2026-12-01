@@ -206,6 +206,28 @@ await step("the next visit shows the home page first, not the landing page", asy
     check(!(await visible("#landing")), "the landing page showed");
 });
 
+await step("Log out in the account menu ends at the landing page, not at a request to sign in", async () => {
+    await page.goto(`${WWW}/`);
+    await page.click("#account-button");
+    await page.click('#account-menu .menu-item:has-text("Log out")');
+    await page.waitForSelector("#landing h1", { state: "visible", timeout: T });
+    await page.waitForTimeout(1200);
+    check(new URL(page.url()).host === `www.${root}`, `it ended at ${page.url()}`);
+    check(await visible("#landing h1"), "the landing page is not showing");
+    check((await session()) === null, `the session still says ${await session()}`);
+});
+
+await step("signing in again from the landing page needs no passkey: the browser is still signed in", async () => {
+    await page.click("#landing .lp-hero [data-sign-in]");
+    const end = Date.now() + T;
+    while (new URL(page.url()).host !== `www.${root}` || !(await visible("#account-button"))) {
+        if (Date.now() > end) throw new Error(`still at ${page.url()}`);
+        if (await visible(`#acct-list button:has-text("${A}")`)) await page.click(`#acct-list button:has-text("${A}")`);
+        await page.waitForTimeout(300);
+    }
+    check((await session()) === A, `the session says ${await session()}`);
+});
+
 await step("signing out of the browser brings the landing page back", async () => {
     await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=www&path=/`);
     await page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
