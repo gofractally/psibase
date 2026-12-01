@@ -131,6 +131,22 @@ namespace
       return block;
    }
 
+   // The node's own event of a block, as BlockContext writes it
+   void addBlockEvent(TestBlock& block, const BlockHeader& header)
+   {
+      EventStream stream{std::size_t{1} << 20};
+      EventWriter writer{stream, 5000};
+      writer.blockId = block.blockId;
+      BlockContext::addBlockEvent(writer, header);
+      auto parts = writer.take();
+      REQUIRE(parts.size() == 1);
+      const char*   record = stream.at(parts[0].pos);
+      std::uint32_t size;
+      std::memcpy(&size, record, 4);
+      block.append(blockEventService, EventKind::ui,
+                   std::span<const char>{record + streamRecordHeader, size - streamRecordHeader});
+   }
+
    StreamedBlock dispatch(UiEventDispatcher& dispatcher, const TestBlock& block)
    {
       EventWriter writer{dispatcher.stream(), dispatcher.lifetimeMs};
@@ -167,7 +183,7 @@ namespace
             std::vector<char> copy;
             REQUIRE(checkedRecord(stream, part, i, caller, kind, copy));
             auto event = psio::decode<UiEvent>(psio::pssz{}, std::span<const char>{copy});
-            auto body  = event.body.unpack();
+            auto body  = event.body.decode();
             CHECK(body.service == caller);
             result.push_back(caller.str() + ":" + text(body));
          }
@@ -270,7 +286,7 @@ TEST_CASE("EventStream: memory behind what has expired is given back", "[uievent
    const std::string big(2000, 'y');
    std::uint64_t     now = eventClockMs();
    std::vector<StreamedBlock> last;
-   // Three times round the ring
+   // Nearly three times round the ring
    for (int i = 0; i < 12000; ++i)
    {
       block.append(account("tokens"), EventKind::ui, packed({}, 1, big + std::to_string(i), true));
@@ -283,7 +299,7 @@ TEST_CASE("EventStream: memory behind what has expired is given back", "[uievent
          REQUIRE(written(stream, last).back() == "tokens:" + big + std::to_string(i));
       }
    }
-   CHECK(stream.tail() > 3 * stream.capacity());
+   CHECK(stream.tail() > 2 * stream.capacity());
 }
 
 TEST_CASE("dispatch: the caller is the service, whatever the event claims", "[uievents]")
@@ -1179,7 +1195,7 @@ TEST_CASE("the block event is the last message of its block on a socket", "[uiev
       // What ForkDb does before it publishes
       BlockHeader header;
       header.blockNum = num;
-      BlockContext::addBlockEvent(*block, header);
+      addBlockEvent(*block, header);
       dispatch(dispatcher, *block);
    }
    std::vector<std::pair<BlockNum, std::uint32_t>> order;

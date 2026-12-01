@@ -2714,7 +2714,7 @@ TEST_CASE("UI events: counted on every node, limited, forgotten with a failed tr
       fixture.system.uiEvents = hub;
       auto& block             = fixture.block;
       block.maxEvents         = {4, 2};
-      block.uiEvents          = hub->open(6);
+      block.uiEvents          = hub->open();
       CHECK(!!block.uiEvents == kept);
       auto keptCount = [&] { return block.uiEvents ? block.uiEvents->count() : 0u; };
 
@@ -2798,11 +2798,14 @@ TEST_CASE("UI events: counted on every node, limited, forgotten with a failed tr
 
       if (kept)
       {
-         // What was kept is what was counted, in order, with the caller
+         // What is in stream memory is what was counted, in order: the
+         // failed transactions' events were taken back
          REQUIRE(block.uiEvents->count() == 4);
-         CHECK(block.uiEvents->caller(0) == service);
-         CHECK(std::as_const(*block.uiEvents).event(2).size() == 30);
-         CHECK(std::as_const(*block.uiEvents).event(3).size() == 1);
+         auto parts = block.uiEvents->take();
+         REQUIRE(parts.size() == 1);
+         REQUIRE(parts[0].offsets.size() == 5);
+         CHECK(parts[0].offsets[3] - parts[0].offsets[2] == psibase::streamRecordHeader + 30);
+         CHECK(parts[0].offsets[4] - parts[0].offsets[3] == psibase::streamRecordHeader + 1);
       }
       hub->stop();
    }
