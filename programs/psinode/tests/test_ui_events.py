@@ -643,6 +643,10 @@ class TestUiEvents(unittest.TestCase):
                 if (await asyncio.to_thread(shed)) == 2:
                     break
                 await asyncio.sleep(0.3)
+            # (How many pairs it took: one, unless the reader had caught
+            # up between the two transactions)
+            print('test_slowest_is_shed: the reading connection was shed at attempt %d' % (attempt + 1),
+                  flush=True)
             self.assertEqual(await asyncio.to_thread(shed), 2)
             self.assertEqual(await asyncio.wait_for(reading, 30), (1008, 'too slow'))
             self.assertEqual(await asyncio.to_thread(counts), (2, 1))
