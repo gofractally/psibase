@@ -758,6 +758,37 @@ pub struct WalletData {
     pub held_for_me: Vec<HeldLine>,
 }
 
+/// A line of what the user holds, for another app to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserBalanceLine {
+    pub token_id: u32,
+    pub balance: String,
+    pub symbol: String,
+    pub precision: u8,
+    pub icon_hash: String,
+}
+
+/// What the user can spend, a line per token they hold some of. A token
+/// they hold none of (one they only chose to accept, or of which
+/// something only waits or is held for them) is not a balance to show.
+pub fn user_balances(wallet: &WalletData) -> Vec<UserBalanceLine> {
+    wallet
+        .balances
+        .iter()
+        .filter(|b| b.amount.bytes().any(|c| c.is_ascii_digit() && c != b'0'))
+        .filter_map(|b| {
+            let token = wallet.tokens.iter().find(|t| t.id == b.token_id)?;
+            Some(UserBalanceLine {
+                token_id: b.token_id,
+                balance: b.amount.clone(),
+                symbol: token.symbol.clone(),
+                precision: token.precision,
+                icon_hash: token.icon_hash.clone(),
+            })
+        })
+        .collect()
+}
+
 pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
     let amount = |raw| decimal::format(raw, info.precision);
     TokenDetails {

@@ -251,6 +251,31 @@ fn notices_tell_what_somebody_else_did() {
 }
 
 #[test]
+fn another_app_is_given_what_the_user_can_spend_and_nothing_else() {
+    let (mut l, t) = world();
+    // Alice sends bob some, which waits; bob has chosen to accept nothing
+    // yet, so he holds none of it.
+    send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
+    let mut alice = snapshot(&l, n("alice"), 1, &BTreeSet::new());
+    alice.tokens.get_mut(&t).unwrap().symbol = account_value("cfe").unwrap();
+    let lines = user_balances(&wallet(&alice));
+    assert_eq!(
+        lines,
+        vec![UserBalanceLine {
+            token_id: t,
+            balance: "974.50".into(),
+            symbol: "cfe".into(),
+            precision: 2,
+            icon_hash: String::new(),
+        }]
+    );
+    // What only waits for somebody is not a balance of theirs.
+    let bob = snapshot(&l, n("bob"), 1, &BTreeSet::new());
+    assert!(wallet(&bob).pending.len() == 1);
+    assert_eq!(user_balances(&wallet(&bob)), vec![]);
+}
+
+#[test]
 fn the_card_lists_balances_by_symbol_and_counts_what_waits() {
     let (mut l, t) = world();
     send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
