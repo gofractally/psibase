@@ -367,6 +367,60 @@ await step("i", "B makes a second account at the home page: the wallet, which ha
     return `wallet ${B2} while the home page went back to ${B}; then the wallet switched to ${B} at the wallet`;
 });
 
+// One account per app, in every tab of it (gofractally/psibase#2328): an
+// app can see the accounts it may be switched to, and a switch reaches
+// all of its tabs.
+await step("i2", "the wallet's account menu lists the other account it has been entered as; switching to it there changes every open tab of the wallet, and the home page stays as it is", b, async (page) => {
+    const B2 = B.slice(0, -1) + (B.endsWith("z") ? "y" : "z");
+    const homeHost = new URL(HOME).host;
+    const walletHost = new URL(WALLET).host;
+    const sub = async (host) => {
+        const c = (await page.context().cookies(`https://${host}/`)).find((c) => c.name === "__Host-SESSION");
+        return c?.value ? JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub : undefined;
+    };
+    const tabs = [await b.newPage(), await b.newPage()];
+    for (const w of tabs) {
+        const did = await enter(w, `${WALLET}/`, B);
+        check(did.size === 0, `opening the wallet, the sign-in page asked for: ${[...did].join(", ")}`);
+        await see(w, "Your tokens", 60000);
+        await w.getByText(B, { exact: true }).first().waitFor({ timeout: T });
+    }
+    const [one, two] = tabs;
+    await one.getByRole("button", { name: "Account menu" }).click();
+    await one.getByRole("menuitem", { name: "Switch account" }).click();
+    const list = one.locator('[data-testid="switch-account"]');
+    await list.getByRole("menuitem", { name: B2, exact: true }).waitFor({ timeout: T });
+    const offered = (await list.getByRole("menuitem").allInnerTexts()).map((t) => t.trim());
+    check(!offered.includes(B), `the account the wallet already is, is offered: ${offered.join(", ")}`);
+    check(offered.includes("Another account"), `no way to another account: ${offered.join(", ")}`);
+    await list.getByRole("menuitem", { name: B2, exact: true }).click();
+    // Both tabs, the one that switched and the one that did not.
+    const becomes = async (w, which, now, before) => {
+        await see(w, "Your tokens", 60000);
+        await w.getByText(now, { exact: true }).first().waitFor({ timeout: 60000 });
+        const old = w.getByText(before, { exact: true });
+        await old.first().waitFor({ state: "detached", timeout: T }).catch(async () => {
+            const where = await old.evaluateAll((els) => els.map((e) => e.outerHTML.slice(0, 160)));
+            throw new Error(`the ${which} wallet tab still shows ${before}: ${where.join(" | ")}`);
+        });
+    };
+    // Both tabs, the one that switched and the one that did not.
+    await becomes(one, "switching", B2, B);
+    await becomes(two, "other", B2, B);
+    check((await sub(walletHost)) === B2, `the wallet's session is ${await sub(walletHost)}`);
+    check((await sub(homeHost)) === B, `the home page's session changed to ${await sub(homeHost)}`);
+    // And back, from the other tab, so that what follows finds the wallet
+    // as it was.
+    await two.getByRole("button", { name: "Account menu" }).click();
+    await two.getByRole("menuitem", { name: "Switch account" }).click();
+    await two.locator('[data-testid="switch-account"]').getByRole("menuitem", { name: B, exact: true }).click();
+    await becomes(two, "switching", B, B2);
+    await becomes(one, "other", B, B2);
+    check((await sub(walletHost)) === B, `the wallet's session is ${await sub(walletHost)}`);
+    for (const w of tabs) await w.close();
+    return `offered: ${offered.join(", ")}; both tabs became ${B2}, and ${B} again when switched back from the other tab; the home page stayed ${B}`;
+});
+
 let bWallet;
 await step("0d", "B opens the wallet in another tab and is in it as the account already signed in: no account is asked for, nothing is created", b, async (page) => {
     bWallet = await b.newPage();

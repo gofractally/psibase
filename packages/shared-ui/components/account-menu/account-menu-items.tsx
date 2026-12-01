@@ -18,6 +18,10 @@ import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useLogout } from "@shared/hooks/use-logout";
 import { useProfile } from "@shared/hooks/use-profile";
 import {
+    useConnectedAccounts,
+    useSwitchAccount,
+} from "@shared/hooks/use-switch-account";
+import {
     DropdownMenuGroup,
     DropdownMenuItem,
     DropdownMenuLabel,
@@ -56,6 +60,10 @@ interface Props {
  *   Theme
  *   Switch account · Log out            or, signed out:  Sign in
  *
+ * "Switch account" lists the other accounts this app has been entered as
+ * on this browser, to switch to in place, and "Another account", which
+ * goes to the sign-in app; with no other account it goes there directly.
+ *
  * Render it inside a DropdownMenuContent. `AccountMenu` (top bar) and
  * `UserSidebarNavFooter` (sidebar) are the two triggers that do.
  */
@@ -68,6 +76,11 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
     const { mutateAsync: connect } = useConnectAccount({
         onError: (error) => toast.error(error.message),
     });
+
+    // The other accounts this app may be switched to without leaving it.
+    const { data: connected } = useConnectedAccounts(!!user);
+    const others = (connected ?? []).filter((account) => account !== user);
+    const { mutate: switchTo, isPending: switching } = useSwitchAccount();
 
     const returnPath = () =>
         `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -92,7 +105,9 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                             {user ? displayName || user : "Guest"}
                         </span>
                         <span className="text-muted-foreground truncate font-mono text-[11px]">
-                            {user ? `@${user}` : "No account chosen for this app"}
+                            {user
+                                ? `@${user}`
+                                : "No account chosen for this app"}
                         </span>
                     </div>
                 </div>
@@ -132,14 +147,63 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
 
             {user ? (
                 <>
-                    <DropdownMenuItem
-                        onClick={() =>
-                            window.location.assign(switchAccountUrl())
-                        }
-                    >
-                        <Users />
-                        Switch account
-                    </DropdownMenuItem>
+                    {others.length === 0 ? (
+                        <DropdownMenuItem
+                            onClick={() =>
+                                window.location.assign(switchAccountUrl())
+                            }
+                        >
+                            <Users />
+                            Switch account
+                        </DropdownMenuItem>
+                    ) : (
+                        <DropdownMenuSub>
+                            <DropdownMenuSubTrigger>
+                                <Users className="text-muted-foreground mr-2 size-4" />
+                                Switch account
+                            </DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent data-testid="switch-account">
+                                {others.map((account) => (
+                                    <DropdownMenuItem
+                                        key={account}
+                                        disabled={switching}
+                                        onClick={() =>
+                                            switchTo(account, {
+                                                // Not an account this app
+                                                // can be switched to here
+                                                // after all: the sign-in
+                                                // app sorts it out.
+                                                onError: (error) => {
+                                                    toast.error(error.message);
+                                                    window.location.assign(
+                                                        switchAccountUrl(),
+                                                    );
+                                                },
+                                            })
+                                        }
+                                    >
+                                        <Avatar
+                                            account={account}
+                                            className="size-5 border-0 shadow-none"
+                                            alt=""
+                                        />
+                                        {account}
+                                    </DropdownMenuItem>
+                                ))}
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                    onClick={() =>
+                                        window.location.assign(
+                                            switchAccountUrl(),
+                                        )
+                                    }
+                                >
+                                    <UserRound />
+                                    Another account
+                                </DropdownMenuItem>
+                            </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                    )}
                     <DropdownMenuItem
                         onClick={async () => {
                             // The plugin forgets the account for this app;

@@ -4,6 +4,7 @@ import { UserRound } from "lucide-react";
 
 import { Avatar } from "@shared/components/avatar";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
+import { useOneAccountInEveryTab } from "@shared/hooks/use-switch-account";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -25,6 +26,7 @@ interface Props {
  */
 export const AccountMenu = ({ onProfile, children }: Props) => {
     const { data: user } = useCurrentUser();
+    useOneAccountInEveryTab();
     return (
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
