@@ -253,7 +253,7 @@ await step(a, "Create another account from the manage view: it is named on the f
     // Where the network bills, the page says what the creating account
     // pays for the new one's fuel before anything is confirmed.
     const lede = (await page.textContent("#acct-lede")).trim();
-    const cost = lede.match(new RegExp(`${A} pays ([\\d.]+) ([A-Z]+) for its fuel`));
+    const cost = lede.match(new RegExp(`${A} pays about ([\\d.]+) ([A-Z]+) for its fuel`));
     if (billed && !cost) throw new Error(`the page does not say what ${A} pays: ${lede}`);
     if (!billed && !lede.includes(`${A} pays for it`)) throw new Error(`on a network that does not bill the page says: ${lede}`);
     const had = billed ? balance(A) : 0;
@@ -263,14 +263,17 @@ await step(a, "Create another account from the manage view: it is named on the f
     if (r.partner !== A) throw new Error("partner of the second account is " + r.partner);
     let fuel = "";
     if (billed) {
-        // The creator paid what the page said, and the new account was
-        // given none of the token itself: what it has is fuel, which the
-        // next step shows by having it send a transaction of its own.
+        // The creator paid about what the page said (the price moves with
+        // what the network's resources cost, and is taken when the account
+        // is created: a hundredth either way is allowed here), and the new
+        // account was given none of the token itself: what it has is fuel,
+        // which the next step shows by having it send a transaction of its
+        // own.
         const paid = had - balance(A);
         const said = Math.round(Number(cost[1]) * 10000);
-        if (paid !== said) throw new Error(`${A} paid ${paid / 10000}, and the page said ${cost[1]} ${cost[2]}`);
+        if (paid <= 0 || Math.abs(paid - said) > said / 100) throw new Error(`${A} paid ${(paid / 10000).toFixed(4)}, and the page said about ${cost[1]} ${cost[2]}`);
         if (balance(A2) !== 0) throw new Error(`${A2} was given ${balance(A2) / 10000} of the token`);
-        fuel = `; ${A} paid ${cost[1]} ${cost[2]} for its fuel, as the page said`;
+        fuel = `; ${A} paid ${(paid / 10000).toFixed(4)} ${cost[2]} for its fuel, and the page said about ${cost[1]}`;
     }
     const made = a.log.filter((l) => l.includes("PASSKEY_PROMPT create")).length;
     if (made !== 1) throw new Error(`${made} passkeys were created`);
@@ -310,7 +313,7 @@ await step(a, "an account that cannot pay for a new account's fuel is not offere
     const poor = page.locator(`#acct-list button[data-creator="${A2}"]`);
     if (!(await poor.isDisabled())) throw new Error(`${A2}, which has none of the token, is offered as the creator`);
     const why = (await poor.textContent()).trim();
-    if (!new RegExp(`^${A2} has too little to fuel a new account: [\\d.]+ [A-Z]+ is needed\\.$`).test(why)) throw new Error(`the page says: ${why}`);
+    if (!new RegExp(`^${A2} has too little to fuel a new account: about [\\d.]+ [A-Z]+ is needed\\.$`).test(why)) throw new Error(`the page says: ${why}`);
     if (await rich.isDisabled()) throw new Error(`${A}, which can pay, is not offered`);
     await snap(a, "creator-too-poor");
     if (await record(a, A4)) throw new Error(`${A4} was created`);

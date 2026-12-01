@@ -240,10 +240,13 @@ export const runAccountStep = async (ctx: PageContext) => {
         for (const account of order) found.set(account, await fuelFor(account));
         return found;
     };
-    /** "pays 24.4150 PSI for its fuel", or "pays for it" where nothing is charged. */
-    const pays = (fuel?: Fuel) => (fuel ? `pays ${fuel.cost} for its fuel` : "pays for it");
+    // "About": the price is the network's at this moment and moves with
+    // what its resources cost; what is paid is the price when the account
+    // is created, a little later.
+    /** "pays about 24.4150 PSI for its fuel", or "pays for it" where nothing is charged. */
+    const pays = (fuel?: Fuel) => (fuel ? `pays about ${fuel.cost} for its fuel` : "pays for it");
     const tooLittle = (account: string, fuel: Fuel) =>
-        `${account} has too little to fuel a new account: ${fuel.cost} is needed.`;
+        `${account} has too little to fuel a new account: about ${fuel.cost} is needed.`;
     /** A button for one creating account, off with the reason when it cannot pay. */
     const creatorButton = (label: string, account: string, fuel: Fuel | undefined, run: () => void) => {
         const button = document.createElement("button");
