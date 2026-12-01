@@ -871,7 +871,12 @@ await step("w2", "the wallet's cookie names another account while its page shows
         if (frame === bWallet.mainFrame()) visits.push(new URL(frame.url()).host);
     };
     try {
-        await bWallet.goto(`${WALLET}/`);
+        // The page may be on its way back from having itself entered
+        // again (step w1): a navigation of its own that cuts this one off
+        // leads to the same place.
+        await bWallet.goto(`${WALLET}/`).catch((e) => {
+            if (!String(e?.message).includes("interrupted by another navigation")) throw e;
+        });
         await see(bWallet, "Your tokens", 60000);
         check((await whoami()).account === B, `the node takes the wallet for ${show(await whoami())}`);
         // As if the ten minutes since the page last had itself entered

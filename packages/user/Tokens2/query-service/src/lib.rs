@@ -233,8 +233,13 @@ mod service {
                 (_, last) => last,
             };
 
-            let mut condition = String::from("(a = ? OR b = ? OR c = ? OR d = ?)");
-            let mut params = vec![user.to_string(); 4];
+            // `any_account`: every row that names the user in one of its
+            // account columns (a, b, c, d), which the events reader takes
+            // from those columns' indexes, merged in row order. An OR of
+            // the four is not planned over the indexes at all and reads
+            // the whole table. What follows it only filters those rows.
+            let mut condition = String::from("any_account = ?");
+            let mut params = vec![user.to_string()];
             if let Some(token) = tokenId {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
