@@ -54,6 +54,8 @@ export interface VaultRecord {
 export interface Contents {
     /** BIP39 phrases brought in from outside, by `${service}\n${name}`. */
     imported: Record<string, string>;
+    /** The 32 bytes each erasable sub-seed depends on (hex), by `${service}\n${name}`. */
+    erasable?: Record<string, string>;
 }
 
 export const vaultId = (chainIdHex: string, account: string) => `${chainIdHex}:${account}`;
@@ -197,8 +199,8 @@ const TICKET_MS = 5 * 60 * 1000;
 
 export interface Ticket {
     id: string;
-    /** Show a phrase, or take one in. */
-    kind: "export" | "import";
+    /** Show a phrase, take one in, or destroy an erasable sub-seed. */
+    kind: "export" | "import" | "destroy";
     vault: string;
     account: string;
     service: string;

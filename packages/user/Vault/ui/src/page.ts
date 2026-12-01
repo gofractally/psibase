@@ -15,6 +15,7 @@ import {
     type State,
     backupFile,
     createVault,
+    destroyErasable,
     importPhrase,
     lockVault,
     phraseByPasskey,
@@ -74,6 +75,7 @@ let panel: "none" | "backup" | "restore" | "phrase" = "none";
 let asked: Ticket | undefined;
 const showing = () => asked?.kind === "export";
 const taking = () => asked?.kind === "import";
+const destroying = () => asked?.kind === "destroy";
 
 const render = async () => {
     $("host").textContent = location.hostname;
@@ -103,7 +105,14 @@ const render = async () => {
     $("replace-passkey").hidden = !(plain && state !== "none" && !asked);
     $("lock").hidden = !(plain && state === "unlocked" && !asked);
 
-    if (taking() && state !== "none") {
+    if (asked && destroying() && state !== "none") {
+        $("title").textContent = "Destroy keys";
+        say(
+            "lede",
+            `${asked.service} asks to destroy its keys "${asked.seed}". Everything they protect is lost for good in this vault. A backup file saved before now still holds them. You will be asked for your passkey.`,
+        );
+        say("act", "Destroy these keys");
+    } else if (taking() && state !== "none") {
         $("title").textContent = "Bring in a recovery phrase";
         say(
             "lede",
@@ -166,6 +175,12 @@ const run = async (action: () => Promise<void>) => {
 $("act").addEventListener("click", () =>
     run(async () => {
         const state = await stateOf(account);
+        if (asked && destroying() && state !== "none") {
+            await destroyErasable(account, asked.service, asked.seed);
+            asked = undefined;
+            if (returnTo) location.replace(returnTo);
+            return;
+        }
         if (asked && showing() && state !== "none") {
             const phrase = await phraseByPasskey(account, asked.service, asked.seed);
             $("words").replaceChildren(
@@ -263,7 +278,7 @@ $("restore").addEventListener("submit", (event) => {
 });
 
 const start = async () => {
-    const kind = query.has("import") ? "import" : "export";
+    const kind = query.has("import") ? "import" : query.has("destroy") ? "destroy" : "export";
     const ticket = query.get(kind);
     if (ticket) {
         const found = await takeTicket(ticket);

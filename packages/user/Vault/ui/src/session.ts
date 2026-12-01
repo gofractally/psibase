@@ -3,7 +3,7 @@
 import { scryptAsync } from "@noble/hashes/scrypt";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
-import { IMPORTED, Keys, cleanPhrase } from "./core";
+import { ERASABLE, IMPORTED, Keys, cleanPhrase } from "./core";
 import { rootFrom, stateKey, wrapKey } from "./derive";
 import { createPasskey, readSecret } from "./passkey";
 import * as store from "./store";
@@ -39,8 +39,59 @@ export const keysOf = async (account: string): Promise<Keys | undefined> => {
     const v = await store.recall(id);
     if (!v) return undefined;
     const scope = { chainId: await chainId(), account };
-    const contents = await store.readContents(id, stateKey(v, scope));
-    return new Keys(v, scope, new Map(Object.entries(contents.imported)));
+    return keysFrom(v, scope, await store.readContents(id, stateKey(v, scope)));
+};
+
+const keysFrom = (v: Uint8Array, scope: { chainId: Uint8Array; account: string }, contents: store.Contents) =>
+    new Keys(
+        v,
+        scope,
+        new Map(Object.entries(contents.imported)),
+        new Map(Object.entries(contents.erasable ?? {}).map(([k, e]) => [k, hexToBytes(e)])),
+    );
+
+/**
+ * Makes one of a service's erasable sub-seeds: 32 random bytes, kept in
+ * the vault's state. From then on they are something that must not be lost
+ * while the keys under them are needed. The vault must be unlocked.
+ */
+export const createErasable = async (account: string, service: string, name: string) => {
+    if (!name.startsWith(ERASABLE) || name.length > 32) throw new Error("That is not a name for an erasable sub-seed.");
+    const id = await idOf(account);
+    const v = await store.recall(id);
+    if (!v) throw new Error("the vault is locked");
+    try {
+        const key = stateKey(v, { chainId: await chainId(), account });
+        const contents = await store.readContents(id, key);
+        const at = `${service}\n${name}`;
+        contents.erasable ??= {};
+        if (contents.erasable[at]) throw new Error("That sub-seed exists already.");
+        contents.erasable[at] = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+        await store.writeContents(id, key, contents);
+    } finally {
+        v.fill(0);
+    }
+};
+
+/**
+ * Destroys one of a service's erasable sub-seeds, after the passkey: its
+ * bytes are deleted from the vault's state, and with them every key under
+ * it. This reaches the vault as it is kept here; a backup file saved
+ * earlier still holds them.
+ */
+export const destroyErasable = async (account: string, service: string, name: string) => {
+    const v = await secretByPasskey(account);
+    try {
+        const id = await idOf(account);
+        const key = stateKey(v, { chainId: await chainId(), account });
+        const contents = await store.readContents(id, key);
+        const at = `${service}\n${name}`;
+        if (!contents.erasable?.[at]) throw new Error("That sub-seed is already gone.");
+        delete contents.erasable[at];
+        await store.writeContents(id, key, contents);
+    } finally {
+        v.fill(0);
+    }
 };
 
 /** Makes the account's vault: a new secret, wrapped under a new passkey. */
@@ -114,7 +165,7 @@ export const phraseByPasskey = async (account: string, service: string, seed: st
     try {
         const scope = { chainId: await chainId(), account };
         const contents = await store.readContents(await idOf(account), stateKey(v, scope));
-        return new Keys(v, scope, new Map(Object.entries(contents.imported))).phrase(service, seed);
+        return keysFrom(v, scope, contents).phrase(service, seed);
     } finally {
         v.fill(0);
     }
@@ -322,5 +373,5 @@ export const restoreVault = async (account: string, text: string, password: stri
 };
 
 /** A request, made through Supervisor, to show one of a service's phrases or to take one in. */
-export const ticketFor = async (kind: "export" | "import", account: string, service: string, seed: string) =>
+export const ticketFor = async (kind: "export" | "import" | "destroy", account: string, service: string, seed: string) =>
     store.putTicket({ kind, vault: await idOf(account), account, service, seed });

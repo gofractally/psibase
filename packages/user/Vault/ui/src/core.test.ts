@@ -196,6 +196,22 @@ describe("the keys of one service", () => {
         // The app's derived keys are what they were.
         expect(bytesToHex(withImport.publicKey("btcwallet", ref))).toBe(bytesToHex(keys.publicKey("btcwallet", ref)));
     });
+    it("an erasable sub-seed gives keys while its bytes are kept, and none once they are gone", () => {
+        const e = new Uint8Array(32).fill(9);
+        const kept = new Keys(V, scope, new Map(), new Map([["mail\nerasable/2026-12", e]]));
+        const key = { seed: "erasable/2026-12", suite: "slip10-p256-v1" as const, path: [h(0)] };
+        const pub = kept.publicKey("mail", key);
+        expect(pub.length).toBe(33);
+        expect(kept.listErasable("mail")).toEqual(["erasable/2026-12"]);
+        // Forgotten: the same vault secret, without the bytes.
+        const forgotten = new Keys(V, scope);
+        expect(() => forgotten.publicKey("mail", key)).toThrow(/destroyed/);
+        expect(() => forgotten.deriveSecret("mail", "erasable/2026-12", "x", 32)).toThrow(/destroyed/);
+        // Other bytes are another sub-seed; another service's is not this one.
+        const other = new Keys(V, scope, new Map(), new Map([["mail\nerasable/2026-12", new Uint8Array(32).fill(8)]]));
+        expect(bytesToHex(other.publicKey("mail", key))).not.toBe(bytesToHex(pub));
+        expect(() => kept.publicKey("chat", key)).toThrow(/destroyed/);
+    });
     it("derived secrets differ by service, seed and label", () => {
         const a = keys.deriveSecret("chat", "s", "one", 32);
         expect(a.length).toBe(32);

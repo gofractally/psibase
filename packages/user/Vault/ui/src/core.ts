@@ -21,6 +21,7 @@ import {
     bip32Derive,
     bip32Master,
     derivedSecret,
+    erasableSubSeed,
     fixedSubSeed,
     phraseOf,
     slip10P256Derive,
@@ -59,6 +60,14 @@ export class VaultError extends Error {
  * phrase in can never change the keys an app already has.
  */
 export const IMPORTED = "imported/";
+
+/**
+ * Names of this form are erasable sub-seeds: each depends on 32 random
+ * bytes the vault keeps, and is gone, with every key under it, once those
+ * are deleted. A name of this kind that has nothing kept for it is an
+ * error, never a quiet fall back to a sub-seed that cannot be destroyed.
+ */
+export const ERASABLE = "erasable/";
 
 /** A BIP39 phrase in the English word list, normalized; nothing if it is not one. */
 export const cleanPhrase = (text: string): string | undefined => {
@@ -111,12 +120,26 @@ export class Keys {
         private readonly scope: Scope,
         /** Phrases brought in from outside, by `${owner}\n${name}`. */
         private readonly imported: ReadonlyMap<string, string> = new Map(),
+        /** The kept bytes of erasable sub-seeds, by `${owner}\n${name}`. */
+        private readonly erasable: ReadonlyMap<string, Uint8Array> = new Map(),
     ) {}
 
     private subSeed(owner: string, seed: string) {
         if (seed.startsWith(IMPORTED))
             throw new VaultError("unsupported-suite", "an imported phrase is a secp256k1 hierarchy");
+        if (seed.startsWith(ERASABLE)) {
+            const e = this.erasable.get(`${owner}\n${seed}`);
+            if (!e)
+                throw new VaultError("invalid-input", "that sub-seed was destroyed, or was never made");
+            return erasableSubSeed(this.v, this.scope, owner, seed, e);
+        }
         return fixedSubSeed(this.v, this.scope, owner, seed);
+    }
+
+    /** The owner's erasable sub-seeds that still exist, by name. */
+    listErasable(owner: string): string[] {
+        const prefix = `${owner}\n`;
+        return [...this.erasable.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
     }
 
     private importedPhrase(owner: string, seed: string) {

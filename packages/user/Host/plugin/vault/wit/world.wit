@@ -76,6 +76,21 @@ interface keys {
     /// The names of the phrases taken in for the caller.
     list-imported: func() -> result<list<string>, error>;
 
+    /// Makes an erasable sub-seed of the caller's, under `name`, which
+    /// must start with "erasable/". It is a seed like any other in a
+    /// key-ref until it is destroyed; then every key under it is gone.
+    /// Until then the vault's state must not be lost.
+    create-erasable-seed: func(name: string) -> result<_, error>;
+
+    /// The caller's erasable sub-seeds that still exist.
+    list-erasable-seeds: func() -> result<list<string>, error>;
+
+    /// Asks that an erasable sub-seed be destroyed. Gives the address of
+    /// the vault's page for it (add `&return=<url>`): the user confirms
+    /// there, with the passkey. Copies of the vault saved earlier still
+    /// hold it.
+    request-destroy: func(name: string) -> result<string, error>;
+
     /// Bytes for the caller's own use, from one of its sub-seeds and a
     /// label; 1 to 64 of them.
     derive-secret: func(seed: string, label: string, length: u32) -> result<string, error>;

@@ -84,6 +84,12 @@ const refresh = async () => {
         if (!usable) return;
         publicKey = unhex(await vault("publicKey", [KEY]));
         $("pub").textContent = hex(publicKey);
+        // A key under an erasable sub-seed: there while the vault keeps its
+        // bytes, gone for good once they are destroyed.
+        const erasable = await vault("listErasableSeeds");
+        $("erasable").textContent = erasable.includes("erasable/demo")
+            ? await vault("publicKey", [{ ...KEY, seed: "erasable/demo" }])
+            : "none";
         const names = await vault("listImported");
         $("imported").textContent = names.length ? names.join(", ") : "nothing";
         $("imported-pub").textContent = names.includes("imported/1")
@@ -149,6 +155,26 @@ $("export").addEventListener("click", async () => {
     $("error").hidden = true;
     try {
         const page = await vault("requestExport", ["demo"]);
+        location.assign(`${page}&return=${encodeURIComponent(location.href)}`);
+    } catch (e) {
+        fail(e);
+    }
+});
+
+$("erasable-make").addEventListener("click", async () => {
+    $("error").hidden = true;
+    try {
+        await vault("createErasableSeed", ["erasable/demo"]);
+        await refresh();
+    } catch (e) {
+        fail(e);
+    }
+});
+// Destroying is confirmed on the vault's page, with the passkey.
+$("erasable-destroy").addEventListener("click", async () => {
+    $("error").hidden = true;
+    try {
+        const page = await vault("requestDestroy", ["erasable/demo"]);
         location.assign(`${page}&return=${encodeURIComponent(location.href)}`);
     } catch (e) {
         fail(e);

@@ -268,6 +268,33 @@ await step("a made-up request shows nothing, and one request cannot be used twic
     check((await page.locator("#words li").count()) === 0, "words are shown for a made-up request");
 });
 
+await step("a key under an erasable sub-seed is used, then destroyed on the vault's page with the passkey, and is gone while other keys stay", async () => {
+    await page.goto(`${DEMO}/`);
+    await stateIs("unlocked");
+    await page.waitForFunction(() => document.getElementById("erasable")?.textContent === "none", null, { timeout: T });
+    await page.click("#erasable-make");
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("erasable")?.textContent ?? ""), null, { timeout: T });
+    const made = await text("#erasable");
+    check(made !== firstKey, "the erasable key is the fixed one");
+    // The same again after a reload: its bytes are kept.
+    await page.reload();
+    await page.waitForFunction((k) => document.getElementById("erasable")?.textContent === k, made, { timeout: T });
+    await page.click("#erasable-destroy");
+    await page.waitForURL((u) => u.origin === VAULT, { timeout: T });
+    await page.waitForFunction(() => document.getElementById("lede")?.textContent?.includes("asks to destroy"), null, { timeout: T });
+    check((await text("#lede")).includes('vaultdemo asks to destroy its keys "erasable/demo"'), `the vault says: ${await text("#lede")}`);
+    await page.click("#act");
+    await page.waitForURL((u) => u.origin === DEMO, { timeout: T });
+    await page.waitForFunction(() => document.getElementById("erasable")?.textContent === "none", null, { timeout: T });
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("pub")?.textContent ?? ""), null, { timeout: T });
+    check((await text("#pub")) === firstKey, "destroying one sub-seed changed another key");
+    check(prompts(`vault.${root}`) === 1, "the keys were destroyed without the passkey");
+    // Made again under the same name, it is another key: the old one cannot come back.
+    await page.click("#erasable-make");
+    await page.waitForFunction(() => /^0[23][0-9a-f]{64}$/.test(document.getElementById("erasable")?.textContent ?? ""), null, { timeout: T });
+    check((await text("#erasable")) !== made, "the destroyed key came back");
+});
+
 await step("a recovery phrase from elsewhere is typed on the vault's page and becomes this app's keys, as BIP84 gives them", async () => {
     await page.goto(`${DEMO}/`);
     await stateIs("unlocked");

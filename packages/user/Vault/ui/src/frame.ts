@@ -11,9 +11,9 @@
 //   sub-seed or V.
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
-import { IMPORTED, type KeyRef, VaultError } from "./core";
+import { ERASABLE, IMPORTED, type KeyRef, VaultError } from "./core";
 import { accountNumber } from "./derive";
-import { keysOf, stateOf, supervisorOrigin, ticketFor } from "./session";
+import { createErasable, keysOf, stateOf, supervisorOrigin, ticketFor } from "./session";
 
 interface WireRef {
     seed: string;
@@ -40,7 +40,12 @@ type Op =
     | { op: "export-ticket"; seed: string }
     /** Asks that the vault's own page take a phrase in, under a name of the imported kind. */
     | { op: "import-ticket"; seed: string }
-    | { op: "list-imported" };
+    | { op: "list-imported" }
+    /** Makes an erasable sub-seed of the caller's, under a name of that kind. */
+    | { op: "create-erasable"; seed: string }
+    | { op: "list-erasable" }
+    /** Asks that the vault's own page destroy one, after its prompt and the passkey. */
+    | { op: "destroy-ticket"; seed: string };
 
 interface Request {
     type: "vault-request";
@@ -66,7 +71,7 @@ const answer = async (service: string, account: string, request: Op): Promise<un
         throw new VaultError("invalid-input", "the caller is not named");
     if (request.op === "status") return { state: await stateOf(account) };
 
-    if (request.op === "export-ticket" || request.op === "import-ticket") {
+    if (request.op === "export-ticket" || request.op === "import-ticket" || request.op === "destroy-ticket") {
         // Nothing private is returned or taken here: only the id of a
         // request that the vault's page will put to the user, who must
         // then use the passkey.
@@ -77,7 +82,29 @@ const answer = async (service: string, account: string, request: Op): Promise<un
         const importing = request.op === "import-ticket";
         if (importing && !request.seed.startsWith(IMPORTED))
             throw new VaultError("invalid-input", `an imported phrase's name starts with ${IMPORTED}`);
-        return { ticket: await ticketFor(importing ? "import" : "export", account, service, request.seed) };
+        const destroying = request.op === "destroy-ticket";
+        if (destroying && !request.seed.startsWith(ERASABLE))
+            throw new VaultError("invalid-input", "only an erasable sub-seed can be destroyed");
+        return {
+            ticket: await ticketFor(
+                importing ? "import" : destroying ? "destroy" : "export",
+                account,
+                service,
+                request.seed,
+            ),
+        };
+    }
+
+    if (request.op === "create-erasable") {
+        if (typeof request.seed !== "string" || !request.seed.startsWith(ERASABLE) || request.seed.length > 32)
+            throw new VaultError("invalid-input", `an erasable sub-seed's name starts with ${ERASABLE}`);
+        try {
+            await createErasable(account, service, request.seed);
+        } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            throw new VaultError(message.includes("locked") ? "locked" : "invalid-input", message);
+        }
+        return {};
     }
 
     const keys = await keysOf(account);
@@ -100,6 +127,8 @@ const answer = async (service: string, account: string, request: Op): Promise<un
                 ),
             };
         }
+        case "list-erasable":
+            return { names: keys.listErasable(service) };
         case "list-imported":
             return { names: keys.listImported(service) };
         case "derive-secret":

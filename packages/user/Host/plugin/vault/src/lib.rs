@@ -130,6 +130,21 @@ impl Keys for HostVault {
         serde_json::from_value(value["names"].clone()).map_err(|e| VaultUnavailable(e.to_string()).into())
     }
 
+    fn create_erasable_seed(name: String) -> Result<(), Error> {
+        ask(json!({ "op": "create-erasable", "seed": name }))?;
+        Ok(())
+    }
+
+    fn list_erasable_seeds() -> Result<Vec<String>, Error> {
+        let value = ask(json!({ "op": "list-erasable" }))?;
+        serde_json::from_value(value["names"].clone()).map_err(|e| VaultUnavailable(e.to_string()).into())
+    }
+
+    fn request_destroy(name: String) -> Result<String, Error> {
+        let value = ask(json!({ "op": "destroy-ticket", "seed": name }))?;
+        Ok(format!("{}&destroy={}", text(&value, "page")?, text(&value, "ticket")?))
+    }
+
     fn derive_secret(seed: String, label: String, length: u32) -> Result<String, Error> {
         text(
             &ask(json!({ "op": "derive-secret", "seed": seed, "label": label, "length": length }))?,
