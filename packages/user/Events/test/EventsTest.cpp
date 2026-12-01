@@ -312,3 +312,249 @@ TEST_CASE("events snapshot")
              R"""(SELECT i,d,v,s FROM "history.test-svc.testevent" WHERE d > 2 ORDER BY d)""") ==
          std::vector<TestEvent>{{42, 2.718, {3}, "c"}});
 }
+
+// A history table as a token service's is, of fifty thousand rows, and the
+// query a wallet makes of it: the rows that name an account in any of four
+// indexed columns, newest first, a page at a time. What such a query costs
+// is the rows it comes to (the X-Rows-Visited header of /sql): that must be
+// in proportion to what it returns, never to the table.
+namespace
+{
+   struct ActivityOut
+   {
+      std::uint64_t rowid = 0;
+      std::string   memo;
+      REFLECT_EVENT(ActivityOut, rowid, memo)
+   };
+
+   struct Asked
+   {
+      std::vector<ActivityOut> rows;
+      std::uint64_t            visited = 0;
+      HttpStatus               status  = HttpStatus::ok;
+      std::string              body;
+   };
+   Asked ask(TestChain& chain, std::string_view sql)
+   {
+      // The query, and after it how many rows it came to, as one more row
+      auto response = chain.http(makeQuery(
+          std::string(sql) + "; SELECT events_rows_visited() AS rowid, 'visited' AS memo"));
+      Asked result{.status = response.status,
+                   .body   = std::string(response.body.begin(), response.body.end())};
+      if (response.status == HttpStatus::ok)
+      {
+         result.rows = psio::from_ijson<std::vector<ActivityOut>>(response.body);
+         REQUIRE(!result.rows.empty());
+         REQUIRE(result.rows.back().memo == "visited");
+         result.visited = result.rows.back().rowid;
+         result.rows.pop_back();
+         std::cout << "rows visited " << result.visited << ", returned " << result.rows.size()
+                   << ": " << sql << std::endl;
+      }
+      else
+         std::cout << "refused: " << sql << "\n   " << result.body << std::endl;
+      return result;
+   }
+   std::vector<std::string> memos(const Asked& asked)
+   {
+      std::vector<std::string> result;
+      for (const auto& row : asked.rows)
+         result.push_back(row.memo);
+      return result;
+   }
+   // The rows of the table that a query is to return, by the table's rule
+   template <typename F>
+   std::vector<std::string> expected(std::uint32_t n, bool descending, std::size_t limit, F&& keep)
+   {
+      std::vector<std::string> result;
+      for (std::uint32_t k = 0; k < n && result.size() < limit; ++k)
+      {
+         const auto i   = descending ? n - 1 - k : k;
+         const auto row = TestService::activityRow(i);
+         if (keep(row))
+            result.push_back(row.memo);
+      }
+      return result;
+   }
+   bool names(const TestService::ActivityRow& row, std::string_view account)
+   {
+      const AccountNumber who{account};
+      return row.a == who || row.b == who || row.c == who || row.d == who;
+   }
+}  // namespace
+
+TEST_CASE("events: a wallet's history query comes to the rows it returns, not to the table")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+   const MethodNumber activity{"activity"};
+   // token_id, kind, a, b, c, d: the four account columns are indexed, as
+   // tokens2 indexes them, and the token
+   for (std::uint8_t column : {0, 2, 3, 4, 5})
+      expect(testService.to<Events>()
+                 .addIndex(EventDb::historyEvent, TestService::service, activity, column)
+                 .trace());
+   const std::uint32_t n = 50000;
+   for (std::uint32_t first = 0; first < n; first += 5000)
+      expect(testService.to<TestService>().fillActivity(first, 5000).trace());
+   chain.finishBlock();
+
+   const std::string table = R"("history.test-svc.activity")";
+   const std::string cols  = "SELECT ROWID AS rowid, memo FROM " + table + " WHERE ";
+   const std::string page  = " ORDER BY ROWID DESC LIMIT 26";
+   // What a wallet leaves out: the account's own fuel use (every other of
+   // an ordinary account's rows here)
+   const std::string notFuel = " AND NOT (kind = 2)";
+
+   // An account in a handful of rows: all of them, and nothing else read
+   {
+      auto got = ask(chain, cols + "any_account = 'rare'" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      const auto want =
+          expected(n, true, 26, [](const auto& row) { return names(row, "rare"); });
+      REQUIRE(want.size() == 8);
+      CHECK(memos(got) == want);
+      CHECK(got.visited <= 2 * want.size());
+   }
+   // The system's account, in two columns of every row: the page, each row
+   // once, and the query stops there
+   {
+      auto got = ask(chain, cols + "any_account = 'vserver'" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(memos(got) ==
+            expected(n, true, 26, [](const auto& row) { return names(row, "vserver"); }));
+      for (std::size_t i = 1; i < got.rows.size(); ++i)
+         CHECK(got.rows[i].rowid < got.rows[i - 1].rowid);
+      CHECK(got.visited <= 2 * 26);
+   }
+   // An ordinary account, with the wallet's filter: about every other of
+   // its rows is left out after it was read. A constant factor.
+   {
+      auto got = ask(chain, cols + "any_account = 'alice'" + notFuel + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      const auto want = expected(n, true, 26, [](const auto& row)
+                                 { return names(row, "alice") && row.kind != 2; });
+      REQUIRE(want.size() == 26);
+      CHECK(memos(got) == want);
+      CHECK(got.visited <= 4 * 26);
+   }
+   // One token of an account's rows
+   {
+      auto got = ask(chain, cols + "any_account = 'alice' AND token_id = 2" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      const auto want = expected(n, true, 26, [](const auto& row)
+                                 { return names(row, "alice") && row.token_id == 2; });
+      CHECK(memos(got) == want);
+      // Every row of alice's is read until the page is full: hers, not
+      // the table's
+      CHECK(got.visited <= 100);
+   }
+   // Oldest first, and the pages that follow one another in each direction
+   {
+      auto got = ask(chain, cols + "any_account = 'alice' ORDER BY ROWID ASC LIMIT 10");
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      const auto all = expected(n, false, n, [](const auto& row) { return names(row, "alice"); });
+      REQUIRE(got.rows.size() == 10);
+      CHECK(memos(got) == std::vector<std::string>(all.begin(), all.begin() + 10));
+      CHECK(got.visited <= 10);
+      auto next = ask(chain, cols + "any_account = 'alice' AND ROWID > " +
+                                 std::to_string(got.rows.back().rowid) + " ORDER BY ROWID ASC LIMIT 10");
+      INFO(next.body);
+      REQUIRE(next.status == HttpStatus::ok);
+      CHECK(memos(next) == std::vector<std::string>(all.begin() + 10, all.begin() + 20));
+      CHECK(next.visited <= 10);
+      auto newest = ask(chain, cols + "any_account = 'alice'" + page);
+      REQUIRE(newest.rows.size() == 26);
+      auto older = ask(chain, cols + "any_account = 'alice' AND ROWID < " +
+                                  std::to_string(newest.rows.back().rowid) + page);
+      INFO(older.body);
+      REQUIRE(older.status == HttpStatus::ok);
+      CHECK(memos(older) == std::vector<std::string>(all.rbegin() + 26, all.rbegin() + 52));
+      CHECK(older.visited <= 26);
+   }
+   // An account that is in no row, and a text that is no account
+   {
+      auto got = ask(chain, cols + "any_account = 'nobody'" + page);
+      CHECK(got.status == HttpStatus::ok);
+      CHECK(got.rows.empty());
+      CHECK(got.visited == 0);
+   }
+   // One indexed column, by equality, with a limit: its index, not a walk
+   // of the table credited with the limit
+   {
+      auto got = ask(chain, cols + "b = 'rare'" + page);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows.size() == 8);
+      CHECK(got.visited <= 8);
+   }
+   // A query may come to a few thousand rows (a page and what its filters
+   // leave out, generously), and that costs no more memory than a few
+   // (the reader frees what a row took). One that comes to more is
+   // stopped, and told why, long before the service's memory is gone.
+   for (std::uint32_t k : {250, 1000, 4000, 8000, 16000, 50000})
+   {
+      auto got = ask(chain, "SELECT count(*) AS rowid, 'n' AS memo FROM (SELECT kind, memo FROM " +
+                                table + " WHERE kind < 100 AND memo <> 'x' ORDER BY ROWID LIMIT " +
+                                std::to_string(k) + ")");
+      INFO("rows asked for: " << k << "; " << got.body);
+      if (k <= 4000)
+      {
+         CHECK(got.status == HttpStatus::ok);
+         CHECK(got.visited == k);
+      }
+      else
+      {
+         CHECK(got.status != HttpStatus::ok);
+         CHECK(got.body.find("would read the whole table") != std::string::npos);
+      }
+   }
+   // What a row took is given back: one call that comes to 24000 rows in
+   // six statements, each within its bound, ends. (With an allocator that
+   // never frees, the service's memory was gone before 16000.)
+   {
+      std::string six;
+      for (int i = 0; i < 6; ++i)
+         six += "SELECT count(*) AS rowid, 'n' AS memo FROM (SELECT kind, memo FROM " + table +
+                " WHERE kind < 100 AND memo <> 'x' AND ROWID > " + std::to_string(i) +
+                " ORDER BY ROWID LIMIT 4000); ";
+      six.resize(six.size() - 2);
+      auto got = ask(chain, six);
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows.size() == 6);
+      CHECK(got.visited == 24000);
+   }
+   // The same asked as an OR of the four columns, which is how it was
+   // asked before: whatever plan SQLite makes of it, it does not read the
+   // table to its end. Either it is answered from the indexes, or it is
+   // stopped with a message that says what to ask instead.
+   {
+      explain(chain, cols + "(a = 'rare' OR b = 'rare' OR c = 'rare' OR d = 'rare')" + page);
+      auto got =
+          ask(chain, cols + "(a = 'rare' OR b = 'rare' OR c = 'rare' OR d = 'rare')" + page);
+      INFO(got.body);
+      if (got.status == HttpStatus::ok)
+      {
+         CHECK(got.rows.size() == 8);
+         CHECK(got.visited <= 100);
+      }
+      else
+         CHECK(got.body.find("would read the whole table") != std::string::npos);
+   }
+   // And a query with nothing to go by is stopped, not left to run until
+   // the service's memory is gone
+   {
+      auto got = ask(chain, cols + "memo = 'not there'" + page);
+      INFO(got.body);
+      CHECK(got.status != HttpStatus::ok);
+      CHECK(got.body.find("would read the whole table") != std::string::npos);
+      CHECK(got.body.find("any_account") != std::string::npos);
+   }
+}
