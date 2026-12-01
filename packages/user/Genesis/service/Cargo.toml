@@ -17,9 +17,12 @@ postinstall = [
 ]
 # At the end of a boot, once every package is installed and the system
 # accounts exist: the bare network name is pointed at the landing page, the
-# accounts that act are funded, and billing is switched on.
+# accounts that act are funded, and billing is switched on. The bare name is
+# moved with the http service's own setting and not with a redirect on
+# `homepage`: a redirect would take that app's whole host with it, and its
+# pages (recovery, invites, settings) are still served there.
 postboot = [
-    { sender = "homepage", service = "http", method = "setRedirect", data = { destination = "www" } },
+    { sender = "http", service = "http", method = "setFrontPage", data = { app = "www" } },
     { sender = "vserver", service = "genesis", method = "start" },
 ]
 

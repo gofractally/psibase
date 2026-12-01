@@ -622,7 +622,10 @@ namespace SystemService
       // If the root host is requested directly, redirect to the homepage
       if (!service_opt)
       {
-         redirect(homepageService);
+         // To the app the network chose for its bare name (setFrontPage)
+         auto front =
+             Tables(HttpServer::service, KvMode::read).open<FrontPageTable>().get({});
+         redirect(front ? front->app : homepageService);
          return;
       }
 
@@ -930,6 +933,13 @@ namespace SystemService
    bool HttpServer::isPublic(AccountNumber app)
    {
       return isPublicApp(app);
+   }
+
+   void HttpServer::setFrontPage(AccountNumber app)
+   {
+      check(getSender() == getReceiver(), "Only the http service sets the network's front page");
+      check(!app.subaccount() && app != AccountNumber{}, "Not an app with a domain name");
+      Tables{getReceiver()}.open<FrontPageTable>().put(FrontPageRow{.app = app});
    }
 
    void HttpServer::clearRedirect()

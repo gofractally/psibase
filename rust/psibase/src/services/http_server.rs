@@ -154,6 +154,15 @@ mod service {
     fn isPublic(app: AccountNumber) -> bool {
         unimplemented!()
     }
+
+    /// Sets the app that the network's bare name (the root host, with no
+    /// subdomain) leads to. Until it is set, that is `homepage`. Only this
+    /// service may set it. It moves the bare name and nothing else: every
+    /// app's own host goes on serving that app.
+    #[action]
+    fn setFrontPage(app: AccountNumber) {
+        unimplemented!()
+    }
 }
 
 #[test]
