@@ -70,7 +70,9 @@ const sessionSub = async (p, host = app) => {
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
 const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await page.waitForLoadState("networkidle"); await page.waitForTimeout(500); };
+// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
+const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
 const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
 const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
@@ -91,49 +93,48 @@ const signUp = async (p, name) => {
         const creds = (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials;
         return `short name: ${hint}; passkeys on the device: ${creds.length}`;
     });
-    await step(p, `${name}: verifies with the provider and the name is the one typed`, async (page) => {
+    await step(p, `${name}: verifies with the provider, and the account is created under the name typed without asking again, with owner and active keys`, async (page) => {
+        p.log.length = 0;
         await page.click("#acct-providers button >> nth=0");
         await provider(page, name);
-        await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-        const prefilled = await page.inputValue("#acct-name");
-        if (prefilled !== name) throw new Error(`name form holds "${prefilled}", expected the picked name`);
-        await page.waitForSelector("#acct-create:not([disabled])");
-        await snap(p, "name");
-        return "prefilled with the picked name";
-    });
-    await step(p, `${name}: account is created with owner and active keys`, async (page) => {
-        p.log.length = 0;
-        await page.click("#acct-create");
-        await onApp(page); await page.waitForLoadState("networkidle");
+        await onApp(page); await idle(page);
         const r = await record(p, name);
         const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
         const puts = p.log.filter((l) => l.includes("LIST_PUT")).length;
+        // What the passkey unlocked on the first screen is still held: no second prompt.
+        if (prompts !== 0) throw new Error(`the passkey was asked for ${prompts} more time(s)`);
         return `${await expectSub(p, name)}; state ${r.state}, partner ${r.partner}, seqs ${r.owner.seq}/${r.active.seq}; passkey prompts ${prompts}; writes to the node's list ${puts}`;
     });
 };
 
 const a = await person("A");
 await signUp(a, A);
-// Two tabs of one browser. Tab A's first plugin call can never finish (one
-// plugin file never arrives). Tab B must still load its plugins.
+// Two tabs of one browser, on an app whose page calls its plugin as it
+// loads: the token wallet (PAGE_APP names another whose page ends up with
+// a [role="status"] that says "Live"). Tab A's first plugin call can never
+// finish: the app's own plugin file never arrives there. Tab B must still
+// load its plugins and show the wallet.
+const pageApp = process.env.PAGE_APP ?? "tokens2";
 const tabA = await a.context.newPage();
 let stalled = 0;
-await tabA.route(/\/plugin\.wasm$/, (route) => { if (/tokens\./.test(route.request().url())) { stalled++; return; } return route.continue(); });
-await tabA.goto(`${S}://${app}.${root}/`);
+await tabA.route(/\/plugin\.wasm$/, (route) => { if (route.request().url().includes(`//${pageApp}.`)) { stalled++; return; } return route.continue(); });
+await tabA.goto(`${S}://${pageApp}.${root}/`);
 await tabA.waitForTimeout(6000);
+const stuck = !(await tabA.locator('[role="status"]', { hasText: /^Live$/ }).count());
 const tabB = await a.context.newPage();
 const wasm = [];
 tabB.on("request", (r) => { if (/\.wasm$/.test(r.url()) && !r.url().includes("supervisor.")) wasm.push(r.url()); });
 const errors = [];
 tabB.on("console", (m) => { if (m.type() === "error") errors.push(m.text().slice(0, 160)); });
 const t0 = Date.now();
-await tabB.goto(`${S}://${app}.${root}/`);
-let at = -1;
-while (Date.now() - t0 < 25000) { if (wasm.length >= 8) { at = Date.now() - t0; break; } await tabB.waitForTimeout(250); }
-const locks = await tabB.frames().find((f) => f.url().includes("supervisor."))?.evaluate(async () => { const q = await navigator.locks.query(); return `held ${q.held.map((l) => l.name).join(",") || "-"}; pending ${q.pending.map((l) => l.name).join(",") || "-"}`; }).catch((e) => "ERR " + e.message);
-console.log(`tab A: plugin files held back ${stalled}`);
-console.log(`tab B: plugin files requested ${wasm.length}${at >= 0 ? ` (8th after ${at} ms)` : " in 25 s"}; locks: ${locks}`);
-console.log(wasm.length >= 8 ? "ok   a tab whose call cannot finish does not stop another tab" : "FAIL another tab is stopped by a tab whose call cannot finish");
+await tabB.goto(`${S}://${pageApp}.${root}/`);
+const live = await tabB.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 25000 }).then(() => Date.now() - t0, () => -1);
+const locks = await tabB.frames().find((f) => f.url().includes("supervisor."))?.evaluate(async () => { const q = await navigator.locks.query(); return `held ${q.held.map((l) => l.name).join(",") || "-"}; pending ${q.pending.map((l) => l.name).join(",") || "-"}`; }).catch(() => "?");
+console.log(`tab A: plugin files held back ${stalled}; its page ${stuck ? "never got its wallet" : "is live all the same"}`);
+console.log(`tab B: ${live >= 0 ? `live after ${live} ms` : "not live in 25 s"}; plugin files requested ${wasm.length}; locks: ${locks}`);
+// It only says something if tab A really was held up.
+const ok = stalled > 0 && stuck && live >= 0;
+console.log(ok ? "ok   a tab whose call cannot finish does not stop another tab" : stalled > 0 && stuck ? "FAIL another tab is stopped by a tab whose call cannot finish" : "FAIL tab A was not held up, so nothing was shown");
 for (const e of [...new Set(errors)].slice(0, 4)) console.log("     " + e);
 await browser.close();
-process.exit(wasm.length >= 8 ? 0 : 1);
+process.exit(ok ? 0 : 1);

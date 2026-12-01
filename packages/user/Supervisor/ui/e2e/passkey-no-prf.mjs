@@ -70,7 +70,9 @@ const sessionSub = async (p, host = app) => {
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
 const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await page.waitForLoadState("networkidle"); await page.waitForTimeout(500); };
+// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
+const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
 const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
 const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
@@ -88,7 +90,11 @@ const fresh = async (page, hosts) => {
 await step(a, "a passkey with no PRF: a free name, the password is shown once in a login form, then verify", async (page) => {
     await page.goto(`${S}://${app}.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])");
-    const unseen = await page.getAttribute("#start-pass-wrap", "data-unseen");
+    // A browser that has not used a passkey that works with a password
+    // is asked for a passkey and nothing more: a password field anywhere
+    // in the form would have a password manager offer to fill it, so the
+    // first screen has none in its document (gofractally/psibase#2316).
+    if (await page.locator("#start-pass").count()) throw new Error("the first screen has a password field before any passkey needed one");
     await page.fill("#start-name", A);
     await page.click("#btn-create");
     await page.waitForSelector("#fb-keep:not([hidden])", { timeout: 30000 });
@@ -101,16 +107,15 @@ await step(a, "a passkey with no PRF: a free name, the password is shown once in
     await page.click("#fb-kept");
     await page.waitForSelector("#acct-providers button", { timeout: 60000 });
     if (await sessionSub(a)) throw new Error("the app was given a session before there was an account");
-    return `"${title}"; password ${wif.slice(0, 4)}…, ${wif.length} characters; first screen's password field: ${unseen ? "not shown (" + unseen + ")" : "shown"}`;
+    return `"${title}"; password ${wif.slice(0, 4)}…, ${wif.length} characters; the first screen had no password field`;
 });
 await step(a, "the account is created after the provider check without asking for the password again", async (page) => {
-    await page.click("#acct-providers button >> nth=0");
-    await provider(page, A);
-    await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-    await page.waitForSelector("#acct-create:not([disabled])");
+    // The account is created under the name typed on the first screen
+    // as soon as the provider has vouched: no name form in between.
     let asked = false;
     page.waitForSelector("#fb-ask:not([hidden])", { timeout: 20000 }).then(() => (asked = true), () => {});
-    await page.click("#acct-create");
+    await page.click("#acct-providers button >> nth=0");
+    await provider(page, A);
     await onApp(page);
     if (asked) throw new Error("the password was asked for a second time during sign-up");
     const left = await page.context().newPage();
@@ -120,8 +125,9 @@ await step(a, "the account is created after the provider check without asking fo
     const r = await record(a, A);
     return `${await expectSub(a, A)}; state ${r.state}; password asked once`;
 });
-await step(a, "a new device, nothing filled in: the name, the passkey, then the password on the second screen", async (page) => {
+await step(a, "a new device has no password field for a manager to fill: the name, the passkey, then the password on the second screen", async (page) => {
     await fresh(page, ["supervisor", app, "homepage", "x-signup"]);
+    if (await page.locator("#start-pass").count()) throw new Error("a browser that knows nothing of the passkey has a password field on the first screen");
     a.log.length = 0;
     await page.fill("#start-name", A);
     await page.click("#btn-create");
@@ -133,31 +139,41 @@ await step(a, "a new device, nothing filled in: the name, the passkey, then the 
     const prompts = a.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
     return `${await expectSub(a, A)}; passkey prompts ${prompts}`;
 });
-await step(a, "a new device where a manager filled the first screen: no second screen", async (page) => {
-    await fresh(page, ["supervisor", app, "homepage", "x-signup"]);
+// Another app with a page, to be asked to sign in for a second time.
+const again = process.env.OTHER_APP ?? "explorer";
+await step(a, "same device again: it knows the passkey needs a password, so the field is shown", async (page) => {
+    // The sign-in has run out on a browser that still knows its passkey
+    // (its session is taken away here; "Sign out of this browser" would
+    // forget the passkey too). Asked to sign in again, for another app,
+    // it is greeted by name on the first screen.
+    await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 });
+    await page.evaluate(() => window.localStorage.removeItem("psibase.guest-session.v1"));
+    await page.goto(`${S}://supervisor.${root}/sign-in.html?app=${again}&path=/`);
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 30000 });
+    const greeting = (await page.textContent("#headline")).trim();
+    if (greeting !== `Welcome back, ${A}`) throw new Error(`the first screen says "${greeting}"`);
+    // This browser has used a passkey that works with a password: the
+    // field is in the document again, in plain sight, for a password
+    // manager to fill.
+    await page.waitForSelector("#start-pass", { state: "attached", timeout: 30000 });
+    if (!(await page.isVisible("#start-pass"))) throw new Error("the password field is not visible");
+    await snap(a, "start-with-password");
+    return `prefilled name "${await page.inputValue("#start-name")}"`;
+});
+await step(a, "and when a manager has filled it there, signing in asks for nothing after the passkey", async (page) => {
     await page.fill("#start-name", A);
-    // What a password manager does: sets the value of the field that is not shown.
+    // What a password manager does: sets the field's value.
     await page.evaluate((v) => { const i = document.getElementById("start-pass"); i.value = v; i.dispatchEvent(new Event("input", { bubbles: true })); }, wif);
     let asked = false;
     page.waitForSelector("#fb-ask:not([hidden])", { timeout: 20000 }).then(() => (asked = true), () => {});
     await page.click("#btn-create");
-    await onApp(page);
+    await page.waitForURL((u) => u.host === `${again}.${root}`, { timeout: 60000 });
+    await idle(page);
     if (asked) throw new Error("the second screen was shown although the password was filled");
-    return await expectSub(a, A);
-});
-await step(a, "same device again: it knows the passkey needs a password, so the field is shown", async (page) => {
-    await a.context.clearCookies();
-    await page.goto(`${S}://supervisor.${root}/sign-in.html?app=${app}&path=/`);
-    // Signed in already: sign out of this browser first, keeping what it knows of the passkey.
-    await page.waitForLoadState("networkidle");
-    await page.evaluate(() => window.localStorage.removeItem("psibase.guest-session.v1"));
-    await page.goto(`${S}://supervisor.${root}/sign-in.html?app=${app}&path=/`);
-    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 30000 });
-    const unseen = await page.getAttribute("#start-pass-wrap", "data-unseen");
-    if (unseen) throw new Error("the password field is still not shown: " + unseen);
-    if (!(await page.isVisible("#start-pass"))) throw new Error("the password field is not visible");
-    await snap(a, "start-with-password");
-    return `prefilled name "${await page.inputValue("#start-name")}"`;
+    const sub = await sessionSub(a, again);
+    if (sub !== A) throw new Error(`${again}'s session is ${sub}, expected ${A}`);
+    return `sub=${sub} at ${again}`;
 });
 await step(a, "a wrong password says so and asks again in plain sight; it never opens another identity", async (page) => {
     await fresh(page, ["supervisor", app]);
