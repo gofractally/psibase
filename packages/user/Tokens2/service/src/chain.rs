@@ -101,10 +101,10 @@ impl Ledger for Chain {
     }
     fn config(&self) -> Config {
         let row = table!(self, SettingsTable).get_index_pk().get(&()).unwrap_or_default();
-        Config { last_token: row.last_token, sys_token: row.sys_token }
+        Config { last_token: row.last_token }
     }
     fn set_config(&mut self, config: &Config) {
-        let row = SettingsRow { last_token: config.last_token, sys_token: config.sys_token };
+        let row = SettingsRow { last_token: config.last_token };
         table!(self, SettingsTable).put(&row).unwrap();
     }
     fn token(&self, id: Tid) -> Option<Token> {

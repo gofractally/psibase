@@ -448,7 +448,6 @@ describe("the wallet a plugin answers with", () => {
     const answer = (balances: unknown[]) => ({
         user: "alice",
         block: 7,
-        sysToken: 0,
         tokens: [token(1, "cfe"), token(2, "")],
         balances,
         pending: [],

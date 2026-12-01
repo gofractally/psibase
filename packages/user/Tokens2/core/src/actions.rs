@@ -51,8 +51,6 @@ pub enum Action {
     /// The token's icon: a file already stored, by its hash. Owner only.
     SetIcon { token: Tid, hash: Hash, kind: IconType },
     RemoveIcon { token: Tid },
-    /// The token the network charges in. The service itself, once.
-    SetSysToken { token: Tid },
     /// The symbol on a token; 0 for none. The symbol service only: it
     /// owns symbols and says which token each is on.
     SetSymbol { token: Tid, symbol: Account },
@@ -88,7 +86,6 @@ pub fn execute<L: Ledger>(
         }
         Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
-        Action::SetSysToken { token } => set_sys_token(l, service, sender, *token),
         Action::SetSymbol { token, symbol } => set_symbol(l, sender, *token, *symbol),
     }
 }
@@ -662,17 +659,6 @@ fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Opti
     l.unlink_icon(token);
     l.set_icon(token, None);
     l.emit(Audience::Public, Event::IconRemoved { token });
-    Ok(None)
-}
-
-fn set_sys_token<L: Ledger>(l: &mut L, service: Account, sender: Account, token: Tid) -> Result<Option<Tid>> {
-    require(sender == service, Error::Unauthorized)?;
-    get_token(l, token)?;
-    let mut config = l.config();
-    require(config.sys_token == 0, Error::SysTokenSet)?;
-    config.sys_token = token;
-    l.set_config(&config);
-    l.emit(Audience::Public, Event::SysTokenSet { token });
     Ok(None)
 }
 

@@ -41,7 +41,7 @@ pub const MAX_MEMO: usize = 80;
 pub const MAX_DATA: usize = 256;
 /// The most decimal places a token may have. An amount is a u64, which
 /// holds a little over 19 digits.
-pub const MAX_PRECISION: u8 = 18;
+pub const MAX_PRECISION: u8 = 8;
 /// The largest icon, in bytes.
 pub const MAX_ICON_SIZE: u32 = 32 * 1024;
 /// The most escrows that live in one balance record (claimable, untagged:
@@ -144,7 +144,6 @@ pub enum Error {
     IconMissing,
     IconTooLarge,
     NoIcon,
-    SysTokenSet,
     Unauthorized,
     TooManyTokens,
     BadAddress,
@@ -183,7 +182,6 @@ impl Error {
             Error::IconMissing => "icon file not found",
             Error::IconTooLarge => "icon too large",
             Error::NoIcon => "token has no icon",
-            Error::SysTokenSet => "system token already set",
             Error::Unauthorized => "not authorized",
             Error::TooManyTokens => "no token numbers left",
             Error::BadAddress => "not an address",

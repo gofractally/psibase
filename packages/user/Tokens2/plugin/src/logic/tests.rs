@@ -77,7 +77,7 @@ fn snapshot_json(view: &View, field: &str) -> String {
         })
         .collect();
     serde_json::json!({"data": {field: {
-        "sysToken": view.sys_token, "tokens": tokens, "holdings": holdings, "escrows": escrows,
+        "tokens": tokens, "holdings": holdings, "escrows": escrows,
     }}})
     .to_string()
 }

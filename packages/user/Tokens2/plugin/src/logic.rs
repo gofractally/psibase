@@ -139,7 +139,7 @@ const TOKEN_FIELDS: &str = "id precision flags nft issued burned maxIssued iconH
 
 fn snapshot_fields() -> String {
     format!(
-        "sysToken tokens {{ {TOKEN_FIELDS} }} \
+        "tokens {{ {TOKEN_FIELDS} }} \
          holdings {{ tokenId own heldForOthers heldForMe state }} \
          escrows {{ tokenId trustee beneficiary kind tag amount settings memo data }}"
     )
@@ -343,7 +343,6 @@ struct EscrowJson {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotJson {
-    sys_token: u32,
     tokens: Vec<TokenJson>,
     holdings: Vec<HoldingJson>,
     escrows: Vec<EscrowJson>,
@@ -367,7 +366,6 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
     let mut view = View {
         me,
         block,
-        sys_token: snapshot.sys_token,
         watched: watch.iter().copied().filter(|id| *id != 0).collect(),
         ..View::default()
     };
@@ -752,7 +750,6 @@ pub struct HeldLine {
 pub struct WalletData {
     pub user: String,
     pub block: u32,
-    pub sys_token: u32,
     pub tokens: Vec<TokenDetails>,
     pub balances: Vec<BalanceLine>,
     /// Transfers that wait, either way.
@@ -785,7 +782,6 @@ pub fn wallet(view: &View) -> WalletData {
     WalletData {
         user: account_name(view.me),
         block: view.block,
-        sys_token: view.sys_token,
         tokens: view.tokens.iter().map(|(id, info)| token_details(*id, info)).collect(),
         balances: view
             .holdings

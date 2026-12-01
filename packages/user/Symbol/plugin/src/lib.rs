@@ -138,7 +138,7 @@ impl Api for SymbolPlugin {
         let name: psibase::AccountNumber =
             symbol.to_ascii_lowercase().parse().map_err(|_| ErrorType::SymbolDoesNotExist)?;
         let max_price: u64 = max_price.parse().map_err(|_| ErrorType::InvalidPrice(max_price.clone()))?;
-        let args = psio::to_pssz(&symbol::action_structs::buyFor { token_id, symbol: name, max_price });
+        let args = psio::to_pssz(&symbol::action_structs::buyFor { token_id, symbol: name, max_price: max_price.into() });
         add_action_to_transaction(<symbol::action_structs::buyFor as psio::interface::Method>::NAME, &args)
     }
 

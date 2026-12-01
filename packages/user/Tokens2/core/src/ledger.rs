@@ -24,8 +24,6 @@ use crate::{kind, setting, Account, Amount, Hash, Nid, State, Tid};
 pub struct Config {
     /// The number of the newest token; 0 before any exists.
     pub last_token: Tid,
-    /// The token the network charges in; 0 until set.
-    pub sys_token: Tid,
 }
 
 /// A token. Everything here is public.

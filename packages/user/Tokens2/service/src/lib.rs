@@ -71,6 +71,7 @@ pub mod service {
     use crate::tables::tables::*;
     use crate::Address;
     use psibase::services::events;
+    use psibase::services::tokens::{Precision, Quantity};
     use psibase::*;
     use tokens2_core::actions::{execute, Action};
     use tokens2_core::ledger::{Addr, IconType, Ledger};
@@ -118,30 +119,35 @@ pub mod service {
     }
 
     /// Creates a token owned by the sender and gives its number.
-    /// `precision` is the number of decimal places shown, at most 18;
+    /// `precision` is the number of decimal places shown, at most 8;
     /// `max_issued` is the most that may ever be minted.
     #[action]
-    fn create(precision: u8, max_issued: u64) -> u32 {
-        run(Action::Create { precision, max_issued }).unwrap()
+    fn create(precision: Precision, max_issued: Quantity) -> u32 {
+        run(Action::Create { precision: precision.value(), max_issued: max_issued.value }).unwrap()
     }
 
     /// The owner makes `amount` new tokens, into its own balance.
     #[action]
-    fn mint(token_id: u32, amount: u64, memo: String) {
-        run(Action::Mint { token: token_id, amount, memo });
+    fn mint(token_id: u32, amount: Quantity, memo: Memo) {
+        run(Action::Mint { token: token_id, amount: amount.value, memo: memo.to_string() });
     }
 
     /// Destroys `amount` of the sender's own balance.
     #[action]
-    fn burn(token_id: u32, amount: u64, memo: String) {
-        run(Action::Burn { token: token_id, amount, memo });
+    fn burn(token_id: u32, amount: Quantity, memo: Memo) {
+        run(Action::Burn { token: token_id, amount: amount.value, memo: memo.to_string() });
     }
 
     /// The token's owner destroys `amount` at an address: a balance or an
     /// escrow. Refused once the token is unrecallable.
     #[action]
-    fn recall(token_id: u32, from: Address, amount: u64, memo: String) {
-        run(Action::Recall { token: token_id, from: addr(&from), amount, memo });
+    fn recall(token_id: u32, from: Address, amount: Quantity, memo: Memo) {
+        run(Action::Recall {
+            token: token_id,
+            from: addr(&from),
+            amount: amount.value,
+            memo: memo.to_string(),
+        });
     }
 
     /// Moves `amount` of a token from one address to another.
@@ -166,8 +172,8 @@ pub mod service {
         token_id: u32,
         from: Address,
         to: Address,
-        amount: u64,
-        memo: String,
+        amount: Quantity,
+        memo: Memo,
         data: Vec<u8>,
         requireAck: bool,
     ) {
@@ -175,8 +181,8 @@ pub mod service {
             token: token_id,
             from: addr(&from),
             to: addr(&to),
-            amount,
-            memo,
+            amount: amount.value,
+            memo: memo.to_string(),
             data,
             require_ack: requireAck,
         });
@@ -227,12 +233,6 @@ pub mod service {
         run(Action::RemoveIcon { token: token_id });
     }
 
-    /// Names the token the network charges in. The service itself, once.
-    #[action]
-    fn setSysToken(token_id: u32) {
-        run(Action::SetSysToken { token: token_id });
-    }
-
     /// Says which symbol a token has; none takes it off. The `symbol`
     /// service only: it owns symbols, sells them, and decides which token
     /// each is on. This service keeps what it is told, so that a token's
@@ -253,14 +253,14 @@ pub mod service {
 
     /// What `account` can spend itself.
     #[action]
-    fn getBalance(token_id: u32, account: AccountNumber) -> u64 {
-        reading().record(account.value, token_id).map_or(0, |r| r.own)
+    fn getBalance(token_id: u32, account: AccountNumber) -> Quantity {
+        reading().record(account.value, token_id).map_or(0, |r| r.own).into()
     }
 
     /// What is in an escrow. For its trustee, its beneficiary and the
     /// token's owner; nobody else is told.
     #[action]
-    fn getEscrow(token_id: u32, address: Address) -> u64 {
+    fn getEscrow(token_id: u32, address: Address) -> Quantity {
         let chain = reading();
         let a = addr(&address);
         let sender = get_sender().value;
@@ -269,17 +269,17 @@ pub mod service {
             abort_message(Error::Unauthorized.message());
         }
         if a.is_own() {
-            return chain.record(a.trustee, token_id).map_or(0, |r| r.own);
+            return chain.record(a.trustee, token_id).map_or(0, |r| r.own).into();
         }
         if a.tag == 0 {
             if let Some(found) = chain
                 .record(a.beneficiary, token_id)
                 .and_then(|r| r.inline(a.trustee, a.kind).map(|e| e.amount))
             {
-                return found;
+                return found.into();
             }
         }
-        chain.row(token_id, &a).map_or(0, |r| r.amount)
+        chain.row(token_id, &a).map_or(0, |r| r.amount).into()
     }
 
     /// What `account` offers as a trustee for a type of escrow in a
@@ -287,12 +287,6 @@ pub mod service {
     #[action]
     fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
         reading().record(account.value, token_id).and_then(|r| r.offer(kind))
-    }
-
-    /// The token the network charges in, or 0.
-    #[action]
-    fn getSysToken() -> u32 {
-        reading().config().sys_token
     }
 
     // The stored history, until the node's own history index is fed from

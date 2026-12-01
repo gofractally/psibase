@@ -91,7 +91,6 @@ pub struct Escrow {
 /// One reader's view of the ledger, as of the block the query was run at.
 #[derive(SimpleObject)]
 pub struct WalletSnapshot {
-    pub sys_token: u32,
     pub tokens: Vec<Token>,
     pub holdings: Vec<Holding>,
     pub escrows: Vec<Escrow>,
@@ -100,7 +99,6 @@ pub struct WalletSnapshot {
 impl WalletSnapshot {
     pub fn new(view: &View) -> WalletSnapshot {
         WalletSnapshot {
-            sys_token: view.sys_token,
             tokens: view.tokens.iter().map(|(id, info)| Token::new(*id, info)).collect(),
             holdings: view
                 .holdings

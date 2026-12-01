@@ -12,8 +12,8 @@ interface api {
         /// The price of the moment, in the smallest unit of the token
         /// `token-id`, as digits. It moves with demand.
         price: string,
-        /// The network's token of the `tokens2` service, which the price
-        /// is in; 0 if the network has not named one.
+        /// The token of the `tokens2` service that symbols are sold for,
+        /// which the price is in; 0 if the symbol service has named none.
         token-id: u32,
         /// The symbol service takes payment in that token.
         open: bool,

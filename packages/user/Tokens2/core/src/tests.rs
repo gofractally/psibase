@@ -579,9 +579,6 @@ fn icons_and_the_system_token() {
     assert_eq!(l.icon(t), Some([2; 32]));
     l.push(ALICE, &Action::RemoveIcon { token: t }).unwrap();
     assert_eq!(l.push(ALICE, &Action::RemoveIcon { token: t }), Err(Error::NoIcon));
-    assert_eq!(l.push(ALICE, &Action::SetSysToken { token: t }), Err(Error::Unauthorized));
-    l.push(SERVICE, &Action::SetSysToken { token: t }).unwrap();
-    assert_eq!(l.push(SERVICE, &Action::SetSysToken { token: t }), Err(Error::SysTokenSet));
 }
 
 // ---- events ----
@@ -830,7 +827,7 @@ fn query_plus_events_is_the_next_query() {
     assert!(accepted > 20_000, "only {accepted} actions were accepted");
     for kind in [
         "Create", "Mint", "Burn", "Recall", "Transfer", "SetState", "SetOffer", "SetTokenConf",
-        "SetIcon", "RemoveIcon", "SetSysToken", "SetSymbol",
+        "SetIcon", "RemoveIcon", "SetSymbol",
     ] {
         let n = counts.get(kind).copied().unwrap_or(0);
         assert!(n >= 20, "{kind} succeeded only {n} times: {counts:?}");

@@ -269,11 +269,6 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                                     · Token #{tokenId}
                                 </span>
                             )}
-                            {tokenId === wallet.sysToken && (
-                                <span className="whitespace-nowrap">
-                                    · the token this network charges in
-                                </span>
-                            )}
                             <button
                                 type="button"
                                 aria-label="Details and settings"
