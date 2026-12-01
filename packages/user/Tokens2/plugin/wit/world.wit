@@ -259,6 +259,13 @@ interface transfer {
     /// unless the custodian takes deposits of that type. What is not
     /// used shows as held for the user, to withdraw.
     deposit: func(token-id: u32, custodian: string, kind: u8, amount: string, memo: string) -> result<_, error>;
+    /// The same into what `custodian` holds for somebody else,
+    /// `beneficiary`: fuel bought for another account, a gift left with a
+    /// service. What is put there is the beneficiary's from then on, and
+    /// not the user's to take back. It fails unless the custodian takes
+    /// deposits of that type from third parties, and where the
+    /// beneficiary refuses the token and could withdraw it.
+    deposit-for: func(token-id: u32, custodian: string, beneficiary: string, kind: u8, amount: string, memo: string) -> result<_, error>;
     burn: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
 }
 

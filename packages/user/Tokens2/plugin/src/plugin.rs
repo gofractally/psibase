@@ -30,7 +30,7 @@ use tokens2::{Address, Wrapper as Tokens2};
 use tokens2_core::view::{TokenInfo, View};
 use tokens2_core::{kind, State};
 
-use logic::HOME_PAGE_APP;
+use logic::{HOME_PAGE_APP, RESOURCE_APP};
 
 struct Tokens2Plugin;
 
@@ -305,6 +305,23 @@ fn me() -> Result<AccountNumber, Error> {
     account(&current_user()?)
 }
 
+/// From the user's balance into what `custodian` holds for
+/// `beneficiary`, in its escrow of type `kind` with no tag.
+fn deposit_into(
+    token_id: u32,
+    custodian: &str,
+    beneficiary: AccountNumber,
+    kind: u8,
+    amount: String,
+    memo_text: String,
+) -> Result<(), Error> {
+    let to = Address { trustee: account(custodian)?, beneficiary, kind, tag: String::new() };
+    let amount = amount_of(token_id, &amount)?;
+    let memo_text = memo(memo_text)?;
+    Tokens2::add_to_tx().transfer(token_id, Address::own(me()?), to, units(amount), memo_text, vec![], false);
+    Ok(())
+}
+
 impl Transfer for Tokens2Plugin {
     #[psibase_plugin::authorized(High)]
     fn send(
@@ -351,7 +368,11 @@ impl Transfer for Tokens2Plugin {
         Ok(())
     }
 
-    #[psibase_plugin::authorized(High)]
+    // The network's own apps deposit without the user being asked each
+    // time, as they could with the service this one replaces: the
+    // resource service's plugin refills the user's fuel as it runs low.
+    // (An app is added here when it is moved over to this service.)
+    #[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]
     fn deposit(
         token_id: u32,
         custodian: String,
@@ -360,11 +381,20 @@ impl Transfer for Tokens2Plugin {
         memo_text: String,
     ) -> Result<(), Error> {
         let me = me()?;
-        let to = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag: String::new() };
-        let amount = amount_of(token_id, &amount)?;
-        let memo_text = memo(memo_text)?;
-        Tokens2::add_to_tx().transfer(token_id, Address::own(me), to, units(amount), memo_text, vec![], false);
-        Ok(())
+        deposit_into(token_id, &custodian, me, kind, amount, memo_text)
+    }
+
+    #[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]
+    fn deposit_for(
+        token_id: u32,
+        custodian: String,
+        beneficiary: String,
+        kind: u8,
+        amount: String,
+        memo_text: String,
+    ) -> Result<(), Error> {
+        let beneficiary = account(&beneficiary)?;
+        deposit_into(token_id, &custodian, beneficiary, kind, amount, memo_text)
     }
 
     #[psibase_plugin::authorized(High)]

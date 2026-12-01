@@ -1525,6 +1525,42 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
     return `${got.balances.length} balance(s); 1.5 <-> 15000; too many places: "${got.tooFine.slice(0, 80)}"`;
 });
 
+// A deposit for somebody else: into what a custodian holds for another
+// account, where the custodian takes deposits from third parties (the
+// custodian of the steps above offers its locked holding so). It is how
+// one account buys another fuel.
+if (cli) {
+    await step("3j.2", `the plugin's deposit-for: B puts 0.25 into what ${custodian} holds for A; it leaves B's balance and is A's there; into a holding that takes no third-party deposits it is refused`, b, async (page) => {
+        const heldForA = () => Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, A, LOCKED) } }], "tokens2", "getEscrow")?.value ?? -1);
+        const before = heldForA();
+        const call = (kind) =>
+            page.evaluate(
+                async ([tokenId, custodian, beneficiary, kind]) => {
+                    const lib = await import("/common/common-lib.js");
+                    return lib
+                        .getSupervisor()
+                        .functionCall({ service: "tokens2", plugin: "plugin", intf: "transfer", method: "depositFor", params: [tokenId, custodian, beneficiary, kind, "0.25", "a gift"] })
+                        .then(() => "", (e) => String(e?.message ?? e));
+                },
+                [token, custodian, A, kind],
+            );
+        const refused = await call(SAVINGS);
+        if (!refused) throw new Error("a deposit for somebody else into a holding that takes none was made");
+        if (heldForA() !== before) throw new Error("the refused deposit moved something");
+        const failed = await call(LOCKED);
+        if (failed) throw new Error(`the deposit was refused: ${failed}`);
+        bal.b -= 2500;
+        await page.goto(`${APP}/token/${token}`);
+        await balanceIs(page, amount(bal.b), 60000);
+        const after = heldForA();
+        if (after !== before + 2500) throw new Error(`${custodian} held ${before} for ${A} and holds ${after}`);
+        // It is A's now, not B's to take back: nothing is shown as held for B.
+        await none(page, "Held for you");
+        b.loads = 0;
+        return `${custodian} holds ${after} units for ${A}; refused where not offered: "${refused.slice(0, 70)}"`;
+    });
+}
+
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {
     const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
     const page = await context.newPage();
