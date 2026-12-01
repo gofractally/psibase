@@ -128,7 +128,9 @@ interface admin {
     /// Disconnects the account from the specified app, logging it out if logged in
     disconnect: func(account: string, app: string);
 
-    /// Gets the accounts connected to the specified app
+    /// Gets the accounts connected to the specified app.
+    /// Callable by the accounts plugin, by host, and by the supervisor (whose sign-in
+    /// page switches an app to one of these without asking again).
     get-connected-accounts: func(app: string) -> list<string>;
 
     /// Adds the specified app to the user's connected apps

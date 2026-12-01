@@ -27,8 +27,21 @@ export const accountsAndKeysUrl = () => signInUrl({ step: "manage" });
 export const switchAccountUrl = (path?: string) =>
     signInUrl({ step: "account" }, path);
 
+/**
+ * Switch this app to `account`, one of the accounts it has been entered as
+ * before. The sign-in app does it without asking again, and for any other
+ * name shows its chooser. It is a visit to the sign-in app and not a call
+ * from this page, because the app's session cookie is set for good only
+ * the way signing in sets it: Safari's engine does not keep one set by a
+ * request made from inside the app's page.
+ */
+export const switchToAccountUrl = (account: string, path?: string) =>
+    signInUrl({ step: "account", switch: account }, path);
+
 /** Leave this app's account and stay as a guest. */
-export const logOutUrl = () => signInUrl({ step: "account", intent: "guest" }, "/");
+export const logOutUrl = () =>
+    signInUrl({ step: "account", intent: "guest" }, "/");
 
 /** The profile editor, which lives in the home app. */
-export const profileUrl = () => siblingUrl(null, "homepage", "/?account=profile");
+export const profileUrl = () =>
+    siblingUrl(null, "homepage", "/?account=profile");
