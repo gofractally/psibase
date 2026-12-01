@@ -262,23 +262,17 @@ export const runAccountStep = async (ctx: PageContext) => {
             await ctx.enterApp(name);
         } catch (e) {
             console.error(e);
-            // The vault holds no key for the account in this browser, or
-            // its vault is locked: the account's passkey puts that right
+            // The vault holds no key for the account in this browser: the
+            // account's passkey puts that right
             // (the vault derives the key again and keeps it), so it is
             // asked for and the app is entered.
-            if (/No key for this account|vault is locked/.test(e instanceof Error ? e.message : String(e))) {
-                let unlocked: Unlocked | undefined;
-                try {
-                    unlocked = await ctx.unlock("Signing you in", `Confirm with the passkey for ${name}.`, name);
-                    if ((await claimByName(net, unlocked, name)) === "held") {
-                        await ctx.enterApp(name);
-                        return;
-                    }
-                } catch (again) {
-                    console.error(again);
-                } finally {
-                    unlocked?.wipe();
-                }
+            if (/No key for this account/.test(e instanceof Error ? e.message : String(e))) {
+                // The first screen's log-in does that and comes back here
+                // goes on into the app; if the passkey does not help, it says so.
+                window.location.replace(
+                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, relogin: name })}`,
+                );
+                return;
             }
             showChooser();
             // Say what is known, not a guess.
@@ -557,10 +551,16 @@ export const runAccountStep = async (ctx: PageContext) => {
                     params: [name, keys.owner.key, 0, keys.active.key, 0],
                 });
             } catch (e) {
-                throw new Error(
-                    "The network did not create the account: " +
-                        ((e as Error)?.message ?? String(e)),
-                );
+                const why = (e as Error)?.message ?? String(e);
+                // Said in terms of what to do: the creating account has to
+                // sign, and this browser's vault has no key of its.
+                if (/No key for this account/.test(why))
+                    throw new Error(
+                        `${creator} has to sign for this, and this browser's vault holds no key for ${creator}. ` +
+                            `Log in as ${creator} with its passkey and try again. If its passkey is gone, recover ${creator}, ` +
+                            `or sign out of this browser and make an account with the button under "New here?".`,
+                    );
+                throw new Error("The network did not create the account: " + why);
             }
             await untilVisible(name, keys.owner.key);
             await settle(unlocked, name, keys);

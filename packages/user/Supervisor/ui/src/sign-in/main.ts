@@ -668,7 +668,8 @@ const enterApp = async (
 
 /**
  * An account could not be signed in to an app because the vault holds no
- * key for it in this browser, or its vault is locked. The account's
+ * key for it in this browser. (A locked vault has a way of its own: the
+ * vault's unlock page, see vault-locked.ts.) The account's
  * passkey puts that right (the vault derives the key again and keeps it),
  * so it is asked for, as when the name is typed on the first screen. Once:
  * true if that was done; if it did not help the last time, the failure is
@@ -677,7 +678,7 @@ const enterApp = async (
 const keyAgain = async (e: unknown, account: string): Promise<boolean> => {
     const message = e instanceof Error ? e.message : String(e);
     const mark = `psibase.sign-in.key-again.${account}`;
-    if (!/No key for this account|vault is locked/.test(message) || window.sessionStorage.getItem(mark)) {
+    if (!/No key for this account/.test(message) || window.sessionStorage.getItem(mark)) {
         window.sessionStorage.removeItem(mark);
         return false;
     }
@@ -697,6 +698,11 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     // in as (device.ts accountFor).
     const account = accountFor(destination.app) || undefined;
     if (!account) {
+        // Sent here by the app itself ("quiet", below): no question.
+        if (query.get("quiet") === "1") {
+            window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
+            return;
+        }
         go("account");
         return;
     }
@@ -717,6 +723,14 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         // vault is locked: the account's passkey puts that right, so it is
         // asked for, as when the name is typed on the first screen. Once:
         // if that did not help, the failure is said.
+        // "quiet": an app that serves visitors (the network's front page)
+        // sent a signed-in browser here by itself, to be entered with no
+        // question. Nobody asked for anything, so nothing is asked: the
+        // visitor goes back to the page they opened, as a visitor.
+        if (query.get("quiet") === "1") {
+            window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
+            return;
+        }
         if (await keyAgain(e, account)) return;
         go("account", { failed: account });
     }
@@ -1521,7 +1535,20 @@ const start = async () => {
             setBelow("", { label: "Back", run: () => window.history.back() });
             return;
         }
-        if (step === "manage") {
+// Sent from the account step: this account's key is not in the
+        // vault, and logging in to it with its passkey puts it there.
+        const relogin = query.get("relogin");
+        if (relogin && ANY_NAME_RULE.test(relogin)) {
+            const kept = new URLSearchParams(window.location.search);
+            kept.delete("relogin");
+            window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
+            window.sessionStorage.setItem(`psibase.sign-in.key-again.${relogin}`, String(Date.now()));
+            renderWelcome();
+            $<HTMLInputElement>("start-name").value = relogin;
+            await signIn();
+            return;
+        }
+                if (step === "manage") {
             const { runManageStep } = await import("./manage");
             await runManageStep(pageContext(session));
             return;

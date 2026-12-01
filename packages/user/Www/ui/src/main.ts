@@ -116,6 +116,9 @@ const enterIfSignedIn = () => {
             `${supervisor}/sign-in.html?${new URLSearchParams({
                 app: SELF,
                 path: location.pathname + location.search,
+                // Nobody asked to be signed in: if it takes a question,
+                // the visitor is sent back to this page instead.
+                quiet: "1",
             })}`,
         );
     };

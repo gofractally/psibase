@@ -279,5 +279,49 @@ await step("signed in on a browser whose vault has no key for the account: the p
     return `${removed} key(s) removed; one passkey prompt; in as ${A}`;
 });
 
+await step("the front page stays public for a signed-in browser that cannot be entered without a question: no passkey prompt, no sign-in page", async () => {
+    // The vault has no key for the account again, and www has no session.
+    const p = await context.newPage();
+    await p.goto(`${S}://vault.${root}/frame.html`);
+    await p.evaluate(
+        () =>
+            new Promise((resolve, reject) => {
+                const open = indexedDB.open("psibase-vault");
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const store = open.result.transaction("vaults", "readwrite").objectStore("vaults");
+                    const keys = store.getAllKeys();
+                    keys.onsuccess = () => {
+                        for (const id of keys.result) if (String(id).startsWith("key:")) store.delete(id);
+                        store.transaction.oncomplete = () => resolve();
+                    };
+                };
+            }),
+    );
+    await p.close();
+    // Signed out of www (its Log out), so entering it again takes a new
+    // login, which takes a signature nothing here can give.
+    await page.goto(`${SIGN_IN}?intent=guest&app=www&path=/`);
+    await page.waitForFunction((h) => location.host === h, `www.${root}`, { timeout: T });
+    await page.waitForTimeout(5000);
+    check(new URL(page.url()).host === `www.${root}`, `after signing out of www the tab rests at ${page.url()}`);
+    log.length = 0;
+    // A new tab: the front page tries to be entered once per tab.
+    const tab = await context.newPage();
+    const went = [];
+    tab.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+    tab.on("framenavigated", (f) => f === tab.mainFrame() && went.push(f.url()));
+    await tab.goto(`${S}://www.${root}/`);
+    await tab.waitForTimeout(6000);
+    const at = new URL(tab.url());
+    check(at.host === `www.${root}`, `the tab rests at ${tab.url()}; it went ${went.join(" > ")}`);
+    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
+    check((await sessionSub("www")) === undefined, `www was entered as ${await sessionSub("www")}`);
+    const text = (await tab.locator("body").innerText()).replace(/\s+/g, " ");
+    await tab.close();
+    check(/sign in|sign up|log in/i.test(text), `the page shown is not the public one: ${text.slice(0, 120)}`);
+    return `went ${went.length} step(s) and rests on the public page`;
+});
+
 console.log(`\n${passed} passed, 0 failed`);
 await browser.close();

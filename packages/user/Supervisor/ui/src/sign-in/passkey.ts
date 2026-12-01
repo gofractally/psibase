@@ -264,10 +264,15 @@ export const makePasskey = (
 
 /**
  * Uses a passkey the visitor already has: `credentialId` if it is known,
- * otherwise whichever they pick. In the vault's frame where that works;
- * where it does not, the visitor is sent to the vault's page and this
- * never returns (`resume`). `silent`: only if the device has one, with no
- * dialog; never leaves the page.
+ * otherwise whichever they pick. The visitor is sent to the vault's page,
+ * which asks for it where they can see who asks, and this never returns
+ * (`resume`). A request made from the vault's hidden frame is not used for
+ * this: a browser may leave out of it the passkeys the device keeps (Chrome
+ * then offers only a phone or a security key), and nothing on the page
+ * shows what is being asked or lets it be given up.
+ *
+ * `silent`: only if the device has one, with no dialog, in the vault's
+ * frame; never leaves the page.
  */
 export const readPasskey = async (
     credentialId: Uint8Array | undefined,
@@ -277,21 +282,20 @@ export const readPasskey = async (
     account?: string,
 ): Promise<Unlocked> => {
     const id = credentialId ? toB64Url(credentialId) : undefined;
-    try {
-        return unlockedFrom(
-            await ask<Described>({ op: "pk/get", ...(id ? { credentialId: id } : {}), ...(silent ? { silent } : {}) }, PROMPT_MS),
-        );
-    } catch (e) {
-        if (!(e instanceof NeedsPage)) throw e;
-        if (silent) throw new Cancelled();
-        // The browser refused the frame without a word from the visitor,
-        // so the vault's page asks with a button; a passkey that works
-        // with a password is asked for at once.
-        return toVaultPage(
-            { do: "get", ...(id ? { credential: id } : {}), ...(account ? { account } : {}) },
-            resume,
-        );
+    if (silent) {
+        try {
+            return unlockedFrom(
+                await ask<Described>({ op: "pk/get", ...(id ? { credentialId: id } : {}), silent }, PROMPT_MS),
+            );
+        } catch (e) {
+            if (e instanceof NeedsPage) throw new Cancelled();
+            throw e;
+        }
     }
+    return toVaultPage(
+        { do: "get", ...(id ? { credential: id } : {}), ...(account ? { account } : {}) },
+        resume,
+    );
 };
 
 /** Shows the passkey under `label` in the password manager. */
