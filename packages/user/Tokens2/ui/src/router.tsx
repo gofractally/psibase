@@ -2,6 +2,7 @@ import { createBrowserRouter } from "react-router-dom";
 
 import { History } from "@/pages/history";
 import { Home } from "@/pages/home";
+import { InvoicePage } from "@/pages/invoice";
 import { Issuer } from "@/pages/issuer";
 import { Receive } from "@/pages/receive";
 import { Request } from "@/pages/request";
@@ -22,6 +23,7 @@ export const router = createBrowserRouter([
             { path: "send", element: <Send /> },
             { path: "receive", element: <Receive /> },
             { path: "request", element: <Request /> },
+            { path: "invoice", element: <InvoicePage /> },
             { path: "history", element: <History /> },
             { path: "token/:id", element: <TokenPage /> },
             { path: "settings", element: <SettingsPage /> },

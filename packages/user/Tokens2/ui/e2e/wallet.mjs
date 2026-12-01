@@ -1327,17 +1327,17 @@ if (!cli) {
     // token the symbol service names (the token service has no token of
     // the network's: each service says which it takes). For this run the
     // symbol service names A's first token, and puts seven-letter symbols
-    // on sale at 2.5000 of it; a sale left by an earlier run on the same
-    // chain is taken down first, so that the price is this run's.
+    // on sale at 2.5000 of it. On a chain an earlier run left them on sale
+    // on, the price is whatever it has come to since (it moves with
+    // demand), so the price is read from what the wallet says.
     {
-        const PRICE = 25000;
+        let price = 25000;
         cli.push([{ sender: "symbol", service: "symbol", method: "setSaleToken", data: { token_id: token } }]);
         try {
-            cli.push([{ sender: "symbol", service: "symbol", method: "delLength", data: { length: 7 } }]);
+            cli.push([{ sender: "symbol", service: "symbol", method: "sellLength", data: { length: 7, initial_price: { value: price }, target: 24, floor_price: { value: price } } }]);
         } catch {
-            // Not on sale yet.
+            price = undefined;
         }
-        cli.push([{ sender: "symbol", service: "symbol", method: "sellLength", data: { length: 7, initial_price: { value: PRICE }, target: 24, floor_price: { value: PRICE } } }]);
         const bought = `s${rand()}`;
         const BOUGHT = bought.toUpperCase();
         const buyRow = (page) => main(page).locator(`[data-testid="owned-token"][data-token="${other}"] [data-testid="buy-symbol"]`);
@@ -1358,7 +1358,11 @@ if (!cli) {
             await says(page).getByText(`${NAME} is taken.`).waitFor({ timeout: T });
             if (!(await button.isDisabled())) throw new Error("a symbol that is taken can be bought");
             await entry.fill(bought);
-            await says(page).getByText(`${BOUGHT} is free. It costs ${amount(PRICE)} Token #${token}.`).waitFor({ timeout: T });
+            const quoted = says(page).getByText(new RegExp(`^${BOUGHT} is free\\. It costs [\\d,]+\\.\\d{4} Token #${token}\\.$`));
+            await quoted.waitFor({ timeout: T });
+            const costs = Number((await quoted.innerText()).match(/It costs ([\d,.]+) /)[1].replace(/[,.]/g, ""));
+            if (price !== undefined && costs !== price) throw new Error(`put on sale at ${amount(price)}, and the wallet says ${amount(costs)}`);
+            price = costs;
             if (await button.isDisabled()) throw new Error("a free symbol A can pay for cannot be bought");
             if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
             return await snap(a, "symbol-quote");
@@ -1384,7 +1388,7 @@ if (!cli) {
                 asked.push(...(await throughPrompts(a)));
                 await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: 60000 });
             }
-            bal.a -= PRICE;
+            bal.a -= price;
             const owned = main(page).locator(`[data-testid="owned-token"][data-token="${other}"]`);
             await owned.locator('[data-testid="token-symbol"]').getByText(BOUGHT, { exact: true }).waitFor({ timeout: T });
             await owned.locator('[data-testid="token-symbol"]').getByRole("button", { name: "Take it off" }).waitFor({ timeout: T });
@@ -1400,6 +1404,77 @@ if (!cli) {
         });
     }
 }
+
+// Another app asks to be paid (here A's account stands for the app): it
+// sends the visitor to the wallet's /invoice page.
+await step("3i.1", "an invoice: the wallet shows who is to be paid, how much and what for; an amount B does not have cannot be paid; an address to go back to that is not the payee's site is not followed", b, async (page) => {
+    const invoice = (query) => `${APP}/invoice?to=${A}&token=${token}&${query}`;
+    await page.goto(invoice(`amount=1.25&memo=order+17&return=${encodeURIComponent("https://example.com/thanks")}`));
+    await see(page, "Payment request", 60000);
+    await main(page).locator('[data-testid="invoice-amount"]').getByText("1.2500").waitFor({ timeout: T });
+    await main(page).locator('[data-testid="invoice"]').getByText(A, { exact: true }).waitFor({ timeout: T });
+    await main(page).locator('[data-testid="invoice-memo"]').getByText("order 17").waitFor({ timeout: T });
+    await main(page).locator('[data-testid="invoice-return"]').getByText("you will stay in your wallet").waitFor({ timeout: T });
+    const file = await snap(b, "invoice");
+    // More than B has.
+    await page.goto(invoice("amount=99999999&memo=x"));
+    await main(page).locator('[data-testid="invoice-problem"]').getByText("which is less than it asks").waitFor({ timeout: 60000 });
+    if (!(await main(page).getByRole("button", { name: /^Pay / }).isDisabled())) throw new Error("more than B has can be paid");
+    // Not an invoice at all.
+    await page.goto(`${APP}/invoice?token=${token}&amount=1`);
+    await main(page).locator('[data-testid="invoice-problem"]').getByText("It does not say who is to be paid.").waitFor({ timeout: 60000 });
+    if (await main(page).getByRole("button", { name: /^Pay / }).count()) throw new Error("a request with nobody to pay can be paid");
+    return file;
+});
+await step("3i.2", "B pays an invoice in the wallet and is sent back to the payee's site with what B did; the payment is in B's history", b, async (page) => {
+    const back = `https://${A}.${root}/thanks?order=17`;
+    await page.goto(`${APP}/invoice?to=${A}&token=${token}&amount=1.25&memo=order+17&return=${encodeURIComponent(back)}`);
+    await main(page).locator('[data-testid="invoice-return"]').getByText(`you go back to ${A}.${root}`).waitFor({ timeout: 60000 });
+    const left = page.waitForRequest((r) => r.url().startsWith(`${back}&status=paid`), { timeout: 60000 });
+    await main(page).getByRole("button", { name: /^Pay 1\.2500/ }).click();
+    const went = (await left).url();
+    bal.b -= 12500;
+    // Back in the wallet: the balance is less by it and the history has it,
+    // with what it was for.
+    await page.goto(`${APP}/token/${token}`);
+    await balanceIs(page, amount(bal.b), 60000);
+    await card(page, "History").locator("li", { hasText: "order 17" }).first().waitFor({ timeout: T });
+    // Declining goes back too, saying so, and sends nothing.
+    await page.goto(`${APP}/invoice?to=${A}&token=${token}&amount=2&memo=no+thanks&return=${encodeURIComponent(back)}`);
+    const declined = page.waitForRequest((r) => r.url().startsWith(`${back}&status=declined`), { timeout: 60000 });
+    await main(page).getByRole("button", { name: "Decline" }).click();
+    await declined;
+    await page.goto(`${APP}/token/${token}`);
+    await balanceIs(page, amount(bal.b), 60000);
+    b.loads = 0;
+    return `sent back to ${went}`;
+});
+
+// What the plugin gives other apps (its `helpers`), asked here from the
+// wallet's own page through the supervisor, as any app's page would.
+await step("3j.1", "the plugin's helpers: B's balances with what is needed to show them, and an amount as a decimal and back", b, async (page) => {
+    await page.goto(`${APP}/`);
+    await see(page, "Your tokens", 60000);
+    const got = await page.evaluate(async (tokenId) => {
+        const lib = await import("/common/common-lib.js");
+        const supervisor = lib.getSupervisor();
+        const call = (method, params) =>
+            supervisor.functionCall({ service: "tokens2", plugin: "plugin", intf: "helpers", method, params });
+        return {
+            balances: await call("getUserBalances", []),
+            units: String(await call("decimalToU64", [tokenId, "1.5"])),
+            decimal: await call("u64ToDecimal", [tokenId, 15000]),
+            tooFine: await call("decimalToU64", [tokenId, "1.23456"]).then(() => "accepted", (e) => String(e?.message ?? e)),
+        };
+    }, token);
+    const mine = got.balances.find((line) => line.tokenId === token);
+    if (!mine) throw new Error("the token is not among B's balances: " + JSON.stringify(got.balances));
+    if (mine.balance !== amount(bal.b).replace(/,/g, "") || mine.precision !== 4) throw new Error("B's balance of it is given as " + JSON.stringify(mine));
+    if (got.balances.some((line) => /^0(\.0+)?$/.test(line.balance))) throw new Error("a token B holds none of is listed: " + JSON.stringify(got.balances));
+    if (got.units !== "15000" || got.decimal !== "1.5000") throw new Error(`1.5 is ${got.units} units, and 15000 units are ${got.decimal}`);
+    if (got.tooFine === "accepted") throw new Error("an amount with more decimal places than the token has was converted");
+    return `${got.balances.length} balance(s); 1.5 <-> 15000; too many places: "${got.tooFine.slice(0, 80)}"`;
+});
 
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {
     const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });

@@ -13,7 +13,12 @@ import {
     toUnits,
 } from "./decimal";
 import { activityChanged, mergeHead } from "./history-merge";
-import { buildRequestLink, parseRequest } from "./request-link";
+import {
+    buildRequestLink,
+    invoiceReturn,
+    parseInvoice,
+    parseRequest,
+} from "./request-link";
 import { type Wallet, zWallet } from "./schemas";
 import {
     TOKEN_NAME_PATTERN,
@@ -518,5 +523,84 @@ describe("the wallet a plugin answers with", () => {
         for (const bad of ["", "0", "ab", "abcdefgh", "cf3", "#cfe", "3 "]) {
             expect(TOKEN_NAME_PATTERN.test(bad)).toBe(false);
         }
+    });
+});
+
+describe("an invoice from another app", () => {
+    const ROOT = "psibase.localhost:8080";
+    const read = (query: string) =>
+        parseInvoice(new URLSearchParams(query), ROOT);
+
+    it("says who is paid, which token, how much and what for", () => {
+        const got = read("to=storeapp&token=3&amount=12.50&memo=order+17");
+        expect(got).toEqual({
+            invoice: {
+                to: "storeapp",
+                token: 3,
+                symbol: undefined,
+                amount: "12.50",
+                memo: "order 17",
+            },
+        });
+        // A token by its symbol.
+        const bySymbol = read("to=storeapp&token=CFE&amount=1");
+        expect("invoice" in bySymbol && bySymbol.invoice.symbol).toBe("cfe");
+    });
+
+    it("is not an invoice without a payee, a token and an amount", () => {
+        expect(read("token=3&amount=1")).toEqual({
+            problem: "It does not say who is to be paid.",
+        });
+        expect(read("to=NOT+AN+ACCOUNT&token=3&amount=1")).toEqual({
+            problem: "It does not say who is to be paid.",
+        });
+        expect(read("to=storeapp&amount=1")).toEqual({
+            problem: "It does not say which token.",
+        });
+        expect(read("to=storeapp&token=3")).toEqual({
+            problem: "It does not say how much.",
+        });
+        expect(read("to=storeapp&token=3&amount=0.00")).toEqual({
+            problem: "It does not say how much.",
+        });
+        expect(read("to=storeapp&token=3&amount=-5")).toEqual({
+            problem: "It does not say how much.",
+        });
+    });
+
+    it("goes back only to the site of the account that is paid", () => {
+        const back = (address: string) => {
+            const got = read(
+                `to=storeapp&token=3&amount=1&return=${encodeURIComponent(address)}`,
+            );
+            if (!("invoice" in got)) throw new Error("not an invoice");
+            return got.invoice;
+        };
+        const ok = back(`https://storeapp.${ROOT}/thanks?order=17`);
+        expect(ok.returnTo).toBe(`https://storeapp.${ROOT}/thanks?order=17`);
+        expect(ok.refusedReturn).toBeUndefined();
+        for (const elsewhere of [
+            `https://otherapp.${ROOT}/thanks`, // another app of this network
+            `https://storeapp.${ROOT}.evil.example/thanks`, // the name inside another site's
+            `https://evil.example/?x=storeapp.${ROOT}`,
+            `http://storeapp.${ROOT}/thanks`, // not https
+            `https://${ROOT}/thanks`, // the network's own page
+            "javascript:alert(1)",
+            "/thanks",
+            "not an address",
+        ]) {
+            const refused = back(elsewhere);
+            expect(refused.returnTo, elsewhere).toBeUndefined();
+            expect(refused.refusedReturn, elsewhere).toBe(elsewhere);
+        }
+    });
+
+    it("says on the way back what the user did, and keeps what the app put in the address", () => {
+        expect(
+            invoiceReturn("https://storeapp.x/thanks?order=17", "paid"),
+        ).toBe("https://storeapp.x/thanks?order=17&status=paid");
+        expect(
+            invoiceReturn("https://storeapp.x/thanks?status=paid", "declined"),
+        ).toBe("https://storeapp.x/thanks?status=declined");
     });
 });
