@@ -371,3 +371,95 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not an address")));
     Ok(())
 }
+
+/// The stored history as the wallet reads it, on a table that is mostly
+/// other accounts' traffic.
+///
+/// The history query asks for the rows that name an account, newest
+/// first, a page at a time. That has to cost what the page costs and not
+/// what the table holds: an account with three movements of its own, on a
+/// chain where others have made thousands, gets its three. (It did not: an
+/// OR over the four account columns read the whole table, and on a chain a
+/// few hours old no new account's history could be read at all. The events
+/// reader now refuses a query that would visit more than 5,000 rows, so a
+/// condition here that is not served from the indexes fails this test
+/// instead of passing slowly.)
+#[psibase::test_case(packages("Tokens2"))]
+fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // More rows of others' traffic than the reader lets one query visit.
+    const OTHERS: usize = 5_400;
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let carol = account!("carol");
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 100_000_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 50_000_000.into(), "".into()).get()?;
+    // A second token, which carol never touches.
+    let other = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let other_nft = Wrapper::push(&chain).getToken(other).get()?.unwrap().nft;
+    own(&chain, alice, other_nft)?;
+    a.mint(other, 10.into(), "".into()).get()?;
+    // Both accept the token, so that each transfer is one movement.
+    for account in [bob, carol] {
+        Wrapper::push_from(&chain, account).setState(token, State::Accept as u8).get()?;
+    }
+
+    let send = |to: AccountNumber, amount: u64, memo: &str| {
+        a.transfer(token, Address::own(alice), Address::own(to), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
+    };
+    // Carol's first movement comes before the others' traffic, her other
+    // two after it: a page of her history has to reach across all of it.
+    send(carol, 100, "first")?;
+    for i in 0..OTHERS {
+        send(bob, 1, "")?;
+        if i % 200 == 199 {
+            chain.finish_block();
+        }
+    }
+    send(carol, 200, "second")?;
+    Wrapper::push_from(&chain, carol)
+        .transfer(token, Address::own(carol), Address::own(bob), 50.into(), Memo::new("back".into()).unwrap(), vec![], false)
+        .get()?;
+    chain.finish_block();
+
+    // Asked as the account itself, at the token service's own host.
+    let history = |user: AccountNumber, args: &str| -> serde_json::Value {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        let query = format!(
+            "query {{ history(user: \"{user}\"{args}) {{ edges {{ node {{ a b c d amount memo }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+        );
+        let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, &query, &login).unwrap();
+        assert!(reply.get("errors").is_none(), "{user}'s history{args}: {reply}");
+        reply["data"].clone()
+    };
+    let memos = |data: &serde_json::Value| -> Vec<String> {
+        data["history"]["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["memo"].as_str().unwrap().to_string()).collect()
+    };
+
+    // Carol's three, in the order they happened, and nothing before them.
+    let hers = history(carol, ", last: 25");
+    assert_eq!(memos(&hers), ["first", "second", "back"]);
+    assert_eq!(hers["history"]["pageInfo"]["hasPreviousPage"], false);
+    // The answer says which block it was read at.
+    assert!(hers["headBlock"].as_u64().unwrap() > 0, "{hers}");
+    // The same of the one token; and of a token she never touched, nothing
+    // (which must not cost the table either).
+    assert_eq!(memos(&history(carol, &format!(", tokenId: {token}, last: 25"))), ["first", "second", "back"]);
+    assert_eq!(memos(&history(carol, &format!(", tokenId: {other}, last: 25"))), Vec::<String>::new());
+    // A page of two is the newest two, with more before it.
+    let newest = history(carol, ", last: 2");
+    assert_eq!(memos(&newest), ["second", "back"]);
+    assert_eq!(newest["history"]["pageInfo"]["hasPreviousPage"], true);
+
+    // Bob is in nearly every row: his page is the newest 25 and stops there.
+    let his = history(bob, ", last: 25");
+    assert_eq!(his["history"]["edges"].as_array().unwrap().len(), 25);
+    assert_eq!(memos(&his).last().map(String::as_str), Some("back"));
+    assert_eq!(his["history"]["pageInfo"]["hasPreviousPage"], true);
+    Ok(())
+}
