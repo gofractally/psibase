@@ -363,7 +363,7 @@ def m4_terminal(alice, bob):
     screen = alice.headless('until:118.0000 until:125.0000')
     check('125.0000' in screen, 'the balance changes on screen when somebody pays alice')
 
-    screen = alice.headless('until:PSI dump 3 until:WHEN until:+7.0000 dump 2 until:Nothing_waits dump 4 until:STATUS dump')
+    screen = alice.headless('until:PSI dump 3 until:WHEN until:+7.0000 dump 2 until:Nothing_waits dump 4 until:asked_for_nothing dump')
     parts = screen.split('----\n')
     check('from the treasury' in parts[1] and '+7.0000' in parts[1], 'Activity: the payment, newest first')
     check('Nothing waits' in parts[2], 'Waiting: nothing')
@@ -409,6 +409,11 @@ def m4_terminal(alice, bob):
 def served(alice):
     """The modules from the app's own site on the chain, not from disk."""
     print('served from the chain')
+    # Billing is on: the app's account needs fuel to store its files.
+    push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+           'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
+                    'to': {'trustee': 'vserver', 'beneficiary': 'tokens2', 'kind': 2, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
     for name in ['client-plugin.wasm', 'cli.view.wasm']:
         psibase('upload', '-S', 'tokens2', '-t', 'application/wasm', DEV + '/' + name, '/' + name)
     alice.dev = ['--dev', 'echo=' + ECHO]
@@ -432,6 +437,7 @@ def tcp(alice_name):
     s = user.session()
     summary = s.call('summary')
     check(summary['status'] == 'live', 'the event socket works over TLS on TCP with a bearer token')
+    s.drain()
     give(user.name, 10000)
     check(s.wait('balance_changed')['balance']['amount'] == '101.0000', 'and delivers events')
     s.close()

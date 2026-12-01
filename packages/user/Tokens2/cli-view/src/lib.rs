@@ -214,6 +214,9 @@ async fn load_activity() -> Result<()> {
     let rows = plugin().history(0, page).await?;
     with(|w| {
         w.activity_block = rows.block;
+        // Read at a block behind the wallet's: asked for again at the next
+        // block.
+        w.activity_old = w.summary.as_ref().map_or(false, |s| rows.block < s.block);
         w.activity.set(rows);
     });
     Ok(())
