@@ -6,7 +6,6 @@ world impl {
     include host:http/imports;
     include host:crypto/imports;
     include permissions:plugin/imports;
-    include virtual-server:plugin/imports;
 
     include transact:plugin/hook-user-auth;
 
