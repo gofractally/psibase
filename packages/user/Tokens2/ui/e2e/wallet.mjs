@@ -315,7 +315,7 @@ const liveStep = async (id, label, p, fn) => {
     return step(`${id}-reloaded`, `the same after loading the page again (NOT live)`, p, async (page) => {
         try {
             await page.reload();
-            await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+            await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
             return await fn(page, { reloaded: true });
         } finally {
             p.loads = 0;
@@ -472,7 +472,7 @@ countLoads(b);
 
 const pageOpened = (p) => p.opened.filter((o) => o.main && o.url.includes("x-events."));
 await step("4a", "the supervisor's frame, not the page, opens the socket to x-events, signs it in and sends one query, to tokens2 only; the wallet is not read over HTTP", a, async (page) => {
-    await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+    await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
     if (pageOpened(a).length) throw new Error("the page itself opened " + pageOpened(a)[0].url);
     const by = a.opened.filter((o) => o.url.includes("x-events."));
     if (!by.length) throw new Error("no socket to x-events was opened");
@@ -762,7 +762,7 @@ if (HISTORY_N > 0) {
         // A list that was open while the entries came in already holds
         // them all; one read afresh shows a page at a time.
         await page.reload();
-        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
         b.loads = 0;
         await nav(page, "Activity");
         const list = card(page, "History");
@@ -1256,7 +1256,7 @@ if (!cli) {
         await waiting.getByRole("button", { name: "Cancel" }).click();
         await toast(page, "Cancelled");
         await none(page, "Awaiting acceptance");
-        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
         b.loads = 0;
         return file;
     });
@@ -1293,7 +1293,7 @@ if (!cli) {
             if (outcome === "done") return asked;
             if (outcome === "nothing") throw new Error(`"${button}" neither finished nor asked for permission`);
             asked.push(...(await throughPrompts(p)));
-            await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: 60000 });
+            await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 });
         }
         throw new Error("still being asked after five rounds: " + asked.join(", "));
     };
@@ -1397,7 +1397,7 @@ if (!cli) {
                 if (outcome === "done") break;
                 if (outcome === "nothing") throw new Error("buying neither finished nor asked for permission");
                 asked.push(...(await throughPrompts(a)));
-                await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: 60000 });
+                await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 });
             }
             const owned = main(page).locator(`[data-testid="owned-token"][data-token="${other}"]`);
             await owned.locator('[data-testid="token-symbol"]').getByText(BOUGHT, { exact: true }).waitFor({ timeout: T });
@@ -1626,7 +1626,7 @@ await step("4.1", "loading the wallet again asks for no plugin file, and asks si
     page.on("request", seen);
     try {
         await page.reload();
-        await page.locator('[role="status"]', { hasText: "Live" }).waitFor({ timeout: T });
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
         await page.waitForLoadState("networkidle");
     } finally {
         page.off("request", seen);

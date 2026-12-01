@@ -99,20 +99,26 @@ export function findCli(port) {
     };
     let sponsorNamed = false;
     /**
-     * Makes an account the command line acts as, funded as a page sign-up
-     * is (100.0000 of the network's token, accepted, and a buffer of fuel),
-     * and then given fuel for a script's worth of transactions.
+     * Funds an account that exists as a page sign-up is funded (100.0000
+     * of the network's token, accepted, and a buffer of fuel), and then
+     * gives it fuel for a script's worth of transactions. For an account
+     * the command line made: one that nobody signed up has nothing, and on
+     * a network that bills it can send nothing. Once for an account: the
+     * welcome is paid each time it is asked for.
      */
-    cli.account = (name) => {
-        run(["create", "-i", name]);
+    cli.fund = (name) => {
         if (!cli.networkToken()) return;
         if (!sponsorNamed) {
             push([{ sender: "prod", service: "genesis", method: "set_sponsor", data: { account: "prod", enabled: true } }]);
             sponsorNamed = true;
         }
-        // Once: the welcome is paid each time it is asked for.
         push([{ sender: "prod", service: "genesis", method: "welcome", data: { account: name } }]);
         cli.fuel(name);
+    };
+    /** Makes an account the command line acts as, and funds it. */
+    cli.account = (name) => {
+        run(["create", "-i", name]);
+        cli.fund(name);
     };
     return cli;
 }

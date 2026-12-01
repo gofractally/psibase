@@ -31,6 +31,11 @@ if [ ! -f "$CHAIN/funded-$STORE" ]; then
 JSON
     touch "$CHAIN/funded-$STORE"
 fi
-P upload -r -S "$STORE" "$HERE/storeapp" / 2>&1 | tail -1
+if ! out=$(P upload -r -S "$STORE" "$HERE/storeapp" / 2>&1); then
+    echo "$out" | tail -12 >&2
+    echo "the store's page could not be put up (does $STORE have fuel? fuel.sh $STORE)" >&2
+    exit 1
+fi
+echo "$out" | tail -1
 PORT=$(lsof -nP -a -p "$(cat "$CHAIN/psinode.pid")" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {sub(/.*:/, "", $9); print $9; exit}')
 echo "the store: https://$STORE.psibase.localhost${PORT:+:$PORT}"
