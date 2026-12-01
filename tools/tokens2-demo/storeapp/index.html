@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Corner Store (a demo)</title>
+        <link rel="stylesheet" href="/store.css" />
+    </head>
+    <body>
+        <header>
+            <h1>Corner Store</h1>
+            <p class="who" id="who">Finding out who you are</p>
+        </header>
+        <main>
+            <p class="note" id="note" hidden></p>
+
+            <section>
+                <h2>Pay at the wallet</h2>
+                <p>
+                    You are sent to your wallet, which shows you what this
+                    store asks, and you pay or decline there.
+                </p>
+                <div class="item">
+                    <span>A coffee</span>
+                    <b><span class="price">1.25</span> <span class="unit">PSI</span></b>
+                    <button id="buy-invoice" disabled>Pay at the wallet</button>
+                </div>
+            </section>
+
+            <section>
+                <h2>Pay without leaving the store</h2>
+                <p id="standing">Asking your wallet what this store may take</p>
+                <div class="item" id="quick" hidden>
+                    <span>A coffee</span>
+                    <b><span class="price">1.25</span> <span class="unit">PSI</span></b>
+                    <button id="buy-now">Buy now</button>
+                </div>
+                <div class="item" id="quick-large" hidden>
+                    <span>A crate of coffee</span>
+                    <b><span>25.00</span> <span class="unit">PSI</span></b>
+                    <button id="buy-large">Buy now</button>
+                </div>
+                <p>
+                    <button id="ask" class="plain" hidden>
+                        Let this store take up to 2.00 a payment, 10.00 in any 30 days
+                    </button>
+                    <button id="give-up" class="plain" hidden>
+                        Give this permission up
+                    </button>
+                </p>
+            </section>
+
+            <section>
+                <h2>What happened here</h2>
+                <ul id="log">
+                    <li class="empty">Nothing yet.</li>
+                </ul>
+                <p class="small">
+                    This page only knows what you did in it. Whether the
+                    store was paid is on the chain, which is where a real
+                    store looks before it hands anything over.
+                    <a id="wallet" href="#">Open your wallet</a>
+                </p>
+            </section>
+        </main>
+        <script type="module" src="/store.js"></script>
+    </body>
+</html>

@@ -1,0 +1,81 @@
+:root {
+    color-scheme: light dark;
+    font-family: system-ui, sans-serif;
+    line-height: 1.45;
+}
+/* An element that is hidden stays hidden, whatever its display is below. */
+[hidden] {
+    display: none !important;
+}
+body {
+    margin: 0 auto;
+    max-width: 36rem;
+    padding: 1.5rem 1.25rem 4rem;
+}
+header h1 {
+    margin: 0;
+    font-size: 1.6rem;
+}
+.who {
+    margin: 0.2rem 0 0;
+    opacity: 0.7;
+}
+section {
+    border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    margin-top: 1.5rem;
+    padding-top: 0.25rem;
+}
+h2 {
+    font-size: 1.05rem;
+    margin-bottom: 0.25rem;
+}
+.item {
+    align-items: center;
+    background: color-mix(in srgb, currentColor 7%, transparent);
+    border-radius: 0.9rem;
+    display: flex;
+    gap: 0.75rem;
+    margin: 0.6rem 0;
+    padding: 0.7rem 0.9rem;
+}
+.item span:first-child {
+    flex: 1;
+}
+button {
+    background: #5b5bf0;
+    border: 0;
+    border-radius: 0.7rem;
+    color: white;
+    cursor: pointer;
+    font: inherit;
+    font-weight: 600;
+    padding: 0.5rem 0.9rem;
+}
+button.plain {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    color: inherit;
+}
+button:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+.note {
+    background: color-mix(in srgb, #5b5bf0 16%, transparent);
+    border-radius: 0.9rem;
+    padding: 0.7rem 0.9rem;
+}
+.note.bad {
+    background: color-mix(in srgb, #e0483e 18%, transparent);
+}
+#log {
+    padding-left: 1.1rem;
+}
+#log .empty {
+    list-style: none;
+    margin-left: -1.1rem;
+    opacity: 0.7;
+}
+.small {
+    font-size: 0.85rem;
+    opacity: 0.8;
+}

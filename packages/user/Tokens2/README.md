@@ -234,6 +234,8 @@ A standing permission, in full (`plugin/src/standing.rs`, the plugin's `standing
 
 Not built: a permission that follows the user to another browser. It would need a place to keep it that the user's devices share and nobody else reads.
 
+To try both ways as a visitor: `tools/tokens2-demo/demo-chain.sh` makes a local chain with a token, PSI, and `tools/tokens2-demo/store.sh` puts a small store on it (`storeapp/`, about 150 lines an app can be read from: one link to `/invoice`, one to `/permission-request`, one call of `standing.pay`). `store-check.mjs` walks it in a browser.
+
 ## Testing
 
 | Level | What runs | What it shows |
