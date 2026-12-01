@@ -207,10 +207,11 @@ export const choiceFor = (app: string): string | undefined => {
 };
 
 /**
- * The apps that are entered as the current user without asking: the
- * network's own wallet. (The same apps the home page shows without the
- * user having opened them: live/home-page.ts KNOWS_EVERY_USER.) Any other
- * app is entered as an account only after the visitor chose one for it.
+ * The apps that are entered without asking which account: the network's
+ * own wallet, which with no account of its own yet is entered as the
+ * current user. (The same apps the home page shows without the user
+ * having opened them: live/home-page.ts KNOWS_EVERY_USER.) Any other app
+ * is entered as an account only after the visitor chose one for it.
  */
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set(["tokens2", "tokens"]);
 
@@ -233,36 +234,18 @@ export const signedInAs = (): string | undefined => {
 };
 
 /**
- * The account `app` is entered as. For most apps, the choice made for it:
- * an app sees only the account chosen for it. An app entered as the
- * current user follows who this browser is signed in as, also after a
- * switch (a stored account does not win); only logging out of that app
- * ("") keeps it out. "" for a guest, undefined: the visitor is to choose.
+ * The account `app` is entered as: the one chosen for it, so that an app
+ * sees only that account. Different apps may be different accounts, and
+ * an app keeps its account until it is switched there
+ * (gofractally/psibase#2328): entering another app as somebody else does
+ * not change it. The wallet, while no account has been chosen for it, is
+ * entered as who this browser is signed in as. "" for a guest (logged out
+ * of that app), undefined: the visitor is to choose.
  */
 export const accountFor = (app: string): string | undefined => {
     const choice = choiceFor(app);
-    if (!ENTERED_AS_CURRENT_USER.has(app) || choice === "") return choice;
-    return signedInAs() ?? choice;
-};
-
-/**
- * The apps entered as the current user that were last entered as an
- * account other than `account`: when `account` becomes who this browser is
- * signed in as, their sessions are for somebody else and have to end, so
- * that their next page load comes back here and is entered as `account`.
- * `forgetChoice` is called for each once its session is ended.
- */
-export const enteredAsSomeoneElse = (account: string, except: string): string[] => {
-    const apps = loadDevice().apps ?? {};
-    return [...ENTERED_AS_CURRENT_USER].filter(
-        (app) => app !== except && !!apps[app] && apps[app] !== account,
-    );
-};
-
-export const forgetChoice = (app: string) => {
-    const device = loadDevice();
-    const { [app]: _, ...apps } = device.apps ?? {};
-    saveDevice({ ...device, apps });
+    if (choice !== undefined || !ENTERED_AS_CURRENT_USER.has(app)) return choice;
+    return signedInAs();
 };
 
 export const rememberChoice = (app: string, account: string | undefined) => {

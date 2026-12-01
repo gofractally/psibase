@@ -306,9 +306,11 @@ await step("0c", "B has never opened the wallet on this device: the Tokens card 
     return `"${text.slice(0, 120)}"; ${await shot(page, "00-B-first-visit-tokens-filled")}`;
 });
 
-// The wallet follows who the browser is signed in as (sign-in/device.ts
-// accountFor), with several accounts under one passkey and across a switch.
-await step("i", "B makes a second account and is signed in as it: the wallet opens as the second account with nothing asked; B switches back at the home page: the wallet opens as the first, with nothing asked", b, async (page) => {
+// Different apps may be different accounts, and each keeps its own until
+// it is switched there (gofractally/psibase#2328; sign-in/device.ts
+// accountFor). The wallet, while it has none, is entered as who the
+// browser is signed in as.
+await step("i", "B makes a second account at the home page: the wallet, which has no account yet, opens as it with nothing asked; B switches the home page back to the first: the wallet stays the second; B switches the wallet at the wallet, and the home page stays as it is", b, async (page) => {
     const B2 = B.slice(0, -1) + (B.endsWith("z") ? "y" : "z");
     const signIn = `https://${SUPERVISOR_HOST}/sign-in.html`;
     const homeHost = new URL(HOME).host;
@@ -344,9 +346,25 @@ await step("i", "B makes a second account and is signed in as it: the wallet ope
     await page.goto(`${signIn}?step=account&app=www&path=/`);
     await page.click(`text=Continue as ${B}`);
     await home("after switching back");
+    const sub = async (host) => {
+        const c = (await page.context().cookies(`https://${host}/`)).find((c) => c.name === "__Host-SESSION");
+        return c?.value ? JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub : undefined;
+    };
+    check((await sub(homeHost)) === B, `the home page's session is ${await sub(homeHost)}`);
+    // The wallet is still the second account: the home page's switch was
+    // the home page's.
+    await walletAs(B2);
+    // Switched at the wallet, it is the first; the home page is not touched.
+    const w = await b.newPage();
+    await w.goto(`${signIn}?step=account&app=tokens2&path=/`);
+    await w.click(`text=Continue as ${B}`);
+    await w.waitForURL((u) => u.host === new URL(WALLET).host, { timeout: 60000 });
+    await see(w, "Your tokens", 60000);
+    await w.close();
     await walletAs(B);
+    check((await sub(homeHost)) === B, `the home page's session changed to ${await sub(homeHost)}`);
     await page.locator("#h-apps").waitFor({ timeout: T });
-    return `${B2}, then ${B}`;
+    return `wallet ${B2} while the home page went back to ${B}; then the wallet switched to ${B} at the wallet`;
 });
 
 let bWallet;
