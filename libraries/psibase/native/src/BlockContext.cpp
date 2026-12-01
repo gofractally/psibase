@@ -124,7 +124,10 @@ namespace psibase
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
             // And one more, the node's own (addBlockEvent)
+         {
             uiEvents = systemContext.uiEvents->open(maxEvents[0] + maxEvents[1] + 1);
+            streamTo = systemContext.uiEvents.get();
+         }
          if (keepUiEvents)
             beginIndexing();
       }
@@ -1105,6 +1108,14 @@ namespace psibase
    {
       if (indexing)
          systemContext.eventIndexer->publish(indexing);
+      // And the sockets': what the transaction added goes to its
+      // subscribers now. Nothing is waited for.
+      if (uiEvents && streamTo)
+      {
+         uiEvents->blockNum = current.header.blockNum;
+         uiEvents->previous = current.header.previous;
+         streamTo->stream(*uiEvents);
+      }
    }
 
    bool BlockContext::execIndexerAction(Action&& action)

@@ -7,23 +7,29 @@
 //
 //   chain thread     the UiEventBlock of the block being executed. An emit
 //                    is one copy from wasm memory to the end of its buffer.
-//                    When the block becomes the head it is given to the hub.
+//                    After each transaction that succeeded, the events it
+//                    added are copied into stream memory (EventStream) and
+//                    the dispatch thread is told where they are: a block
+//                    reaches its subscribers a transaction at a time. The
+//                    block's own event comes last, when the block is
+//                    finished and is the head.
 //   dispatch thread  (whatever UiEventHub::start was given to post to; one
 //                    thing at a time) the subscriptions. It checks the
-//                    events of a block, copies the ones that are well
-//                    formed ONCE into stream memory (EventStream), and gives
-//                    each connection small entries that point into that
-//                    copy. The block's buffer is then free: no connection
-//                    ever holds it.
+//                    events where they lie in stream memory and gives each
+//                    connection small entries that point at the ones that
+//                    are its own. No connection ever holds a block's buffer.
 //   a connection     its own bounded queue of entries. To send, it copies
 //                    its events out of stream memory into its own buffer
 //                    and writes to the network from there.
 //
 // Data goes one way: chain thread -> dispatch thread -> connections.
-// Nothing comes back to the chain thread. Stream memory is written by the
-// dispatch thread only and is never unmapped or reference counted: what is
-// in it is good until a time (its expiration), after which a connection
-// that has not yet copied it out is too slow and is closed.
+// Nothing comes back to the chain thread, and it waits for nobody. Stream
+// memory is written by the chain thread only and is never unmapped or
+// reference counted: what is in it is good until a time (its expiration),
+// after which a connection that has not yet copied it out is too slow and
+// is closed. A block that is given up after part of it was sent (it failed,
+// or another block took its place) is taken back: exactly the connections
+// that were sent part of it are told EventsReset(the block before it).
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/UiEvent.hpp>
@@ -100,11 +106,21 @@ namespace psibase
       /// The packed UiEvent as the service wrote it. Nobody changes it:
       /// whoever reads a block checks an event for itself and takes who
       /// emitted it and its kind from `caller` and `kind`, not from what
-      /// the event says (see checkedEvent).
+      /// the event says (see checkedRecord).
       std::span<const char> event(std::uint32_t i) const;
 
       const char* records() const { return base_ + tableBytes_; }
       char*       records() { return base_ + tableBytes_; }
+
+      // ---- the hub's, on the chain thread ----
+
+      /// How many of the records are in stream memory already
+      std::uint32_t streamed = 0;
+      /// Which block of the stream this is (0: nothing of it was streamed)
+      std::uint64_t streamToken = 0;
+      /// Called if the buffer is cleared or destroyed after part of it was
+      /// streamed and before the block was published: the block was given up
+      std::function<void()> onAbandon;
 
      private:
       std::uint32_t offset(std::uint32_t i) const
@@ -122,19 +138,6 @@ namespace psibase
       std::vector<std::uint32_t> history_;
    };
 
-   /// An event of a block as the node vouches for it: the packed UiEvent
-   /// with the service that emitted it and its kind written into its body
-   /// (whatever the service claimed), or nothing if the bytes are not a
-   /// well-formed UiEvent with exactly one type bit. `out` receives the
-   /// copy; the block is not changed. Returns where the packed UiEventBody
-   /// is in `out` ({0, 0}: not well formed, nothing was written).
-   struct BodyRange
-   {
-      std::uint32_t offset = 0;
-      std::uint32_t size   = 0;
-   };
-   BodyRange checkedEvent(const UiEventBlock& block, std::uint32_t i, std::span<char> out);
-
    /// A clock that is read without a system call: std::chrono::steady_clock,
    /// which on macOS is mach_absolute_time (the commpage) and on Linux
    /// clock_gettime through the vDSO. Milliseconds since the process
@@ -151,7 +154,7 @@ namespace psibase
    /// written over meanwhile (`intact`). The writer says how far it has
    /// claimed BEFORE it writes there.
    ///
-   /// One writer (the dispatch thread); any number of readers on any thread.
+   /// One writer (the chain thread); any number of readers on any thread.
    class EventStream
    {
      public:
@@ -259,10 +262,13 @@ namespace psibase
       virtual void uiReset(BlockNum after, bool unsubscribed) = 0;
    };
 
-   /// A block in stream memory, as the dispatch thread remembers it for a
-   /// subscription that starts at a block already gone by.
+   /// Records of one block lying one after another in stream memory: what
+   /// one transaction added, or all of a block. The dispatch thread keeps
+   /// it for a subscription that starts at a block already gone by.
    struct StreamedBlock
    {
+      // The first of its block: with it, the block is there from its start
+      bool          first    = true;
       BlockNum      blockNum = 0;
       Checksum256   blockId  = {};
       Checksum256   previous = {};
@@ -274,6 +280,18 @@ namespace psibase
       // to nobody and is in no run)
       std::vector<bool> valid;
    };
+
+   /// Record `i` of a part as the node vouches for it: the packed UiEvent
+   /// copied into `out` with the service that emitted it and its kind
+   /// written into its body (whatever the service claimed). False if the
+   /// bytes are not a well-formed UiEvent with exactly one type bit, or are
+   /// no longer there.
+   bool checkedRecord(const EventStream&   stream,
+                      const StreamedBlock& part,
+                      std::uint32_t        i,
+                      AccountNumber&       caller,
+                      EventKind&           kind,
+                      std::vector<char>&   out);
 
    /// The subscriptions, and the pass over a block that finds who is sent
    /// what. Not thread safe: UiEventHub runs it on the dispatch thread.
@@ -298,10 +316,20 @@ namespace psibase
       /// sink is gone or cannot take it, or the block is no longer there.
       bool replay(std::uint32_t index, const StreamedBlock& block);
 
-      /// Copies the block's events once into stream memory, as they are,
-      /// checks each there (one that is not a UiEvent with one type bit is
-      /// sent to nobody), and gives each subscriber its runs. The block
-      /// itself is only read, and is not needed afterwards.
+      /// The writer's half (the chain thread): copies records [first, last)
+      /// of the block once into stream memory, as they are, each behind who
+      /// emitted it and its kind. Touches nothing of the dispatcher but
+      /// stream memory. One part, unless they are more than stream memory
+      /// holds at once.
+      std::vector<StreamedBlock> write(const UiEventBlock& block,
+                                       std::uint32_t       first,
+                                       std::uint32_t       last);
+      /// The dispatch thread's half: checks each record where it lies (one
+      /// that is not a UiEvent with one type bit is sent to nobody) and
+      /// gives each subscriber its runs. False, and nobody was given
+      /// anything, if the part was written over or expired meanwhile.
+      bool deliver(StreamedBlock& part);
+      /// Both, for a whole block
       StreamedBlock dispatch(const UiEventBlock& block);
       StreamedBlock dispatch(const std::shared_ptr<UiEventBlock>& block) { return dispatch(*block); }
 
@@ -319,6 +347,10 @@ namespace psibase
       std::uint64_t lifetimeMs = 5000;
       /// Tells every subscriber that events were lost
       void reset(BlockNum after);
+      /// The sinks that were given part of block `trackBlock` (0: none is
+      /// tracked): the ones to tell if the block is given up
+      BlockNum                                                           trackBlock = 0;
+      std::unordered_map<const UiEventSink*, std::weak_ptr<UiEventSink>> given;
 
      private:
       struct Subscriber
@@ -408,7 +440,14 @@ namespace psibase
 
       /// An empty buffer for a block, or null if the hub is not started
       std::unique_ptr<UiEventBlock> open(std::uint32_t maxEvents);
-      /// The block is the head. Its blockNum, blockId and previous are set.
+      /// A transaction of the block succeeded: the events added since the
+      /// last call go to their subscribers now. The block's blockNum and
+      /// previous are set. A buffer that is cleared or destroyed after
+      /// this and before publish takes the block back (see onAbandon).
+      void stream(UiEventBlock& block);
+      /// The block is finished and is the head. Its blockNum, blockId and
+      /// previous are set. What was not streamed yet (the block's own
+      /// event, which is appended last) goes out now.
       void publish(std::unique_ptr<UiEventBlock> block);
       /// The head is this block, and its events (if it was not the last
       /// block published) were not seen: subscribers are told to read their
@@ -425,6 +464,16 @@ namespace psibase
      private:
       void recycle(UiEventBlock* block);
       bool post(std::function<void()> f);
+      // Chain thread: the block's records not yet in stream memory
+      std::vector<StreamedBlock> writeRest(UiEventBlock& block);
+      std::atomic<std::uint64_t> tokens{0};
+
+     public:
+      /// Called on the dispatch thread with each part that was checked and
+      /// delivered (a tester reads a chain's events here). Set before start.
+      std::function<void(const StreamedBlock&, const EventStream&)> tap;
+
+     private:
 
       std::atomic<bool> enabled_{false};
       std::mutex        mutex;  // post_; held while posting
@@ -441,6 +490,31 @@ namespace psibase
       // the chain does not continue from the last of them.
       std::deque<StreamedBlock> recent;
       void                      forgetExpired();
+      // The block that is being streamed: parts of it were delivered and
+      // it is not finished
+      struct Current
+      {
+         bool          active   = false;
+         std::uint64_t token    = 0;
+         BlockNum      blockNum = 0;
+         Checksum256   previous = {};
+         // It does not continue from the last finished block (a fork is
+         // being switched to): nothing of it is delivered until it is
+         // finished, after its subscribers were told to read again
+         bool deferred = false;
+         // Part of it was written over before it was delivered: nothing
+         // more of it is, and everyone reads again when it is finished
+         bool                       lost      = false;
+         std::uint32_t              delivered = 0;
+         std::vector<StreamedBlock> held;
+      } cur;
+      void begin(std::uint64_t token, BlockNum blockNum, const Checksum256& previous);
+      void part(StreamedBlock&& p);
+      void deliverNow(StreamedBlock&& p);
+      void abandonCurrent();
+      void abandoned(std::uint64_t token);
+      // The newest block a subscription can be given from its start
+      BlockNum newest() const;
       bool              haveLast = false;
       BlockNum          lastNum  = 0;
       Checksum256       lastId   = {};

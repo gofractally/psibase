@@ -220,11 +220,20 @@ class TestUiEvents(unittest.TestCase):
             await push('hist', {'bit': 0, 'audience': ['alice'], 'text': 'for alice'})
             self.assertEqual([t[:2] for t in await alice.texts(1)], [('for alice', 1)])
 
+            # From here on, each step begins in a block of its own. A
+            # subscription that starts in the middle of a block is given the
+            # block from its start, and two transactions that are the same
+            # to the last byte (the same action in the same second) are one.
+            async def mixed():
+                a.wait(new_block())
+                await push('mixed', {})
+
             # By kind: history only
             async with connect() as ws_hist:
                 hist = Listener(ws_hist)
+                a.wait(new_block())
                 await hist.subscribe([{'service': EMITTER, 'kinds': HISTORY}])
-                await push('mixed', {})
+                await mixed()
                 self.assertEqual([t[0] for t in await hist.texts(2)], ['b', 'd'])
                 self.assertEqual(hist.kinds, [HISTORY, HISTORY])
                 await hist.quiet(1)
@@ -243,20 +252,23 @@ class TestUiEvents(unittest.TestCase):
             # Subscriptions add up, and a service can be dropped again
             async with connect() as ws_two:
                 two = Listener(ws_two)
+                a.wait(new_block())
                 await two.subscribe([{'service': EMITTER, 'kinds': HISTORY}])
+                a.wait(new_block())
                 await two.subscribe([{'service': 'tokens'}])
-                await push('mixed', {})
+                await mixed()
                 self.assertEqual([t[0] for t in await two.texts(2)], ['b', 'd'])
                 # Naming a service again replaces what was asked of it
+                a.wait(new_block())
                 await two.subscribe([{'service': EMITTER, 'kinds': UI}])
-                await push('mixed', {})
+                await mixed()
                 self.assertEqual([t[0] for t in await two.texts(2)], ['a', 'c'])
                 # Still subscribed to tokens: the node says from which block
                 # what remains is in effect
                 await ws_two.send(request(unsubscribe=[account_to_number(EMITTER)]))
                 kind, _, _ = parse(await asyncio.wait_for(ws_two.recv(), 10))
                 self.assertEqual(kind, SUBSCRIBED)
-                await push('mixed', {})
+                await mixed()
                 await two.quiet()
             for _ in range(3):
                 self.assertEqual([t[0] for t in await anon.texts(4)], ['a', 'b', 'c', 'd'])
@@ -269,6 +281,46 @@ class TestUiEvents(unittest.TestCase):
             await push('pub', {'bit': 0, 'text': 'after'})
             self.assertEqual([t[:2] for t in await alice.texts(1)], [('after', 1)])
             await anon.quiet()
+
+    @testutil.psinode_test
+    async def test_block_in_parts(self, cluster):
+        # A transaction's events are sent when the transaction has
+        # succeeded. The block's own event is the last of its block, sent
+        # when the block is finished: so a block can come in several
+        # messages, in order, and its own event closes it.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter, block_service = account_to_number(EMITTER), account_to_number('transact')
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            listener = Listener(ws)
+            await listener.subscribe([{'service': EMITTER}, {'service': 'transact'}])
+            pushed = asyncio.ensure_future(asyncio.to_thread(
+                transact.push_action, 'alice', EMITTER, 'many', {'count': 3, 'size': 10}))
+            seen = []
+            found = None
+            while found is None or (found, block_service) not in seen:
+                kind, block, events = parse(await asyncio.wait_for(ws.recv(), 15))
+                self.assertEqual(kind, EVENTS)
+                self.assertGreater(block, listener.after)
+                for service, _, _ in events:
+                    seen.append((block, service))
+                    if service == emitter:
+                        found = block
+            await pushed
+            # Blocks in order; within each, what its transactions emitted
+            # and then, once, its own event
+            self.assertEqual([b for b, _ in seen], sorted(b for b, _ in seen))
+            for num in {b for b, _ in seen}:
+                services = [s for b, s in seen if b == num]
+                self.assertEqual(services[-1], block_service)
+                self.assertEqual(services.count(block_service), 1)
+            self.assertEqual([s for b, s in seen if b == found],
+                             [emitter] * 3 + [block_service])
 
     @testutil.psinode_test
     async def test_query_over_socket(self, cluster):
@@ -316,9 +368,15 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual((sub, texts), (17, ['after the query']))
             self.assertGreater(block, at)
 
-            # Asking again replaces the subscription: one stream per service
+            # Asking again replaces the subscription: one stream per service.
+            # The event came when its transaction succeeded, while its block
+            # was still being built, so the answer can be from the block
+            # before. The new subscription is then given that block from its
+            # start: the event again, which the answer does not have yet.
             at2 = await query(ws, 18)
-            self.assertGreaterEqual(at2, block)
+            self.assertGreaterEqual(at2, block - 1)
+            if at2 < block:
+                self.assertEqual(await events(ws), (block, 18, ['after the query']))
             await push('pub', {'bit': 0, 'text': 'second'})
             block, sub, texts = await events(ws)
             self.assertEqual((sub, texts), (18, ['second']))
@@ -326,7 +384,9 @@ class TestUiEvents(unittest.TestCase):
             await quiet(ws, 1)
 
             # The same service read as another account: what follows is
-            # bob's, and nothing of alice's is sent any more
+            # bob's, and nothing of alice's is sent any more. (Asked once
+            # the block of 'second' is finished, so that it is not his.)
+            a.wait(new_block())
             await ws.send(request(token=bob_token))
             await query(ws, 19)
             await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'not for bob'})

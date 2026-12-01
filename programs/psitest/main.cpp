@@ -540,19 +540,44 @@ struct test_chain
           std::make_unique<psibase::BlockContext>(*sys, revisionAtBlockStart, writer, true);
 
       blockContext->start(time, producer, term, commitNum);
-      // A test can read back what a block emitted (takeEvents). A node
-      // gets the buffer from its hub; a test chain has none.
-      const auto maxEvents = blockContext->maxEvents[0] + blockContext->maxEvents[1] + 1;
-      if (spareEvents && spareEvents->maxEvents() == maxEvents)
-         blockContext->uiEvents = std::move(spareEvents);
-      else
-         blockContext->uiEvents = std::make_unique<psibase::UiEventBlock>(maxEvents);
+      // A test can read back what a block emitted (takeEvents). The
+      // events take the way they take on a node: after each transaction
+      // that succeeded they go into stream memory and are checked there
+      // (gofractally/psibase#2311). The chain has a hub of its own, with
+      // no sockets, that runs the dispatch where it is told of the events.
+      if (!eventHub)
+      {
+         // Address space only (memory is used as far as it is written):
+         // enough that one transaction's events never come round on
+         // themselves before they are read here
+         eventHub      = std::make_shared<psibase::UiEventHub>(std::size_t{256} << 20);
+         eventHub->tap = [this](const psibase::StreamedBlock& part,
+                                const psibase::EventStream&  stream)
+         {
+            for (std::uint32_t i = 0; i + 1 < part.offsets.size(); ++i)
+            {
+               psibase::AccountNumber caller;
+               psibase::EventKind     kind;
+               std::vector<char>      copy;
+               if (psibase::checkedRecord(stream, part, i, caller, kind, copy))
+                  streamedEvents.push_back(
+                      {part.blockNum, caller, static_cast<std::uint32_t>(kind), std::move(copy)});
+            }
+         };
+         eventHub->start([](std::function<void()> f) { f(); });
+      }
+      streamedEvents.clear();
+      const auto maxEvents   = blockContext->maxEvents[0] + blockContext->maxEvents[1] + 1;
+      blockContext->uiEvents = eventHub->open(maxEvents);
+      blockContext->streamTo = eventHub.get();
       blockContext->beginIndexing();
    }
 
    // The events of the blocks finished since takeEvents was last called
-   std::vector<psibase::EmittedEvent>    emittedEvents;
-   std::unique_ptr<psibase::UiEventBlock> spareEvents;
+   std::vector<psibase::EmittedEvent> emittedEvents;
+   // The ones of the block being built: a test sees them once it is finished
+   std::vector<psibase::EmittedEvent>   streamedEvents;
+   std::shared_ptr<psibase::UiEventHub> eventHub;
 
    void start_if_needed()
    {
@@ -572,19 +597,11 @@ struct test_chain
          auto [revision, blockId] = blockContext->writeRevision(NullProver{}, psibase::Claim{});
          if (auto events = blockContext->takeUiEvents(blockId))
          {
-            // What a node does before anybody is sent them: check each
-            // event and write who emitted it and its kind into its copy
-            for (std::uint32_t i = 0; i < events->count(); ++i)
-            {
-               std::vector<char> copy(events->event(i).size());
-               if (psibase::checkedEvent(*events, i, copy).size == 0)
-                  continue;
-               emittedEvents.push_back({events->blockNum, events->caller(i),
-                                        static_cast<std::uint32_t>(events->kind(i)),
-                                        std::move(copy)});
-            }
-            events->clear();
-            spareEvents = std::move(events);
+            eventHub->publish(std::move(events));
+            emittedEvents.insert(emittedEvents.end(),
+                                 std::make_move_iterator(streamedEvents.begin()),
+                                 std::make_move_iterator(streamedEvents.end()));
+            streamedEvents.clear();
          }
          vmReplayCapture.finish(db, revision, blockContext->current);
          head                     = revision;

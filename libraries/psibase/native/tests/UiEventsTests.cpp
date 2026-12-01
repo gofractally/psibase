@@ -1455,3 +1455,260 @@ TEST_CASE("how many connections fit a block's budget", "[.][stream-bench]")
                (void)measured;
             }
 }
+
+TEST_CASE("hub: a block reaches its subscribers a transaction at a time", "[uievents][stream]")
+{
+   auto                               hub = std::make_shared<UiEventHub>();
+   std::vector<std::function<void()>> queue;
+   auto                               run = [&]
+   {
+      while (!queue.empty())
+      {
+         auto f = std::move(queue.front());
+         queue.erase(queue.begin());
+         f();
+      }
+   };
+   hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
+
+   Checksum256 ids[16] = {};
+   for (int i = 0; i < 16; ++i)
+      ids[i][0] = static_cast<std::uint8_t>(i + 1);
+   auto open = [&](BlockNum num, const Checksum256& previous)
+   {
+      auto block      = hub->open(8192);
+      block->blockNum = num;
+      block->previous = previous;
+      return block;
+   };
+   // What a transaction that succeeded does
+   auto transaction = [&](UiEventBlock& block, std::string_view data)
+   {
+      block.append(account("tokens"), EventKind::ui, packed({}, 1, data, true));
+      hub->stream(block);
+   };
+   // The block is finished and is the head: its own event comes last
+   auto finish = [&](std::unique_ptr<UiEventBlock> block, const Checksum256& id)
+   {
+      block->blockId = id;
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, "end", true));
+      hub->publish(std::move(block));
+   };
+   auto texts = [](const TestSink& sink)
+   {
+      std::vector<std::string> result;
+      for (const auto& r : sink.received)
+         for (const auto& e : r.events)
+            result.push_back(std::to_string(r.block) + ":" + text(e));
+      return result;
+   };
+   using Texts  = std::vector<std::string>;
+   using Resets = std::vector<std::pair<BlockNum, bool>>;
+   auto tokens  = [](std::uint32_t sub = 0, BlockNum from = 0)
+   { return UiSubscription{{{account("tokens"), ~0ull, AccountNumber{}, sub, from}}}; };
+
+   finish(open(10, {}), ids[0]);
+   run();
+   auto a = std::make_shared<TestSink>();
+   hub->subscribe(a, tokens());
+   // Subscribed to another service: is sent nothing of these blocks
+   auto other = std::make_shared<TestSink>();
+   hub->subscribe(other, UiSubscription{{{account("symbol"), ~0ull}}});
+   run();
+
+   // Each transaction's events are delivered when it has succeeded, not
+   // when the block ends
+   auto block = open(11, ids[0]);
+   transaction(*block, "t1");
+   run();
+   CHECK(texts(*a) == Texts{"11:t1"});
+   // Nothing new: nothing is posted
+   hub->stream(*block);
+   CHECK(queue.empty());
+
+   // A subscription that arrives in the middle of the block is given the
+   // block from its start: one with no starting block,
+   auto b = std::make_shared<TestSink>();
+   hub->subscribe(b, tokens());
+   // and one whose query was answered at the block before
+   auto c = std::make_shared<TestSink>();
+   hub->subscribe(c, tokens(5, 11));
+   run();
+   CHECK(b->subscribed == std::vector<BlockNum>{10});
+   CHECK(texts(*b) == Texts{"11:t1"});
+   CHECK(texts(*c) == Texts{"11:t1"});
+   CHECK(c->subscribed.empty());
+
+   // A transaction that failed: its events are rolled back and reach nobody
+   auto mark = block->mark();
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "failed", true));
+   block->rollback(mark);
+   transaction(*block, "t2");
+   run();
+   CHECK(texts(*a) == Texts{"11:t1", "11:t2"});
+   CHECK(texts(*b) == Texts{"11:t1", "11:t2"});
+   CHECK(texts(*c) == Texts{"11:t1", "11:t2"});
+   // Several messages for one block, in order, each under its subscription
+   CHECK(a->received.size() == 2);
+   CHECK(c->received[1].sub == 5);
+
+   // The block's own event is the last of the block
+   finish(std::move(block), ids[1]);
+   run();
+   CHECK(texts(*a) == Texts{"11:t1", "11:t2", "11:end"});
+   CHECK(texts(*c) == Texts{"11:t1", "11:t2", "11:end"});
+   CHECK(a->resets.empty());
+   CHECK(other->received.empty());
+
+   // A block that is given up after part of it was sent: exactly the
+   // connections that were sent part of it are told to forget it
+   block = open(12, ids[1]);
+   transaction(*block, "gone");
+   run();
+   CHECK(texts(*a).back() == "12:gone");
+   // d subscribes after the block is given up and never saw it
+   block.reset();
+   run();
+   CHECK(a->resets == Resets{{11, false}});
+   CHECK(b->resets == Resets{{11, false}});
+   CHECK(c->resets == Resets{{11, false}});
+   CHECK(other->resets.empty());
+   auto d = std::make_shared<TestSink>();
+   hub->subscribe(d, tokens(9, 12));
+   run();
+   CHECK(d->received.empty());
+
+   // The block that takes its place
+   block = open(12, ids[1]);
+   transaction(*block, "kept");
+   finish(std::move(block), ids[2]);
+   run();
+   CHECK(texts(*a).back() == "12:end");
+   CHECK(texts(*d) == Texts{"12:kept", "12:end"});
+   CHECK(a->resets.size() == 1);
+   CHECK(d->resets.empty());
+
+   // A block given up of which nobody was told (another's buffer is
+   // streamed in its place): the same
+   block = open(13, ids[2]);
+   transaction(*block, "gone too");
+   run();
+   auto replacement = open(13, ids[2]);
+   transaction(*replacement, "r1");
+   run();
+   CHECK(a->resets == Resets{{11, false}, {12, false}});
+   CHECK(d->resets == Resets{{12, false}});
+   CHECK(texts(*a).back() == "13:r1");
+   // Word that the first was given up comes late and changes nothing
+   block.reset();
+   run();
+   CHECK(a->resets.size() == 2);
+   finish(std::move(replacement), ids[3]);
+   run();
+   CHECK(texts(*a).back() == "13:end");
+   CHECK(a->resets.size() == 2);
+
+   // A block that does not continue from the last finished one (a fork is
+   // being switched to): nothing of it is sent until it is finished and
+   // is the head. Then everyone reads again and is given it whole.
+   const auto before = texts(*a).size();
+   block             = open(13, ids[2]);
+   transaction(*block, "f1");
+   run();
+   CHECK(texts(*a).size() == before);
+   CHECK(a->resets.size() == 2);
+   finish(std::move(block), ids[4]);
+   run();
+   CHECK(a->resets.back() == std::pair<BlockNum, bool>{12, false});
+   CHECK(a->resets.size() == 3);
+   CHECK(other->resets.size() == 1);
+   CHECK(texts(*a).size() == before + 2);
+   CHECK(texts(*a).back() == "13:end");
+   CHECK(texts(*a)[before] == "13:f1");
+   // And one of those that is given up was sent to nobody: nobody is told
+   block = open(14, ids[2]);
+   transaction(*block, "f2");
+   run();
+   block.reset();
+   run();
+   CHECK(a->resets.size() == 3);
+
+   // The block after a fork switch streams again
+   block = open(14, ids[4]);
+   transaction(*block, "live");
+   run();
+   CHECK(texts(*a).back() == "14:live");
+   finish(std::move(block), ids[5]);
+   run();
+   CHECK(a->resets.size() == 3);
+
+   // The head moves while a block is being streamed on the old one:
+   // everyone reads again, and again when that block finishes after all
+   block = open(15, ids[5]);
+   transaction(*block, "under");
+   run();
+   hub->headChanged(13, ids[3]);
+   run();
+   CHECK(a->resets.back() == std::pair<BlockNum, bool>{13, false});
+   block.reset();
+   run();
+   CHECK(a->resets.size() == 4);
+
+   hub->stop();
+}
+
+TEST_CASE("hub: a part written over before it was delivered", "[uievents][stream]")
+{
+   // The chain thread does not wait for the dispatch thread. If stream
+   // memory comes all the way round before a part is delivered, nobody is
+   // given any of the block, and everyone reads again when it is finished.
+   auto hub = std::make_shared<UiEventHub>(std::size_t{16} << 10);
+   std::vector<std::function<void()>> queue;
+   auto                               run = [&]
+   {
+      while (!queue.empty())
+      {
+         auto f = std::move(queue.front());
+         queue.erase(queue.begin());
+         f();
+      }
+   };
+   hub->start([&](std::function<void()> f) { queue.push_back(std::move(f)); });
+   Checksum256 ids[4] = {};
+   for (int i = 0; i < 4; ++i)
+      ids[i][0] = static_cast<std::uint8_t>(i + 1);
+
+   auto sink = std::make_shared<TestSink>();
+   hub->subscribe(sink, UiSubscription{{{account("tokens"), ~0ull}}});
+   run();
+
+   auto block      = hub->open(8192);
+   block->blockNum = 1;
+   const std::string big(1000, 'x');
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "first", true));
+   hub->stream(*block);
+   // The dispatch thread is behind while 40 KB more goes by
+   for (int i = 0; i < 40; ++i)
+   {
+      block->append(account("tokens"), EventKind::ui, packed({}, 1, big, true));
+      hub->stream(*block);
+   }
+   block->blockId = ids[0];
+   hub->publish(std::move(block));
+   run();
+   // Whatever was still there is not sent on its own: the block has a hole
+   CHECK(sink->received.empty());
+   CHECK(sink->resets == std::vector<std::pair<BlockNum, bool>>{{1, false}});
+
+   // The next block is delivered as usual
+   block           = hub->open(8192);
+   block->blockNum = 2;
+   block->previous = ids[0];
+   block->blockId  = ids[1];
+   block->append(account("tokens"), EventKind::ui, packed({}, 1, "next", true));
+   hub->publish(std::move(block));
+   run();
+   REQUIRE(sink->received.size() == 1);
+   CHECK(sink->received[0].block == 2);
+   hub->stop();
+}

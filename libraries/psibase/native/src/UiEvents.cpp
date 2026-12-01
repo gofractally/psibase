@@ -52,6 +52,8 @@ namespace psibase
 
    UiEventBlock::~UiEventBlock()
    {
+      if (auto abandon = std::exchange(onAbandon, nullptr))
+         abandon();
       if (base_)
          ::munmap(base_, mapped_);
    }
@@ -78,7 +80,8 @@ namespace psibase
 
    void UiEventBlock::rollbackTo(std::uint32_t count)
    {
-      assert(count <= count_);
+      // What was streamed belongs to a transaction that succeeded
+      assert(count <= count_ && count >= streamed);
       count_ = count;
       end_   = offset(count);
       while (!history_.empty() && history_.back() >= count)
@@ -87,6 +90,10 @@ namespace psibase
 
    void UiEventBlock::clear()
    {
+      if (auto abandon = std::exchange(onAbandon, nullptr))
+         abandon();
+      streamed        = 0;
+      streamToken     = 0;
       const auto used = pageRound(tableBytes_ + end_);
       count_          = 0;
       end_            = 0;
@@ -121,37 +128,6 @@ namespace psibase
    {
       auto begin = offset(i) + prefixSize;
       return {records() + begin, offset(i + 1) - begin};
-   }
-
-   BodyRange checkedEvent(const UiEventBlock& block, std::uint32_t i, std::span<char> out)
-   {
-      auto bytes = block.event(i);
-      if (out.size() < bytes.size())
-         return {};
-      // The service wrote these bytes; nothing has looked at them yet.
-      auto event = psio::validated_pssz_view<UiEvent>(bytes);
-      if (!event)
-         return {};
-      // One of the service's (at most 56) events. Whatever stands in the
-      // kind bits is replaced below.
-      auto type = event->body()->type() & eventTypeBits;
-      if (!std::has_single_bit(type))
-         return {};
-      auto kind = block.kind(i);
-      if (static_cast<std::uint32_t>(kind) >= numEventKinds)
-         return {};
-      std::memcpy(out.data(), bytes.data(), bytes.size());
-      // The service an event is from is the one that emitted it, and its
-      // kind is the one it was emitted as, whatever it claimed: written
-      // into the copy.
-      psio::mutable_view<UiEvent, psio::pssz> writable{out.first(bytes.size())};
-      auto                                    body = writable.template get<1>().get();
-      if (!body.template get<0>().set(block.caller(i)) ||
-          !body.template get<1>().set(type | eventKindBit(kind)))
-         return {};
-      auto packed = event->body().bytes();
-      return {static_cast<std::uint32_t>(packed.data() - bytes.data()),
-              static_cast<std::uint32_t>(packed.size())};
    }
 
    std::uint64_t eventClockMs()
@@ -442,11 +418,15 @@ namespace psibase
          else
             runs.push_back({block.pos + begin, end - begin});
       }
-      return sink->uiEvents(UiStreamEvents{.block   = block.blockNum,
-                                           .sub     = sub.sub,
-                                           .runs    = runs,
-                                           .expires = block.expires,
-                                           .stream  = &stream_});
+      if (!sink->uiEvents(UiStreamEvents{.block   = block.blockNum,
+                                         .sub     = sub.sub,
+                                         .runs    = runs,
+                                         .expires = block.expires,
+                                         .stream  = &stream_}))
+         return false;
+      if (trackBlock && block.blockNum == trackBlock)
+         given.try_emplace(sink.get(), sink);
+      return true;
    }
 
    bool UiEventDispatcher::replay(std::uint32_t index, const StreamedBlock& block)
@@ -454,8 +434,6 @@ namespace psibase
       auto& sub = subs[index];
       if (sub.sink.expired())
          return false;
-      // This thread wrote the block and is the only writer: if it is
-      // intact now it stays so while it is read here
       if (!stream_.intact(block.pos) || eventClockMs() >= block.expires)
          return false;
       const auto                 n = static_cast<std::uint32_t>(block.offsets.size() - 1);
@@ -478,6 +456,10 @@ namespace psibase
             }
          }
       }
+      // The chain thread may have written over it while it was read here:
+      // then what was read is not to be trusted
+      if (!stream_.intact(block.pos))
+         return false;
       if (picked.empty())
          return true;
       return give(index, block, picked);
@@ -508,27 +490,37 @@ namespace psibase
       }
    }
 
-   StreamedBlock UiEventDispatcher::dispatch(const UiEventBlock& block)
+   std::vector<StreamedBlock> UiEventDispatcher::write(const UiEventBlock& block,
+                                                       std::uint32_t       first,
+                                                       std::uint32_t       last)
    {
-      dispatching = block.blockNum;
-      StreamedBlock streamed{.blockNum = block.blockNum,
-                             .blockId  = block.blockId,
-                             .previous = block.previous,
-                             .expires  = eventClockMs() + lifetimeMs};
-      // The one copy: the block's events into stream memory, as they are,
-      // each behind who emitted it and its kind.
-      const auto  n     = block.count();
-      std::size_t total = 0;
-      for (std::uint32_t i = 0; i < n; ++i)
-         total += streamRecordHeader + block.event(i).size();
-      streamed.offsets.reserve(std::size_t{n} + 1);
-      streamed.offsets.push_back(0);
-      if (total)
+      std::vector<StreamedBlock> parts;
+      const auto                 expires = eventClockMs() + lifetimeMs;
+      while (first < last)
       {
-         char* dest   = nullptr;
-         streamed.pos = stream_.allocate(total, dest);
+         // As many as stream memory holds in one piece: all of them,
+         // unless a transaction emitted more than the whole of it
+         std::size_t   total = 0;
+         std::uint32_t end   = first;
+         for (; end < last; ++end)
+         {
+            const auto size = streamRecordHeader + block.event(end).size();
+            if (total + size > stream_.capacity())
+               break;
+            total += size;
+         }
+         if (end == first)
+            break;  // one event larger than stream memory: not streamed
+         auto& part = parts.emplace_back(StreamedBlock{.blockNum = block.blockNum,
+                                                       .blockId  = block.blockId,
+                                                       .previous = block.previous,
+                                                       .expires  = expires});
+         part.offsets.reserve(std::size_t{end - first} + 1);
+         part.offsets.push_back(0);
+         char* dest = nullptr;
+         part.pos   = stream_.allocate(total, dest);
          std::uint32_t at = 0;
-         for (std::uint32_t i = 0; i < n; ++i)
+         for (std::uint32_t i = first; i < end; ++i)
          {
             auto                bytes  = block.event(i);
             const std::uint32_t record = static_cast<std::uint32_t>(streamRecordHeader + bytes.size());
@@ -539,9 +531,31 @@ namespace psibase
             dest[at + 12] = static_cast<char>(block.kind(i));
             std::memcpy(dest + at + streamRecordHeader, bytes.data(), bytes.size());
             at += record;
-            streamed.offsets.push_back(at);
+            part.offsets.push_back(at);
          }
+         first = end;
       }
+      return parts;
+   }
+
+   StreamedBlock UiEventDispatcher::dispatch(const UiEventBlock& block)
+   {
+      auto parts = write(block, 0, block.count());
+      if (parts.empty())
+         parts.push_back(StreamedBlock{.blockNum = block.blockNum,
+                                       .blockId  = block.blockId,
+                                       .previous = block.previous,
+                                       .expires  = eventClockMs() + lifetimeMs,
+                                       .offsets  = {0}});
+      for (auto& part : parts)
+         deliver(part);
+      return std::move(parts.front());
+   }
+
+   bool UiEventDispatcher::deliver(StreamedBlock& streamed)
+   {
+      dispatching   = streamed.blockNum;
+      const auto  n = static_cast<std::uint32_t>(streamed.offsets.size() - 1);
 
       // Who is sent which. Each event is checked here, where it lies, and
       // is not changed.
@@ -580,6 +594,19 @@ namespace psibase
          }
       }
 
+      // The chain thread writes stream memory while this thread reads it.
+      // If it came all the way round to this part meanwhile, what was
+      // read above is not what was put there: nobody is given any of it.
+      if (!stream_.intact(streamed.pos) || eventClockMs() >= streamed.expires)
+      {
+         for (auto index : touched)
+         {
+            subs[index].matches = 0;
+            subs[index].last    = ~std::uint32_t{0};
+         }
+         return false;
+      }
+
       // Each subscriber's events, in order, side by side
       std::uint32_t slots = 0;
       for (auto index : touched)
@@ -615,10 +642,38 @@ namespace psibase
          {
             // The sink is too far behind: every subscription of it ends
             unsubscribe(sink.get());
-            sink->uiReset(block.blockNum, true);
+            given.erase(sink.get());
+            sink->uiReset(streamed.blockNum, true);
          }
       }
-      return streamed;
+      return true;
+   }
+
+   bool checkedRecord(const EventStream&   stream,
+                      const StreamedBlock& part,
+                      std::uint32_t        i,
+                      AccountNumber&       caller,
+                      EventKind&           kind,
+                      std::vector<char>&   out)
+   {
+      if (i + 1 >= part.offsets.size() || i >= part.valid.size() || !part.valid[i])
+         return false;
+      auto record = recordAt(stream, part, i);
+      out.assign(record.event.begin(), record.event.end());
+      if (!stream.intact(part.pos))
+         return false;
+      auto event = psio::validated_pssz_view<UiEvent>(std::span<const char>{out});
+      if (!event)
+         return false;
+      auto type = event->body()->type() & eventTypeBits;
+      if (!std::has_single_bit(type) || static_cast<std::uint32_t>(record.kind) >= numEventKinds)
+         return false;
+      caller = AccountNumber{record.service};
+      kind   = record.kind;
+      psio::mutable_view<UiEvent, psio::pssz> writable{std::span<char>{out}};
+      auto                                    body = writable.template get<1>().get();
+      return body.template get<0>().set(caller) &&
+             body.template get<1>().set(type | eventKindBit(kind));
    }
 
    void UiEventDispatcher::reset(BlockNum after)
@@ -747,35 +802,154 @@ namespace psibase
          recent.pop_front();
    }
 
-   void UiEventHub::publish(std::unique_ptr<UiEventBlock> block)
+   std::vector<StreamedBlock> UiEventHub::writeRest(UiEventBlock& block)
    {
-      // The block's buffer goes back to the pool as soon as the dispatch
-      // thread has copied what it delivers: no connection holds it
-      std::shared_ptr<UiEventBlock> shared{
-          block.release(), [weak = weak_from_this()](UiEventBlock* b)
-          {
-             if (auto self = weak.lock())
-                self->recycle(b);
-             else
-                delete b;
-          }};
-      post([self = shared_from_this(), shared = std::move(shared)]() mutable
+      // Only the stream memory of the dispatcher is touched here
+      auto parts     = dispatcher.write(block, block.streamed, block.count());
+      block.streamed = block.count();
+      if (!block.streamToken)
+         block.streamToken = tokens.fetch_add(1, std::memory_order_relaxed) + 1;
+      return parts;
+   }
+
+   void UiEventHub::stream(UiEventBlock& block)
+   {
+      if (block.count() == block.streamed || !enabled())
+         return;
+      auto parts = writeRest(block);
+      if (!block.onAbandon)
+         block.onAbandon = [weak = weak_from_this(), token = block.streamToken]
+         {
+            if (auto self = weak.lock())
+               self->post([self, token] { self->abandoned(token); });
+         };
+      post([self = shared_from_this(), token = block.streamToken, blockNum = block.blockNum,
+            previous = block.previous, parts = std::move(parts)]() mutable
            {
-              if (self->haveLast && shared->previous != self->lastId)
-              {
-                 // Not the block after the last: what is kept is of
-                 // another fork
-                 self->recent.clear();
-                 self->dispatcher.reset(shared->blockNum - 1);
-              }
-              self->haveLast = true;
-              self->lastNum  = shared->blockNum;
-              self->lastId   = shared->blockId;
-              auto streamed  = self->dispatcher.dispatch(*shared);
-              shared.reset();
-              self->recent.push_back(std::move(streamed));
+              self->begin(token, blockNum, previous);
+              for (auto& p : parts)
+                 self->part(std::move(p));
               self->forgetExpired();
            });
+   }
+
+   void UiEventHub::publish(std::unique_ptr<UiEventBlock> block)
+   {
+      auto parts = writeRest(*block);
+      // It is finished: giving the buffer back takes nothing back
+      block->onAbandon = nullptr;
+      post([self = shared_from_this(), token = block->streamToken, blockNum = block->blockNum,
+            blockId = block->blockId, previous = block->previous,
+            parts = std::move(parts)]() mutable
+           {
+              self->begin(token, blockNum, previous);
+              for (auto& p : parts)
+                 self->part(std::move(p));
+              // Not the block after the last finished one
+              const bool fork = self->haveLast && previous != self->lastId;
+              if (self->cur.deferred)
+              {
+                 // What is kept is of another fork. Its subscribers read
+                 // again, and are then given this block whole.
+                 self->recent.clear();
+                 self->dispatcher.reset(blockNum - 1);
+                 auto held = std::move(self->cur.held);
+                 for (auto& p : held)
+                    if (!self->cur.lost)
+                       self->deliverNow(std::move(p));
+              }
+              else if (fork)
+              {
+                 // The head moved under a block that was being streamed
+                 self->cur.lost = true;
+              }
+              if (self->cur.lost)
+              {
+                 // Part of it reached nobody: everyone reads again, now
+                 // that the block is in what they read
+                 self->recent.clear();
+                 self->dispatcher.reset(blockNum);
+              }
+              self->cur                   = {};
+              self->dispatcher.trackBlock = 0;
+              self->dispatcher.given.clear();
+              self->haveLast = true;
+              self->lastNum  = blockNum;
+              self->lastId   = blockId;
+              self->forgetExpired();
+           });
+      // No connection holds the buffer: it is free as soon as its records
+      // are in stream memory
+      recycle(block.release());
+   }
+
+   void UiEventHub::begin(std::uint64_t token, BlockNum blockNum, const Checksum256& previous)
+   {
+      if (cur.active && cur.token == token)
+         return;
+      // Another block was being streamed and was not finished: it was
+      // given up (word of that may still be on its way)
+      if (cur.active)
+         abandonCurrent();
+      cur          = {};
+      cur.active   = true;
+      cur.token    = token;
+      cur.blockNum = blockNum;
+      cur.previous = previous;
+      cur.deferred = haveLast && previous != lastId;
+      dispatcher.given.clear();
+      dispatcher.trackBlock = cur.deferred ? 0 : blockNum;
+   }
+
+   void UiEventHub::part(StreamedBlock&& p)
+   {
+      if (cur.lost)
+         return;
+      if (cur.deferred)
+         cur.held.push_back(std::move(p));
+      else
+         deliverNow(std::move(p));
+   }
+
+   void UiEventHub::deliverNow(StreamedBlock&& p)
+   {
+      p.first = cur.delivered == 0;
+      if (!dispatcher.deliver(p))
+      {
+         cur.lost = true;
+         return;
+      }
+      ++cur.delivered;
+      if (tap)
+         tap(p, dispatcher.stream());
+      recent.push_back(std::move(p));
+   }
+
+   void UiEventHub::abandonCurrent()
+   {
+      // Exactly the connections that were sent part of it
+      auto given = std::move(dispatcher.given);
+      dispatcher.given.clear();
+      dispatcher.trackBlock = 0;
+      for (auto& [key, weak] : given)
+         if (auto sink = weak.lock())
+            sink->uiReset(cur.blockNum - 1, false);
+      // A block that was held back has nothing among the recent ones
+      if (!cur.deferred)
+         while (!recent.empty() && recent.back().blockNum == cur.blockNum)
+            recent.pop_back();
+      cur = {};
+   }
+
+   void UiEventHub::abandoned(std::uint64_t token)
+   {
+      if (cur.active && cur.token == token)
+         abandonCurrent();
+   }
+
+   BlockNum UiEventHub::newest() const
+   {
+      return cur.active && !cur.deferred && cur.delivered ? cur.blockNum : lastNum;
    }
 
    void UiEventHub::headChanged(BlockNum blockNum, const Checksum256& blockId)
@@ -791,6 +965,14 @@ namespace psibase
               self->lastId   = blockId;
               self->recent.clear();
               self->dispatcher.reset(blockNum);
+              // A block being streamed on the old head: everyone has just
+              // been told to read again, and nothing of it is kept
+              if (self->cur.active && !self->cur.deferred)
+              {
+                 self->cur.lost = true;
+                 self->dispatcher.given.clear();
+                 self->dispatcher.trackBlock = 0;
+              }
            });
    }
 
@@ -799,8 +981,11 @@ namespace psibase
       post([self = shared_from_this(), sink = std::move(sink),
             subscription = std::move(subscription)]
            {
-              auto added     = self->dispatcher.subscribe(sink, subscription);
-              bool fromNext  = false;
+              auto added    = self->dispatcher.subscribe(sink, subscription);
+              bool fromNext = false;
+              self->forgetExpired();
+              // A block that is being streamed is given from its start
+              const auto newest = self->newest();
               for (auto index : added)
               {
                  auto from = self->dispatcher.from(index);
@@ -811,11 +996,12 @@ namespace psibase
                  }
                  // Starts at a block already dispatched: it is given those
                  // blocks from the ones kept, or told they are gone
-                 if (from > self->lastNum)
+                 if (from > newest)
                     continue;
-                 self->forgetExpired();
-                 const auto oldest =
-                     self->recent.empty() ? self->lastNum + 1 : self->recent.front().blockNum;
+                 // The oldest block that is still there from its start
+                 const auto oldest = self->recent.empty()        ? newest + 1
+                                     : self->recent.front().first ? self->recent.front().blockNum
+                                                                  : self->recent.front().blockNum + 1;
                  if (from < oldest)
                  {
                     sink->uiGap(self->dispatcher.sub(index), oldest);
@@ -827,9 +1013,32 @@ namespace psibase
                        break;
                  }
               }
-              // A subscription with no starting block is told where it starts
+              // A subscription with no starting block is told where it
+              // starts, and is given what the block after that has brought
+              // so far
               if (fromNext)
+              {
                  sink->uiSubscribed(self->lastNum);
+                 if (newest != self->lastNum)
+                 {
+                    bool whole = false;
+                    for (const auto& block : self->recent)
+                       whole = whole || (block.blockNum == newest && block.first);
+                    for (auto index : added)
+                    {
+                       if (self->dispatcher.from(index) != 0)
+                          continue;
+                       if (!whole)
+                       {
+                          sink->uiGap(self->dispatcher.sub(index), newest + 1);
+                          continue;
+                       }
+                       for (const auto& block : self->recent)
+                          if (block.blockNum == newest && !self->dispatcher.replay(index, block))
+                             break;
+                    }
+                 }
+              }
            });
    }
 

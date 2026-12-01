@@ -185,7 +185,7 @@ class Reader:
             block, sub, bodies = parse_events(message)
             assert sub == self.sub, sub
             if self.blocks:
-                assert block > self.blocks[-1][0], 'blocks arrive in order'
+                assert block >= self.blocks[-1][0], 'blocks arrive in order (a block can come in several messages, one per transaction)'
             self.blocks.append((block, bodies))
     async def stop(self):
         # The chain has been quiet for a while: this is the state after
