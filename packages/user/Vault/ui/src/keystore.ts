@@ -106,6 +106,32 @@ export const keepAccountKey = async (account: string, secret: PrivateKey): Promi
     else await store.putRecord({ id, ...(await seal(await originKey(), id, secret)) } satisfies Kept);
 };
 
+/** The record of the active key kept for `account` on this chain, if there is one. */
+const accountRecord = async (account: string, chain: string): Promise<Kept | undefined> => {
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (kept?.account === account && kept.chain === chain) return kept;
+    }
+    return undefined;
+};
+
+/** Whether an account's active key is kept here, under its vault. Nothing is opened to say so. */
+export const holdsAccountKey = async (account: string): Promise<boolean> =>
+    !!(await accountRecord(account, bytesToHex(await chainId())));
+
+/**
+ * The account's active key as it is kept here, for the vault's own page
+ * that hands it to its holder's terminal (cli-login/page.ts). Its vault
+ * has to be unlocked; the caller wipes it. Nothing if there is none, or
+ * the vault is locked.
+ */
+export const accountSecret = async (account: string): Promise<PrivateKey | undefined> => {
+    const chain = bytesToHex(await chainId());
+    const kept = await accountRecord(account, chain);
+    const under = kept && (await accountKey(account, chain));
+    return kept && under ? unseal(under, kept) : undefined;
+};
+
 /** Keeps a key a caller handed in. Returns the name it is kept under. */
 export const keepGivenKey = async (pem: string): Promise<string> => {
     const secret = parsePkcs8(pemBody(pem));

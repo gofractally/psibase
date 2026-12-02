@@ -1,0 +1,128 @@
+<!doctype html>
+<!--
+    Signs a terminal in (gofractally/psibase#2334; the contract with the
+    terminal is "Signing in to the terminal client through the browser" in
+    doc/src/specifications/app-architecture/client-plugins.md): an account's
+    signing key, as this vault keeps it, is handed to a terminal on this
+    computer that asked for it with a link, sealed for that terminal alone.
+    It is on the vault's origin, where the key is; no app and no plugin runs
+    here (src/cli-login/page.ts). A real file, not a route: the terminal's
+    link names it and carries everything in its fragment.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f172a'/%3E%3Cpath d='M10 15v-3a6 6 0 0 1 12 0v3' fill='none' stroke='%2336d6c3' stroke-width='2.4'/%3E%3Crect x='8' y='15' width='16' height='11' rx='3' fill='%2336d6c3'/%3E%3C/svg%3E" />
+        <title>Vault</title>
+        <!-- Which chain this is: asked for with the page's files, not after them. -->
+        <link rel="preload" href="/common/chainid" as="fetch" crossorigin />
+        <link rel="stylesheet" href="/src/vault.css" />
+        <script type="module" src="/src/cli-login/page.ts"></script>
+    </head>
+    <body>
+        <main class="si-card" aria-live="polite">
+            <div class="brand">
+                <div class="lock" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" /><path d="M12 14.5v2" /></svg>
+                </div>
+                <div class="brand-text"><span class="brand-name">Vault</span><span class="brand-host" id="brand-host"></span></div>
+            </div>
+
+            <!-- Not a terminal's link, or nothing this browser can do with one -->
+            <div id="view-bad" hidden>
+                <h1 id="bad-title"></h1>
+                <p id="bad-text"></p>
+            </div>
+
+            <!-- Which account, and the approval -->
+            <div id="view-start" hidden>
+                <h1>A terminal asks for a signing key</h1>
+                <p>
+                    A terminal on this computer asks to be signed in to <b id="start-network"></b>.
+                    If you agree, the signing key this vault keeps for the account you name is handed to it.
+                    Go on only if you started that terminal yourself, on this computer.
+                </p>
+                <p class="notice" id="notice" role="alert" hidden></p>
+                <p class="small" id="notice-link" hidden></p>
+                <form id="start-form" autocomplete="off" novalidate>
+                    <label for="cl-name">The account it should act as</label>
+                    <input id="cl-name" name="account" type="text" inputmode="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="18" />
+                    <p class="warn" id="cl-what"></p>
+                    <button class="primary" id="cl-approve" type="submit">Approve with passkey</button>
+                </form>
+                <p class="small">Did somebody else send you here? Close this page.</p>
+            </div>
+
+            <!-- A passkey that works together with a password (passkey/fallback.ts) -->
+            <div id="view-password" hidden>
+                <h1>Enter your passkey's password</h1>
+                <p id="pw-lede"></p>
+                <form id="pw-form" autocomplete="on">
+                    <label for="pw-name">Username</label>
+                    <input id="pw-name" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" readonly />
+                    <label for="pw-input">Password</label>
+                    <input id="pw-input" name="password" type="password" autocomplete="current-password" spellcheck="false" placeholder="K… or L…" />
+                    <button class="primary" type="submit">Continue</button>
+                </form>
+                <button id="pw-cancel" type="button">Cancel</button>
+            </div>
+
+            <!-- Working -->
+            <div id="view-working" hidden>
+                <div class="spinner" aria-hidden="true"></div>
+                <h1 id="working-title"></h1>
+                <p id="working-detail"></p>
+            </div>
+
+            <!-- Approved: on its way to the terminal, and what to do if it did not arrive -->
+            <div id="view-send" hidden>
+                <h1 id="send-title"></h1>
+                <p id="send-text"></p>
+                <button class="primary" id="cl-send" type="button">Sign the terminal in</button>
+                <p class="small" id="send-again" hidden>
+                    No new tab opened?
+                    <button class="link" id="cl-send-again" type="button">Send it again</button>
+                </p>
+                <div id="code-part" hidden>
+                    <p class="notice" id="code-notice" role="alert" hidden></p>
+                    <form id="code-form" autocomplete="off" novalidate>
+                        <label for="cl-code">Terminal still waiting? Enter the code it shows</label>
+                        <input id="cl-code" name="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" placeholder="XXXX-XXXX" />
+                        <button id="cl-code-ok" type="submit">Continue</button>
+                    </form>
+                </div>
+            </div>
+
+            <!-- The fallback: a text to paste into the terminal -->
+            <div id="view-paste" hidden>
+                <h1>Paste it into your terminal</h1>
+                <p class="warn" id="paste-warning"></p>
+                <form id="paste-form" autocomplete="off" novalidate>
+                    <label for="cl-confirm" id="paste-label"></label>
+                    <input id="cl-confirm" name="confirm" type="text" inputmode="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="18" />
+                    <p class="notice" id="paste-bad" role="alert" hidden></p>
+                    <button type="submit">Show the text</button>
+                </form>
+                <div id="paste-shown" hidden>
+                    <pre class="key" id="cl-text"></pre>
+                    <button class="primary" id="cl-copy" type="button">Copy the text</button>
+                    <p class="small" id="paste-hint"></p>
+                </div>
+            </div>
+
+            <!-- The approval ran out -->
+            <div id="view-expired" hidden>
+                <h1>This approval has run out</h1>
+                <p id="expired-text"></p>
+            </div>
+
+            <ul>
+                <li>The signing key is kept by this vault, on <span id="host"></span>, and leaves it only from this page, sealed for the one terminal that asked.</li>
+                <li>The account's owner key stays with its passkey. Replacing the signing key takes the terminal's access back.</li>
+            </ul>
+        </main>
+    </body>
+</html>

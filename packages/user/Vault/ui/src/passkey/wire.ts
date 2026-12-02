@@ -73,6 +73,12 @@ export type PasskeyOp =
     | { op: "pk/list-open"; handle: string; blob: string }
     | { op: "pk/list-seal"; handle: string; accounts: ListedAccount[] }
     | { op: "pk/open-vault"; handle: string; account: string }
+    /**
+     * Whether the account's signing key was sealed for a terminal from the
+     * vault's page (cli-login/page.ts), and which key it was: so that the
+     * account's settings can say so where the key is replaced. `{}` if not.
+     */
+    | { op: "pk/terminal"; account: string }
     | { op: "pk/relabel"; userId: string; label: PasskeyLabel }
     | { op: "pk/discard"; credentialId: string };
 
@@ -90,6 +96,12 @@ export interface Adopted {
     owner: KeySpec;
     active: KeySpec;
     vault: "created" | "restored" | "unlocked" | "wrong-passkey";
+}
+
+/** What `pk/terminal` says: when (seconds since 1970), and the public key (hex DER) of the key that was sealed. */
+export interface TerminalNote {
+    at?: number;
+    publicKey?: string;
 }
 
 /** The vault's page for what a frame cannot do: /passkey.html?... */

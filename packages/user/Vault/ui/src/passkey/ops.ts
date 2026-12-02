@@ -8,6 +8,7 @@
 // put in the vault's key store from here (`adopt`).
 import { keepAccountKey } from "../keystore";
 import { openWith } from "../session";
+import { type TerminalRecord, getRecord, terminalNoteId } from "../store";
 import {
     accountNumber,
     activeSecret,
@@ -32,12 +33,13 @@ import {
     canDiscardPasskey,
     canLookUpSilently,
     discardPasskey,
+    fetchChainId,
     onPasskeyWithoutSecret,
     readPasskey,
     relabelPasskey,
     unlockWith,
 } from "./passkey";
-import { type Adopted, type Capabilities, type Described, GUEST_TEXTS, type KeySpec, type PasskeyOp } from "./wire";
+import { type Adopted, type Capabilities, type Described, GUEST_TEXTS, type KeySpec, type PasskeyOp, type TerminalNote } from "./wire";
 
 /** A refusal with a name Supervisor's page can act on. */
 export class PasskeyError extends Error {
@@ -222,6 +224,10 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/discard":
             await discardPasskey(request.credentialId);
             return {};
+        case "pk/terminal": {
+            const note = await getRecord<TerminalRecord>(terminalNoteId(bytesToHex(await fetchChainId()), String(request.account)));
+            return (note ? { at: note.at, publicKey: note.publicKey } : {}) satisfies TerminalNote;
+        }
     }
     const kept = await held(request.handle);
     try {

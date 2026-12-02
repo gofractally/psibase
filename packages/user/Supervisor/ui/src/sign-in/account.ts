@@ -27,7 +27,6 @@ import {
     type ChainRecord,
     adoptFor,
     adoptFromVault,
-    claimByName,
     connectedAccounts,
     fetchRecord,
     keysFor,

@@ -258,6 +258,23 @@ export const readTicket = async (ticket: string): Promise<Ticket | undefined> =>
 };
 export const dropTicket = (ticket: string) => run("readwrite", (s) => s.delete(`ticket:${ticket}`));
 
+// ------------------------------------------- a key handed to a terminal
+//
+// The vault's page that signs a terminal in (cli-login/page.ts) notes that
+// an account's signing key was sealed for a terminal, when, and which key
+// it was by its public key. Whether it arrived is not known here. The
+// account's settings say so where the key is replaced.
+
+export interface TerminalRecord {
+    id: string;
+    /** Seconds since 1970. */
+    at: number;
+    /** Hex DER SubjectPublicKeyInfo of the key that was sealed. */
+    publicKey: string;
+}
+
+export const terminalNoteId = (chainIdHex: string, account: string) => `terminal:${chainIdHex}:${account}`;
+
 export const lock = async (id: string) => {
     const record = await load(id);
     if (record?.cache) await save({ ...record, cache: undefined, proved: undefined });

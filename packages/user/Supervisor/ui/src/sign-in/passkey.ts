@@ -35,6 +35,7 @@ import {
     type ListedAccount,
     PASSKEY_PAGE,
     type PasskeyOp,
+    type TerminalNote,
 } from "../../../../Vault/ui/src/passkey/wire";
 import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
 import { bytesToHex, hexToBytes } from "./key-format";
@@ -82,6 +83,14 @@ export const warmSupervisor = (): void => {
             .catch(() => undefined),
     );
 };
+
+/**
+ * Whether the vault sealed this account's signing key for a terminal (on
+ * its own page, Vault cli-login/page.ts), when, and which key it was by its
+ * public key. Nothing if it did not, or the vault could not be asked.
+ */
+export const terminalNote = (account: string): Promise<TerminalNote> =>
+    ask<TerminalNote>({ op: "pk/terminal", account }).catch(() => ({}));
 
 export class Unsupported extends Error {}
 export class Cancelled extends Error {}

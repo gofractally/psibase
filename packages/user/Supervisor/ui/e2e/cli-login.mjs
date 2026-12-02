@@ -1,13 +1,18 @@
-// Signing a terminal in from the browser (cli-login.html), in Chromium with a
-// virtual passkey and a stand-in sign-in provider, against the REAL listener
-// of the terminal client in its test mode (`clpsi sign-in --test-key`): the
-// link and the code are the ones that program prints, and what it unsealed
-// is what it says arrived.
-// Usage: node cli-login.mjs <port> <nameA>
+// Signing a terminal in from the browser, in Chromium with a virtual passkey
+// and a stand-in sign-in provider, against the REAL listener of the terminal
+// client in its test mode (`clpsi sign-in --test-key`): the link and the
+// code are the ones that program prints, and what it unsealed is what it
+// says arrived.
+//
+// The link names `supervisor.<root>/cli-login.html`, which only sends the
+// visitor on to the vault's page (`vault.<root>/cli-login.html`), where the
+// account's signing key is (gofractally/psibase#2334). Every step that
+// opens a link goes that way.
+//
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node cli-login.mjs <port> [name]
 //   CLPSI      the terminal client (default ~/clpsi-signin-test/clpsi)
 //   CLPSI_KEY  a one-time P-256 private key for it, PKCS #8 PEM (default: one is made with openssl)
-//   SHOTS      where a picture of each screen is saved, cl-NN-<screen>.png (default /tmp/pw-signin/shots)
-import { chromium } from "playwright-core";
+//   SHOTS      where a picture of each screen is saved (default /tmp/sign-in-flow-shots)
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -16,68 +21,31 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-const S = "https";
-const port = process.argv[2] ?? "8443";
-const A = process.argv[3] ?? "alicetest1";
-// The app the visitor is on their way to when signing up. It has to have a
-// page on the chain under test: set APP where "exchange" is not installed.
-const app = process.env.APP ?? "exchange";
-const root = `psibase.localhost:${port}`;
-const shots = process.env.SHOTS ?? "/tmp/pw-signin/shots";
-const work = "/tmp/pw-signin/cli-login";
-fs.mkdirSync(shots, { recursive: true });
-fs.mkdirSync(work, { recursive: true });
-const exe = path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
-    "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-const browser = await chromium.launch({ executablePath: exe, headless: true });
+import { S, app, chainId, check, done, newAccount, rand, root, snap, step } from "./signin-lib.mjs";
 
-const person = async (label) => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
-    await context.addInitScript(() => {
-        if (!navigator.credentials) return;
-        for (const m of ["get", "create"]) {
-            const orig = navigator.credentials[m].bind(navigator.credentials);
-            navigator.credentials[m] = (o) => { if (o && o.publicKey && o.uiMode !== "immediate") console.log("PASSKEY_PROMPT " + m); return orig(o); };
-        }
-    });
-    const page = await context.newPage();
-    const log = [];
-    page.on("console", (m) => log.push(`[${label} console.${m.type()}] ${m.text().slice(0, 400)}`));
-    page.on("pageerror", (e) => log.push(`[${label} pageerror] ${e.message.slice(0, 300)}`));
-    page.on("response", (r) => { if (r.status() >= 400) log.push(`[${label} http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`); });
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal",
-        hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true } });
-    return { context, page, log, cdp, label, authenticatorId };
-};
+const A = process.argv[3] ?? `cl${rand()}1`;
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "cli-login-"));
+const VAULT = `${S}://vault.${root}/cli-login.html`;
+const FORWARDER = `${S}://supervisor.${root}/cli-login.html`;
 
-let n = 0;
 const children = [];
-const snap = async (page, label) => { await page.waitForTimeout(400); await page.screenshot({ path: `${shots}/cl-${String(++n).padStart(2, "0")}-${label}.png`, fullPage: true }); };
-const finish = async (code) => { for (const c of children) c.kill(); await browser.close(); process.exit(code); };
-const step = async (p, label, fn) => {
-    try { const out = await fn(p.page); console.log(`ok   ${label}${out ? " — " + out : ""}`); }
-    catch (e) {
-        console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
-        await p.page.screenshot({ path: `${shots}/cl-fail.png`, fullPage: true });
-        console.log("     at " + p.page.url());
-        console.log("     text: " + (await p.page.locator(".si-card, main").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 500));
-        for (const l of p.log.slice(-40)) console.log("     " + l);
-        await finish(1);
-    }
-};
+process.on("exit", () => children.forEach((c) => c.kill()));
 
-const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
-const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
 const prompts = (p) => p.log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
 const visible = (page, id) => page.waitForSelector(`#${id}:not([hidden])`, { timeout: 30000 });
 const text = async (page, id) => ((await page.textContent(`#${id}`)) ?? "").replace(/\s+/g, " ").trim();
+/** Opens a terminal's link from a blank tab, and waits for where it leads. */
+const open = async (page, link) => {
+    await page.goto("about:blank");
+    await page.goto(link);
+    await page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/cli-login.html", { timeout: 30000 });
+};
 
 const record = async (p, name) => {
-    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, { headers: { "Content-Type": "application/graphql" },
-        data: `{ account(name: "${name}") { state active { key seq } } }` });
+    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
+        headers: { "Content-Type": "application/graphql" },
+        data: `{ account(name: "${name}") { state active { key seq } } }`,
+    });
     if (!r.ok()) throw new Error("record query " + r.status() + " " + (await r.text()).slice(0, 120));
     return (await r.json()).data?.account;
 };
@@ -87,6 +55,24 @@ const pointOf = (key) => {
     const jwk = k.export({ format: "jwk" });
     return `${jwk.crv}:${jwk.x}:${jwk.y}`;
 };
+/** What the vault's origin keeps, by record: every record of its store but the bytes of secrets. */
+const vaultRecords = (page) =>
+    page.evaluate(async () => {
+        const db = await new Promise((ok, no) => {
+            const r = indexedDB.open("psibase-vault");
+            r.onsuccess = () => ok(r.result);
+            r.onerror = () => no(r.error);
+        });
+        const all = await new Promise((ok, no) => {
+            const q = db.transaction("vaults").objectStore("vaults").getAll();
+            q.onsuccess = () => ok(q.result);
+            q.onerror = () => no(q.error);
+        });
+        db.close();
+        return Object.fromEntries(all.map((r) => [r.id, r.id.startsWith("terminal:") ? r : Object.keys(r).sort().join()]));
+    });
+const pageStorage = (page) =>
+    page.evaluate(() => JSON.stringify([Object.entries(localStorage).sort(), Object.entries(sessionStorage).sort()]));
 
 // ------------------------------------------------ the terminal's side
 
@@ -96,11 +82,15 @@ if (!process.env.CLPSI_KEY) {
     const ec = execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout"]);
     fs.writeFileSync(keyFile, execFileSync("openssl", ["pkcs8", "-topk8", "-nocrypt"], { input: ec }), { mode: 0o600 });
 }
-const freePort = () => new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.on("error", reject);
-    s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)); });
-});
+const freePort = () =>
+    new Promise((resolve, reject) => {
+        const s = net.createServer();
+        s.on("error", reject);
+        s.listen(0, "127.0.0.1", () => {
+            const { port } = s.address();
+            s.close(() => resolve(port));
+        });
+    });
 // The terminal client's listener, as it runs for a person, with a given
 // one-time key: its first line is the link and the code, its second what
 // arrived (or why nothing did).
@@ -112,7 +102,8 @@ const terminal = async (chain, options = {}) => {
     children.push(child);
     const lines = [];
     const waiting = [];
-    let pending = "", errors = "";
+    let pending = "",
+        errors = "";
     child.stdout.on("data", (d) => {
         pending += d;
         for (let at; (at = pending.indexOf("\n")) >= 0; pending = pending.slice(at + 1)) {
@@ -120,53 +111,71 @@ const terminal = async (chain, options = {}) => {
             if (!line) continue;
             const value = JSON.parse(line);
             const w = waiting.shift();
-            if (w) w.resolve(value); else lines.push(value);
+            if (w) w.resolve(value);
+            else lines.push(value);
         }
     });
     child.stderr.on("data", (d) => (errors += d));
-    child.on("exit", () => { for (const w of waiting.splice(0)) w.reject(new Error("the terminal client ended: " + errors.trim().slice(-300))); });
-    const next = () => new Promise((resolve, reject) => {
-        if (lines.length) return resolve(lines.shift());
-        if (child.exitCode !== null) return reject(new Error("the terminal client ended: " + errors.trim().slice(-300)));
-        waiting.push({ resolve, reject });
-        setTimeout(() => reject(new Error("the terminal client said nothing in 60 s")), 60000);
+    child.on("exit", () => {
+        for (const w of waiting.splice(0)) w.reject(new Error("the terminal client ended: " + errors.trim().slice(-300)));
     });
+    const next = () =>
+        new Promise((resolve, reject) => {
+            if (lines.length) return resolve(lines.shift());
+            if (child.exitCode !== null) return reject(new Error("the terminal client ended: " + errors.trim().slice(-300)));
+            waiting.push({ resolve, reject });
+            setTimeout(() => reject(new Error("the terminal client said nothing in 60 s")), 60000);
+        });
     const offer = await next();
     return { ...offer, next, stop: () => child.kill() };
 };
 
 // ------------------------------------------------------------- the run
 
-const a = await person("A");
+const a = await newAccount("A", A);
+const chain = await chainId(a);
 
-await step(a, `${A}: signs up with a passkey`, async (page) => {
-    await page.goto(`${S}://${app}.${root}/`);
-    await page.waitForSelector("#view-welcome:not([hidden])");
-    await page.fill("#start-name", A);
-    await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: 60000 });
-    await page.click("#acct-providers button >> nth=0");
-    await provider(page, A);
-    await onApp(page);
+await step(a, `${A} signed up with a passkey: its vault keeps its signing key`, async () => {
     const r = await record(a, A);
     return `state ${r.state}, signing key number ${r.active.seq}`;
 });
 
-const chain = (await (await a.context.request.get(`${S}://supervisor.${root}/common/chainid`)).json()).toLowerCase();
-const pageUrl = `${S}://supervisor.${root}/cli-login.html`;
+await step(a, "the vault's page has a content policy of its own: a form may be posted to this computer only, nothing may be fetched from it, and nothing may frame the page; the rest of the vault's site is as it was", async () => {
+    const policy = async (url) => {
+        const r = await a.context.request.get(url);
+        check(r.ok(), `${url} is not served: ${r.status()}`);
+        return r.headers()["content-security-policy"] ?? "";
+    };
+    const csp = await policy(VAULT);
+    for (const part of ["form-action http://127.0.0.1:*", "frame-ancestors 'none'", "script-src 'self';", "connect-src 'self';", "default-src 'none'"])
+        check(csp.includes(part), `the policy lacks "${part}": ${csp}`);
+    check(!/connect-src[^;]*127\.0\.0\.1/.test(csp), "the page may fetch from this computer");
+    const elsewhere = await policy(`${S}://vault.${root}/passkey.html`);
+    check(elsewhere.includes("form-action 'none'") && !elsewhere.includes("127.0.0.1"), `the vault's other pages may post a form: ${elsewhere}`);
+    const forwarder = await policy(FORWARDER);
+    check(forwarder.includes("form-action 'none'") && forwarder.includes("frame-ancestors 'none'") && !forwarder.includes("127.0.0.1"), `the supervisor's address may do more than send the visitor on: ${forwarder}`);
+    return csp;
+});
 
-await step(a, "the page has a content policy of its own: a form may be posted to this computer only, and nothing may frame it", async () => {
-    const r = await a.context.request.get(pageUrl);
-    if (!r.ok()) throw new Error("the page is not served: " + r.status());
-    const csp = r.headers()["content-security-policy"] ?? "";
-    for (const part of ["form-action http://127.0.0.1:*", "frame-ancestors 'none'", "script-src 'self';"]) {
-        if (!csp.includes(part)) throw new Error(`the policy lacks "${part}": ${csp}`);
-    }
-    return csp.split(";").filter((d) => /form-action|frame-ancestors|script-src/.test(d)).join("; ");
+await step(a, "the address the terminal's link names sends the visitor to the vault's page with the fragment as it came, and shows, asks and stores nothing itself", async (page) => {
+    const t = await terminal(chain);
+    t.stop();
+    check(t.link.startsWith(`${FORWARDER}#`), `the terminal's link is ${t.link}`);
+    // What the supervisor's origin keeps, read from a plain document of its own.
+    const supervisorKeeps = async () => {
+        await page.goto(`${S}://supervisor.${root}/common/chainid`);
+        return pageStorage(page);
+    };
+    const before = await supervisorKeeps();
+    await open(page, t.link);
+    check(page.url() === `${VAULT}${new URL(t.link).hash}`, `it led to ${page.url()}`);
+    await visible(page, "view-start");
+    check((await supervisorKeeps()) === before, "the supervisor's address stored something");
+    return `${new URL(t.link).host} → ${new URL(VAULT).host}`;
 });
 
 await step(a, "without a terminal's link, or with one that was changed, the page offers nothing", async (page) => {
-    await page.goto(pageUrl);
+    await page.goto(VAULT);
     await visible(page, "view-bad");
     const none = await text(page, "bad-title");
     const t = await terminal(chain);
@@ -178,82 +187,81 @@ await step(a, "without a terminal's link, or with one that was changed, the page
         ["a key cut short", t.link.replace(/k=([^&]{20})[^&]*/, "k=$1")],
         ["another version", t.link.replace("v=1", "v=2")],
     ]) {
-        await page.goto("about:blank");
-        await page.goto(link);
+        await open(page, link);
         await visible(page, "view-bad");
-        if (await page.isVisible("#cl-name")) throw new Error(`with ${what} the form is shown`);
+        check(!(await page.isVisible("#cl-name")), `with ${what} the form is shown`);
         said.push(what);
     }
-    await snap(page, "bad-link");
+    await snap(a, "cli-bad-link");
     return `no link: "${none}"; refused: ${said.join(", ")}; "${await text(page, "bad-title")}"`;
 });
 
-await step(a, "the terminal's link opens the page, which names the network and nothing from the address; an account this browser is not signed in to is refused without a passkey prompt", async (page) => {
+await step(a, "the terminal's link opens the vault's page, which names the network and nothing from the address; an account this vault keeps no key for is refused without a passkey prompt", async (page) => {
     const t = await terminal(chain);
     t.stop();
     a.log.length = 0;
-    await page.goto("about:blank");
-    await page.goto(t.link);
+    await open(page, t.link);
     await visible(page, "view-start");
-    const shown = await page.locator(".si-card").innerText();
-    if (!shown.includes(root.replace(/:\d+$/, ""))) throw new Error("the network is not named");
-    if ((await page.inputValue("#cl-name")) !== "") throw new Error("an account was filled in");
-    await snap(page, "start");
+    const shown = await page.locator("main").innerText();
+    check(shown.includes(root.replace(/:\d+$/, "")), "the network is not named");
+    check(/Vault/i.test(shown), "the page does not say it is the vault's");
+    check((await page.inputValue("#cl-name")) === "", "an account was filled in");
+    await snap(a, "cli-start");
     await page.fill("#cl-name", "nobodyhere");
     await page.click("#cl-approve");
     await visible(page, "notice");
     const said = await text(page, "notice");
-    if (!/not signed in to an account named nobodyhere/.test(said)) throw new Error("said: " + said);
-    if (prompts(a)) throw new Error("the passkey was asked for");
-    await snap(page, "refused-not-signed-in");
+    check(/keeps no signing key for an account named nobodyhere/.test(said), "said: " + said);
+    check(!prompts(a), "the passkey was asked for");
+    await snap(a, "cli-refused-no-key");
     return said.slice(0, 90);
 });
 
-let delivered;
-await step(a, `${A} is typed and approved with its passkey: a new tab posts to the terminal, which opens the record and has ${A}'s signing key`, async (page) => {
+await step(a, `${A} is typed and approved with its passkey, asked for anew though the vault is unlocked: a new tab posts to the terminal, which opens the record and has ${A}'s signing key`, async (page) => {
     const t = await terminal(chain);
     a.log.length = 0;
-    await page.goto("about:blank");
-    await page.goto(t.link);
+    await open(page, t.link);
     await visible(page, "view-start");
     await page.fill("#cl-name", A);
-    const stored = () => page.evaluate(() => ({ ...Object.fromEntries(Object.entries(localStorage)), ...Object.fromEntries(Object.entries(sessionStorage).map(([k, v]) => ["session:" + k, v])) }));
-    const before = await stored();
+    const stored = await pageStorage(page);
+    const before = await vaultRecords(page);
     const what = await text(page, "cl-what");
-    if (!what.includes(`act as ${A}`)) throw new Error("the page does not say what is granted: " + what);
-    await snap(page, "start-account-typed");
+    check(what.includes(`act as ${A}`), "the page does not say what is granted: " + what);
+    await snap(a, "cli-start-account-typed");
+    // Nothing is fetched from this computer: the one request to it is the form's, in the new tab.
+    const fetched = [];
+    page.on("request", (r) => r.url().startsWith("http://127.0.0.1") && fetched.push(r.url()));
     const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: 60000 }), page.click("#cl-approve")]);
     const arrived = await t.next();
-    if (!arrived.ok) throw new Error("the terminal refused it: " + arrived.error);
+    check(arrived.ok, "the terminal refused it: " + arrived.error);
     await tab.waitForLoadState("domcontentloaded");
     const tabUrl = tab.url();
     const tabText = (await tab.locator("body").innerText()).replace(/\s+/g, " ");
-    if (tabUrl !== `http://127.0.0.1:${t.port}/cli-login`) throw new Error("the new tab is at " + tabUrl);
-    if (!tabText.includes(`signed in as ${A}`)) throw new Error("the terminal's page says: " + tabText.slice(0, 200));
-    await snap(tab, "the-terminals-tab");
-    const opener = await tab.evaluate(() => window.opener === null);
-    if (!opener) throw new Error("the terminal's tab was given a handle on this page");
+    check(tabUrl === `http://127.0.0.1:${t.port}/cli-login`, "the new tab is at " + tabUrl);
+    check(tabText.includes(`signed in as ${A}`), "the terminal's page says: " + tabText.slice(0, 200));
+    await tab.screenshot({ path: `${process.env.SHOTS ?? "/tmp/sign-in-flow-shots"}/cli-the-terminals-tab.png` }).catch(() => {});
+    check(await tab.evaluate(() => window.opener === null), "the terminal's tab was given a handle on this page");
     await tab.close();
     await visible(page, "view-send");
-    await snap(page, "sent");
+    await snap(a, "cli-sent");
+    check(prompts(a) === 1, `the passkey was asked for ${prompts(a)} times`);
+    check(fetched.length === 0, `the page fetched ${fetched.join(", ")}`);
     const r = await record(a, A);
-    if (arrived.account !== A || arrived.keyType !== "secp256k1" || arrived.chain.toLowerCase() !== chain) throw new Error("the record is " + JSON.stringify(arrived));
-    if (pointOf(arrived.publicKey) !== pointOf(r.active.key)) throw new Error("the key that arrived is not the account's signing key");
+    check(arrived.account === A && arrived.keyType === "secp256k1" && arrived.chain.toLowerCase() === chain, "the record is " + JSON.stringify(arrived));
+    check(pointOf(arrived.publicKey) === pointOf(r.active.key), "the key that arrived is not the account's signing key");
     const life = arrived.expires - Math.floor(Date.now() / 1000);
-    if (life < 200 || life > 300) throw new Error(`the record is good for ${life} s`);
-    // What the page keeps of all this is one note on the account, and nothing else: no key, no record.
-    const after = await stored();
-    const DEVICE = "psibase.accounts.v1";
-    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => before[k] !== after[k]);
-    if (changed.join() !== DEVICE) throw new Error("the page's storage changed in: " + (changed.join(", ") || "nothing"));
-    const noted = JSON.parse(after[DEVICE]).accounts.find((e) => e.name === A)?.terminal;
-    if (!noted || noted.activeSeq !== String(r.active.seq)) throw new Error("the hand-off is not noted on the account: " + JSON.stringify(noted));
-    const without = JSON.parse(after[DEVICE]);
-    without.accounts = without.accounts.map((e) => { const { terminal: _, ...rest } = e; return rest; });
-    if (JSON.stringify(without) !== JSON.stringify(JSON.parse(before[DEVICE]))) throw new Error("more than the note changed in the device record");
-    if (Object.keys(noted).sort().join() !== "activeSeq,at") throw new Error("the note holds " + Object.keys(noted));
-    delivered = t;
-    return `code ${t.code}; passkey prompts ${prompts(a)}; the tab: "${tabText.slice(0, 70)}"; the page: "${await text(page, "send-title")}"; good for ${life} s; noted for signing key ${noted.activeSeq}`;
+    check(life >= 200 && life <= 300, `the record is good for ${life} s`);
+    // What the vault keeps of all this is one note on the account, and nothing else: no key more, no record.
+    check((await pageStorage(page)) === stored, "the page's own storage changed");
+    const after = await vaultRecords(page);
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+    const noteId = `terminal:${chain}:${A}`;
+    // (Opening the vault with its passkey renews its unlocked hours: its own record.)
+    check(changed.every((k) => k === noteId || /^[0-9a-f]+:[a-z0-9-]+$/.test(k) || k.startsWith("unlocked:")), "the vault's records changed in: " + changed.join(", "));
+    const note = after[noteId];
+    check(note && Object.keys(note).sort().join() === "at,id,publicKey", "the vault's note is " + JSON.stringify(note));
+    check(pointOf(note.publicKey) === pointOf(r.active.key), "the note names another key");
+    return `code ${t.code}; passkey prompts ${prompts(a)}; the tab: "${tabText.slice(0, 70)}"; the page: "${await text(page, "send-title")}"; good for ${life} s`;
 });
 
 await step(a, "the terminal took that one delivery and listens no more: sending it again reaches nobody", async (page) => {
@@ -261,18 +269,32 @@ await step(a, "the terminal took that one delivery and listens no more: sending 
     await tab.waitForLoadState("domcontentloaded").catch(() => {});
     const url = tab.url();
     await tab.close();
-    if (url.startsWith("http://127.0.0.1")) throw new Error("somebody answered at " + url);
+    check(!url.startsWith("http://127.0.0.1"), "somebody answered at " + url);
     return "the new tab: " + url;
 });
 
-await step(a, `the account's settings say its signing key was handed to a terminal, and how that is taken back`, async (page) => {
+await step(a, "left and come back to (Back), the page starts again: it shows nothing of what was approved", async (page) => {
+    const link = page.url();
+    await page.goto(`${S}://vault.${root}/`);
+    await page.goBack();
+    await page.waitForURL(link, { timeout: 30000 });
+    await visible(page, "view-start");
+    check(!(await page.isVisible("#view-send")) && (await text(page, "cl-text")) === "", "what was approved is still shown");
+    check((await page.inputValue("#cl-name")) === "", "the account is still filled in");
+    return "the first screen, empty";
+});
+
+await step(a, "the account's settings say its signing key was handed to a terminal, and how that is taken back", async (page) => {
     await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${A}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 });
     await page.waitForSelector("text=Sign out other devices", { timeout: 30000 });
     const shown = (await page.locator("#mg-body").innerText()).replace(/\s+/g, " ");
     // The settings say what this browser knows (a key was handed over), not that a terminal signed in.
-    if (!/Terminal\s*Key handed over/.test(shown) || !shown.includes("If it reached that terminal")) throw new Error("the settings say: " + shown.slice(0, 300));
-    await snap(page, "settings");
+    check(/Terminal\s*Key handed over/.test(shown) && shown.includes("If it reached that terminal"), "the settings say: " + shown.slice(0, 300));
+    const r = await record(a, A);
+    const noted = await page.evaluate((name) => JSON.parse(localStorage.getItem("psibase.accounts.v1")).accounts.find((e) => e.name === name)?.terminal, A);
+    check(noted && noted.activeSeq === String(r.active.seq) && Object.keys(noted).sort().join() === "activeSeq,at", "the hand-off is noted as " + JSON.stringify(noted));
+    await snap(a, "cli-settings");
     return shown.match(/Terminal\s*Key handed over[^.]*?(?= This signing key)/)?.[0] ?? "";
 });
 
@@ -283,8 +305,7 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     t.stop();
     await new Promise((r) => setTimeout(r, 500));
     a.log.length = 0;
-    await page.goto("about:blank");
-    await page.goto(t.link);
+    await open(page, t.link);
     await visible(page, "view-start");
     // A passkey prompt that took longer than the browser remembers a click.
     await page.evaluate(() => Object.defineProperty(navigator, "userActivation", { value: { isActive: false }, configurable: true }));
@@ -292,95 +313,119 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     const before = a.context.pages().length;
     await page.click("#cl-approve");
     await visible(page, "cl-send");
-    if (a.context.pages().length !== before) throw new Error("a tab was opened without a press");
-    if (await page.isVisible("#cl-code")) throw new Error("the code is asked for before the delivery was tried");
+    check(a.context.pages().length === before, "a tab was opened without a press");
+    check(!(await page.isVisible("#cl-code")), "the code is asked for before the delivery was tried");
     const waitingTitle = await text(page, "send-title");
-    await snap(page, "approved-one-more-step");
+    await snap(a, "cli-approved-one-more-step");
     const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: 30000 }), page.click("#cl-send")]);
     await tab.waitForLoadState("domcontentloaded").catch(() => {});
     await tab.close();
     await visible(page, "code-form");
-    if (await page.isVisible("#cl-text")) throw new Error("the text is shown up front");
+    check(!(await page.isVisible("#cl-text")), "the text is shown up front");
     await page.fill("#cl-code", "2222-2222");
     await page.click("#cl-code-ok");
     await visible(page, "code-notice");
     const bad = await text(page, "code-notice");
-    await snap(page, "code-wrong");
-    if (await page.isVisible("#view-paste")) throw new Error("a wrong code opened the paste screen");
+    await snap(a, "cli-code-wrong");
+    check(!(await page.isVisible("#view-paste")), "a wrong code opened the paste screen");
     await page.fill("#cl-code", t.code.replace("-", "").toLowerCase());
     await page.click("#cl-code-ok");
     await visible(page, "view-paste");
     const warning = await text(page, "paste-warning");
-    for (const part of [`act as ${A}`, "Paste it only into the terminal that showed you the code", "is trying to take the account", "If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them."]) {
-        if (!warning.includes(part)) throw new Error(`the warning lacks "${part}"`);
-    }
-    if (await page.isVisible("#cl-text")) throw new Error("the text is shown before the account was typed");
-    if ((await text(page, "cl-text")) !== "") throw new Error("the text is in the page before the account was typed");
-    await snap(page, "paste-warning");
+    for (const part of [`act as ${A}`, "Paste it only into the terminal that showed you the code", "is trying to take the account", "If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them."])
+        check(warning.includes(part), `the warning lacks "${part}"`);
+    check(!(await page.isVisible("#cl-text")), "the text is shown before the account was typed");
+    check((await text(page, "cl-text")) === "", "the text is in the page before the account was typed");
+    await snap(a, "cli-paste-warning");
     await page.fill("#cl-confirm", "nobodyhere");
     await page.click("#paste-form button[type=submit]");
     await visible(page, "paste-bad");
-    if (await page.isVisible("#cl-text")) throw new Error("another name showed the text");
+    check(!(await page.isVisible("#cl-text")), "another name showed the text");
     await page.fill("#cl-confirm", A);
     await page.click("#paste-form button[type=submit]");
     await visible(page, "cl-text");
-    await snap(page, "paste-text");
+    await snap(a, "cli-paste-text");
     const b = await text(page, "cl-text");
-    if (!(await text(page, "paste-hint")).includes("stays on your clipboard")) throw new Error("the page does not say a copy stays on the clipboard");
-    if (!/^[A-Za-z0-9_-]{200,}$/.test(b)) throw new Error("the text is not base64url: " + b.slice(0, 40));
+    check((await text(page, "paste-hint")).includes("stays on your clipboard"), "the page does not say a copy stays on the clipboard");
+    check(/^[A-Za-z0-9_-]{200,}$/.test(b), "the text is not base64url: " + b.slice(0, 40));
+    check(prompts(a) === 1, `the passkey was asked for ${prompts(a)} times`);
     pasted = { b, nonce: t.nonce, port: t.port };
     return `"${waitingTitle}"; wrong code: "${bad.slice(0, 44)}…"; passkey prompts ${prompts(a)}; the text is ${b.length} characters`;
 });
 
 await step(a, "that text, given to the terminal that made the link (the same one-time key and nonce), opens as the same account and key; given to a terminal of another sign-in it does not", async () => {
-    const send = (to, n) => new Promise((resolve, reject) => {
-        const body = `b=${pasted.b}&n=${n}`;
-        const req = http.request({ host: "127.0.0.1", port: to, path: "/cli-login", method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded", "Content-Length": Buffer.byteLength(body) } },
-            (res) => { res.resume(); res.on("end", () => resolve(res.statusCode)); });
-        req.on("error", reject);
-        req.end(body);
-    });
+    const send = (to, n) =>
+        new Promise((resolve, reject) => {
+            const body = `b=${pasted.b}&n=${n}`;
+            const req = http.request(
+                { host: "127.0.0.1", port: to, path: "/cli-login", method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", "Content-Length": Buffer.byteLength(body) } },
+                (res) => {
+                    res.resume();
+                    res.on("end", () => resolve(res.statusCode));
+                },
+            );
+            req.on("error", reject);
+            req.end(body);
+        });
     // Another sign-in of the same terminal key: its own nonce.
     const other = await terminal(chain);
     await send(other.port, other.nonce);
     const refused = await other.next();
-    if (refused.ok) throw new Error("a terminal of another sign-in opened it");
+    check(!refused.ok, "a terminal of another sign-in opened it");
     const same = await terminal(chain, { port: pasted.port, nonce: pasted.nonce });
     await send(same.port, same.nonce);
     const arrived = await same.next();
-    if (!arrived.ok) throw new Error("the terminal refused it: " + arrived.error);
+    check(arrived.ok, "the terminal refused it: " + arrived.error);
     const r = await record(a, A);
-    if (arrived.account !== A || pointOf(arrived.publicKey) !== pointOf(r.active.key)) throw new Error("the record is " + JSON.stringify(arrived));
+    check(arrived.account === A && pointOf(arrived.publicKey) === pointOf(r.active.key), "the record is " + JSON.stringify(arrived));
     return `its own terminal: ${arrived.account}, ${arrived.keyType}; another sign-in: "${refused.error}"`;
 });
 
-await step(a, "an account signed in here from a key file is not handed on, and no passkey is asked for", async (page) => {
+await step(a, "an account whose key this vault does not keep under its passkey (one signed in from a key file) is not handed on, and no passkey is asked for", async (page) => {
     const t = await terminal(chain);
     t.stop();
-    await page.goto("about:blank");
-    await page.goto(t.link);
+    await open(page, t.link);
     await visible(page, "view-start");
-    // The device record is where this browser says an account's key came from a file.
-    const mark = (source) => page.evaluate(([name, source]) => {
-        const device = JSON.parse(localStorage.getItem("psibase.accounts.v1"));
-        device.accounts = device.accounts.map((e) => { if (e.name !== name) return e; const { source: _, ...rest } = e; return source ? { ...rest, source } : rest; });
-        localStorage.setItem("psibase.accounts.v1", JSON.stringify(device));
-    }, [A, source]);
-    await mark("imported");
+    // As for an account signed in from a key file: the vault keeps no key under the account's name.
+    const withKey = (put) =>
+        page.evaluate(
+            async ([name, put]) => {
+                const db = await new Promise((ok, no) => {
+                    const r = indexedDB.open("psibase-vault");
+                    r.onsuccess = () => ok(r.result);
+                    r.onerror = () => no(r.error);
+                });
+                const run = (mode, fn) =>
+                    new Promise((ok, no) => {
+                        const q = fn(db.transaction("vaults", mode).objectStore("vaults"));
+                        q.onsuccess = () => ok(q.result);
+                        q.onerror = () => no(q.error);
+                    });
+                try {
+                    if (put) return void (await run("readwrite", (s) => s.put(put)));
+                    const kept = (await run("readonly", (s) => s.getAll())).find((r) => String(r.id).startsWith("key:") && r.account === name);
+                    await run("readwrite", (s) => s.delete(kept.id));
+                    return kept;
+                } finally {
+                    db.close();
+                }
+            },
+            [A, put],
+        );
+    const kept = await withKey();
     a.log.length = 0;
     try {
         await page.fill("#cl-name", A);
         await page.click("#cl-approve");
         await visible(page, "notice");
         const said = await text(page, "notice");
-        if (!/key file/.test(said)) throw new Error("said: " + said);
-        if (prompts(a)) throw new Error("the passkey was asked for");
-        await snap(page, "refused-key-file");
+        check(/key file/.test(said), "said: " + said);
+        check(!prompts(a), "the passkey was asked for");
+        await snap(a, "cli-refused-key-file");
         return said.slice(0, 100);
     } finally {
-        await mark(undefined);
+        await withKey(kept);
     }
 });
 
-await finish(0);
+await done(`account: ${A}`);

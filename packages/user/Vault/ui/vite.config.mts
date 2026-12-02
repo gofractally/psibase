@@ -62,6 +62,8 @@ export default defineConfig((config) => ({
                 frame: path.resolve(appDirectory, "frame.html"),
                 // Where the account's passkey is used (section 8).
                 passkey: path.resolve(appDirectory, "passkey.html"),
+                // Signs a terminal in: the link a terminal client shows leads here.
+                "cli-login": path.resolve(appDirectory, "cli-login.html"),
             },
         },
     },

@@ -14,10 +14,12 @@ import {
     forgetAccount,
     keysFor,
     loadDevice,
+    noteTerminal,
     rememberOnDevice,
+    sameKey,
 } from "./device";
 import { pushAsOwner } from "./owner-tx";
-import { type AccountKeys, type Unlocked, accountKeys, exportKeyPage } from "./passkey";
+import { type AccountKeys, type Unlocked, accountKeys, exportKeyPage, terminalNote } from "./passkey";
 
 // What x-usage reports for the caller (packages/local/XUsage). The node
 // measures by connection identity: the account a login token names,
@@ -307,7 +309,8 @@ export const runManageStep = async (ctx: PageContext) => {
                 row("Signing key", `number ${record.active.seq}`),
             );
             // This signing key was sealed for a terminal from this browser
-            // (cli-login.ts). Whether it arrived this browser cannot
+            // (on the vault's page, Vault cli-login/page.ts; noted above
+            // from what the vault says). Whether it arrived this browser cannot
             // know, so that is not said; if it did, the terminal holds
             // the key until it is replaced.
             const terminal = loadDevice().accounts.find((a) => a.name === name)?.terminal;
@@ -515,6 +518,15 @@ export const runManageStep = async (ctx: PageContext) => {
                 () => undefined,
             );
             const open = account.name === selected;
+            // A terminal is signed in on the vault's page, where the key
+            // is; the vault says whether this account's signing key was
+            // sealed for one, and it is noted here if it is still the
+            // account's key (the row below reads the note).
+            if (open && record) {
+                const note = await terminalNote(account.name);
+                if (note.at && note.publicKey && sameKey(note.publicKey, record.active.key))
+                    noteTerminal(account.name, record.active.seq.toString(), note.at);
+            }
             const head = el(
                 "button",
                 { class: "si-acct" + (open ? " si-open" : ""), type: "button" },

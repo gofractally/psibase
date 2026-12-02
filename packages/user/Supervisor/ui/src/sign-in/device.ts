@@ -50,7 +50,7 @@ export interface DeviceEntry extends ListedAccount {
     credentialId?: string;
     /**
      * The account's signing key was sealed for a terminal from this browser
-     * (cli-login.ts): when (seconds since 1970), and which signing key it
+     * (on the vault's page): when (seconds since 1970), and which signing key it
      * was (its sequence value). Whether it arrived this browser does not
      * know. If it did, the terminal can act as the account until that key
      * is replaced, so this is said where the key is replaced.
@@ -165,12 +165,16 @@ export const noteCredential = (name: string, credentialId: string) => {
 
 /**
  * Notes that the signing key of `name` (the one with this sequence value)
- * was handed to a terminal now. Nothing if the account is not on this browser.
+ * was sealed for a terminal at `at` (seconds since 1970), as the vault says
+ * it was (passkey.ts `terminalNote`). Nothing if the account is not on this
+ * browser.
  */
-export const noteTerminal = (name: string, activeSeq: string) => {
+export const noteTerminal = (name: string, activeSeq: string, at: number) => {
     const device = loadDevice();
-    if (!device.accounts.some((a) => a.name === name)) return;
-    const terminal = { at: Math.floor(Date.now() / 1000), activeSeq };
+    const before = device.accounts.find((a) => a.name === name);
+    if (!before) return;
+    if (before.terminal?.at === at && before.terminal.activeSeq === activeSeq) return;
+    const terminal = { at, activeSeq };
     saveDevice({
         ...device,
         accounts: device.accounts.map((a) => (a.name === name ? { ...a, terminal } : a)),
