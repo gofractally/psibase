@@ -1592,6 +1592,10 @@ if (cli) {
         asCustodian("setOffer", { token_id: token, kind: HELD, settings: AUTO_DEPOSIT | KEEP_ZERO | PARTIAL });
         await page.goto(custodyPage("deposit", `kind=${HELD}&amount=2&memo=TEXTFROMTHEADDRESS&return=${encodeURIComponent(back)}`));
         await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: 60000 });
+        // Who that is: it holds nothing for B, and the page says so and what to do about it; it has no profile, so nothing is said of what it calls itself.
+        await part(page, "caution").getByText(`${custodian} holds nothing for you now`).waitFor({ timeout: T });
+        if (await part(page, "calls-itself").count()) throw new Error("the page says what an account without a profile calls itself");
+        if (await part(page, "also-holds").count()) throw new Error("the page says the custodian holds something else for B");
         await part(page, "terms").getByText("in part or in full").waitFor({ timeout: T });
         await part(page, "held").getByText("0.0000").waitFor({ timeout: T });
         await part(page, "balance").getByText(amount(bal.b)).waitFor({ timeout: T });
@@ -1603,7 +1607,9 @@ if (cli) {
         await part(page, "amount-error").getByText("You have").waitFor({ timeout: T });
         if (!(await button(page, /^Deposit/).isDisabled())) throw new Error("more than B has can be deposited");
         await field.fill("2.5");
-        await button(page, /^Deposit 2\.5000/).waitFor({ timeout: T });
+        // The custodian's own name is on the button.
+        const label = (await button(page, /^Deposit 2\.5000/).innerText()).replace(/\s+/g, " ").trim();
+        if (!label.endsWith(`with ${custodian}`)) throw new Error(`the button says "${label}"`);
         if (heldForB(HELD) > 0) throw new Error("something moved before B pressed the button");
         return await snap(b, "deposit");
     });
@@ -1650,6 +1656,21 @@ if (cli) {
         b.loads = 0;
         return file;
     });
+    await step("3k.3b", "Deposit more, on the token's screen, opens the deposit page: the custodian holds something for B now, so no caution is shown; the name the custodian gives itself is shown as its own claim, under its account's name, never in its place", b, async (page) => {
+        cli.push([{ sender: custodian, service: "profiles", method: "setProfile", data: { display_name: "Grand Exchange", bio: "" } }]);
+        await card(page, "Held for you").locator('[data-testid="held-deposit"]').click();
+        await part(page, "held").getByText("2.5000").waitFor({ timeout: 60000 });
+        await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: T });
+        await part(page, "calls-itself").getByText("calls itself “Grand Exchange”").waitFor({ timeout: T });
+        if (await part(page, "caution").count()) throw new Error("the page cautions about a custodian that already holds something for B");
+        if ((await part(page, "custodian").innerText()).includes("Grand")) throw new Error("the claimed name stands where the account's name belongs");
+        const file = await snap(b, "deposit-more-known");
+        // Back to the token's screen for the next step.
+        await page.goBack();
+        await card(page, "Held for you").locator('[data-testid="held-withdraw-part"]').waitFor({ timeout: T });
+        if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        return file;
+    });
     await step("3k.4", "Withdraw part, on the token's screen, opens the withdraw page for that holding without loading the wallet again: more than is held cannot be taken; B takes 1 back and the rest stays held; with no address to go back to, the way back is the custodian's own site by its name", b, async (page) => {
         await card(page, "Held for you").locator('[data-testid="held-withdraw-part"]').click();
         await part(page, "held").getByText("2.5000").waitFor({ timeout: 60000 });
@@ -1690,6 +1711,8 @@ if (cli) {
         asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 1000 }, memo: "", data: "", requireAck: false });
         await page.goto(custodyPage("deposit", `kind=${WHOLE}`));
         await part(page, "held").getByText("0.1000").waitFor({ timeout: 60000 });
+        // What it holds for B in its other holding is said beside its name.
+        await part(page, "also-holds").getByText("It also holds 1.5000").waitFor({ timeout: T });
         await part(page, "problem").getByText("has not opened this holding to deposits").waitFor({ timeout: T });
         // What is left of both, by the buttons on the token's screen.
         await page.goto(`${APP}/token/${token}`);
