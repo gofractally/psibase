@@ -909,7 +909,8 @@ pub fn http_loan() -> NodeLoan {
 pub fn watch_next_transaction(shared: &psinode_native::db::SharedDatabase, flag: Rc<Cell<bool>>) {
     use psinode_native::db::DatabaseCallbacks;
     let old = shared.get_callbacks();
-    let forward = |pick: fn(&DatabaseCallbacks) -> &Option<Box<dyn Fn()>>| -> Option<Box<dyn Fn()>> {
+    type Callback = Option<Box<dyn Fn()>>;
+    let forward = |pick: fn(&DatabaseCallbacks) -> &Callback| -> Callback {
         let old = old.clone()?;
         pick(&old).as_ref()?;
         Some(Box::new(move || {
