@@ -382,9 +382,12 @@ is answered "nothing to add" (the fuel is already the checked prefix), and the t
 that is pushed is unpacked and compared with the checked list before it leaves; one that
 differs is not sent, and exactly one push must have been seen to pass that comparison: a
 legacy plugin that sent nothing, or sent by a path the comparison does not see, has not sent
-the checked transaction and the request fails. (The pushed transaction's claims and proofs
-are outside the comparison too: today only the key store adds them. Evidence that carries
-more than the user's signature must extend it.)
+the checked transaction and the request fails. *The claims and the proofs are inside the
+comparison* (`sameSigned`): what leaves has the key store's own claim and proof (one, of a
+key verifier; none for an account whose auth service asks for no key) and then EXACTLY the
+checked evidence, claim for claim and proof for proof, in order; a transaction checked with
+no evidence leaves with none. Outside it are the tapos, which key the first claim names and
+the signature itself.
 
 ### The landing page is an app; signing in is the host's
 
@@ -1033,10 +1036,21 @@ On `bytemaster/head` as of 2 December 2026:
   tests; `clpsi` reads the list from `packages` and `auth-delg`, puts the claims after
   the key's claim and the proofs after the signature, and says what a transaction carried;
   `rust/clpsi/tests/evidence_test.py` publishes an ETH bridge deposit with its proof from a
-  client plugin against a node. NOT built: the browser host's side (the list from the
-  chain, the claims and proofs on its signing path, and the comparison of what is pushed
-  with what was checked extended to them); until then a page's plugin that calls
-  `submit_with` is refused there (no list: default deny).
+  client plugin against a node. *The browser host's side (a candidate):* `supervisor.wasm`
+  exports `host_lists_verifiers` and `set_verifiers` and hands the host call `verifiers`
+  (`{"app"}`) and a submit's `evidence` to the host as JSON; the host reads the list from
+  the chain with nothing of the plugin's (`host/verifiers.ts`, the terminal's rule and
+  requests: `auth-delg` `owner`, `packages` `installed`, the owners now), answers the
+  broker, and THE CHECK reads it again at each of its three places (the host, the frame of
+  the page that asked, the key store's side) and treats a transaction with evidence as a
+  case of its own (own actions only, never under a standing permission, never asked about,
+  the bounds again). The key store's side adds each checked piece through the legacy
+  `transact` plugin's `add-evidence` and compares what is pushed with what was checked,
+  claims and proofs included. *Limits there:* the legacy plugin takes a proof of at most
+  256 KiB (the contract allows 1 MiB: a larger one is refused in those words until signing
+  is the vault's), and the list is kept by the broker until the host ends (the terminal
+  forgets it when the app's module changes; the check's own reads are of the moment).
+  `e2e/client-host.mjs` reads the pushed claims and proofs from the bytes.
 - `rust/psibase_client_plugin` (runtime), `rust/clpsi` (terminal host), the tokens2 client
   plugin and terminal view (`packages/user/Tokens2/client-plugin`, `cli-view`): live balances,
   paged lists, history, sending and settling transfers, tested against a node by

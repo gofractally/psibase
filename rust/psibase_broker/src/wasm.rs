@@ -25,6 +25,17 @@
 //!                                      the host call `load_fuel` (`{"app"}`), to add that app's
 //!                                      plugin and those it calls; the transaction waits for
 //!   fuel_loaded(added, now) -> out     the host's answer: added (1), or it cannot be (0)
+//!   host_lists_verifiers()             this host says which verify services an app's plugin may
+//!                                      name in EVIDENCE (a plugin's `submit_with`). A transaction
+//!                                      with evidence whose app has no list then WAITS while the
+//!                                      host is asked, once for an app, by the host call
+//!                                      `verifiers` (`{"app"}`, a notification). A host that never
+//!                                      calls this is never asked, and every evidence is refused.
+//!   set_verifiers(app, json, now) -> out   the host's answer, read from the chain with nothing a
+//!                                      plugin said: json is a list of account names, kept for the
+//!                                      app until this broker ends; or `null`: it could not be
+//!                                      read, what waited is refused and the host is asked again
+//!                                      the next time
 //!   listen(app)                        a view of `app` is attached: its events come out
 //!   call(app, method, json, now) -> out    a view of `app` calls its own app's plugin;
 //!                                      `request` in the outcome is the number its reply carries
@@ -51,7 +62,10 @@
 //! the user is asked first; `under` is the service whose plugin vouched
 //! with a standing permission when that is why the user is not asked, and
 //! `fuel` how many leading actions the broker itself obtained from the fuel
-//! app's plugin: a host that reads neither takes them as none and 0; for
+//! app's plugin: a host that reads neither takes them as none and 0; a
+//! submit's json has `"evidence"`: null, or `[{"verify_service","claim",
+//! "proof"}]`, the bytes as the actions' `data` are written, which the host
+//! adds after the signer's own claim and proof, in this order; for
 //! `vouch` and `unvouch`, `{"service","app"}`, answered "ok" with `null`).
 //! `outside` is what goes to a page: a reply
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
@@ -173,7 +187,7 @@ impl State {
     fn host_call(&mut self, call: HostCall) -> HostCallOut {
         let json = if call.method == SUBMIT {
             psio::from_pssz::<Submit>(&call.body).map(|s| psio::to_json(&s)).map_err(|e| e.to_string())
-        } else if call.method == crate::broker::LOAD_FUEL {
+        } else if call.method == crate::broker::LOAD_FUEL || call.method == crate::broker::VERIFIERS {
             psio::from_pssz::<String>(&call.body).map(|app| format!("{{\"app\":{}}}", quoted(&app))).map_err(|e| e.to_string())
         } else if call.method == crate::broker::VOUCH || call.method == crate::broker::UNVOUCH {
             psio::from_pssz::<crate::broker::Vouch>(&call.body).map(|v| psio::to_json(&v)).map_err(|e| e.to_string())
@@ -323,6 +337,39 @@ pub extern "C" fn fuel_loaded(added: u32, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
         state.broker.fuel_loaded(added != 0);
+        state.settle(now, Outcome::default())
+    })
+}
+
+/// This host answers the host call `verifiers` (see the module's text).
+#[no_mangle]
+pub extern "C" fn host_lists_verifiers() {
+    STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().as_mut() {
+            state.broker.set_host_lists_verifiers(true);
+        }
+    });
+}
+
+/// The host's list of the verify services `app`'s plugin may name in
+/// evidence (JSON: a list of names), or `null`: it could not be read. Then
+/// what waited for it is refused (an empty list) and nothing is kept, so
+/// that the host is asked again by the next transaction with evidence.
+/// Anything that is not a list of names, or an `app` that is not an
+/// account's name, is taken as "could not be read".
+#[no_mangle]
+pub unsafe extern "C" fn set_verifiers(app: *const u8, app_len: usize, json: *const u8, json_len: usize, now: u64) -> u64 {
+    let (app, json) = (text(app, app_len), text(json, json_len));
+    with(|state| {
+        state.broker.set_now(now);
+        let list = if crate::broker::valid_app(&app) { psio::from_json::<Vec<String>>(&json).ok() } else { None };
+        match list {
+            Some(list) => state.broker.set_allowed_verifiers(&app, list),
+            None => {
+                state.broker.set_allowed_verifiers(&app, Vec::new());
+                state.broker.forget_allowed_verifiers(&app);
+            }
+        }
         state.settle(now, Outcome::default())
     })
 }
