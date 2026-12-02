@@ -473,6 +473,28 @@ ExternalProject_Add(VServerClientPlugin
     INSTALL_COMMAND     ""
 )
 
+# The ETH bridge's `/client-plugin.wasm` and `/cli.view.wasm` (the terminal
+# view). Each crate is a workspace of its own, as vserver's is, and a plain
+# wasm32-unknown-unknown module: the plugin packs the bridge's actions by
+# hand and reads Ethereum facts with ethrelay-core (plain Rust, no C). Both
+# files go where the EthBridge package takes its site's files from.
+set(ETHBRIDGE_CLIENT_PLUGIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/EthBridge/client-plugin)
+set(ETHBRIDGE_CLI_VIEW_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/EthBridge/cli-view)
+set(ETHBRIDGE_CLIENT_PLUGIN_FILE ${ETHBRIDGE_CLIENT_PLUGIN_DIR}/dist/client-plugin.wasm)
+set(ETHBRIDGE_CLI_VIEW_FILE ${ETHBRIDGE_CLIENT_PLUGIN_DIR}/dist/cli.view.wasm)
+ExternalProject_Add(EthBridgeClientPlugin
+    SOURCE_DIR          ${ETHBRIDGE_CLIENT_PLUGIN_DIR}
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${ETHBRIDGE_CLIENT_PLUGIN_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/ethbridge-client-plugin
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${ETHBRIDGE_CLI_VIEW_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/ethbridge-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${ETHBRIDGE_CLIENT_PLUGIN_DIR}/dist
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/ethbridge-client-plugin/wasm32-unknown-unknown/release/ethbridge_client_plugin.wasm ${ETHBRIDGE_CLIENT_PLUGIN_FILE}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/ethbridge-cli-view/wasm32-unknown-unknown/release/ethbridge_cli_view.wasm ${ETHBRIDGE_CLI_VIEW_FILE}
+    BUILD_BYPRODUCTS    ${ETHBRIDGE_CLIENT_PLUGIN_FILE} ${ETHBRIDGE_CLI_VIEW_FILE}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+
 add_rs_component(packages/user/CommonApi/common/packages/component-parser:ComponentParser component_parser.wasm wasm32-unknown-unknown)
 add_dependencies(CommonApiCommonLib_js ComponentParser)
 
@@ -799,6 +821,33 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Tokens2_js_DEP} ClientPlugins
 )
+
+# The ETH bridge (verify-eth, ethrelay, ethbridge and its query service; the
+# page and the two client modules on its site) and the signing service its
+# custody uses. verify-eth compiles C for wasm (blst), and the cores
+# secp256k1: cargo's cc crate is told the wasi-sdk's compiler. Built and put
+# beside the other packages; NOT in the package index, the installed set or
+# any boot list (a chain installs them from a package source that adds them).
+if(DEFINED WASI_SDK_PREFIX)
+    set(BRIDGE_WASM_C_ENV CC_wasm32_wasip1=${WASI_SDK_PREFIX}/bin/clang AR_wasm32_wasip1=${WASI_SDK_PREFIX}/bin/llvm-ar)
+    if(wasm-deps)
+        add_dependencies(EthBridgeClientPlugin ${wasm-deps})
+    endif()
+    cargo_psibase_package(
+        OUTPUT ${SERVICE_DIR}/Signing.psi
+        PATH packages/user/Signing
+        TARGET_DIR ${USER_WORKSPACE_TARGET}
+        DEPENDS EthBridgeClientPlugin
+        ENV ${BRIDGE_WASM_C_ENV}
+    )
+    cargo_psibase_package(
+        OUTPUT ${SERVICE_DIR}/EthBridge.psi
+        PATH packages/user/EthBridge
+        TARGET_DIR ${USER_WORKSPACE_TARGET}
+        DEPENDS EthBridgeClientPlugin
+        ENV ${BRIDGE_WASM_C_ENV}
+    )
+endif()
 
 
 cargo_psibase_package(
