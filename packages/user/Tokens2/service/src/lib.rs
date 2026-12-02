@@ -113,6 +113,16 @@ pub mod service {
             };
             for column in 2..=5 {
                 add_index("activity", column);
+                // And over the same column with the token (column 0), so
+                // that an account's history in ONE token is read from an
+                // index too, however much the account did in others.
+                events::Wrapper::call().addCompositeIndex(
+                    EventDb::HistoryEvent,
+                    Wrapper::SERVICE,
+                    MethodNumber::from("activity"),
+                    column,
+                    0,
+                );
             }
             add_index("tokenLog", 0);
         }

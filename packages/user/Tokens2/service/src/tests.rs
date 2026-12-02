@@ -412,6 +412,14 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     let send = |to: AccountNumber, amount: u64, memo: &str| {
         a.transfer(token, Address::own(alice), Address::own(to), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
     };
+    // Bob, who will be in nearly every row of the one token, is sent a
+    // little of the other one before all that and again after it. (He has
+    // said nothing about that token, so it waits for him: a movement that
+    // names him all the same.)
+    let rare = |memo: &str| {
+        a.transfer(other, Address::own(alice), Address::own(bob), 1.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
+    };
+    rare("rare")?;
     // Carol's first movement comes before the others' traffic, her other
     // two after it: a page of her history has to reach across all of it.
     send(carol, 100, "first")?;
@@ -425,6 +433,7 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     Wrapper::push_from(&chain, carol)
         .transfer(token, Address::own(carol), Address::own(bob), 50.into(), Memo::new("back".into()).unwrap(), vec![], false)
         .get()?;
+    rare("rare again")?;
     chain.finish_block();
 
     // Asked as the account itself, at the token service's own host.
@@ -459,8 +468,20 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     // Bob is in nearly every row: his page is the newest 25 and stops there.
     let his = history(bob, ", last: 25");
     assert_eq!(his["history"]["edges"].as_array().unwrap().len(), 25);
-    assert_eq!(memos(&his).last().map(String::as_str), Some("back"));
+    assert_eq!(memos(&his).last().map(String::as_str), Some("rare again"));
     assert_eq!(his["history"]["pageInfo"]["hasPreviousPage"], true);
+    // His history in the token he barely touched is those two rows, one
+    // from before all his others and one from after: read from the index
+    // over account and token. (From the index over the account alone the
+    // reader would go through every row of his to find them, and it stops
+    // a query at 5,000 rows visited: this was refused.)
+    let few = history(bob, &format!(", tokenId: {other}, last: 25"));
+    assert_eq!(memos(&few), ["rare", "rare again"]);
+    assert_eq!(few["history"]["pageInfo"]["hasPreviousPage"], false);
+    // And a page of one of them is the newer, with one before it.
+    let newest = history(bob, &format!(", tokenId: {other}, last: 1"));
+    assert_eq!(memos(&newest), ["rare again"]);
+    assert_eq!(newest["history"]["pageInfo"]["hasPreviousPage"], true);
     Ok(())
 }
 
