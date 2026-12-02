@@ -13,6 +13,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "adb"
+version = "0.1.0"
+
+[[package]]
 name = "addcheckinit"
 version = "0.29.0"
 dependencies = [
@@ -3965,6 +3969,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "psinode-native"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psinode-difftest",
+ "psinode-storage",
+ "psio",
+]
+
+[[package]]
 name = "psinode-net"
 version = "0.29.0"
 dependencies = [
@@ -3977,6 +3991,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "psinode-storage"
+version = "0.29.0"
+dependencies = [
+ "psitri",
 ]
 
 [[package]]
@@ -3999,6 +4020,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "psitri"
+version = "0.1.0"
+dependencies = [
+ "adb",
+ "sal",
+ "sal_art_ref",
 ]
 
 [[package]]
@@ -4529,6 +4559,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f398075ce1e6a179b46f51bd88d0598b92b00d3551f1a2d4ac49e771b56ac354"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "sal"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "sal_art_ref"
+version = "0.1.0"
+dependencies = [
+ "sal",
 ]
 
 [[package]]
