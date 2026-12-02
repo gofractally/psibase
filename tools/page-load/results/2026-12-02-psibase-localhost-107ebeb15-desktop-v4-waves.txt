@@ -1,8 +1,9 @@
 The Exchange page's first price, three states of its document on one chain (packages of head 1a47385fb: the Supervisor, common-lib
 and the wallet; Exchange.psi of this branch), 2 December 2026. 150 ms added to every request by the tool's proxy, 5 cold + 5 warm
 loads, the warm load 6 s after its cold one; 1-minute load average 8.4 to 10.6 during the runs (--force, --max-load 100).
-Taken with a COPY of the browser track's tools/page-load (claude/page-load-waves 556fcb44e, not on head: it lists the waves as the
-proxy saw them, the shared worker's requests included, and has --warm-gap) to which this branch's `exchange` page id was added.
+Taken with a copy of the tool as it is on head since cec26c360 (the proxy's own wave list, the shared worker's requests included;
+the warm load 6 s after its cold one) plus this branch's `exchange` page id. State C again with the tree's own tool after the
+rebase onto head 68627de5c: 1.91 (1.90-1.93) cold / 1.60 (1.60-1.61) warm, 12 / 10 waves (the .md of b68fe6802 beside this file).
 Seconds, median (min-max); waves = the proxy's count before the price.
 
 | document                                                        | cold first price  | waves | requests | warm first price  | waves | requests |
