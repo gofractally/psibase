@@ -65,6 +65,8 @@ export type EventSocketHandlers = {
 type Wanted = { service: string; query: string; sent: boolean };
 
 const BLOCK_SUB = 0;
+/** How long a connection opened ahead (`prepare`) is kept for a subscription that has not come. */
+export const PREPARED_MS = 10_000;
 const TRANSACT = "transact";
 
 export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers) => {
@@ -139,18 +141,31 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         }
     };
 
+    // A connection opened AHEAD of the first subscription (`prepare`): it
+    // says nothing to the node and nothing to anybody here until `connect`
+    // takes it. One that failed, closed or was not taken in time is dropped
+    // without a word: `connect` then makes its own, and says why if it fails.
+    let prepared: { socket: SocketLike; open: boolean } | undefined;
+    const drop = (which: SocketLike) => {
+        if (prepared?.socket !== which) return false;
+        prepared = undefined;
+        return true;
+    };
+
     function connect() {
         if (stopped) return;
         on.state({ status: "connecting" });
+        const ready = prepared;
+        prepared = undefined;
         let mine: SocketLike;
         try {
-            mine = deps.connect();
+            mine = ready?.socket ?? deps.connect();
         } catch (e) {
             return lost(failure("lost", String((e as Error)?.message ?? e)), false);
         }
         socket = mine;
         mine.binaryType = "arraybuffer";
-        mine.onopen = () => {
+        const opened = () => {
             if (socket !== mine) return;
             open = true;
             // Who everything after is read as, and the node's block event.
@@ -162,6 +177,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             );
             for (const [sub, want] of wanted) sendQuery(sub, want);
         };
+        mine.onopen = opened;
         mine.onmessage = (event) => {
             if (socket === mine && event.data instanceof ArrayBuffer) received(event.data);
         };
@@ -178,6 +194,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                     return lost(failure("lost", `the connection dropped (${event?.code ?? "?"} ${text})`.trim()), false);
             }
         };
+        // Taken already open: what `onopen` would have sent is sent now.
+        if (ready?.open) opened();
     }
 
     return {
@@ -208,6 +226,38 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 connect();
             }
         },
+        /**
+         * Opens the connection before anything is subscribed, so that the
+         * first subscription does not wait for it: a plugin's files are
+         * fetched meanwhile. Nothing is sent on it (not the token either) and
+         * no state is told until a subscription, or `start`, takes it; if
+         * none does within PREPARED_MS it is closed.
+         */
+        prepare() {
+            if (started || stopped || prepared) return;
+            let ahead: SocketLike;
+            try {
+                ahead = deps.connect();
+            } catch {
+                return; // `connect` will say why, if it still fails then
+            }
+            const mine = { socket: ahead, open: false };
+            prepared = mine;
+            ahead.binaryType = "arraybuffer";
+            ahead.onopen = () => void (mine.open = true);
+            ahead.onmessage = null;
+            ahead.onerror = () => undefined; // a close follows
+            ahead.onclose = () => void drop(ahead);
+            deps.setTimeout(() => {
+                if (!drop(ahead)) return;
+                ahead.onclose = null;
+                try {
+                    ahead.close();
+                } catch {
+                    /* already gone */
+                }
+            }, PREPARED_MS);
+        },
         /** Drops the connection and makes it again (a new token): what was subscribed ends as lost. */
         reconnect(why: string) {
             const mine = socket;
@@ -222,6 +272,13 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         },
         stop() {
             stopped = true;
+            const ahead = prepared?.socket;
+            prepared = undefined;
+            try {
+                ahead?.close();
+            } catch {
+                /* already gone */
+            }
             const mine = socket;
             socket = undefined;
             try {
