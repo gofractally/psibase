@@ -3952,18 +3952,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "psinode"
-version = "0.29.0"
-dependencies = [
- "libc",
- "psibase",
- "psinode-config",
- "psinode-prover",
- "psio",
- "serde_json",
-]
-
-[[package]]
 name = "psinode-admission"
 version = "0.29.0"
 dependencies = [
@@ -4007,6 +3995,18 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "psinode-options"
+version = "0.29.0"
+dependencies = [
+ "libc",
+ "psibase",
+ "psinode-config",
+ "psinode-prover",
+ "psio",
+ "serde_json",
 ]
 
 [[package]]

@@ -84,7 +84,7 @@ Tools:
 
 ```
 p2p-tap --socket <node>/socket --out FILE [--seconds N] [--until-block N]
-ws-relay --listen PATH --target <node>/socket --out FILE [--seconds N]
+ws-relay --listen PATH --target <node>/socket --out FILE [--seconds N] [--corrupt KIND@N ...]
 p2p-dump dump|summary|samples|reduce ...
 snapshot-file check|info|reduce ...
 psitest state-dump.wasm <database dir> <out> [db numbers]
@@ -168,6 +168,17 @@ aborts in called services, bad signatures, code over a limit); and deploys
 the native-function conformance service of `../psinode-replay/conformance`
 and runs its 114 cases. `--no-conformance` leaves the last two out. The
 stored fixtures below are of a capture made before this.
+
+**Added by the sync task** (T14, T16, T17; `../psinode/NOTES.md`):
+`ws-relay` has a mutate mode. `--corrupt KIND@N` changes the first block
+numbered `N` or more that the target sends, once: `signature` (one bit of
+the signature), `header` (the time, so the id), `producer` (a producer that
+does not exist), `transaction` (the last action of the last transaction of
+a block with two or more; the header is untouched), `startblock` (the same
+for any block). `--corrupt aux@N` is a standing rewrite: every
+irreversibility proof from block `N` on holds its first commit repeated and
+bare prepares and commits are not passed on. The recording holds what the
+target sent and a note of each change.
 
 ## What the fixtures contain
 

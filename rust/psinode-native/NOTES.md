@@ -41,7 +41,7 @@ open. `writeOnly` differs, and has to: see "What differs".
 | `src/vm_engine.rs` | `set_code`, `WasmCache` over `psinode_vm::ModuleCache`, the process's engines | `VmEngine.cpp:138-166`, the cache half of `ExecutionContextWasmtime.cpp` |
 | `src/prover.rs`, `src/verify_prover.rs` | `Prover`, `FixedProver`, `VerifyProver` | `Prover.hpp`, `VerifyProver.{hpp,cpp}` |
 | `src/header_validation.rs` | `writeCode`, `updateCode`, `copyCodeByHash`, `updateCodeByHash`, `copyServices`, `updateServices` | common `headerValidation.hpp` |
-| `src/fork_db.rs` | `ProducerSet`, `BlockAuthState`, `BlockHeaderState`, `validate_block_signature`, `validate_transaction_signatures`, `execute_block`, `build_state_checksum` | `ForkDb.hpp:26-537`, `:1156-1252` |
+| `src/fork_db.rs` | `ProducerSet`, `BlockAuthState`, `BlockHeaderState`, `validate_block_signature`, `validate_transaction_signatures`, `execute_block`, `build_state_checksum`; and, added by T14, the fork database itself: `ForkDb` (see "The fork database" below) | `ForkDb.hpp:26-537`, `:824-2374` without production and snapshot transfer |
 | `src/error.rs` | `Error { Timeout, Deferred, Other }` | the exception types the C++ tells apart |
 | `src/db.rs` | added: `OwnedSession`, `Database::start_read_owned` / `start_write_owned` | (see "Changes to earlier work") |
 | `tests/native_functions.rs`, `tests/data/conformance-cases.json` | 114 native-function cases against recorded C++ answers, 23 cases for the modes a chain service cannot reach | |
@@ -111,6 +111,47 @@ Exactly what changed:
   a `dev` build.
 
 No new third-party dependency was added anywhere.
+
+## The fork database (plan T14, added after the rest of this file)
+
+`ForkDb` in `src/fork_db.rs` is the C++ class without block production and
+without snapshot transfer: `insert`, `erase`, `get*`, `set_subtree`,
+`blacklist_subtree`, `async_switch_fork`, `trySetHead`, `execute_fork`,
+`execute_block`, `commit` (with the commit callback of
+`blocknet::load_producers` inside it), `gc`, `get_common_ancestor`,
+`is_ancestor`, `in_best_chain`, block data rows, `getProducers`, the three
+`verify` overloads, `on_state_checksum`, `on_state_signature`,
+`should_make_snapshot`, `verify_state_checksum`, and the constructor that
+reloads `[irreversible, head]` from the store. The rules it implements
+(fork choice, commit, pruning), each with its C++ source, the consensus
+modules that drive it, the results against C++ nodes, and what was found in
+the C++ are in `../psinode/NOTES.md`.
+
+What changed in this crate for it:
+
+* `src/fork_db.rs`: `execute_block` was split (`execute_block_state` takes
+  the header state `insert` made; `execute_block` is as before for the
+  replay tool); `ForkDb`, `ForkError` (`ConsensusFailure` is not an
+  `Error`: nothing between where it is raised and `main` may swallow it),
+  `Xid`, `BlockOrder`, `StoredBlock` (a block is kept as the bytes that were
+  received, which is what is sent on), `TestExecutor`.
+* `Cargo.toml`: `log = "0.4"` (the fork database logs on the C++ channels
+  `chain` and `block`, in the C++ phrases). Already in the lock file.
+* `tests/fork_db.rs`: 9 tests of fork choice, commit and pruning on
+  synthetic blocks (a test executor stands in for the services).
+* Nothing else: `db.rs`, the contexts, the native functions, `psinode-vm`,
+  `psinode-storage` and psitri are untouched. **No defect was found in any
+  of them**; the live runs add 1,519 + 1,519 rows and several hundred
+  signed state checksums to the evidence that execution agrees with the
+  C++.
+
+Differences from the C++ class, all of form: blocks are named by id where
+the C++ holds pointers (a `BlockHeaderState` is cloned out); `on_accept_block`
+is a closure that is given the `ForkDb` back, because it commits from inside
+the fork switch; `gc` returns the ids it removed; a consensus failure is an
+error value; `on_state_checksum` does not sign (no prover: plan T21, T23);
+`get_block_id` remembers the ids it read from the block log below the
+commit index, where the C++ unpacks a whole block each time.
 
 ## Transaction flow
 
@@ -420,7 +461,8 @@ C++ source) covers the mode rules of `kvOpen` and the first check of the
 socket and file functions.
 
 **5. `cargo test`, `cargo clippy`.** Offline: `psinode-native` 24 tests (4
-unit, 13 + 1 + 1 + 3 of the database layer as before, 2 new), `psinode-replay`
+unit, 13 + 1 + 1 + 3 of the database layer as before, 2 new; 33 with the 9
+of `tests/fork_db.rs` added by T14), `psinode-replay`
 1 (the 4 that need captures print SKIPPED), `psinode-vm` 37 as before. With
 the captures: all 5 of `psinode-replay`. Clippy with `-D warnings` is clean
 for the two crates.
@@ -564,8 +606,11 @@ later without restructuring.
 * **Node-local services and everything behind `isLocal`**: subjective
   databases through host functions, sockets, files, the indexer.
 * **R1 keys and hardware keys**: the chains sign with `verify-k1`.
-* **A fork, a block that fails and is retried, a store reopened between
-  blocks**: the replay is one chain in one process.
+* **A fork on a real chain.** A block that fails, a fork switch and a store
+  reopened between blocks are covered since T14 (`tests/fork_db.rs` on
+  synthetic blocks; `../psinode/tests/replay_capture.rs` and the live runs
+  for failing blocks and restarts on real chains), but no real chain forked
+  in any run.
 * **The reduced fixtures stored in `psinode-difftest`** cannot be replayed
   (they lack the genesis block); the milestone tests need a full capture.
 * That the reference build is the commit the plan names (as in

@@ -1,23 +1,31 @@
-//! The psibase node in Rust (`programs/psinode`), as far as it goes: the
-//! command line, the config file and the host configuration (plan task
-//! T22). The node itself is later tasks; [`run`] is where its run loop
-//! goes.
+//! The psibase node in Rust, first milestone (plan M1): a node that connects
+//! out to C++ nodes, syncs their chain, follows it and verifies every block.
+//!
+//! One module per C++ header of `libraries/net`, each an `impl Node` block:
+//! the C++ composes the node from CRTP mixins over one object
+//! (`node<peer_manager, shortest_path_routing, bft<cft<blocknet>>, ForkDb>`),
+//! and the mixins call each other freely through `network()`, `consensus()`
+//! and `chain()`. Here that one object is [`node::Node`].
 //!
 //! | Module | C++ |
 //! |---|---|
-//! | [`program_options`] | the part of `boost::program_options` that `main.cpp` uses |
-//! | [`options`] | `main.cpp:54-300` (value types), `:2401-2700` (the options, `parse_args`) |
-//! | [`listen`] | `psibase_http/http.cpp:260-423` (`listen_spec`) |
-//! | [`ip`] | `common/src/SocketInfo.cpp` (`parseIPAddressPrefix`) |
-//! | [`config`] | `main.cpp:1308-1540` (`PsinodeConfig`, its JSON, `to_config`), `:1974-2033`, `:2222-2240` (rewriting the file) |
-//! | [`run`] | `main.cpp:1588` (`run`): for now it reports the configuration |
+//! | [`node`] | `node.hpp`, the receive path of `routing_base.hpp`, the glue of `programs/psinode/main.cpp` |
+//! | [`shortest_path_routing`] | `shortest_path_routing.hpp` |
+//! | [`blocknet`] | `blocknet.hpp` (no production, no snapshot transfer) |
+//! | [`cft`] | `cft.hpp`, what a node that does not vote runs |
+//! | [`bft`] | `bft.hpp`, what a node that does not vote runs |
+//! | [`run`] | the event loop: the peer link, signals, the status endpoint |
+//! | [`options`] | the command line (C++ option names) |
+//! | [`status`] | the status report, the state dump |
 //!
-//! The binary is `psinode-rs` until one implementation is chosen, so that
-//! both can be installed side by side (plan 5.1).
+//! See `NOTES.md`.
 
-pub mod config;
-pub mod ip;
-pub mod listen;
+pub mod bft;
+pub mod blocknet;
+pub mod cft;
+pub mod logger;
+pub mod node;
 pub mod options;
-pub mod program_options;
 pub mod run;
+pub mod shortest_path_routing;
+pub mod status;

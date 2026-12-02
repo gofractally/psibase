@@ -12,8 +12,8 @@
 //!     Whether the node would accept the document: prints "ok" or the reason.
 //! ```
 
-use psinode::config::{add_keys, CombinedConfig};
-use psinode::options::{self, Environment, Outcome};
+use psinode_options::config::{add_keys, CombinedConfig};
+use psinode_options::options::{self, Environment, Outcome};
 use std::process::ExitCode;
 
 fn run(args: &[String]) -> Result<String, String> {

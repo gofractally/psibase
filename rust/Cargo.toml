@@ -16,8 +16,10 @@ members = [
     "psibase_service",
     "psinode-admission",
     "psinode-difftest",
-    "psinode",
     "psinode-config",
+    # The node itself (rust/psinode) is a member of the node workspace; what it
+    # reads before it starts is this crate, which needs no engine.
+    "psinode-options",
     # psinode-native is a member of the node workspace (rust/psinode-vm):
     # it depends on the node's wasmtime, which this workspace's lock file
     # cannot hold (rust/psinode-native/NOTES.md, "Workspaces").
@@ -39,7 +41,7 @@ members = [
 ]
 
 # Members of the node workspace, whose root is psinode-vm/Cargo.toml.
-exclude = ["psinode-vm", "psinode-native", "psinode-replay"]
+exclude = ["psinode-vm", "psinode-native", "psinode-replay", "psinode"]
 
 default-members = [
     "burst-transfer",

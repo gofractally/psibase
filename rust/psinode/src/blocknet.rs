@@ -1,0 +1,578 @@
+//! C++ `libraries/net/include/psibase/blocknet.hpp`: the distribution of
+//! blocks, independent of the consensus algorithm.
+//!
+//! Ported: the connection states *start* and *ready* (the hello exchange,
+//! receiving blocks, sending blocks), `update_last_received`,
+//! `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`,
+//! `peer_has_block`, the state checksum messages.
+//!
+//! Not ported (plan T23, T26): block production (`start_leader`,
+//! `push_boot`, the transaction loop) and snapshot transfer in either
+//! direction. A `BlockHeaderMessage`, a `SnapshotPartMessage` or a
+//! `SnapshotVerifyMessage` is logged and ignored; a peer that would need a
+//! snapshot from this node gets none (this node's block log is never
+//! truncated, so the case does not arise).
+
+use crate::node::{hex, other, same_ptr, Node};
+use psibase::{AccountNumber, BlockHeader, BlockInfo, Checksum256};
+use psinode_native::fork_db::{ForkResult, ProducerSet, Xid};
+use psinode_net::{
+    BlockHeaderMessage, BlockMessage, ExtendedBlockId, HelloRequest, Message, PeerId,
+    SnapshotPartMessage, SnapshotVerifyMessage, StateChecksumMessage,
+};
+use std::rc::Rc;
+
+/// C++ `blocknet::producer_state`. This node is `Unknown` until the
+/// producers are loaded and `Nonvoting` from then on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProducerState {
+    Unknown,
+    Follower,
+    Candidate,
+    Leader,
+    Nonvoting,
+    Shutdown,
+}
+
+/// C++ `ConnectionState`, the two alternatives this node enters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionState {
+    Start {
+        /// The most recent hello message sent or the next queued hello
+        /// message
+        hello: HelloRequest,
+        hello_sent: bool,
+        common: Option<Xid>,
+    },
+    Ready {
+        last_sent: Xid,
+        last_received: Xid,
+    },
+}
+
+/// C++ `blocknet::peer_connection`.
+#[derive(Debug, Clone)]
+pub struct PeerConnection {
+    pub id: PeerId,
+    pub sending: bool,
+    pub state: ConnectionState,
+}
+
+fn to_wire(xid: &Xid) -> ExtendedBlockId {
+    ExtendedBlockId {
+        _id: xid.id,
+        _num: xid.num,
+    }
+}
+
+fn from_wire(xid: &ExtendedBlockId) -> Xid {
+    Xid {
+        id: xid._id,
+        num: xid._num,
+    }
+}
+
+impl Node {
+    fn peer_index(&self, id: PeerId) -> Option<usize> {
+        self.peers.iter().position(|p| p.id == id)
+    }
+
+    /// C++ `blocknet::connect` and, around it, `bft::connect`.
+    pub(crate) fn consensus_connect(&mut self, id: PeerId) -> ForkResult<()> {
+        let head = self.chain.get_head_state().xid();
+        self.peers.push(PeerConnection {
+            id,
+            sending: false,
+            state: ConnectionState::Start {
+                hello: HelloRequest {
+                    xid: to_wire(&head),
+                    committed: false,
+                },
+                hello_sent: false,
+                common: None,
+            },
+        });
+        self.async_send_next(id)?;
+        // bft::connect
+        self.send_all_view_changes(id);
+        Ok(())
+    }
+
+    /// C++ `blocknet::disconnect`. (The C++ keeps a connection that is in a
+    /// send until its handler runs; here the handler of a peer that is gone
+    /// does nothing.)
+    pub(crate) fn consensus_disconnect(&mut self, id: PeerId) {
+        self.peers.retain(|p| p.id != id);
+    }
+
+    /// The C++ `send_handler`: a write that was part of a send loop
+    /// completed.
+    pub fn on_sent(&mut self, id: PeerId, ok: bool) -> ForkResult<()> {
+        let Some(index) = self.peer_index(id) else {
+            return Ok(());
+        };
+        self.peers[index].sending = false;
+        if !ok {
+            return Ok(());
+        }
+        match self.async_send_next(id) {
+            Err(psinode_native::fork_db::ForkError::Other(e)) => {
+                // (C++: an exception in a completion handler would leave the
+                // chain thread; the peer is dropped instead.)
+                log::warn!(target: "p2p", "[peer {id}] {e}");
+                self.disconnect_peer(id);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    fn async_send_next(&mut self, id: PeerId) -> ForkResult<()> {
+        let Some(index) = self.peer_index(id) else {
+            return Ok(());
+        };
+        debug_assert!(!self.peers[index].sending);
+        match self.peers[index].state.clone() {
+            ConnectionState::Start {
+                mut hello,
+                mut hello_sent,
+                mut common,
+            } => {
+                if hello.committed {
+                    if let Some(c) = common {
+                        if let Some(b) = self.chain.get_state(&c.id) {
+                            common = Some(self.chain.get_common_ancestor(&b.xid())?);
+                        } else if c.num > self.chain.commit_index() {
+                            // The peer gave us a future block. It is
+                            // impossible for both peers to reach this state.
+                            self.peers[index].state = ConnectionState::Start {
+                                hello,
+                                hello_sent,
+                                common,
+                            };
+                            return Ok(());
+                        }
+                        let c = common.expect("set");
+                        self.peers[index].state = ConnectionState::Ready {
+                            last_sent: c,
+                            last_received: c,
+                        };
+                        return self.async_send_next(id);
+                    }
+                    return Ok(());
+                }
+                if hello_sent {
+                    let mut b = self
+                        .chain
+                        .get_state(&hello.xid._id)
+                        .and_then(|b| self.chain.get_state(&b.info.header.previous));
+                    if b.is_none() {
+                        // If the state is missing, it means that
+                        // irreversibility advanced. Just reset to the
+                        // committed block.
+                        let id = self.chain.get_block_id(self.chain.commit_index())?;
+                        b = self.chain.get_state(&id);
+                    }
+                    let b = b.ok_or_else(|| other("the committed block has no state"))?;
+                    hello = HelloRequest {
+                        xid: to_wire(&b.xid()),
+                        committed: false,
+                    };
+                }
+                hello_sent = true;
+                hello.committed = hello.xid._num <= self.chain.commit_index();
+                self.peers[index].state = ConnectionState::Start {
+                    hello: hello.clone(),
+                    hello_sent,
+                    common,
+                };
+                self.async_send_notify(id, &Message::Hello(hello));
+                self.peers[index].sending = true;
+                Ok(())
+            }
+            // invariants: if the head block is not the last sent block, then
+            //             exactly one instance of async_send_fork is active
+            ConnectionState::Ready {
+                last_sent,
+                last_received,
+            } => {
+                if last_sent.num != self.chain.get_head().blockNum {
+                    let next_block_id = self.chain.get_block_id(last_sent.num + 1)?;
+                    if next_block_id == Checksum256::default() {
+                        return Err(other("the next block to send is not known"));
+                    }
+                    let last_sent = Xid {
+                        id: next_block_id,
+                        num: last_sent.num + 1,
+                    };
+                    self.peers[index].state = ConnectionState::Ready {
+                        last_sent,
+                        last_received,
+                    };
+                    let next_block = self
+                        .chain
+                        .get(&next_block_id)?
+                        .ok_or_else(|| other("the next block to send is missing"))?;
+                    let message = Message::Block(BlockMessage {
+                        block: psio::pssz::Nested::unchecked((*next_block.packed).clone()),
+                    });
+                    self.async_send_notify(id, &message);
+                    self.stats.blocks_sent += 1;
+                    self.peers[index].sending = true;
+                    self.post_send_block(id, &last_sent.id);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn recv_hello(&mut self, origin: PeerId, request: &HelloRequest) -> ForkResult<()> {
+        let Some(index) = self.peer_index(origin) else {
+            return Ok(());
+        };
+        let ConnectionState::Start {
+            mut hello,
+            mut hello_sent,
+            common,
+        } = self.peers[index].state.clone()
+        else {
+            return Ok(());
+        };
+        if common.is_some() {
+            // If we've already found a common block, we can ignore the
+            // rest of the peer's hello messages.
+            return Ok(());
+        }
+        if request.committed && request.xid._num < self.chain.get_log_start() {
+            // C++: `ConnectionStateSendFastForward`. Sending a snapshot is
+            // plan T26.
+            log::info!(target: "consensus", "[peer {origin}] the peer is behind this node's block log and needs a snapshot, which this node cannot send");
+            return Ok(());
+        }
+        // Skip blocks that we know the peer doesn't have.
+        if !hello.committed && hello.xid._num > request.xid._num + u32::from(hello_sent) {
+            hello.xid = ExtendedBlockId {
+                _id: self.chain.get_block_id(request.xid._num)?,
+                _num: request.xid._num,
+            };
+            hello_sent = false;
+        }
+        let save = |node: &mut Node, hello: &HelloRequest, hello_sent: bool, common: Option<Xid>| {
+            node.peers[index].state = ConnectionState::Start {
+                hello: hello.clone(),
+                hello_sent,
+                common,
+            };
+        };
+        let common;
+        if request.xid._id == Checksum256::default() {
+            // sync from genesis
+            common = Xid {
+                id: Checksum256::default(),
+                num: 1,
+            };
+        } else if let Some(b) = self.chain.get_state(&request.xid._id) {
+            let xid = b.xid();
+            save(self, &hello, hello_sent, None);
+            common = self.chain.get_common_ancestor(&xid)?;
+        } else if self.chain.get_block_id(request.xid._num)? == request.xid._id {
+            common = from_wire(&request.xid);
+        } else if request.committed && request.xid._num <= self.chain.commit_index() {
+            // The peer sent a block id that it claims is committed, but it
+            // doesn't match the block id that we have for that block number
+            save(self, &hello, hello_sent, None);
+            return Err(other("No common block found"));
+        } else if request.committed {
+            // Do NOT ready the connection. If we've already sent
+            // our committed block ID, then we know that the peer is
+            // definitely ahead of us, and we need to wait.
+            // If we have not yet sent our committed block ID, then
+            // we'll re-evaluate when we do.
+            save(self, &hello, hello_sent, Some(from_wire(&request.xid)));
+            return Ok(());
+        } else {
+            // We don't know the block. Wait for one that we do know.
+            save(self, &hello, hello_sent, None);
+            return Ok(());
+        }
+        if hello.committed {
+            self.peers[index].state = ConnectionState::Ready {
+                last_sent: common,
+                last_received: common,
+            };
+            if !self.peers[index].sending {
+                self.async_send_next(origin)?;
+            }
+        } else {
+            save(self, &hello, hello_sent, Some(common));
+        }
+        Ok(())
+    }
+
+    /// C++ `load_producers`. (The commit callback it installs is
+    /// `ForkDb::on_commit`; the producer socket and the transaction queue
+    /// are for producers.)
+    pub(crate) fn load_producers(&mut self) -> ForkResult<()> {
+        self.chain.set_me(self.self_);
+        self.current_term = self.chain.get_head().term;
+        let producers = self.chain.get_producers();
+        self.set_producers(producers)
+    }
+
+    pub fn is_producer(&self, account: AccountNumber) -> bool {
+        self.active_producers[0]
+            .as_ref()
+            .is_some_and(|p| p.is_producer(account))
+            || self.active_producers[1]
+                .as_ref()
+                .is_some_and(|p| p.is_producer(account))
+    }
+
+    pub fn is_sole_producer(&self) -> bool {
+        if self.self_ == AccountNumber::default() {
+            return false;
+        }
+        let p0 = self.active_producers[0].as_ref();
+        if let Some(p1) = &self.active_producers[1] {
+            if p1.size() != 1 || !p1.is_producer(self.self_) {
+                return false;
+            }
+            if p0.is_some_and(|p| p.size() == 0) {
+                return true;
+            }
+        }
+        p0.is_some_and(|p| p.size() == 1 && p.is_producer(self.self_))
+    }
+
+    /// C++ `validate_producer`: the signer of a message about a block must
+    /// be a producer of that block, with that key.
+    pub(crate) fn validate_producer(
+        &self,
+        producers: &ProducerSet,
+        next_producers: Option<&Rc<ProducerSet>>,
+        producer: AccountNumber,
+        claim: &psibase::Claim,
+    ) -> ForkResult<()> {
+        let mut found = false;
+        if let Some(claim0) = producers.get_claim(producer) {
+            found = true;
+            if *claim == claim0 {
+                return Ok(());
+            }
+        }
+        if let Some(next) = next_producers {
+            if let Some(claim1) = next.get_claim(producer) {
+                found = true;
+                if *claim == claim1 {
+                    return Ok(());
+                }
+            }
+        }
+        if !found {
+            Err(other(format!("{producer} is not an active producer")))
+        } else {
+            Err(other(format!("Wrong key for {producer}")))
+        }
+    }
+
+    // The block broadcast algorithm is mostly independent of consensus.
+    // The primary potential variation is whether a block is forwarded
+    // before or after validation.
+
+    /// This should be run whenever there is a new head block on the local
+    /// chain. Note: this needs to run before orphaned blocks in the old
+    /// fork are pruned. It must remove references to blocks that are not
+    /// part of the new best fork.
+    fn blocknet_on_fork_switch(&mut self, _new_head: &BlockHeader) -> ForkResult<()> {
+        // TODO (C++): how do we handle a fork switch during connection startup?
+        let ids: Vec<PeerId> = self.peers.iter().map(|p| p.id).collect();
+        for id in ids {
+            let Some(index) = self.peer_index(id) else {
+                continue;
+            };
+            match self.peers[index].state.clone() {
+                ConnectionState::Start {
+                    mut hello,
+                    mut hello_sent,
+                    mut common,
+                } => {
+                    let new_id = self.chain.get_common_ancestor(&from_wire(&hello.xid))?;
+                    if from_wire(&hello.xid) != new_id {
+                        hello.xid = to_wire(&new_id);
+                        hello_sent = false;
+                    }
+                    if let Some(c) = common {
+                        if let Some(common_state) = self.chain.get_state(&c.id) {
+                            common = Some(self.chain.get_common_ancestor(&common_state.xid())?);
+                        }
+                    }
+                    self.peers[index].state = ConnectionState::Start {
+                        hello,
+                        hello_sent,
+                        common,
+                    };
+                    log::debug!(target: "consensus", "Peer {id} not ready");
+                }
+                // if last sent block is after committed, back it up to the
+                // nearest block in the chain
+                ConnectionState::Ready {
+                    mut last_sent,
+                    last_received,
+                } => {
+                    // Note: Checking best_received primarily prevents
+                    // received blocks from being echoed back to their origin.
+                    last_sent = self.chain.get_common_ancestor(&last_sent)?;
+                    if self.chain.get_state(&last_received.id).is_some() {
+                        let best_received = self.chain.get_common_ancestor(&last_received)?;
+                        if best_received.num > last_sent.num {
+                            last_sent = best_received;
+                        }
+                    }
+                    self.peers[index].state = ConnectionState::Ready {
+                        last_sent,
+                        last_received,
+                    };
+                    // if the peer is synced, start async_send_next
+                    if !self.peers[index].sending {
+                        self.async_send_next(id)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn update_last_received(&mut self, peer: PeerId, xid: &Xid) -> ForkResult<()> {
+        let Some(index) = self.peer_index(peer) else {
+            return Ok(());
+        };
+        match self.peers[index].state.clone() {
+            ConnectionState::Start { .. } => {
+                self.peers[index].state = ConnectionState::Ready {
+                    last_sent: self.chain.get_common_ancestor(xid)?,
+                    last_received: *xid,
+                };
+            }
+            ConnectionState::Ready { mut last_sent, .. } => {
+                if self.chain.in_best_chain(xid) && xid.num > last_sent.num {
+                    last_sent = *xid;
+                }
+                self.peers[index].state = ConnectionState::Ready {
+                    last_sent,
+                    last_received: *xid,
+                };
+            }
+        }
+        self.post_send_block(peer, &xid.id);
+        Ok(())
+    }
+
+    pub(crate) fn recv_block(&mut self, origin: PeerId, request: &BlockMessage) -> ForkResult<()> {
+        self.stats.blocks_received += 1;
+        let (state, inserted) = self.chain.insert(request.block.bytes())?;
+        if inserted {
+            let id = state.expect("inserted");
+            if let Err(e) = self.on_accept_block_header(&id) {
+                self.chain.erase(&id);
+                return Err(e);
+            }
+            self.update_last_received(origin, &Xid::of(id))?;
+            self.switch_fork()?;
+        } else if let Some(id) = state {
+            self.update_last_received(origin, &Xid::of(id))?;
+        }
+        Ok(())
+    }
+
+    /// This should be called after the head block is updated
+    fn reset_producers(&mut self, _head: &BlockInfo) -> ForkResult<()> {
+        let producers = self.chain.get_producers();
+        if !same_ptr(&Some(producers.0.clone()), &self.active_producers[0])
+            || !same_ptr(&producers.1, &self.active_producers[1])
+        {
+            self.set_producers(producers)?;
+            self.on_producer_change();
+        }
+        Ok(())
+    }
+
+    /// This should be called after any operation that might change the head
+    /// block.
+    pub(crate) fn switch_fork(&mut self) -> ForkResult<()> {
+        let head = {
+            let Node { chain, bft, .. } = self;
+            chain.async_switch_fork(&mut |chain, state| crate::bft::on_accept_block(chain, bft, state))?
+        };
+        if let Some(head) = head {
+            log::debug!(target: "consensus", "block {} {}: New head block", head.header.blockNum, hex(&head.blockId));
+            self.reset_producers(&head)?;
+            // consensus().on_fork_switch: `cft::on_fork_switch` confirms the
+            // head to its producer if this node is a CFT follower (it never
+            // is), then the block distribution.
+            self.blocknet_on_fork_switch(&head.header)?;
+            self.do_gc()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn do_gc(&mut self) -> ForkResult<()> {
+        for id in self.chain.gc()? {
+            // consensus().on_erase_block
+            self.bft.confirmations.remove(&id);
+        }
+        Ok(())
+    }
+
+    /// If peer_has_block returns true, then the peer's receipt of the block
+    /// happens before its receipt of any message sent after peer_has_block
+    /// returns.
+    ///
+    /// If peer_has_block returns false, then one of the following will
+    /// eventually happen:
+    /// - The block is not in the best chain
+    /// - post_send_block(peer, id)
+    pub(crate) fn peer_has_block(&self, peer: PeerId, id: &Checksum256) -> ForkResult<bool> {
+        let Some(index) = self.peer_index(peer) else {
+            return Ok(false);
+        };
+        if let ConnectionState::Ready {
+            last_sent,
+            last_received,
+        } = &self.peers[index].state
+        {
+            let xid = Xid::of(*id);
+            if self.chain.in_best_chain(&xid) && xid.num <= last_sent.num {
+                return Ok(true);
+            }
+            return Ok(self.chain.is_ancestor(&xid, last_received)?);
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn recv_state_checksum(&mut self, _origin: PeerId, msg: &StateChecksumMessage) -> ForkResult<()> {
+        self.stats.state_checksums_received += 1;
+        if self
+            .chain
+            .on_state_signature(&msg.blockId, &msg.state, &msg.signature)?
+        {
+            self.stats.state_checksums_rebroadcast += 1;
+            self.multicast_after_block(&msg.blockId, &Message::StateChecksum(msg.clone()))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recv_block_header(&mut self, origin: PeerId, _msg: &BlockHeaderMessage) -> ForkResult<()> {
+        log::info!(target: "consensus", "[peer {origin}] block header ignored: this node does not load snapshots");
+        Ok(())
+    }
+
+    pub(crate) fn recv_snapshot_part(&mut self, origin: PeerId, _msg: &SnapshotPartMessage) -> ForkResult<()> {
+        log::info!(target: "consensus", "[peer {origin}] snapshot part ignored: this node does not load snapshots");
+        Ok(())
+    }
+
+    pub(crate) fn recv_snapshot_verify(&mut self, origin: PeerId, _msg: &SnapshotVerifyMessage) -> ForkResult<()> {
+        log::info!(target: "consensus", "[peer {origin}] snapshot ignored: this node does not load snapshots");
+        Ok(())
+    }
+}

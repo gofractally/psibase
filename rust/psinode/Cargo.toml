@@ -1,38 +1,44 @@
 [package]
 name = "psinode"
-version.workspace = true
-# Newer than the workspace's (1.64, which the service SDK keeps for services):
-# the node crates use let-else, OnceLock, is_some_and, ptr::addr_eq.
-rust-version = "1.80"
-repository.workspace = true
-homepage.workspace = true
-edition.workspace = true
+version = "0.29.0"
+rust-version = "1.97"
+repository = "https://github.com/gofractally/psibase"
+homepage = "https://psibase.io"
+edition = "2021"
 publish = false
-description = "The psibase node in Rust (C++ programs/psinode). For now: the command line, the config file and the host configuration; the node itself is later tasks"
-license.workspace = true
-
-[dependencies]
-psibase.workspace = true
-psio.workspace = true
-psinode-config = { path = "../psinode-config" }
-psinode-prover = { path = "../psinode-prover" }
-# inet_pton / inet_ntop for --listen, as Boost.Asio reads and prints addresses
-libc = "0.2"
-
-[dev-dependencies]
-# The recorded results of capture/config_check.py are JSON.
-serde_json.workspace = true
+description = "The psibase node in Rust (programs/psinode): a node that syncs a chain from C++ nodes, follows it and verifies every block (plan milestone M1)"
+license = "MIT"
+# A member of the node workspace (root: the engine crate). See
+# ../psinode-native/NOTES.md, "Workspaces".
+workspace = "../psinode-vm"
 
 [lib]
 name = "psinode"
 path = "src/lib.rs"
 
-# Named psinode-rs until one implementation is chosen, so that both can be
-# installed side by side (doc/rust-node-port-plan.md, 5.1).
+# Built as psinode-rs until one implementation is chosen, so both can be
+# installed side by side (plan 5.1).
 [[bin]]
 name = "psinode-rs"
 path = "src/main.rs"
 
-[[bin]]
-name = "psinode-config-tool"
-path = "src/bin/config_tool.rs"
+[dependencies]
+psibase = { path = "../psibase" }
+psio = { path = "../../external/psio/rust/psio" }
+psinode-native = { path = "../psinode-native" }
+psinode-storage = { path = "../psinode-storage" }
+psinode-vm = { path = "../psinode-vm" }
+psinode-net = { path = "../psinode-net" }
+# All of these are in the node workspace's lock file already (through
+# psinode-net and psibase); nothing new is downloaded. `signal`: SIGINT and
+# SIGTERM (its one dependency, signal-hook-registry, is in the lock file).
+# `rt-multi-thread`: the peer link's tasks run on worker threads, so that a
+# block being executed on the main thread does not stop reads and writes.
+tokio = { version = "1.49", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+log = "0.4"
+rand = "0.9"
+
+[dev-dependencies]
+# Reads the recordings and snapshot files of the C++ captures.
+psinode-difftest = { path = "../psinode-difftest" }
+tempfile = "3.10"

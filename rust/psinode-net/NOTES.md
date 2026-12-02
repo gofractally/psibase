@@ -216,6 +216,18 @@ peers.shutdown(false).await;                  // close all (1001), wait, at most
     T20 replaces it with the real `x-peers` (plan: "removal of the T15
     connector").
 
+### Changed by the sync task (T16, T17)
+
+`src/connection.rs`: three `log::trace!` lines, target `p2p-link` (the
+start and end of each write with its size; each native message read).
+Nothing else. They located a starvation that was not the link's: with the
+link's tasks on the same current-thread runtime as block execution, a
+multi-megabyte write got one socket buffer per pass of the scheduler.
+**Run the link on worker threads** (`../psinode/NOTES.md`, "Threads"). And
+a consumer that stops reading `PeerEvents` before `shutdown` has finished
+holds the connection tasks (they report their end through that queue)
+until `shutdown`'s own limit: keep draining it.
+
 ### Why tokio-tungstenite
 
 `tokio-tungstenite 0.28` / `tungstenite 0.28` on `tokio 1.49`, with

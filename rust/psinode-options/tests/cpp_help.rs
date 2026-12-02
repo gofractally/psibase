@@ -3,7 +3,7 @@
 //! `fixtures/psinode-help.txt`. The check compared the two programs'
 //! output, exit status and stream; this holds the library to the text.
 
-use psinode::options;
+use psinode_options::options;
 use std::path::Path;
 
 #[test]

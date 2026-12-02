@@ -9,6 +9,37 @@ this file is the short list of what needs a person.
 Listed most serious first. None was changed in the C++: each is either a
 consensus rule as the network runs it, or needs your decision.
 
+0. **BFT: a proof of irreversibility does not have to hold distinct
+   producers, and it is not covered by the block signature.** `verifyMsig`
+   (`bft.hpp:153-174`) compares every producer of a `BlockConfirm` with
+   `prevAccount`, which is never advanced, so the "ascending order" check
+   that is meant to make them unique checks nothing; and
+   `validate_aux_consensus_data` then commits without counting. Whoever
+   relays a BFT block can replace its `auxConsensusData` with one
+   producer's commit repeated, and the receiver treats the block named by
+   `commitNum` as irreversible. **Run live (2026-12-02):** a C++ node behind
+   a relay that rewrote every proof that way, and withheld the bare
+   prepares and commits, advanced its irreversible block through all 8
+   blocks of the BFT phase and logged nothing. The same applies to the
+   `prepares` of a view change. The fix is `prevAccount = prod;` in the
+   loop. The Rust node reproduces the rule as it is, so the two accept the
+   same blocks; say if the Rust node should be strict instead.
+   (`rust/psinode/NOTES.md`, "In the C++", 1.)
+0a. **A relayed block with a genuine header and signature and a changed
+   body stops the receiving node.** The id covers the header only, so
+   `insert` takes the block; it fails when executed; the bad copy stays
+   under the block's id, so the genuine block is "already known". On a
+   single-producer chain (the block commits itself, so it is already the
+   root of fork choice) the node exits at once with "Consensus failure:
+   failed to switch forks, because there is no viable head block"; on a
+   chain with more producers it exits when a later header makes the block
+   irreversible ("invalid block made irreversible by a subsequent block").
+   A restart forgets the bad copy and the node recovers. **Run live** for
+   the single-producer case: the C++ node and the Rust node behind
+   identical corrupting relays logged the same reason, the same consensus
+   failure, both exited with status 1, both recovered after a restart.
+   (`rust/psinode/NOTES.md`, "In the C++", 2.)
+
 1. **Stack cost undercount (psizam parser), and the native stack running out
    before the budget.** After two instructions that end reachable code in one
    block (for example two `br 0`), psizam stops counting operand bytes for the
@@ -45,6 +76,13 @@ consensus rule as the network runs it, or needs your decision.
    `initAuthState`, `:404-407`, takes the pending one's). From reading; not
    run. And `kvOpen`'s "database access disabled during proof verification"
    cannot be reached. (`rust/psinode-native/NOTES.md`, "In the C++".)
+6a. **Envelopes carrying a `WasmProducerMessage` are not forwarded**
+   (`shortest_path_routing.hpp:597-642`, "Wrong message type"): pending
+   transactions forwarded between producers reach direct neighbours only.
+   And **after a restart a node's irreversible block is the oldest block
+   with a stored revision** (every block with a state checkpoint keeps one),
+   not the block that was irreversible: seen on both nodes. Details and four
+   smaller items: `rust/psinode/NOTES.md`, "In the C++".
 7. Small: `create-snapshot` leaves a partial file when it fails;
    `push_transaction?wait_for=applied` returns before the next push sees the
    effect; `psibase install` with no package source exits 0.
@@ -113,6 +151,18 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
 - **Config and logging are in a new crate, `psinode-config`.**
 - **The first milestone uses a native outgoing-only peer connector.** In C++
   the `/p2p` handshake is done by the `x-peers` wasm service.
+- **The sync and consensus modules are in a new crate, `rust/psinode`**
+  (member of the node workspace, binary `psinode-rs`), as `impl Node` blocks
+  named after the C++ headers, not in `psinode-net` behind a `Chain` trait
+  as the plan says: `psinode-net` cannot depend on the crate that executes
+  blocks. The node is a synchronous state machine with an action queue; one
+  thread runs the link and executes blocks.
+- **`psinode-rs` takes `--peer <url>`** (the plan's name; the C++ has no
+  such option, peers are `x-peers`' table) and reads no config file. Its
+  other options have the C++ names. Status: a line on stdout, `GET
+  /native/admin/status` on the `--listen` unix socket, and `--dump-state`.
+- **Where the C++ behaviour is a defect (items 0, 0a above) the Rust node
+  does the same**, so that both accept and reject the same blocks.
 
 ## Not verified anywhere yet
 
@@ -138,6 +188,8 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
 | T05 peer message codec | done | 2,768 captured frames re-encode identically |
 | T04 wasmtime engine, T07 admission | done | 444 cases agree with the C++ reference; admission agrees on about 290,000 inputs |
 | T03 storage, T08 database layer | done | `rust/psinode-storage/NOTES.md` |
-| T15 peer link | in progress | |
+| T15 peer link | done | `rust/psinode-net/NOTES.md` |
 | T09 native functions, T10 contexts, T11 block context, T12 auth and verify, T13 replay (milestone M0) | done | four C++ chains (383 blocks) replay to the C++ state: 291 signed state checksums, 8,200 rows, 173 transaction traces, 114 native-function cases equal; `rust/psinode-native/NOTES.md` |
-| T14 onward | not started | |
+| T14 fork database, T16 sync and follower-side consensus, T17 the node binary (milestone M1) | done, with the limits below | `psinode-rs` syncs from live C++ nodes and follows them: 656 block ids and 1,665 rows equal to a C++ producer after catch-up, two SIGTERM restarts and 130 s of following (lag 0 blocks); `psibase create-snapshot` of its directory byte-identical to the producer's; through CFT, BFT, a view change, CFT and an election with the same 56 commits in the same order as a C++ follower; the same reason and the same action as a C++ node for five kinds of corrupted block; a C++ node synced through it. `rust/psinode/NOTES.md`, `rust/psinode/PROGRESS.md` |
+| M1 limits | open | SIGKILL: the store does not reopen (no recovery in the psitri the crates use; the newer port has it, not switched here); no listener (a C++ node cannot connect to it); no snapshot transfer; no fork occurred in any live run; the gate was run at the brief's size (hundreds of blocks, minutes), not the plan's (2,000 blocks, 30 minutes) |
+| T18 onward | not started | |

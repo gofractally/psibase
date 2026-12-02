@@ -10,8 +10,8 @@
 //! The check itself compared the `psinode-rs` binary with a running C++
 //! node. These tests hold the library to the same record.
 
-use psinode::config::{add_keys, CombinedConfig};
-use psinode::options::{self, Environment, Outcome};
+use psinode_options::config::{add_keys, CombinedConfig};
+use psinode_options::options::{self, Environment, Outcome};
 use std::path::{Path, PathBuf};
 
 fn fixture() -> serde_json::Value {
@@ -48,7 +48,7 @@ fn unhex(s: &str) -> Vec<u8> {
 fn run(argv: &[String], env: &Environment, vm_engine: Option<&str>, debug: Option<&str>) -> Result<serde_json::Value, String> {
     match options::parse(argv, env) {
         Outcome::Run(options) => {
-            let startup = psinode::run::prepare(&options, &env.current_dir, vm_engine, debug)?;
+            let startup = psinode_options::startup::prepare(&options, &env.current_dir, vm_engine, debug)?;
             let text = psio::json::encode::<psio::json::IJson, _>(&startup.config.host.to_json());
             Ok(serde_json::from_str(&text).unwrap())
         }

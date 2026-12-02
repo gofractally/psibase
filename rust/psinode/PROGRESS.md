@@ -1,0 +1,113 @@
+# Progress (M1: T14, T16, T17)
+
+Updated after each phase, so that a restart loses nothing. Details and
+commands: `NOTES.md`. Logs of the live runs: `/tmp/psinode-rs-sync-build/keep/`.
+
+| Acceptance item | State | Numbers | When |
+|---|---|---|---|
+| 1 catch-up (single producer) | passed | run 1: 190 blocks in 74 s; run 2: 267 blocks in 45 s; head id equal | before the interruption |
+| 2 live follow, 130 s | passed | 130 samples, lag at most 0 blocks, in two runs | before |
+| 1/2 state at the end | passed in run 1 (446 ids, 1,519 rows byte-identical, also read by the C++ psitest); run 2 was cut off before its end | | before |
+| 3 cluster (CFT, BFT, view change, CFT, election) | passed, 16 checks | 99 ids, 56 commits in the same order, worst +0.16 s, 1,000 rows | before |
+| 4 SIGTERM mid-sync, mid-follow | passed (run 1 and run 2) | resumed at stored head, nothing re-executed | before |
+| 4 SIGTERM took 6 s when the peers were gone or the event queue was full | cause found and fixed in `run.rs` (the link's tasks report their end through the event queue, which nobody read during shutdown; now drained, and bounded by 2 s); measured 0.02 s with both peers gone | | after |
+| 4 SIGKILL | does not recover (store has no recovery); reported | | before |
+| 5 bad blocks | passed, 33 checks; same reasons and same actions as the C++ node | | before |
+| 5b forged irreversibility proof accepted by the C++ (and by the port) | shown live | 8 proofs | before |
+| 6 C++ peers content | yes in every run | | before |
+| 6 a C++ node syncing through the Rust node | works on a small chain (`--phase through`: 59 blocks, 1,039 rows equal, the C++ node content); STALLED once on the big chain of `single` run 2 (after block 7: neither side received anything more on that connection); being reproduced with link tracing | | after |
+| 7 cross_engine.py | analysed; create-snapshot comparison added to the script, not yet run | | after |
+| 8 cargo test / clippy | passed: psinode 16, psinode-native 33; clippy clean | | before |
+
+Found after the interruption (both in `run.rs`, both fixed; reruns pending):
+
+* **The stall of a served peer** was starvation, not a deadlock: the link's
+  tasks ran on the same current-thread runtime as block execution, and the
+  runtime polls sockets only when it runs out of ready work (or every 61
+  task polls). While the node was syncing, a peer being served got one
+  socket buffer (8 KB on macOS unix sockets) of a block per pass: traced
+  81 s for a 2.3 MB block and 45 s for a 4.1 MB block; in `single` run 2 the
+  node never caught up, so block 8 never finished. The blocks themselves
+  were right (`blocks_served_from_the_block_log_are_the_blocks_received`:
+  207 blocks, byte-identical). Fix: a multi-thread runtime; the event loop
+  (node, execution) stays on the main thread, the link runs on 2 workers.
+* **SIGTERM taking 6 s**: the link's tasks report their end through the
+  event queue; during shutdown nobody read it, so with a full queue (mid
+  sync) or dead peers `PeerManager::shutdown` ran into its own limit. Fix:
+  the loop drains the queue while the connections close, bounded by 2 s.
+  The live script now times every stop and fails above 5 s.
+
+* **0.3 s per block while serving a peer that synced from genesis**: the
+  port of `get_block_id` unpacked the 11 MB genesis block on every new head
+  (as the C++ does). Now cached below the commit index.
+
+Reruns with the fixed binary (in order): through, single, bad, cluster.
+
+* through (after): PASSED, 7 checks. A C++ node with an empty database
+  whose only peer is the Rust node: 216 blocks, 1,221 rows byte-identical
+  to the producer's, nothing above info in its log; slowest of 397 writes
+  0.13 s (11 MB); SIGTERM to exit 0.02 s.
+
+* single (after, run 3, fixed binary): 35 of 37 checks. Everything
+  required passed: catch-up 239 blocks in 28 s; follow 129 samples, lag 0;
+  SIGTERM mid-sync (block 82) and mid-follow (block 349), resumed; 656 ids
+  equal; 1,665 rows byte-identical for rs1 and rs2, also read by the C++
+  psitest; `psibase create-snapshot` of both Rust directories
+  byte-identical to the producer's (38,454,043 bytes: cross_engine.py's
+  final check); 5 stops on a signal, the longest 0.14 s; SIGKILL: store
+  refuses to open. The 2 failures are the optional C++-node-behind-rs3
+  part: the script stopped the producer while rs3 (started 435 blocks
+  behind) was still 5 blocks from the head; the node behind it had every
+  block rs3 had (651 ids equal). Script fixed to wait; the standalone
+  `through` phase passed.
+* next: single --no-through (clean final), bad, cluster.
+* bad (after, fixed binary): PASSED, 34 checks, 0 failed (the 33 as before
+  and the stop times: 5 stops, the longest 0.04 s).
+* cluster (after, fixed binary): PASSED, 17 checks, 0 failed: 79 ids equal
+  to the C++ follower's, the same 53 commits in the same order (worst
+  +0.03 s), last irreversible 78 on both, 1,000 rows byte-identical; the
+  C++ follower behind the proof-rewriting relay again committed on 8 proofs
+  of one producer repeated.
+* offline, final code: `cargo test` psinode 17 (7 replays with the capture:
+  all pass, 219 s), psinode-native 33, psinode-replay 5, psinode-net 25 (+3
+  ignored, run from `rust/`); clippy `-D warnings` clean for psinode,
+  psinode-native, psinode-difftest, psinode-net.
+
+Not done: a last full `single` run after the script was told to wait for
+the node behind `rs3` (run 3 is the record: 35 of 37, see above).
+
+
+# Progress (integration: branch `rust-node-integrate`)
+
+Started 2026-12-02 in the worktree `/Users/dlarimer/psibase-rust-integrate`
+(`rust-node` at `667e3c8ce`, merging `rust-node-sync` at `4319b6a73`).
+Updated after each step. Scratch: `/tmp/psinode-rs-integ-*` (build logs in
+`/tmp/psinode-rs-integ-build/`). Judgment calls are listed as they are made
+and end up in `NOTES.md`.
+
+## Steps
+
+| # | Step | State |
+|---|---|---|
+| 1 | merge `rust-node-sync` (six add/add conflicts in `rust/psinode`) | files resolved, build running; not committed yet |
+| 2 | the binary reads the C++ command line and config file; ported logging; "not implemented" report | not started |
+| 3 | crash recovery (SIGKILL), `database-sync` none and flush | not started |
+| 4 | threads: handles, notes, `run.rs` structure for a second subsystem | not started |
+| 5 | acceptance runs, notes, review notes | not started |
+
+## Judgment calls so far
+
+1. **Layout.** `rust/psinode` is the node (node workspace, from the sync
+   side). The `rust/` side's `rust/psinode` (program_options port, option
+   table, listen specs, host configuration JSON, config rewriting, the
+   config tool, the capture scripts, fixtures and the two offline tests)
+   became a library crate **`rust/psinode-options`**, member of `rust/`,
+   moved with `git mv` so history follows. Reason: the HTTP worker's crate
+   (`rust/psinode-http`, branch `rust-node-http`, seen read-only in its
+   worktree) depends on these modules, and the node will depend on
+   `psinode-http`; had they become modules of `rust/psinode` that would be
+   a dependency cycle. It also keeps the 301-entry corpus test out of the
+   wasmtime build. `rust/psinode` re-exports the modules, so
+   `psinode::options` etc. still name them.
+   `psinode::run::prepare` of the `rust/` side is now
+   `psinode_options::startup::prepare`.
