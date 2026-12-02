@@ -41,6 +41,13 @@ namespace SystemService::http_detail
    /// depend on who asks or when (no credential reaches it), so it may be
    /// kept: 7200 is the longest Chromium keeps one; Firefox allows a day.
    /// A browser keeps it per (asking origin, address), in memory only.
+   ///
+   /// A preflight's answer is not an authorization: it decides only whether
+   /// the browser sends the real request, which still meets the gate and
+   /// the service. So an answer kept after a policy changed (an app closed
+   /// its host, an origin is no longer allowed) loses nothing the node
+   /// enforces. A service that wants a shorter life names it in its own
+   /// answer, and that is left as it is.
    inline constexpr std::string_view preflightMaxAge = "7200";
 
    /// Says how long the answer to a preflight may be kept, unless the
