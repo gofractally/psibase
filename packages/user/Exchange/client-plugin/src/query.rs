@@ -139,6 +139,23 @@ pub fn own(list: &str, user: &str, market: u64, reach: &Reach) -> Result<String,
     ))
 }
 
+/// The first rows of all five of the user's lists, in one query (so that
+/// they are of one block), with the figures the events are folded into.
+pub fn own_all(user: &str, first: u32) -> Result<String, String> {
+    if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("not an account".to_string());
+    }
+    let list = |name: &str, fields: &str| format!(r#"{name}(user:"{user}", first:{first}){{edges{{node{{{fields}}}}} pageInfo{{hasNextPage}}}}"#);
+    Ok(format!(
+        "query{{{} {} {} {} {}}}",
+        list("orders", "market bid price generation shares debt levelOutgoing levelShares levelIndex active"),
+        list("stops", "generation market sellBase trigger status claimableInput claimableOutput originalInput"),
+        list("loans", "market long price generation units collateralUnit faceUnit active claimableSurplus"),
+        list("lenders", "market base shares"),
+        list("liquidity", "market shares"),
+    ))
+}
+
 // ---- answers ----
 
 /// An answer's `data`, or the service's word for why there is none.
@@ -159,7 +176,7 @@ pub fn num(v: &Value) -> u128 {
     }
 }
 
-fn n64(v: &Value) -> u64 {
+pub fn n64(v: &Value) -> u64 {
     num(v).min(u64::MAX as u128) as u64
 }
 

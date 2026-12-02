@@ -1,0 +1,701 @@
+//! Tickets: what a person fills in (amounts and prices as text), turned
+//! into the service's units and one command, with what it would do said
+//! first. Integers end to end; nothing here asks anybody anything.
+//!
+//! These are the web page's rules (`ui/src/amounts.js`, `order-book.js`,
+//! `stop-orders.js` and its ticket), written once here so that the
+//! terminal and the page send the same figures. An estimate is of what
+//! the plugin holds when it is made: it is never shown as a result.
+
+use crate::api::{Draft, Estimate, Line, Market, Token};
+use crate::logic::{amount, bar_label, decimal, price_text};
+
+/// The most one commitment may be: the service's amounts are 40 bits.
+pub const COMMITTED_MAX: u128 = (1 << 40) - 1;
+/// How many levels and liquidations one market order may cross.
+pub const TRADE_EVENTS: u32 = 128;
+/// How many liquidations one `liquidate` processes.
+pub const LIQUIDATE_EVENTS: u32 = 64;
+
+/// What a ticket sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Send {
+    /// One action of the exchange: its name and packed arguments.
+    Action(&'static str, Vec<u8>),
+    /// The wallet's transfer into, or out of, the user's trading balance.
+    Deposit { token: u32, units: u64 },
+    Withdraw { token: u32, units: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub lines: Vec<Line>,
+    pub action: String,
+    /// The amount as understood, written plainly.
+    pub amount: String,
+    pub send: Send,
+}
+
+/// What a ticket is read against: the market as held, the balance it
+/// would spend from, the tokens it names where it names any.
+#[derive(Default)]
+pub struct Context<'a> {
+    pub market: Option<&'a Market>,
+    /// The trading balance of the token the ticket spends, where held.
+    pub available: Option<u128>,
+    /// `create_market`: base and quote; `deposit`, `withdraw`: the token.
+    pub token: Option<&'a Token>,
+    pub other: Option<&'a Token>,
+    /// The user has an armed stop at this market, side and trigger.
+    pub joins_a_stop: bool,
+}
+
+type Fallible<T> = Result<T, String>;
+
+fn line(label: &str, text: impl Into<String>) -> Line {
+    Line { label: label.to_string(), text: text.into() }
+}
+
+fn with(value: u128, token: &Token) -> String {
+    format!("{} {}", amount(value, token), token.symbol)
+}
+
+/// An amount written plainly: no grouping, trailing zeros dropped.
+pub fn plain(value: u128, precision: u8) -> String {
+    decimal(value, precision, precision).replace(',', "")
+}
+
+/// A decimal number as a person writes it, in the smallest unit of
+/// `precision` places.
+pub fn atoms(text: &str, precision: u8, name: &str, allow_zero: bool) -> Fallible<u128> {
+    let text: String = text.trim().chars().filter(|c| *c != ',').collect();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(fraction) || (text.contains('.') && fraction.is_empty()) {
+        return Err(format!("{name} must be a positive decimal number."));
+    }
+    if fraction.len() > precision as usize {
+        return Err(format!("{name} supports at most {precision} decimal places."));
+    }
+    let scale = 10u128.pow(precision as u32);
+    let padded = format!("{fraction:0<width$}", width = precision as usize);
+    let value = whole
+        .parse::<u128>()
+        .ok()
+        .and_then(|w| w.checked_mul(scale))
+        .and_then(|w| w.checked_add(padded.parse::<u128>().unwrap_or(0)))
+        .filter(|v| *v <= u64::MAX as u128)
+        .ok_or_else(|| format!("{name} is outside the allowed range."))?;
+    if value == 0 && !allow_zero {
+        return Err(format!("{name} is outside the allowed range."));
+    }
+    Ok(value)
+}
+
+/// An amount, or a percentage of what is available.
+fn amount_of(text: &str, precision: u8, name: &str, available: Option<u128>) -> Fallible<u128> {
+    match text.trim().strip_suffix('%') {
+        Some(percent) => {
+            let hundredths = atoms(percent, 2, "Percentage", false)?;
+            if hundredths > 10_000 {
+                return Err("Choose a percentage up to 100%.".to_string());
+            }
+            let available = available.ok_or("What is available is not known: write the amount.")?;
+            Ok(available * hundredths / 10_000)
+        }
+        None => atoms(text, precision, name, false),
+    }
+}
+
+fn committed(value: u128, name: &str) -> Fallible<u64> {
+    if value == 0 || value > COMMITTED_MAX {
+        return Err(format!("{name} is too large for this market."));
+    }
+    Ok(value as u64)
+}
+
+/// A price as a person writes it, in the market's ticks.
+pub fn price_ticks(text: &str, market: &Market) -> Fallible<u64> {
+    let numerator = atoms(text, market.quote.precision, "Price", false)? * market.base_lot as u128;
+    let denominator = market.quote_tick as u128 * 10u128.pow(market.base.precision as u32);
+    if denominator == 0 || numerator % denominator != 0 {
+        return Err(format!("Price must be an exact multiple of this market's price step ({} {}).", market.price_step, market.quote.symbol));
+    }
+    u64::try_from(numerator / denominator).ok().filter(|t| *t > 0).ok_or_else(|| "Price is outside the allowed range.".to_string())
+}
+
+fn ticks_of(draft: &Draft, market: &Market) -> Fallible<u64> {
+    if draft.ticks > 0 {
+        Ok(draft.ticks)
+    } else {
+        price_ticks(&draft.price, market)
+    }
+}
+
+fn k_of(market: &Market) -> u128 {
+    market.k.parse().unwrap_or(0)
+}
+
+/// What the relay alone pays for `input`.
+pub fn relay_output(market: &Market, sell_base: bool, input: u128) -> u128 {
+    let (reserve_in, reserve_out) = if sell_base { (market.x, market.y) } else { (market.y, market.x) };
+    let denominator = reserve_in as u128 + input;
+    if denominator == 0 {
+        return 0;
+    }
+    let remaining = k_of(market).div_ceil(denominator);
+    (reserve_out as u128).saturating_sub(remaining)
+}
+
+/// A stop's trigger must not be reached already: the service's own
+/// comparison of reserves, with its rounding.
+pub fn stop_trigger(trigger: u64, market: &Market, sell_base: bool) -> Fallible<u64> {
+    let native = trigger as u128 * market.quote_tick as u128;
+    if trigger == 0 {
+        return Err("Trigger price must be positive.".to_string());
+    }
+    if trigger > u32::MAX as u64 || native > COMMITTED_MAX || market.base_lot == 0 {
+        return Err("Trigger price is outside this market's range.".to_string());
+    }
+    let k = k_of(market);
+    let target = if sell_base { k.checked_mul(market.base_lot as u128).map(|v| v / native) } else { k.checked_mul(native).map(|v| v / market.base_lot as u128) }
+        .ok_or("Trigger price is outside this market's range.")?;
+    // The whole root of `target`.
+    let (mut low, mut high) = (0u128, 1u128 << 64);
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if middle <= target / middle {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    if low < 1 || low > COMMITTED_MAX {
+        return Err("Choose a trigger closer to the current market price.".to_string());
+    }
+    if low <= (if sell_base { market.x } else { market.y }) as u128 {
+        return Err(if sell_base { "A sell stop must trigger further below the current market price." } else { "A buy stop must trigger further above the current market price." }.to_string());
+    }
+    Ok(trigger)
+}
+
+/// Why a market takes no new credit; empty: it does.
+fn no_credit(market: &Market) -> &'static str {
+    if market.funding_paused {
+        "New funding is paused: this market's token backing is not what it should be. What is open can still be closed."
+    } else if !market.margin_enabled {
+        "This book is spot only: margin and lending need a market made of tokens nobody can recall or change."
+    } else {
+        ""
+    }
+}
+
+fn open_market<'a>(context: &Context<'a>) -> Fallible<&'a Market> {
+    context.market.ok_or_else(|| "Open a market first.".to_string())
+}
+
+/// The token a ticket spends from the trading balance, where it is one.
+pub fn spends<'a>(draft: &Draft, market: Option<&'a Market>) -> Option<&'a Token> {
+    let m = market?;
+    match draft.kind.as_str() {
+        "market" | "limit" | "stop" => Some(if draft.side { &m.quote } else { &m.base }),
+        "borrow" | "lend" => Some(if draft.side { &m.base } else { &m.quote }),
+        "repay" => Some(if draft.side { &m.quote } else { &m.base }),
+        "add_liquidity" => Some(&m.base),
+        _ => None,
+    }
+}
+
+/// What a ticket's button says.
+pub fn action(draft: &Draft, market: Option<&Market>) -> String {
+    let base = market.map_or("", |m| m.base.symbol.as_str());
+    let side = |yes: &str, no: &str| if draft.side { yes.to_string() } else { no.to_string() };
+    match draft.kind.as_str() {
+        "market" | "limit" => format!("{} {base}", side("Buy", "Sell")),
+        "stop" => format!("Place {} stop", side("buy", "sell")),
+        "borrow" => format!("Borrow {}", market.map_or("", |m| if draft.side { m.quote.symbol.as_str() } else { m.base.symbol.as_str() })),
+        "repay" => "Repay and release collateral".to_string(),
+        "lend" => "Lend".to_string(),
+        "unlend" => "Take back".to_string(),
+        "add_liquidity" => "Add liquidity".to_string(),
+        "remove_liquidity" => "Remove liquidity".to_string(),
+        "create_market" => "Create market".to_string(),
+        "deposit" => "Deposit".to_string(),
+        "withdraw" => "Withdraw".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A ticket read in full: what it would do and what it sends, or why it
+/// cannot be sent.
+pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
+    let done = |lines: Vec<Line>, amount: String, send: Send| Ok(Plan { lines, action: action(draft, context.market), amount, send });
+    match draft.kind.as_str() {
+        "market" => {
+            let m = open_market(context)?;
+            if m.funding_paused {
+                return Err(no_credit(m).to_string());
+            }
+            let sell = !draft.side;
+            let (input, output) = if sell { (&m.base, &m.quote) } else { (&m.quote, &m.base) };
+            let spend = committed(amount_of(&draft.amount, input.precision, "Amount", context.available)?, "Amount")?;
+            let slip = atoms(if draft.second.trim().is_empty() { "1" } else { &draft.second }, 2, "Slippage", true)?;
+            if slip > 5000 {
+                return Err("Slippage must be 50% or less.".to_string());
+            }
+            let expected = relay_output(m, sell, spend as u128);
+            let minimum = expected * (10_000 - slip) / 10_000;
+            if minimum < 1 || minimum > u64::MAX as u128 {
+                return Err("Order is too small for a nonzero minimum output.".to_string());
+            }
+            done(
+                vec![
+                    line(if sell { "You sell" } else { "You spend" }, with(spend as u128, input)),
+                    line("Estimated receive", with(expected, output)),
+                    line("Minimum receive", with(minimum, output)),
+                    line("Trading fee", "0%"),
+                ],
+                plain(spend as u128, input.precision),
+                Send::Action("trade", psio::to_pssz(&(m.id, sell, spend, minimum as u64, TRADE_EVENTS))),
+            )
+        }
+        "limit" => {
+            let m = open_market(context)?;
+            if m.funding_paused {
+                return Err(no_credit(m).to_string());
+            }
+            let p = ticks_of(draft, m)?;
+            let (lot, per_lot) = (m.base_lot as u128, p as u128 * m.quote_tick as u128);
+            let size = match draft.amount.trim().strip_suffix('%') {
+                // A part of what is available, in whole lots.
+                Some(_) => {
+                    let part = amount_of(&draft.amount, 0, "Size", context.available)?;
+                    if draft.side { part / per_lot * lot } else { part / lot * lot }
+                }
+                None => atoms(&draft.amount, m.base.precision, "Size", false)?,
+            };
+            if size == 0 || size % lot != 0 {
+                return Err(format!("Order size must be a multiple of this market's smallest size ({} {}).", m.min_size, m.base.symbol));
+            }
+            let total = size / lot * per_lot;
+            let commits = committed(if draft.side { total } else { size }, "Order")?;
+            done(
+                vec![
+                    line("Limit price", format!("{} {}", price_text(p as u128, m), m.quote.symbol)),
+                    line("Size", with(size, &m.base)),
+                    line("Order value", with(total, &m.quote)),
+                    line("Trading fee", "0%"),
+                ],
+                plain(size, m.base.precision),
+                Send::Action("limit", psio::to_pssz(&(m.id, draft.side, p, commits))),
+            )
+        }
+        "stop" => {
+            let m = open_market(context)?;
+            if m.funding_paused {
+                return Err(no_credit(m).to_string());
+            }
+            let sell = !draft.side;
+            let input = if sell { &m.base } else { &m.quote };
+            let trigger = stop_trigger(ticks_of(draft, m)?, m, sell)?;
+            let reserve = committed(amount_of(&draft.amount, input.precision, "Amount", context.available)?, "Amount")?;
+            let minimum = if context.joins_a_stop {
+                1
+            } else if sell {
+                m.base_lot as u128
+            } else {
+                trigger as u128 * m.quote_tick as u128
+            };
+            if (reserve as u128) < minimum {
+                return Err(format!("Minimum amount at this stop price: {}.", with(minimum, input)));
+            }
+            done(
+                vec![
+                    line("Trigger", format!("At or {} {} {}", if sell { "below" } else { "above" }, price_text(trigger as u128, m), m.quote.symbol)),
+                    line("Minimum amount at this stop price", with(minimum, input)),
+                    line("Amount reserved", with(reserve as u128, input)),
+                    line("Execution", "Market order on trigger"),
+                    line("Unfilled amount", "Returned to your trading balance when claimed"),
+                ],
+                plain(reserve as u128, input.precision),
+                Send::Action("stop", psio::to_pssz(&(m.id, sell, trigger, reserve))),
+            )
+        }
+        "borrow" => {
+            let m = open_market(context)?;
+            if !no_credit(m).is_empty() {
+                return Err(no_credit(m).to_string());
+            }
+            let long = draft.side;
+            let p = ticks_of(draft, m)?;
+            let per_lot = p as u128 * m.quote_tick as u128;
+            let (pledge, debt) = if long { (&m.base, &m.quote) } else { (&m.quote, &m.base) };
+            let (collateral_unit, face_unit) = if long { (2 * m.base_lot as u128, per_lot) } else { (2 * per_lot, m.base_lot as u128) };
+            let collateral = match draft.amount.trim().strip_suffix('%') {
+                Some(_) => amount_of(&draft.amount, 0, "Collateral", context.available)? / collateral_unit * collateral_unit,
+                None => atoms(&draft.amount, pledge.precision, "Collateral", false)?,
+            };
+            if collateral == 0 || collateral % collateral_unit != 0 {
+                return Err(format!("Collateral must be a multiple of {}.", with(collateral_unit, pledge)));
+            }
+            let units = collateral / collateral_unit;
+            committed(collateral, "Loan collateral")?;
+            let face = committed(units * face_unit, "Loan face debt")? as u128;
+            let fee = face_unit.div_ceil(100);
+            if fee >= face_unit {
+                return Err("This price is too small to lend at in this market.".to_string());
+            }
+            let mut lines = vec![
+                line("Liquidated at", format!("{} {}", price_text(p as u128, m), m.quote.symbol)),
+                line("Collateral locked", with(collateral, pledge)),
+                line("You receive", with(face - fee * units, debt)),
+                line("Amount owed", with(face, debt)),
+            ];
+            if m.maturity > 0 {
+                lines.push(line("Credit maturity", bar_label(m.maturity, 86_400)));
+            }
+            done(lines, plain(collateral, pledge.precision), Send::Action("borrow", psio::to_pssz(&(m.id, long, p, units as u64))))
+        }
+        "repay" => {
+            let m = open_market(context)?;
+            let long = draft.side;
+            let p = ticks_of(draft, m)?;
+            let per_lot = p as u128 * m.quote_tick as u128;
+            let (pledge, debt) = if long { (&m.base, &m.quote) } else { (&m.quote, &m.base) };
+            let (collateral_unit, face_unit) = if long { (2 * m.base_lot as u128, per_lot) } else { (2 * per_lot, m.base_lot as u128) };
+            let units = if draft.amount.trim().is_empty() {
+                draft.owned as u128
+            } else {
+                let repaid = atoms(&draft.amount, debt.precision, "Repayment", false)?;
+                if face_unit == 0 || repaid % face_unit != 0 {
+                    return Err(format!("Repayment must be a multiple of {}.", with(face_unit, debt)));
+                }
+                repaid / face_unit
+            };
+            if units == 0 || (draft.owned > 0 && units > draft.owned as u128) || units > u64::MAX as u128 {
+                return Err("Repayment is more than is owed.".to_string());
+            }
+            done(
+                vec![line("You repay", with(units * face_unit, debt)), line("Collateral released", with(units * collateral_unit, pledge))],
+                plain(units * face_unit, debt.precision),
+                Send::Action("repay", psio::to_pssz(&(m.id, long, p, units as u64))),
+            )
+        }
+        "lend" => {
+            let m = open_market(context)?;
+            if !no_credit(m).is_empty() {
+                return Err(no_credit(m).to_string());
+            }
+            let token = if draft.side { &m.base } else { &m.quote };
+            let lent = committed(amount_of(&draft.amount, token.precision, "Amount", context.available)?, "Amount")?;
+            done(
+                vec![line("You lend", with(lent as u128, token)), line("To", format!("the {} lending vault of {}", token.symbol, m.pair))],
+                plain(lent as u128, token.precision),
+                Send::Action("lend", psio::to_pssz(&(m.id, draft.side, lent))),
+            )
+        }
+        "unlend" => {
+            let m = open_market(context)?;
+            let token = if draft.side { &m.base } else { &m.quote };
+            let (supply, vault, debt) =
+                if draft.side { (m.lending_base, m.vault_base, m.debt_base) } else { (m.lending_quote, m.vault_quote, m.debt_quote) };
+            let (supply, nav, owned) = (supply.max(1) as u128, vault as u128 + debt as u128, draft.owned as u128);
+            let maximum = owned * nav / supply;
+            let shares = if draft.amount.trim().is_empty() {
+                owned
+            } else {
+                let wanted = atoms(&draft.amount, token.precision, "Amount", false)?;
+                if wanted > maximum {
+                    return Err("Withdrawal exceeds your lending balance.".to_string());
+                }
+                if wanted == maximum { owned } else { wanted * supply / nav.max(1) }
+            };
+            if shares == 0 || shares > u64::MAX as u128 {
+                return Err("Withdrawal amount is too small.".to_string());
+            }
+            done(
+                vec![line("You receive", with(shares * nav / supply, token)), line("From", format!("the {} lending vault's cash", token.symbol))],
+                plain(shares * nav / supply, token.precision),
+                Send::Action("unlend", psio::to_pssz(&(m.id, draft.side, shares as u64))),
+            )
+        }
+        "add_liquidity" => {
+            let m = open_market(context)?;
+            if m.funding_paused {
+                return Err(no_credit(m).to_string());
+            }
+            let base = amount_of(&draft.amount, m.base.precision, "Amount", context.available)?;
+            if m.x == 0 || m.lp_supply == 0 {
+                return Err("This market's relay is empty.".to_string());
+            }
+            let supply = m.lp_supply as u128;
+            let shares = committed(base * supply / m.x as u128, "Liquidity amount")?;
+            let shares_wide = shares as u128;
+            done(
+                vec![
+                    line("Required base", with((shares_wide * m.x as u128).div_ceil(supply), &m.base)),
+                    line("Required quote", with((shares_wide * m.y as u128).div_ceil(supply), &m.quote)),
+                ],
+                plain(base, m.base.precision),
+                Send::Action("addliq", psio::to_pssz(&(m.id, shares))),
+            )
+        }
+        "remove_liquidity" => {
+            let m = open_market(context)?;
+            let percent = atoms(if draft.amount.trim().is_empty() { "100" } else { draft.amount.trim().trim_end_matches('%') }, 2, "Percentage", false)?;
+            if percent > 10_000 {
+                return Err("Choose a percentage up to 100%.".to_string());
+            }
+            let shares = draft.owned as u128 * percent / 10_000;
+            if shares == 0 {
+                return Err("This amount is too small to withdraw.".to_string());
+            }
+            let supply = m.lp_supply.max(1) as u128;
+            done(
+                vec![line("You receive", with(shares * m.x as u128 / supply, &m.base)), line("Plus", with(shares * m.y as u128 / supply, &m.quote))],
+                plain(percent, 2),
+                Send::Action("remliq", psio::to_pssz(&(m.id, shares as u64))),
+            )
+        }
+        "create_market" => {
+            let (Some(base), Some(quote)) = (context.token, context.other) else {
+                return Err("Give the numbers of two tokens.".to_string());
+            };
+            if base.id == quote.id {
+                return Err("Choose two different tokens.".to_string());
+            }
+            let lot = committed(atoms(&draft.lot, base.precision, "Smallest order", false)?, "Smallest order")?;
+            let step = atoms(&draft.price, quote.precision, "Price step", false)?;
+            let scale = 10u128.pow(base.precision as u32);
+            if step * lot as u128 % scale != 0 {
+                return Err("The price step is too small for this smallest order.".to_string());
+            }
+            let tick = committed(step * lot as u128 / scale, "Price step")?;
+            let base_reserve = committed(atoms(&draft.amount, base.precision, "Base reserve", false)?, "Base reserve")?;
+            let quote_reserve = committed(atoms(&draft.second, quote.precision, "Quote reserve", false)?, "Quote reserve")?;
+            let opening = quote_reserve as u128 * scale / base_reserve as u128;
+            done(
+                vec![
+                    line("Market", format!("{}/{}", base.symbol, quote.symbol)),
+                    line("Opening price", format!("{} {}", decimal(opening, quote.precision, quote.precision.min(6)), quote.symbol)),
+                    line("Smallest order", with(lot as u128, base)),
+                    line("Price step", with(step, quote)),
+                    line("Funded from", "your trading balances of the two tokens"),
+                ],
+                plain(base_reserve as u128, base.precision),
+                Send::Action("create", psio::to_pssz(&(base.id, quote.id, base_reserve, quote_reserve, lot, tick))),
+            )
+        }
+        "deposit" | "withdraw" => {
+            let token = context.token.ok_or_else(|| format!("there is no token {}", draft.token))?;
+            let deposit = draft.kind == "deposit";
+            let units = amount_of(&draft.amount, token.precision, "Amount", if deposit { None } else { context.available })? as u64;
+            let (wallet, trading) = ("your wallet balance", "your trading balance at the exchange");
+            done(
+                vec![
+                    line(if deposit { "You deposit" } else { "You withdraw" }, with(units as u128, token)),
+                    line("From", if deposit { wallet } else { trading }),
+                    line("To", if deposit { trading } else { wallet }),
+                    line("Asked by", "your client: the transfer is the wallet's, in one transaction"),
+                ],
+                plain(units as u128, token.precision),
+                if deposit { Send::Deposit { token: token.id, units } } else { Send::Withdraw { token: token.id, units } },
+            )
+        }
+        _ => Err("no such ticket".to_string()),
+    }
+}
+
+/// A ticket's estimate: its plan's lines, or its problem.
+pub fn estimate(draft: &Draft, context: &Context) -> Estimate {
+    let available = match (context.available, spends(draft, context.market).or(if draft.kind == "withdraw" { context.token } else { None })) {
+        (Some(held), Some(token)) => with(held, token),
+        _ => String::new(),
+    };
+    match plan(draft, context) {
+        Ok(plan) => Estimate { lines: plan.lines, problem: String::new(), available, amount: plan.amount, action: plan.action },
+        Err(problem) => Estimate { lines: Vec::new(), problem, available, amount: String::new(), action: action(draft, context.market) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logic::finish;
+
+    fn btc_usd() -> Market {
+        finish(Market {
+            id: 7,
+            base: Token { id: 2, symbol: "BTC".to_string(), precision: 8 },
+            quote: Token { id: 3, symbol: "USD".to_string(), precision: 4 },
+            base_lot: 10_000, // 0.0001 BTC
+            quote_tick: 1,    // 1 USD a BTC
+            x: 200_000_000,   // 2 BTC
+            y: 1_300_000_000, // 130,000 USD
+            k: (200_000_000u128 * 1_300_000_000).to_string(),
+            lp_supply: 1_000_000,
+            margin_enabled: true,
+            lending_quote: 1000,
+            vault_quote: 1500,
+            debt_quote: 500,
+            maturity: 1_795_000_000,
+            ..Market::default()
+        })
+    }
+
+    fn draft(kind: &str, side: bool, price: &str, amount: &str) -> Draft {
+        Draft { kind: kind.to_string(), market: 7, side, price: price.to_string(), amount: amount.to_string(), ..Draft::default() }
+    }
+
+    fn sent(plan: &Plan) -> (&'static str, Vec<u8>) {
+        match &plan.send {
+            Send::Action(name, args) => (name, args.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn text(lines: &[Line], label: &str) -> String {
+        lines.iter().find(|l| l.label == label).map(|l| l.text.clone()).unwrap_or_else(|| panic!("no {label} in {lines:?}"))
+    }
+
+    #[test]
+    fn an_amount_is_read_as_people_write_it() {
+        assert_eq!(atoms("1.5", 4, "Amount", false), Ok(15_000));
+        assert_eq!(atoms("12,345.6789", 4, "Amount", false), Ok(123_456_789));
+        assert_eq!(atoms("0", 4, "Amount", true), Ok(0));
+        assert!(atoms("0", 4, "Amount", false).is_err());
+        assert_eq!(atoms("1.00001", 4, "Amount", false), Err("Amount supports at most 4 decimal places.".to_string()));
+        for bad in ["", ".5", "1.", "-1", "1e3", "abc", "99999999999999999999999"] {
+            assert!(atoms(bad, 4, "Amount", false).is_err(), "{bad}");
+        }
+        assert_eq!(plain(123_450_000, 4), "12345");
+        let m = btc_usd();
+        assert_eq!(price_ticks("64,990", &m), Ok(64_990));
+        assert!(price_ticks("64990.5", &m).unwrap_err().contains("price step (1 USD)"));
+    }
+
+    #[test]
+    fn a_market_order_says_what_the_relay_pays_and_sends_its_minimum() {
+        let m = btc_usd();
+        let context = Context { market: Some(&m), available: Some(500_000_000), ..Context::default() };
+        // Selling 0.001 BTC: the relay pays 64.9996 USD (rounded down).
+        let mut d = draft("market", false, "", "0.001");
+        d.second = "1.00".to_string();
+        let plan = plan(&d, &context).unwrap();
+        let expected = relay_output(&m, true, 100_000);
+        assert_eq!(expected, 649_675);
+        assert_eq!(text(&plan.lines, "Estimated receive"), "64.9675 USD");
+        assert_eq!(text(&plan.lines, "Minimum receive"), "64.3178 USD");
+        assert_eq!(sent(&plan), ("trade", psio::to_pssz(&(7u64, true, 100_000u64, 643_178u64, TRADE_EVENTS))));
+        // Buying: the amount is the quote to spend. Half of what is available.
+        let plan = super::plan(&draft("market", true, "", "50%"), &context).unwrap();
+        assert_eq!(plan.amount, "25000");
+        assert_eq!(sent(&plan).0, "trade");
+        assert_eq!(text(&plan.lines, "You spend"), "25,000 USD");
+        // Refusals, in words.
+        d.second = "51".to_string();
+        assert_eq!(super::plan(&d, &context).unwrap_err(), "Slippage must be 50% or less.");
+        assert_eq!(super::plan(&draft("market", true, "", "0.0001"), &context).unwrap_err(), "Order is too small for a nonzero minimum output.");
+        assert_eq!(super::plan(&draft("market", false, "", "50%"), &Context { market: Some(&m), ..Context::default() }).unwrap_err(), "What is available is not known: write the amount.");
+        assert_eq!(super::plan(&draft("market", false, "", "1"), &Context::default()).unwrap_err(), "Open a market first.");
+        let e = estimate(&draft("market", false, "", "x"), &context);
+        assert_eq!((e.problem.as_str(), e.available.as_str(), e.action.as_str()), ("Amount must be a positive decimal number.", "5 BTC", "Sell BTC"));
+    }
+
+    #[test]
+    fn a_limit_order_is_whole_lots_at_a_whole_step() {
+        let m = btc_usd();
+        let context = Context { market: Some(&m), available: Some(1_000_000), ..Context::default() };
+        // A bid commits quote: 0.0005 BTC at 64,000 is 32 USD.
+        let plan = plan(&draft("limit", true, "64000", "0.0005"), &context).unwrap();
+        assert_eq!(sent(&plan), ("limit", psio::to_pssz(&(7u64, true, 64_000u64, 320_000u64))));
+        assert_eq!(text(&plan.lines, "Order value"), "32 USD");
+        // An ask commits base; a price from a book's row comes in ticks.
+        let mut d = draft("limit", false, "", "0.0007");
+        d.ticks = 66_000;
+        assert_eq!(sent(&super::plan(&d, &context).unwrap()), ("limit", psio::to_pssz(&(7u64, false, 66_000u64, 70_000u64))));
+        // All of 100 USD available at 64,000: 15 lots (96 USD).
+        let plan = super::plan(&draft("limit", true, "64000", "100%"), &context).unwrap();
+        assert_eq!((plan.amount.as_str(), text(&plan.lines, "Order value")), ("0.0015", "96 USD".to_string()));
+        assert!(super::plan(&draft("limit", true, "64000", "0.00015"), &context).unwrap_err().contains("smallest size (0.0001 BTC)"));
+    }
+
+    #[test]
+    fn a_stop_is_refused_where_its_trigger_is_already_reached() {
+        let m = btc_usd();
+        let context = Context { market: Some(&m), ..Context::default() };
+        // The relay is at 65,000: a sell stop triggers below, a buy stop above.
+        let plan = plan(&draft("stop", false, "60000", "0.0003"), &context).unwrap();
+        assert_eq!(sent(&plan), ("stop", psio::to_pssz(&(7u64, true, 60_000u64, 30_000u64))));
+        assert_eq!(text(&plan.lines, "Trigger"), "At or below 60,000 USD");
+        assert_eq!(super::plan(&draft("stop", false, "66000", "0.0003"), &context).unwrap_err(), "A sell stop must trigger further below the current market price.");
+        assert_eq!(super::plan(&draft("stop", true, "64000", "10"), &context).unwrap_err(), "A buy stop must trigger further above the current market price.");
+        // A buy stop reserves quote: at least one lot's worth at the trigger.
+        assert_eq!(super::plan(&draft("stop", true, "70000", "6"), &context).unwrap_err(), "Minimum amount at this stop price: 7 USD.");
+        assert!(super::plan(&draft("stop", true, "70000", "7"), &context).is_ok());
+        // Joining an armed stop of one's own takes any amount.
+        assert!(super::plan(&draft("stop", true, "70000", "6"), &Context { joins_a_stop: true, ..Context { market: Some(&m), ..Context::default() } }).is_ok());
+    }
+
+    #[test]
+    fn margin_lending_and_liquidity_in_the_services_units() {
+        let m = btc_usd();
+        let context = Context { market: Some(&m), ..Context::default() };
+        // Long at 50,000: a unit pledges two lots and owes one lot's price.
+        let plan = plan(&draft("borrow", true, "50000", "0.0006"), &context).unwrap();
+        assert_eq!(sent(&plan), ("borrow", psio::to_pssz(&(7u64, true, 50_000u64, 3u64))));
+        assert_eq!((text(&plan.lines, "Amount owed"), text(&plan.lines, "You receive")), ("15 USD".to_string(), "14.85 USD".to_string()));
+        assert_eq!(text(&plan.lines, "Credit maturity"), "2026-11-18");
+        assert_eq!(super::plan(&draft("borrow", true, "50000", "0.0005"), &context).unwrap_err(), "Collateral must be a multiple of 0.0002 BTC.");
+        // Repaying all of it: the row's units.
+        let mut d = draft("repay", true, "", "");
+        (d.ticks, d.owned) = (50_000, 3);
+        let plan = super::plan(&d, &context).unwrap();
+        assert_eq!(sent(&plan), ("repay", psio::to_pssz(&(7u64, true, 50_000u64, 3u64))));
+        assert_eq!((text(&plan.lines, "You repay"), text(&plan.lines, "Collateral released")), ("15 USD".to_string(), "0.0006 BTC".to_string()));
+        d.amount = "10".to_string();
+        assert_eq!(sent(&super::plan(&d, &context).unwrap()).1, psio::to_pssz(&(7u64, true, 50_000u64, 2u64)));
+        d.amount = "20".to_string();
+        assert_eq!(super::plan(&d, &context).unwrap_err(), "Repayment is more than is owed.");
+        // Lending and taking back: 10 of 1000 shares of a vault worth 2000.
+        assert_eq!(sent(&super::plan(&draft("lend", false, "", "100"), &context).unwrap()), ("lend", psio::to_pssz(&(7u64, false, 1_000_000u64))));
+        let mut d = draft("unlend", false, "", "");
+        d.owned = 10;
+        let plan = super::plan(&d, &context).unwrap();
+        assert_eq!((sent(&plan), text(&plan.lines, "You receive")), (("unlend", psio::to_pssz(&(7u64, false, 10u64))), "0.002 USD".to_string()));
+        d.amount = "0.001".to_string();
+        assert_eq!(sent(&super::plan(&d, &context).unwrap()).1, psio::to_pssz(&(7u64, false, 5u64)));
+        // Liquidity: 0.002 BTC of 2 is a thousandth of the relay.
+        let plan = super::plan(&draft("add_liquidity", false, "", "0.002"), &context).unwrap();
+        assert_eq!(sent(&plan), ("addliq", psio::to_pssz(&(7u64, 1000u64))));
+        assert_eq!((text(&plan.lines, "Required base"), text(&plan.lines, "Required quote")), ("0.002 BTC".to_string(), "130 USD".to_string()));
+        let mut d = draft("remove_liquidity", false, "", "50");
+        d.owned = 1000;
+        assert_eq!(sent(&super::plan(&d, &context).unwrap()), ("remliq", psio::to_pssz(&(7u64, 500u64))));
+        // A spot-only market takes no credit, in words.
+        let spot = Market { margin_enabled: false, ..btc_usd() };
+        assert!(super::plan(&draft("lend", false, "", "100"), &Context { market: Some(&spot), ..Context::default() }).unwrap_err().starts_with("This book is spot only"));
+    }
+
+    #[test]
+    fn a_new_market_and_funds() {
+        let (btc, usd) = (btc_usd().base, btc_usd().quote);
+        let context = Context { token: Some(&btc), other: Some(&usd), ..Context::default() };
+        let mut d = draft("create_market", false, "1", "0.01");
+        (d.second, d.lot) = ("650".to_string(), "0.0001".to_string());
+        let plan = plan(&d, &context).unwrap();
+        // A lot of 0.0001 BTC and a step of 1 USD a BTC: one tick is 0.0001 USD a lot.
+        assert_eq!(sent(&plan), ("create", psio::to_pssz(&(2u32, 3u32, 1_000_000u64, 6_500_000u64, 10_000u64, 1u64))));
+        assert_eq!(text(&plan.lines, "Opening price"), "65,000 USD");
+        d.price = "0.5".to_string();
+        assert_eq!(super::plan(&d, &context).unwrap_err(), "The price step is too small for this smallest order.");
+        assert_eq!(super::plan(&d, &Context { token: Some(&btc), other: Some(&btc), ..Context::default() }).unwrap_err(), "Choose two different tokens.");
+        // Funds: the wallet's transfer, in the token's units.
+        let context = Context { token: Some(&btc), available: Some(10_000), ..Context::default() };
+        let plan = super::plan(&draft("deposit", false, "", "0.00012345"), &context).unwrap();
+        assert_eq!(plan.send, Send::Deposit { token: 2, units: 12_345 });
+        assert_eq!(super::plan(&draft("withdraw", false, "", "25%"), &context).unwrap().send, Send::Withdraw { token: 2, units: 2_500 });
+        assert!(super::plan(&draft("deposit", false, "", "25%"), &context).is_err(), "the wallet's balance is not the exchange's to know");
+        assert_eq!(estimate(&draft("withdraw", false, "", "1"), &context).available, "0.0001 BTC");
+    }
+}
