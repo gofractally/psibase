@@ -285,10 +285,12 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     // The symbol service holds the NFT, as for every symbol on a token.
     assert_eq!(owner_of(&chain, nft), Wrapper::SERVICE);
     // The price went to the symbol service; the rest is still alice's.
-    assert_eq!(read_tokens.getBalance(net, Wrapper::SERVICE).get()?.value, 5000);
-    assert_eq!(read_tokens.getBalance(net, alice).get()?.value, 94_000);
+    // (A balance is read by its own account: the ledger tells nobody else.)
+    let symbol_reads = ::tokens2::Wrapper::push_from(&chain, Wrapper::SERVICE);
+    assert_eq!(symbol_reads.getBalance(net, Wrapper::SERVICE).get()?.value, 5000);
+    assert_eq!(tokens.getBalance(net, alice).get()?.value, 94_000);
     tokens.transfer(net, paid_in, Address::own(alice), 1000.into(), "".into(), vec![], false).get()?;
-    assert_eq!(read_tokens.getBalance(net, alice).get()?.value, 95_000);
+    assert_eq!(tokens.getBalance(net, alice).get()?.value, 95_000);
 
     // It is taken: not bought again, for this token or another.
     let second = tokens.create(psibase::services::tokens::Precision::new(0).unwrap(), 10.into()).get()?;
