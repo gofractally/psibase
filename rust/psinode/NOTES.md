@@ -1003,7 +1003,26 @@ with blocks.
 
 ## Results of the snapshot merge (2026-12-02, `rust-node-snapshot` `6782456b2` merged)
 
-@@SNAP@@
+With the unified binary (HTTP on, the node-local services installed) and
+the frozen C++ reference. Logs: `/tmp/psinode-rs-integ-build/live3-*.log`.
+
+| | Result |
+|---|---|
+| offline, `--no-fail-fast`: node workspace (`--workspace`) | 152 passed, 0 failed, 1 ignored |
+| offline, `--no-fail-fast`: `rust/` (the seven node crates) | 159 passed, 0 failed, 12 ignored |
+| `tests/snapshot.rs` with the capture (`PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`) | 8 of 8, 11 s |
+| clippy `-D warnings`, `psinode`, `psinode-native` | clean |
+| `live/sync_live.py --phase snapshot` | 64 of 64 checks: `psinode-rs-load-snapshot` loads the C++ snapshot file and writes the C++ tool's lines; 15 corrupted files refused by both tools with the same words, the Rust database empty afterwards; snapshots received from and served to C++ nodes over p2p; changed transfers refused; every follower's state byte-identical to the C++ producer's at the end |
+| `--phase snapshot-cluster` | 34 of 34: the same on a chain that went CFT, BFT, CFT (7 headers in the block log): two empty Rust nodes loaded a snapshot from a C++ node, two empty C++ nodes loaded one from a Rust node; 1,150 rows byte-identical everywhere |
+| `--phase single --no-through` | 32 of 32: 385 ids, 1,508 rows byte-identical, `create-snapshot` identical (39,529,541 bytes) |
+
+What the merge changed outside the new modules: nothing in behaviour. The
+tool `psinode-rs-load-snapshot` had its own two-argument reader (it never
+used the option parser that was removed), so it needed no port; its
+database is now opened with the node's arguments (`resize`, the C++ sizing
+hints). In `live/sync_live.py` the snapshot phases lost `--log-level` and
+read the Rust node's warnings in the C++ line format. A directory the tool
+loaded gets its node-local services when the node first starts on it.
 
 ## Fork choice and irreversibility, with their C++ sources
 
@@ -2490,41 +2509,15 @@ What it needs:
    `--peer`-only test set-ups and most of `live/sync_live.py`'s own
    plumbing.
 
-### 3. Snapshots (T26): being built on branch `rust-node-snapshot`
+### 3. Snapshots (T26): merged
 
-That branch (`87437744a` plus uncommitted work in its worktree, seen
-read-only) is based on `rust-node-sync` (`4319b6a73`), which is an
-ancestor of this branch, so its merge base is that commit. What its merge
-will touch here:
-
-* **New files, no conflict expected**: `psinode-native/src/
-  fork_db_snapshot.rs`, `psinode/src/snapshot.rs`, `load_snapshot.rs`,
-  `src/bin/psinode-rs-load-snapshot.rs`, `tests/snapshot.rs`.
-* **Edited on both sides**: `psinode/src/lib.rs` (module list: this branch
-  rewrote it), `psinode/Cargo.toml` (dependencies and a second `[[bin]]`),
-  `psinode/src/node.rs` (4 lines there; untouched here since the merge of
-  the sync branch, so it should apply), `psinode/src/blocknet.rs` (64
-  lines there, in the handlers this branch did not change), `bft.rs` (20
-  lines), `psinode-native/src/fork_db.rs` (10 lines; the HTTP merge did not
-  touch that file), `psinode-vm/Cargo.lock`, `PROGRESS.md` (both append).
-  Uncommitted there, and changed heavily here: `psinode/src/status.rs` (the
-  status endpoint became a `Subsystem` and the HTTP targets moved) and
-  `live/sync_live.py` (the Rust nodes' start, the log regular expressions,
-  the phases `kill` and `http`); also `psinode-difftest/src/bin/
-  ws_relay.rs`.
-* **Will not compile as it is**: `psinode-rs-load-snapshot` was written
-  against the sync side's `psinode::options` (its own small parser), which
-  is gone: it must read its arguments itself or through
-  `psinode_options`; and anything that opens the database should use
-  `run::open_database(&Settings)` (the C++ arguments, recovery) instead of
-  the sync side's `open_database(&Options)`. Its logging through the `log`
-  crate needs no change (the bridge takes any record of the node's
-  channels).
-* **Semantics to check after the merge**: loading a snapshot into a
-  database that already has the node-local services (they are subjective;
-  a snapshot replaces objective state only, but `initialize_database` runs
-  "if the database has no node-local service", so a database made by the
-  loader and then started by the node gets them at that start); the kill
-  phase with a snapshot load in progress (a load is many publications; what
-  the head is after a kill mid-load); and `status::dump_state` is the walk
-  a snapshot *writer* shares.
+Branch `rust-node-snapshot` is merged ("Snapshots (plan T26)", "Results of
+the snapshot merge"). What is left of T26 is in that section's "Not
+verified" and in the plan: the node *making* a snapshot file and *signing*
+a state checkpoint (it verifies and relays them; signing needs the prover
+of T23), and truncating its block log. What the two other tasks should
+know about it: `initialize_database` (the node-local services) runs at the
+first start of a database that `psinode-rs-load-snapshot` made, which the
+live phases exercise (a loaded directory is then started with HTTP on);
+and a producing node (T23) is what turns `should_make_snapshot` into a
+signed `StateChecksumMessage` of its own.
