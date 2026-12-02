@@ -1039,6 +1039,7 @@ const LOCKED = 17;
 // An escrow's settings: the beneficiary may not withdraw, deposits land,
 // anyone may deposit, it may leave in part.
 const ONE_WAY = 1, AUTO_DEPOSIT = 2, THIRD_PARTY = 4, PARTIAL = 16;
+const ORDER_PJSON = "c0006f72646572276974656d73b501020303006e6f74659074776f206f66206561636879f88e0005060511040300";
 
 // A trustee is a service. Here it is an account nobody signs for, which
 // the command-line client acts as: it is sent tokens by A and holds some
@@ -1050,8 +1051,13 @@ if (!cli) {
     console.log("SKIP 3f.2-3f.6, 3s.1-3s.9 a custodian holds tokens for B, and tokens with symbols: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
 } else {
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
+    // Every movement the custodian makes carries an order as `data`: the
+    // canonical pjson of {"order":7,"items":[1,2,3],"note":"two of each"}
+    // (the token service's chain test holds these bytes to what psio's
+    // encoder writes). No page sends data, so this is where a transfer
+    // with some goes through the node, the event and the live view.
     const move = (from, to, units, memo = "") =>
-        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: "", requireAck: false });
+        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: ORDER_PJSON, requireAck: false });
     const held = (page) => card(page, "Held for you").locator('[data-testid="held"]');
     await step("3f.2", `a custodian, ${custodian}, says it accepts the token and is sent 11 by A, which lands`, a, async (page) => {
         cliAccount(custodian);
@@ -1125,6 +1131,10 @@ if (!cli) {
         await held(page).getByText(`2.0000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
         await held(page).getByText(`only ${custodian} can move it`).waitFor({ timeout: T });
         if (await card(page, "Held for you").getByRole("button").count()) throw new Error("there is a button for what B may not take");
+        // An escrow with a row of its own keeps the data of the transfer
+        // that opened it: the service gives B the bytes as they were sent.
+        const kept = await askService(`{ heldForMe(user: "${B}", tokenId: ${token}) { edges { node { kind data } } } }`, await b.context.cookies(`${APP}/`));
+        if (!kept.body.toLowerCase().includes(`"data":"${ORDER_PJSON}"`)) throw new Error("the escrow does not hold the data its opening transfer carried: " + kept.body.slice(0, 300));
         await balanceIs(page, amount(bal.b));
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         return await snap(b, "held-locked");

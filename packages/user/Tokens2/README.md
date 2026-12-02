@@ -94,7 +94,7 @@ Changing it does not touch what the account holds or what already waits: an acco
 
 ## Memo and data
 
-A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of pjson, for the services involved (an order, a bill); the service checks that it is well formed and stores nothing of it but what an escrow's opening transfer carried.
+A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of canonical pjson, for the services involved (an order, a bill); the service checks that it is well formed and stores nothing of it but what an escrow's opening transfer carried. Canonical: each value has one form and only that form is taken (`psio::pjson::validate`), so `data` has to be written by the encoders of the psio the node was built with (`to_pjson`, `from_json`, the JS `pjsonEncode`); bytes written by an older psio, or by hand in another form of the same value, are refused. A chain test (`a_transfers_data_is_canonical_pjson`) holds the rule with examples of both.
 
 ## Layout
 
