@@ -6,7 +6,6 @@ members = [
     "Favor/query-service",
     "Favor/plugin",
     "Favor/plugin-legacy",
-    "EthBridge/plugin",
     "EthBridge",
     "EthBridge/core",
     "EthBridge/service",

@@ -101,21 +101,24 @@ fn commanding() -> Result<String> {
 /// A read of this app's own service, with the block the answer is of,
 /// and never of a block before the one the state is as of: what an event
 /// of block N said is in an answer of N or later, and a node can answer
-/// a moment behind its own events. (A client without these services: the
-/// plain read, then the plain query, which says no block.)
+/// a moment behind its own events.
+///
+/// A host may lack the newer services (they are additions: a browser
+/// host has no `read_at` yet, an older one no `read`), and says so in its
+/// own words, so any failure falls through to the service before it: the
+/// plain read, then the plain query, which says no block. The last
+/// failure is the caller's.
 async fn read(query: String) -> Result<stamp::Stamped> {
     let known = MEMORY.with(|m| m.borrow().stamp.as_ref().map_or(0, |s| s.number));
     if known > 0 {
-        match host::read_at(query.clone(), known).await {
-            Err(error) if error.is_unknown_method() => {}
-            answer => return answer,
+        if let Ok(answer) = host::read_at(query.clone(), known).await {
+            return Ok(answer);
         }
     }
-    match host::read(query.clone()).await {
-        Ok(read) => Ok(read),
-        Err(error) if error.is_unknown_method() => Ok(stamp::Stamped { body: host::query(query).await?.into_bytes(), block: None }),
-        Err(error) => Err(error),
+    if let Ok(answer) = host::read(query.clone()).await {
+        return Ok(answer);
     }
+    Ok(stamp::Stamped { body: host::query(query).await?.into_bytes(), block: None })
 }
 
 fn block_of(read: &stamp::Stamped) -> u32 {

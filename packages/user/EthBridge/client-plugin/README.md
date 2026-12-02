@@ -78,6 +78,10 @@ printed. A plugin has no network, and no key store is invented here.
 ```sh
 cd packages/user/EthBridge/client-plugin
 cargo build --release --target wasm32-unknown-unknown   # -> ethbridge_client_plugin.wasm, served as /client-plugin.wasm
+# The package takes both modules from client-plugin/dist (not in git): after building this and ../cli-view,
+#   mkdir -p dist && cp <target>/wasm32-unknown-unknown/release/ethbridge_client_plugin.wasm dist/client-plugin.wasm
+#   cp <view target>/wasm32-unknown-unknown/release/ethbridge_cli_view.wasm dist/cli.view.wasm
+# `cargo-psibase ... -p ethbridge-pkg package` fails at packaging in a tree where that was not done.
 cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # native: logic, and the plugin against a scripted host
 rust/clpsi/tests/bridge_test.py                         # against a real node; see its header
 clpsi --dev ethbridge=<dir> describe ethbridge
