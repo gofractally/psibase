@@ -24,7 +24,8 @@ const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwrigh
 const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 const port = process.argv[2] ?? "8573";
 const A = process.argv[3] ?? `host${rand()}`;
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test network has its own (PSIBASE_HOST).
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const here = path.dirname(new URL(import.meta.url).pathname);
 const exe =
     process.env.CHROME ??
@@ -107,17 +108,18 @@ const harness = async (app, p = page) => {
 const legacyPluginRequests = () => requests.filter((u) => /\/plugin\.wasm|\/[a-z-]+\.wasm/.test(u) && !/client-plugin\.wasm|supervisor\.wasm/.test(u));
 
 await step(`${A}: an account made in the browser with a passkey`, async () => {
+    // Sign-up on this branch: the provider first, then the username,
+    // then its passkey on the vault's page (sign-in/signup.ts).
     await page.goto(`https://tokens2.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
-    await page.fill("#start-name", A);
-    await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: 60000 });
-    await page.click("#acct-providers button >> nth=0");
-    const provider = await page.waitForSelector("#login", { timeout: 4000 }).catch(() => null);
-    if (provider) {
-        await page.fill("#login", A);
-        await page.click("#approve");
-    }
+    await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
+    await page.waitForSelector("#login", { timeout: 30000 });
+    await page.fill("#login", A);
+    await page.click("#approve");
+    await page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: 60000 });
+    if ((await page.inputValue("#acct-name")) !== A) await page.fill("#acct-name", A);
+    await page.waitForSelector("#acct-create:not([disabled])", { timeout: 30000 });
+    await page.click("#acct-create");
     await page.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/", { timeout: 60000 });
     await page.waitForTimeout(1500);
 });
