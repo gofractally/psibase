@@ -192,9 +192,10 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                     )}
                     <DropdownMenuItem
                         onClick={async () => {
-                            // The plugin forgets the account for this app;
-                            // the sign-in app then brings the visitor back
-                            // as a guest.
+                            // The page's own part first (a legacy page
+                            // has its plugin forget the account; see
+                            // useLogout); the sign-in app then brings the
+                            // visitor back as a guest.
                             await logout().catch(() => undefined);
                             window.location.assign(logOutUrl());
                         }}
