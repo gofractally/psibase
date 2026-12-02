@@ -422,8 +422,11 @@ endfunction()
 #                             If provided, passed to cargo-psibase via --target-dir for workspace sharing.
 #                             If not provided, the package will use its own target directory (backward compatible).
 # DEPENDS <targets>...      - Targets that this target depends on
+# ENV <NAME=value>...       - [Optional] Environment for the build command (e.g. the C compiler
+#                             for wasm, `CC_wasm32_wasip1=...`, of a package whose crates compile C).
+#                             Without it the command is run as it always was.
 function(cargo_psibase_package)
-    cmake_parse_arguments(ARG "" "PATH;OUTPUT;TARGET_DIR;DEPENDS" "" ${ARGN})
+    cmake_parse_arguments(ARG "" "PATH;OUTPUT;TARGET_DIR;DEPENDS" "ENV" ${ARGN})
 
     if(NOT ARG_PATH OR NOT ARG_OUTPUT)
         message(FATAL_ERROR "Both PATH and OUTPUT must be specified for cargo_psibase_package")
@@ -443,6 +446,10 @@ function(cargo_psibase_package)
         set(PACKAGE_OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_PATH}/target/wasm32-wasip1/release/packages/${PACKAGE_NAME})
         set(BUILD_CMD ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase package
             --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_PATH}/Cargo.toml)
+    endif()
+
+    if(ARG_ENV)
+        set(BUILD_CMD ${CMAKE_COMMAND} -E env ${ARG_ENV} ${BUILD_CMD})
     endif()
 
     # Build the package if needed
