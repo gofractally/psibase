@@ -244,7 +244,17 @@ fn context(options: &NodeOptions) -> Result<Context_> {
     if options.cacert.is_some() {
         session.cacert = options.cacert.clone();
     }
-    let api = session.api.clone().ok_or_else(|| anyhow!("which node? give -a https://<node>"))?;
+    let api = session
+        .api
+        .clone()
+        .ok_or_else(|| anyhow!("which node? `clpsi -a https://<node>` once: this home has no network yet, and the first is remembered"))?;
+    // The first network this home is used with is remembered (with how it
+    // is reached), so that `clpsi` alone works afterwards. A home that has
+    // a network keeps it: another `-a` is for that run only, until somebody
+    // signs in there.
+    if Session::load(&home).api.is_none() {
+        session.save(&home)?;
+    }
     let mut dev = HashMap::new();
     for entry in &options.dev {
         let (service, dir) = entry.split_once('=').ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;

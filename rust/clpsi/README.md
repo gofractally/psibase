@@ -21,6 +21,9 @@ clpsi open tokens2 --headless --size 100x30 --keys 'until:PSI 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 ```
 
+The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
+alone); a node whose certificate the system's trust store accepts needs no `--cacert`.
+
 Options, before or after the command: `-a <node>`, `--proxy unix:<socket>`,
 `--cacert <pem>`, `--dev <service>=<dir>` (load `client-plugin.wasm` and
 `cli.view.wasm` from a directory instead of the app's site), `--local`.
