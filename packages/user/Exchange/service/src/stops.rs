@@ -605,15 +605,12 @@ pub fn execute(
     refund_seed: bool,
 ) -> (u64, u64, u32) {
     use crate::service as native;
-    // A seeded auction commits the seed below, which checks the book; one
-    // with no seed moves no funds in, and still must not run on a short book.
-    if seed.is_none() {
-        native::require_book(m);
-    }
+    // No auction on a book either of whose tokens is short.
+    native::require_book(m);
     let original = snapshot(m, native::now());
     let p = plan(&original, seed.as_ref());
     if let Some(seed) = &seed {
-        native::take(
+        crate::ledger::take(
             owner,
             m.id,
             if seed.sell { m.base } else { m.quote },
@@ -698,14 +695,14 @@ pub fn execute(
         }
     }
     if let Some(seed) = &seed {
-        native::give(
+        crate::ledger::give(
             owner,
             m.id,
             if seed.sell { m.quote } else { m.base },
             p.seed_output,
         );
         if refund_seed {
-            native::give(
+            crate::ledger::give(
                 owner,
                 m.id,
                 if seed.sell { m.base } else { m.quote },
