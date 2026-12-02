@@ -462,3 +462,48 @@ Live command (from the repository root):
 | NOTES.md: section "Snapshots (plan T26)", "In the C++" 11-18; native NOTES | written | |
 
 **T26 state: done in every acceptance item** (file, replay, receive, create, serve). Open, by design or dependency: a C++ node connecting *to* the Rust node (needs the listener, T20); a Rust producer signing checkpoints (T23); see NOTES.md "Snapshots", "Not verified". No process is left running; scratch directories of the runs are deleted; `/tmp/psinode-rs-snap-build/` keeps logs (6 MB), compiled artifacts and `state-dump.wasm`.
+
+# Production (plan T23, T24, T25; branch `rust-node-produce`)
+
+Started 2026-12-02 in the worktree `/Users/dlarimer/psibase-rust-produce`
+(`rust-node` at `9d554e53a`). Updated after each step, so that a restart
+loses nothing. Scratch: `/tmp/psinode-rs-prod-*`; build directory
+`CARGO_TARGET_DIR=/tmp/psinode-rs-prod-build/target` (logs beside it).
+C++ reference: `/Users/dlarimer/psibase-cpp-reference` (read-only).
+
+Order of work: A (single producer, T23) -> B (CFT as a producer, T24) ->
+C (BFT as a producer, joint consensus, T25).
+
+## Files
+
+New: `src/producer.rs` (the producing half of `blocknet.hpp`, signing,
+the producer broadcast forms, timers, the producer socket, the native
+endpoints `push_boot` and `keys`).
+Rewritten: `src/cft.rs` (the whole of `cft.hpp`: election timer, votes,
+match index).
+Existing files changed (additive, marked `T23`): `src/blocknet.rs`
+(`reset_producers` leader part, `consensus_on_fork_switch`,
+`on_produce_block`, `consensus_on_accept_block`), `src/node.rs` (two fields,
+`Node::unloaded`, `WasmProducerMessage` to the services), `src/run.rs`
+(deadline arm, transaction arm, `flush_production`, the loan of the node to
+HTTP jobs, `new_producer`, `async_shutdown`), `src/http.rs` (one line:
+`install_native_endpoints`), `src/settings.rs` (`producer`, `key`,
+`proof-timeout-ms` are implemented), `src/bft.rs` (producer hooks),
+`src/lib.rs`; `../psinode-native/src/fork_db.rs` (production side:
+`start_block`, `finish_block`, `push_transaction`, `next_transaction`,
+`sign`, the pending block in `async_switch_fork`, `on_state_checksum`
+signs), `block_context.rs` (`call_next_transaction`,
+`verify_proof_limited`), `prover.rs` (`CheckedProver`).
+
+## Steps
+
+| # | Step | State |
+|---|---|---|
+| A0 | reading (plan, C++ sources, the Rust node) | done |
+| A1 | ForkDb production side, block context additions | written, compiles |
+| A2 | `producer.rs`, `cft.rs` in full, loop integration, endpoints | written, compiles; not yet run |
+| A3 | first boot of a chain by the Rust node (`psibase boot`) | done: `psibase boot` of the frozen reference against the Rust node's `push_boot` (Minimal, Explorer, AuthSig: 24 s in a debug build); blocks on the second; `push_transaction` applied |
+| A4 | `live/sync_live.py --phase produce` (written) | run 1 (`/tmp/psinode-rs-prod-build/live-produce1.log`): 30 checks, 6 failed. Passed: 167 steps of the `single` activity on the Rust producer, 0 failed; C++ follower from genesis and a C++ node syncing 66 blocks from genesis later, both ended on the Rust producer's last block (117) with 116 ids equal, rejected nothing, nothing above info in their logs; states byte-identical (1,226 rows) for the Rust producer, both C++ nodes, and the Rust database read by the C++ psitest; 2 SIGKILLs mid-production, stored head not behind the last produced block, production resumed; SIGTERM 0.13 s; `psinode-replay` of the chain equal; `psibase` create account / install package against it. Failed: (1) state checksum messages mostly not sent: the signature was published after `gc` had dropped the block from the best-chain index, so `peer_has_block` was false and the message waited for ever (fixed: `do_gc` publishes first); (2) create-snapshot differed for that reason (the followers had no signatures); (3) the push comparison compared the root action's data, which is the transaction itself with each chain's tapos (script fixed) |
+| A5 | produce run 2 with the fixes | running |
+| B1 | `cft.rs` as a producer; `--phase produce-cft` (written, not run) | next |
+| C1 | `bft.rs` producer side (written, compiles; not run) | after B |

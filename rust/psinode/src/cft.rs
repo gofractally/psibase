@@ -1,31 +1,167 @@
-//! C++ `libraries/net/include/psibase/cft.hpp`, as a node that does not
-//! vote runs it.
+//! C++ `libraries/net/include/psibase/cft.hpp`: the CFT consensus (a
+//! simplified RAFT: "the blockchain structure is sufficient to guarantee
+//! log matching"), for a node that follows and for a producer (plan T24).
 //!
-//! Ported: `set_producers` (the non-voting outcome), `update_term`,
-//! `on_accept_block_header` (the term, and the subtree of a block that a
-//! later block made irreversible), `on_accept_block` (`commit` of the
-//! header's `commitNum`; it is in `bft::on_accept_block`, which the fork
-//! database calls), and what the three message handlers do before they
-//! look at this node's role.
+//! | here | C++ (`cft.hpp`) |
+//! |---|---|
+//! | [`RandomTimer`] | `random_timer.hpp`: `basic_random_timer` |
+//! | [`AutoTimeout`] | `auto_timeout.hpp` |
+//! | [`Node::cft_set_producers`] | `set_producers`, `:122-221` |
+//! | [`Node::cft_on_fork_switch`] | `on_fork_switch`, `:236-256` (the `ConfirmMessage` of a follower) |
+//! | [`Node::cft_on_accept_block_header`] | `on_accept_block_header`, `:259-289` |
+//! | [`Node::cft_on_produce_block`] | `on_produce_block`, `:290-297` |
+//! | [`Node::update_match_index`] | `update_match_index`, `:307-342` |
+//! | [`Node::update_term`] | `update_term`, `:344-368` |
+//! | [`Node::check_votes`], [`Node::is_quorum_reachable`] | `:369-402` |
+//! | [`Node::randomize_timer`], [`Node::on_election_timer`] | `randomize_timer`, `:404-451` |
+//! | [`Node::request_vote`] | `request_vote`, `:452-484` |
+//! | the three `recv_*` | `:486-586` |
 //!
-//! Not ported (plan T24): the election timer and the adaptive timeout,
-//! `request_vote`, vote counting, `match_index`, confirming the head to its
-//! producer. Each needs this node to be a producer. The places are marked.
+//! `on_accept_block` (`commit` of the header's `commitNum`) is in
+//! `bft::on_accept_block`, which the fork database calls.
+//!
+//! What a CFT producer keeps on disk: nothing of its own. `voted_for` and
+//! the term are in memory; after a restart the term is the head block's
+//! (`load_producers`). The C++ is the same (`cft.hpp:100`, `blocknet.hpp:618`).
 
 use crate::node::{other, Node};
-use psibase::{AccountNumber, Checksum256, TermNum};
+use psibase::{AccountNumber, BlockNum, Checksum256, TermNum};
 use psinode_native::fork_db::{ConsensusAlgorithm, ForkResult, ProducerSet};
-use psinode_net::{ConfirmMessage, PeerId, RequestVoteRequest, RequestVoteResponse};
+use psinode_net::{ConfirmMessage, Message, PeerId, RequestVoteRequest, RequestVoteResponse};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::blocknet::ProducerState;
-use crate::node::same_ptr;
+use crate::node::{producer_set_eq, same_ptr};
 
-#[derive(Debug, Default)]
+/// C++ `basic_random_timer`: fires when a duration chosen at random within
+/// a range has passed without the timer having been restarted.
+#[derive(Debug)]
+pub struct RandomTimer {
+    duration: Duration,
+    expiration: Instant,
+    /// Whether somebody waits (C++: an `async_wait` that was not cancelled
+    /// and has not fired).
+    waiting: bool,
+}
+
+impl Default for RandomTimer {
+    fn default() -> RandomTimer {
+        RandomTimer {
+            duration: Duration::ZERO,
+            expiration: Instant::now(),
+            waiting: false,
+        }
+    }
+}
+
+impl RandomTimer {
+    /// Chooses a duration uniformly distributed in [lower_bound,
+    /// upper_bound] and waits for it (C++ `expires_after` + `async_wait`).
+    pub fn expires_after(&mut self, lower_bound: Duration, upper_bound: Duration) {
+        let lo = lower_bound.as_nanos() as u64;
+        let hi = (upper_bound.as_nanos() as u64).max(lo);
+        self.duration = Duration::from_nanos(rand::random_range(lo..=hi));
+        self.restart();
+        self.waiting = true;
+    }
+    /// Updates existing waiters
+    pub fn restart(&mut self) {
+        self.expiration = Instant::now() + self.duration;
+    }
+    pub fn cancel(&mut self) {
+        self.waiting = false;
+    }
+    pub fn deadline(&self) -> Option<Instant> {
+        self.waiting.then_some(self.expiration)
+    }
+    /// True once, when the wait is over.
+    pub fn take_expired(&mut self, now: Instant) -> bool {
+        if self.waiting && now >= self.expiration {
+            self.waiting = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// C++ `auto_timeout`: automatically adjusts a timeout based on the observed
+/// network latency. The timeout increases by a factor of 1.5 every time it
+/// expires, but is periodically reduced if the maximum latency observed
+/// recently is significantly lower.
+#[derive(Debug)]
+pub struct AutoTimeout {
+    current: Duration,
+    last_reset: Instant,
+    longest: Duration,
+    window: Duration,
+    max: Duration,
+    next_check: Instant,
+}
+
+impl AutoTimeout {
+    pub fn new(initial_value: Duration) -> AutoTimeout {
+        let now = Instant::now();
+        let window = Duration::from_secs(30 * 60);
+        AutoTimeout {
+            current: initial_value,
+            last_reset: now,
+            longest: Duration::ZERO,
+            window,
+            max: Duration::from_secs(5 * 60),
+            next_check: now + window,
+        }
+    }
+    pub fn stop(&mut self) {}
+    pub fn start(&mut self) {
+        let now = Instant::now();
+        self.last_reset = now;
+        self.longest = Duration::ZERO;
+        self.next_check = now + self.window;
+    }
+    pub fn reset(&mut self) {
+        let now = Instant::now();
+        self.longest = self.longest.max(now - self.last_reset);
+        self.last_reset = now;
+        if now >= self.next_check {
+            self.current = self.current.min(self.longest * 2);
+            self.longest = Duration::ZERO;
+            self.next_check = now + self.window;
+        }
+    }
+    pub fn increase(&mut self) {
+        self.current = (self.current * 3 / 2).min(self.max);
+    }
+    pub fn get(&self) -> Duration {
+        self.current
+    }
+}
+
+#[derive(Debug)]
 pub struct CftState {
-    /// C++ `voted_for`. Never set by a node that does not vote; cleared
-    /// when the term advances, as in the C++.
+    /// C++ `voted_for`.
     pub voted_for: AccountNumber,
+    /// C++ `votes_for_me[2]`.
+    pub votes_for_me: [Vec<AccountNumber>; 2],
+    /// C++ `_election_timer`.
+    pub election_timer: RandomTimer,
+    /// C++ `_timeout{std::chrono::seconds{3}}`.
+    pub timeout: AutoTimeout,
+    /// C++ `match_index[2]`.
+    pub match_index: [Vec<BlockNum>; 2],
+}
+
+impl Default for CftState {
+    fn default() -> CftState {
+        CftState {
+            voted_for: AccountNumber::default(),
+            votes_for_me: [Vec::new(), Vec::new()],
+            election_timer: RandomTimer::default(),
+            timeout: AutoTimeout::new(Duration::from_secs(3)),
+            match_index: [Vec::new(), Vec::new()],
+        }
+    }
 }
 
 pub(crate) fn producers_text(first: &ProducerSet, second: &Option<Rc<ProducerSet>>) -> String {
@@ -42,14 +178,24 @@ impl Node {
             .is_some_and(|p| p.algorithm == ConsensusAlgorithm::Cft)
     }
 
+    /// C++ `basic_cft_consensus::cancel`.
+    pub(crate) fn cft_cancel(&mut self) {
+        self.cft.election_timer.cancel();
+        self.cft.timeout.stop();
+        self.cft.match_index[0].clear();
+        self.cft.match_index[1].clear();
+    }
+
     /// C++ `basic_cft_consensus::set_producers`.
     pub(crate) fn cft_set_producers(
         &mut self,
         prods: (Rc<ProducerSet>, Option<Rc<ProducerSet>>),
     ) -> ForkResult<()> {
+        let mut start_cft = false;
         if prods.0.algorithm != ConsensusAlgorithm::Cft {
-            // (C++: the election timer is cancelled, then
-            // `blocknet::set_producers`, which knows no algorithm.)
+            self.cft.election_timer.cancel();
+            self.cft.timeout.stop();
+            // C++ `blocknet::set_producers`, which knows no algorithm.
             if prods.0.size() != 0 {
                 return Err(other("Consensus algorithm not available"));
             }
@@ -61,9 +207,49 @@ impl Node {
             .is_some_and(|p| p.algorithm != ConsensusAlgorithm::Cft)
         {
             log::info!(target: "consensus", "Switching consensus: CFT");
-            // Base::cancel(); start_cft = true. (Both matter to a producer.)
+            // Base::cancel() is blocknet's: nothing.
+            start_cft = true;
         }
-        // (A leader resizes match_index here and leaves the boot state.)
+        if self.state == ProducerState::Leader {
+            // match_index
+            let old0 = self.active_producers[0].clone().expect("a leader has producers");
+            if start_cft {
+                self.cft.match_index[0] = vec![0; prods.0.size()];
+            } else if !producer_set_eq(&old0, &prods.0) {
+                if self.active_producers[1]
+                    .as_ref()
+                    .is_some_and(|p1| producer_set_eq(p1, &prods.0))
+                {
+                    // Leaving joint consensus
+                    self.cft.match_index[0] = self.cft.match_index[1].clone();
+                } else {
+                    self.cft.match_index[0] = vec![0; prods.0.size()];
+                }
+            }
+            // Second match_index is only active during joint consensus
+            match &prods.1 {
+                None => self.cft.match_index[1].clear(),
+                Some(second) => {
+                    if start_cft
+                        || self.active_producers[1]
+                            .as_ref()
+                            .is_none_or(|p1| !producer_set_eq(p1, second))
+                    {
+                        self.cft.match_index[1] = vec![0; second.size()];
+                    }
+                }
+            }
+            // Before boot, every node can be be a leader. This is the only
+            // time when it is possble to have multiple leaders. Exit leader
+            // mode and start a new election.
+            if old0.size() == 0 && self.active_producers[1].is_none() {
+                self.cft.election_timer.cancel();
+                self.cft.timeout.stop();
+                self.stop_leader("Stopping boot block production");
+                self.drop_deferred_transactions();
+                self.state = ProducerState::Unknown;
+            }
+        }
         if !same_ptr(&self.active_producers[0], &Some(prods.0.clone()))
             || !same_ptr(&self.active_producers[1], &prods.1)
         {
@@ -71,28 +257,68 @@ impl Node {
         }
         self.active_producers = [Some(prods.0), prods.1];
         if self.is_producer(self.self_) {
-            // "Node is active producer": follower, the election timer.
-            return Err(other(
-                "this node is named as a producer; voting is not implemented",
-            ));
+            if self.state == ProducerState::Nonvoting || self.state == ProducerState::Unknown {
+                log::info!(target: "consensus", "Node is active producer");
+                self.state = ProducerState::Follower;
+                self.cft.timeout.start();
+                self.randomize_timer()?;
+            } else if start_cft {
+                self.cft.timeout.start();
+                self.randomize_timer()?;
+            }
         } else if self.state != ProducerState::Shutdown {
             if self.state != ProducerState::Nonvoting {
                 log::info!(target: "consensus", "Node is non-voting");
+                self.cft.election_timer.cancel();
+                self.cft.timeout.stop();
+                self.stop_leader("Stopping block production");
+                self.drop_deferred_transactions();
             }
             self.state = ProducerState::Nonvoting;
         }
         Ok(())
     }
 
-    /// This should always run first when handling any message
-    pub(crate) fn update_term(&mut self, term: TermNum) {
-        if term > self.current_term {
-            self.current_term = term;
-            self.chain.set_term(term);
-            self.cft.voted_for = AccountNumber::default();
-            // (A leader stops producing and a candidate becomes a follower.)
+    // Since this check is not associated with a block, we have to be
+    // permissive and ignore wrong producers, to avoid closing connections
+    // due to network delays.
+    fn is_valid_producer(&self, producer: AccountNumber, claim: &psibase::Claim) -> bool {
+        let expected0 = self.active_producers[0]
+            .as_ref()
+            .and_then(|p| p.get_claim(producer));
+        let expected1 = self.active_producers[1]
+            .as_ref()
+            .and_then(|p| p.get_claim(producer));
+        expected0.as_ref() == Some(claim) || expected1.as_ref() == Some(claim)
+    }
+
+    /// C++ `basic_cft_consensus::on_fork_switch`, before
+    /// `Base::on_fork_switch`: a follower confirms its new head to the
+    /// block's producer.
+    pub(crate) fn cft_on_fork_switch(&mut self, new_head: &psibase::BlockHeader) {
+        if self.is_cft()
+            && self.state == ProducerState::Follower
+            && new_head.term == self.current_term
+            && new_head.blockNum > self.chain.commit_index()
+        {
+            for k in self.for_each_key() {
+                let msg = ConfirmMessage {
+                    term: self.current_term,
+                    follower_id: self.self_,
+                    head_num: new_head.blockNum,
+                    signer: k,
+                };
+                match self.sign_message(&msg) {
+                    Ok(signed) => {
+                        self.sendto(new_head.producer, &Message::Confirm(signed));
+                    }
+                    Err(e) => log::warn!(target: "consensus", "Failed to confirm: {e}"),
+                }
+            }
         }
     }
+
+    // ---------------- block production loop --------------------------
 
     /// C++ `basic_cft_consensus::on_accept_block_header`.
     pub(crate) fn cft_on_accept_block_header(&mut self, id: &Checksum256) -> ForkResult<()> {
@@ -101,8 +327,11 @@ impl Node {
         };
         if state.producers.algorithm == ConsensusAlgorithm::Cft {
             let term = state.info.header.term;
-            self.update_term(term);
-            // (term >= current_term: the election timer restarts.)
+            self.update_term(term)?;
+            if term >= self.current_term {
+                self.cft.election_timer.restart();
+                self.cft.timeout.reset();
+            }
             if state.info.header.commitNum > self.chain.commit_index() {
                 // Find the committed block
                 let mut committed = state.clone();
@@ -125,9 +354,206 @@ impl Node {
         Ok(())
     }
 
+    /// C++ `basic_cft_consensus::on_produce_block`.
+    pub(crate) fn cft_on_produce_block(&mut self, block_num: BlockNum) -> ForkResult<()> {
+        if self.is_cft() {
+            self.update_match_index(self.self_, block_num)?;
+        }
+        Ok(())
+    }
+
+    // ------------------- Implementation utilities ----- -----------
+
+    /// C++ `update_match_index(producer, match)`.
+    pub(crate) fn update_match_index(&mut self, producer: AccountNumber, matched: BlockNum) -> ForkResult<()> {
+        let mut joint_commit_index = self
+            .update_match_index_group(producer, matched, 0)
+            .min(self.update_match_index_group(producer, matched, 1));
+        if joint_commit_index == BlockNum::MAX {
+            debug_assert!(self.active_producers[0].as_ref().is_some_and(|p| p.size() == 0));
+            debug_assert!(self.active_producers[1].is_none());
+            debug_assert!(producer == self.self_);
+            joint_commit_index = matched;
+        }
+        if self.chain.commit(joint_commit_index)? {
+            self.cft.election_timer.restart();
+            self.cft.timeout.reset();
+            let producers = self.chain.get_producers();
+            self.set_producers(producers)?;
+        }
+        Ok(())
+    }
+
+    fn update_match_index_group(&mut self, producer: AccountNumber, confirmed: BlockNum, group: usize) -> BlockNum {
+        if let Some(producers) = self.active_producers[group].clone() {
+            if let Some(idx) = producers.get_index(producer) {
+                if let Some(slot) = self.cft.match_index[group].get_mut(idx) {
+                    *slot = (*slot).max(confirmed);
+                }
+            }
+            if !self.cft.match_index[group].is_empty() {
+                let mut matched = self.cft.match_index[group].clone();
+                let mid = producers.size() - producers.threshold();
+                // C++ `std::nth_element(begin, begin + mid, end)`
+                matched.sort_unstable();
+                if let Some(value) = matched.get(mid) {
+                    return *value;
+                }
+            }
+        }
+        BlockNum::MAX
+    }
+
+    /// This should always run first when handling any message
+    pub(crate) fn update_term(&mut self, term: TermNum) -> ForkResult<()> {
+        if term > self.current_term {
+            self.cft.votes_for_me[0].clear();
+            self.cft.votes_for_me[1].clear();
+            self.current_term = term;
+            self.chain.set_term(term);
+            self.cft.voted_for = AccountNumber::default();
+            if self.state == ProducerState::Leader {
+                self.cft.match_index[0].clear();
+                self.cft.match_index[1].clear();
+                self.stop_leader("Stopping block production");
+                self.drop_deferred_transactions();
+                self.state = ProducerState::Follower;
+                self.randomize_timer()?;
+                self.switch_fork()?;
+            } else if self.state == ProducerState::Candidate {
+                self.state = ProducerState::Follower;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_votes(&mut self) -> ForkResult<()> {
+        let p0 = self.active_producers[0].as_ref().map_or(0, |p| p.size());
+        let p1_ok = self.active_producers[1]
+            .as_ref()
+            .is_none_or(|p| self.cft.votes_for_me[1].len() >= p.threshold());
+        if self.cft.votes_for_me[0].len() > p0 / 2 && p1_ok {
+            self.state = ProducerState::Leader;
+            self.cft.match_index[0] = vec![0; p0];
+            if let Some(p1) = &self.active_producers[1] {
+                self.cft.match_index[1] = vec![0; p1.size()];
+            }
+            log::info!(target: "consensus", "Starting block production for term {} as {}", self.current_term, self.self_);
+            self.start_leader()?;
+        }
+        Ok(())
+    }
+
+    fn is_quorum_reachable_in(&self, prods: &ProducerSet) -> bool {
+        let mut remaining = prods.threshold();
+        for account in prods.active_producers.keys() {
+            if self.is_reachable(*account) || *account == self.self_ {
+                remaining -= 1;
+                if remaining == 0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn is_quorum_reachable(&self) -> bool {
+        self.active_producers[0]
+            .as_ref()
+            .is_some_and(|p| self.is_quorum_reachable_in(p))
+            && self.active_producers[1]
+                .as_ref()
+                .is_none_or(|p| self.is_quorum_reachable_in(p))
+    }
+
+    // -------------- The timer loop --------------------
+
+    /// C++ `randomize_timer`.
+    pub(crate) fn randomize_timer(&mut self) -> ForkResult<()> {
+        // Don't bother waiting if we're the only producer
+        if self.is_sole_producer() && self.state == ProducerState::Follower {
+            self.request_vote()?;
+        } else if self.active_producers[1]
+            .as_ref()
+            .is_none_or(|p| p.algorithm == ConsensusAlgorithm::Cft)
+            || self.active_producers[0]
+                .as_ref()
+                .is_some_and(|p| p.is_producer(self.self_))
+        {
+            let timeout = self.cft.timeout.get();
+            self.cft.election_timer.expires_after(timeout, timeout * 2);
+        }
+        Ok(())
+    }
+
+    /// The callback of the election timer (`randomize_timer`'s lambda).
+    pub(crate) fn on_election_timer(&mut self) -> ForkResult<()> {
+        if !self.is_cft() {
+            return Ok(());
+        }
+        // The timer is re-armed when a block commits, and for a sole
+        // producer that happens on this thread. So when it expires here,
+        // this thread was busy for that long (a slow transaction, a loaded
+        // machine) and no other node was waiting for it: there is none that
+        // could be elected. Standing down would only throw away the block in
+        // progress and start a term that this node wins at once.
+        if self.state == ProducerState::Leader && self.is_sole_producer() {
+            return self.randomize_timer();
+        }
+        if self.is_quorum_reachable() {
+            self.cft.timeout.increase();
+        }
+        if self.state == ProducerState::Leader {
+            self.stop_leader("Stopping block production");
+            self.drop_deferred_transactions();
+            self.state = ProducerState::Candidate;
+        }
+        if self.state == ProducerState::Follower || self.state == ProducerState::Candidate {
+            log::info!(target: "consensus", "Timeout: Starting leader election for term {}", self.current_term + 1);
+            self.request_vote()?;
+        }
+        Ok(())
+    }
+
+    /// C++ `request_vote`.
+    pub(crate) fn request_vote(&mut self) -> ForkResult<()> {
+        self.current_term += 1;
+        self.chain.set_term(self.current_term);
+        self.cft.voted_for = self.self_;
+        self.cft.votes_for_me[0].clear();
+        self.cft.votes_for_me[1].clear();
+        if self.active_producers[0]
+            .as_ref()
+            .is_some_and(|p| p.is_producer(self.self_) || p.size() == 0)
+        {
+            self.cft.votes_for_me[0].push(self.self_);
+        }
+        if self.active_producers[1]
+            .as_ref()
+            .is_some_and(|p| p.is_producer(self.self_))
+        {
+            self.cft.votes_for_me[1].push(self.self_);
+        }
+        self.state = ProducerState::Candidate;
+        self.randomize_timer()?;
+        for k in self.for_each_key() {
+            let head = self.chain.get_head();
+            let msg = RequestVoteRequest {
+                term: self.current_term,
+                candidate_id: self.self_,
+                last_log_index: head.blockNum,
+                last_log_term: head.term,
+                signer: k,
+            };
+            match self.sign_message(&msg) {
+                Ok(signed) => self.multicast_producers(&Message::RequestVoteRequest(signed)),
+                Err(e) => log::warn!(target: "consensus", "Failed to request vote: {e}"),
+            }
+        }
+        self.check_votes()
+    }
+
     // ----------- handling of incoming messages -------------
-    // These reach a node only inside an envelope addressed to it, so a node
-    // without a producer name does not normally see them.
 
     pub(crate) fn recv_confirm(&mut self, _peer: PeerId, response: &ConfirmMessage) -> ForkResult<()> {
         if !self.is_cft() {
@@ -149,22 +575,12 @@ impl Node {
             response.follower_id,
             &response.signer,
         )?;
-        self.update_term(response.term);
-        // (A leader updates the follower's match index.)
+        self.update_term(response.term)?;
+        if response.term == self.current_term && self.state == ProducerState::Leader {
+            self.update_match_index(response.follower_id, response.head_num)?;
+        }
+        // otherwise ignore out-dated response
         Ok(())
-    }
-
-    // Since this check is not associated with a block, we have to be
-    // permissive and ignore wrong producers, to avoid closing connections
-    // due to network delays.
-    fn is_valid_producer(&self, producer: AccountNumber, claim: &psibase::Claim) -> bool {
-        let expected0 = self.active_producers[0]
-            .as_ref()
-            .and_then(|p| p.get_claim(producer));
-        let expected1 = self.active_producers[1]
-            .as_ref()
-            .and_then(|p| p.get_claim(producer));
-        expected0.as_ref() == Some(claim) || expected1.as_ref() == Some(claim)
     }
 
     pub(crate) fn recv_request_vote_request(&mut self, _peer: PeerId, request: &RequestVoteRequest) -> ForkResult<()> {
@@ -174,8 +590,41 @@ impl Node {
         if !self.is_valid_producer(request.candidate_id, &request.signer) {
             return Ok(());
         }
-        self.update_term(request.term);
-        // (A follower decides its vote and answers the candidate.)
+        self.update_term(request.term)?;
+        let mut vote_granted = false;
+        // Can we vote for this candidate?
+        if self.state == ProducerState::Follower {
+            if request.term >= self.current_term
+                && (self.cft.voted_for == AccountNumber::default()
+                    || self.cft.voted_for == request.candidate_id)
+            {
+                // Is the candidate up-to-date?
+                let head = self.chain.get_head();
+                if request.last_log_term > head.term
+                    || (request.last_log_term == head.term && request.last_log_index >= head.blockNum)
+                {
+                    self.cft.election_timer.restart();
+                    self.cft.timeout.reset();
+                    vote_granted = true;
+                    self.cft.voted_for = request.candidate_id;
+                }
+            }
+            for k in self.for_each_key() {
+                let msg = RequestVoteResponse {
+                    term: self.current_term,
+                    candidate_id: request.candidate_id,
+                    voter_id: self.self_,
+                    vote_granted,
+                    signer: k,
+                };
+                match self.sign_message(&msg) {
+                    Ok(signed) => {
+                        self.sendto(request.candidate_id, &Message::RequestVoteResponse(signed));
+                    }
+                    Err(e) => log::warn!(target: "consensus", "Failed to vote: {e}"),
+                }
+            }
+        }
         Ok(())
     }
 
@@ -186,8 +635,23 @@ impl Node {
         if !self.is_valid_producer(response.voter_id, &response.signer) {
             return Ok(());
         }
-        self.update_term(response.term);
-        // (A candidate counts the vote.)
+        self.update_term(response.term)?;
+        if response.candidate_id == self.self_
+            && response.term == self.current_term
+            && response.vote_granted
+            && self.state == ProducerState::Candidate
+        {
+            for i in 0..2 {
+                if self.active_producers[i]
+                    .as_ref()
+                    .is_some_and(|p| p.is_producer(response.voter_id))
+                    && !self.cft.votes_for_me[i].contains(&response.voter_id)
+                {
+                    self.cft.votes_for_me[i].push(response.voter_id);
+                }
+            }
+            self.check_votes()?;
+        }
         Ok(())
     }
 }

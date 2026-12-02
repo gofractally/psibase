@@ -296,6 +296,9 @@ async fn event_loop(
         http.start()?;
     }
     let mut http_wake: Option<std::time::Instant> = Some(std::time::Instant::now());
+    // T23: the node is lent to the HTTP server's native endpoints
+    // (push_boot) while one of its jobs runs.
+    let loan = crate::producer::http_loan();
 
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|e| e.to_string())?;
@@ -331,9 +334,15 @@ async fn event_loop(
                 }
                 Ok(None)
             }
+            // T23: the node's deadlines (the block timer, the election
+            // timer, the BFT timers), before the work that can wait.
+            _ = async { match node.next_deadline() { Some(at) => tokio::time::sleep_until(at.into()).await, None => std::future::pending().await } } => {
+                node.on_deadline().map(|()| None)
+            }
             Some(job) = async { match &mut http { Some(h) => h.next_job().await, None => None } } => {
                 if let Some(http) = &http {
-                    http.run(job);
+                    // T23: lent, so that push_boot reaches the node.
+                    loan.lend(node, || http.run(job));
                 }
                 Ok(None)
             }
@@ -350,9 +359,25 @@ async fn event_loop(
                     Ok(None)
                 }
             },
+            // T23: one transaction of the queue into the block being
+            // built (C++ `process_transactions` posts itself after each).
+            _ = std::future::ready(()), if node.transaction_loop_running() => {
+                node.process_transactions().map(|()| None)
+            }
             // Last: a posted run of the run queue goes after everything
             // else that is ready (C++: other work goes between two runs).
             _ = async { match http_wake { Some(at) => tokio::time::sleep_until(at.into()).await, None => std::future::pending().await } } => Ok(None),
+        };
+        // T23: what callbacks posted to the chain thread in the C++
+        // (transactions available, a key update, messages for the
+        // producers, state signatures to broadcast).
+        let step = match step {
+            Ok(exit) => match node.flush_production() {
+                Ok(()) if node.take_production_failure() => Err(ForkError::ConsensusFailure),
+                Ok(()) => Ok(exit),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
         };
         if let Some(http) = &http {
             http.set_status(Status::of(node).json());
@@ -382,6 +407,9 @@ async fn event_loop(
     if settings.status_interval != 0 {
         println!("{}", Status::of(node).line());
     }
+    // T23: C++ `node.consensus().async_shutdown()`: the pending block is
+    // abandoned.
+    node.async_shutdown();
     // C++ `disconnect_all(false)`: close code `shutdown`. The link's tasks
     // report their end through the event queue, so it is drained while they
     // close (a full queue would hold them until the manager's own limit);
@@ -453,6 +481,17 @@ pub fn run(
     // The HTTP server's side of the execution layer, before any block is
     // applied: sockets and the watchdog go into the system context the fork
     // database executes with, and a new database gets its local services.
+    // T23: what the native endpoints of a producer reach (the loop puts
+    // its loan of the node in), and the `nextTransaction` callback of the
+    // database (C++ `onChangeNextTransaction`).
+    let key_update = Rc::new(std::cell::Cell::new(false));
+    crate::producer::set_http_hooks(crate::producer::HttpHooks {
+        loan: Default::default(),
+        prover: options.keys.clone(),
+        key_update: key_update.clone(),
+        config_path: settings.database.join("config"),
+    });
+    let transactions_available = Rc::new(std::cell::Cell::new(false));
     let http = match &settings.packages {
         Some(_) => Some(crate::http::Http::prepare(
             chain.system_context().clone(),
@@ -466,7 +505,18 @@ pub fn run(
             None
         }
     };
-    let mut node = Node::new(chain).map_err(|e| e.to_string())?;
+    crate::producer::watch_next_transaction(&_shared, transactions_available.clone());
+    // T23: the producer's name and keys before `load_producers`
+    // (`main.cpp:1949-1959`).
+    let mut node = Node::new_producer(
+        chain,
+        settings.producer,
+        options.keys.clone(),
+        Duration::from_millis(settings.proof_timeout_ms.max(1)),
+    )
+    .map_err(|e| e.to_string())?;
+    node.production.transactions_available = transactions_available;
+    node.production.key_update = key_update;
     // The loop (and with it the node and every block's execution) runs on
     // this thread, inside `block_on`. Everything that is spawned (the
     // link's connections, write completions, the tasks of the subsystems)
