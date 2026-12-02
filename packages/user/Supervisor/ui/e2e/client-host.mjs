@@ -313,6 +313,12 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
         window.plugin.call("send", { token: 1, to: "prod", amount: "1.5000", memo: "from the browser host", require_ack: false }),
     );
     expect(receipt && typeof receipt === "object", `the receipt is ${JSON.stringify(receipt)}`);
+    // THE RECEIPT NAMES ITS BLOCK (the node's word for the block the transaction is in), and a read
+    // made right after it is of that block or later: the session never reads below its own write.
+    expect(Number.isInteger(receipt.block) && receipt.block > 0, `the receipt names no block: ${JSON.stringify(receipt)}`);
+    const after = await page.evaluate(() => window.plugin.call("history", { token: 1, page: window.page1.page }));
+    expect(Number.isInteger(after.block) && after.block >= receipt.block, `a read made after the write is of block ${after.block}, the write is in block ${receipt.block}`);
+    expect(after.edges.length > 0, "the history read after the write does not have it");
     await page.waitForFunction(
         () => window.events.some((e) => e.name === "balance_changed" && e.args.balance.token.id === 1 && e.args.balance.amount === "98.5000"),
         null,
@@ -321,6 +327,7 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
     expect(psi?.amount === "98.5000", `PSI is ${psi?.amount}`);
+    return `applied in block ${receipt.block}; the history read right after it is of block ${after.block}`;
 });
 
 await step("that first transaction, and only it, loaded the legacy path into the host-only frame (the key store signs)", async () => {
