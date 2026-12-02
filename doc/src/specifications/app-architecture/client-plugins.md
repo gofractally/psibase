@@ -772,6 +772,16 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   the host (a check of the granting app's session before any cross-app delivery, with a
   test) in the same change that builds cross-app requests. If that check is ever not
   possible, the one-app logout must call `clearHostState(app)` instead.
+- **KNOWN GAP (2 December 2026; until consent step one, the candidate `claude/consent-step-one`,
+  is on head):** for a transaction a client plugin submits through the browser host on a
+  network that bills, "what is signed is what was checked" is FALSE. The host, the frame and
+  `Supervisor.hostSubmit` check the actions they were handed; then the legacy `finish-tx`
+  (the `transact` plugin's admin side) asks the legacy resource plugin for a refill of the
+  user's fuel (`auto-fill-gas-tank`) and appends its actions AFTER those checks, and the key
+  store signs the longer list. (The browser's broker has no fuel app set, so the checked
+  list never contains a fuel prefix.) No page that transacts adopts the host until that
+  candidate lands: it puts the fuel in the checked list, switches the legacy refill off for
+  host transactions, and compares the pushed transaction with the checked list.
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
 - **Not built in the browser:** the elected tab (plan B); the vault as its own origin; the question to the user for a transaction that crosses
