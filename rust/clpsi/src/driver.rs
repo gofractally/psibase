@@ -105,6 +105,19 @@ fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// How often a transaction the node's trial run refused is pushed again
+/// before the refusal is reported.
+///
+/// THE CLIENT'S RULE, in its interim form. The node trial-runs a
+/// transaction against its last head, always (trials run in parallel; that
+/// does not change). The rule is: re-send, a bounded number of times, only
+/// when the failure is of a block OLDER than the block this client's own
+/// state is at; otherwise report it, in words that say it was not applied.
+/// The node does not say yet which block a trial ran on (the socket's
+/// status stream, gofractally/psibase#2311 section 9a, is not built), so
+/// until it does every refusal is re-sent, this many times, a block apart.
+const PUSH_AGAIN: usize = 2;
+
 /// What the resource service says when the account that pays has no fuel.
 const OUT_OF_FUEL: &str = "insufficient resource balance";
 
@@ -1131,7 +1144,27 @@ impl Driver {
         // What `transact` says when the sender's auth service refuses the claim.
         let refused_key = format!("Authorization for {} -> ", self.user);
         tokio::spawn(async move {
-            let result = match node.push(signed).await {
+            // Pushed for "applied": the node answers at once, with the
+            // failure of its trial run or when the transaction is in a
+            // block. A transaction that fails its trial run is dropped by
+            // the node, so the same bytes can be pushed again; and the
+            // trial run can be of a state a block or two older than the
+            // block whose events this client has already been sent (a
+            // transfer accepted the moment its event arrived is refused as
+            // "insufficient balance"). So a refusal is asked again, twice,
+            // a block apart, before it is believed: a real one is told
+            // within a few seconds, not when the transaction expires.
+            let mut pushed = node.push(signed.clone()).await;
+            for _ in 0..PUSH_AGAIN {
+                match &pushed {
+                    Ok(trace) if trace.error_text().map_or(false, |e| !e.is_empty()) => {
+                        tokio::time::sleep(Duration::from_millis(1_100)).await;
+                        pushed = node.push(signed.clone()).await;
+                    }
+                    _ => break,
+                }
+            }
+            let result = match pushed {
                 // Sent, and no word of what became of it: it may still be applied.
                 // Refused before anything was applied, because the
                 // account's auth service did not take this terminal's key:

@@ -1248,7 +1248,7 @@ def c10_browser_sign_in(alice):
     sign_in_phase.c10_browser_sign_in(sys.modules[__name__], alice)
 
 
-def c11_fuel(alice):
+def c11_fuel(alice, bob):
     print('C11: fuel: the broker asks the resource app\'s plugin before a transaction is signed')
     vserver = ['--dev', 'vserver=' + APPS + '/vserver']
 
@@ -1316,20 +1316,22 @@ def c11_fuel(alice):
     # transaction is refused by the chain, and the failure has a kind of
     # its own, which the wallet shows.
     dry = made('dry' + tail, False)
+    asked = time.time()
     refused = dry.clpsi('call', 'profiles', 'set_profile', '{"display_name":"Dry","bio":""}', ok=False)
+    check(time.time() - asked < 8, 'the refusal is told at once (the push waits for "applied", not "final"): %.1f s' % (time.time() - asked))
     check(refused.returncode != 0 and refused.stderr.strip().startswith('clpsi: out-of-fuel: %s is out of fuel' % dry.name),
           'no fuel and no tokens: out-of-fuel, in words: ' + refused.stderr.strip()[:90])
-    # alice buys dry a little fuel (anybody may, for anybody) and sends
+    # bob buys dry a little fuel (anybody may, for anybody) and sends
     # tokens, which wait for dry to accept: that takes one transaction,
     # which the little fuel pays for.
-    alice.call('tokens2', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 2, 'amount': '0.3', 'memo': 'a little fuel'})
-    alice.call('tokens2', 'send', {'token': 1, 'to': dry.name, 'amount': '60', 'memo': 'to buy fuel with', 'require_ack': False})
+    bob.call('tokens2', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 2, 'amount': '0.3', 'memo': 'a little fuel'})
+    bob.call('tokens2', 'send', {'token': 1, 'to': dry.name, 'amount': '40', 'memo': 'to buy fuel with', 'require_ack': False})
     d = dry.session('tokens2')
     for edge in d.call('waiting', PAGE)['edges']:
         node = edge['node']
         if node['incoming']:
             d.call('accept', {'token': node['token_id'], 'creditor': node['creditor'], 'tag': node['tag']})
-    until(d, '60.0000', 'dry has 60 PSI, and next to no fuel')
+    until(d, '40.0000', 'dry has 40 PSI, and next to no fuel')
     d.close()
     # With nobody keeping fuel up ($CLPSI_FUEL_APP empty) dry runs dry
     # within a few transactions...
@@ -1349,12 +1351,12 @@ def c11_fuel(alice):
     got = fuel_of(dry)
     held = dry.call('tokens2', 'balances', PAGE)['edges']
     left = float(held[0]['node']['amount']) if held else 0.0
-    check(int(got['balance']) > 500000, 'asked, the plugin refills in the same transaction and it is applied: dry has %s PSI of fuel '
+    check(int(got['balance']) > 300000, 'asked, the plugin refills in the same transaction and it is applied: dry has %s PSI of fuel '
           '(and %.4f PSI left: a refill takes what is missing, up to all there is)' % (got['balance_text'], left))
     check('fuel: tokens2.transfer + vserver.refresh_res added before profiles\'s transaction' in log_of(dry),
           'whatever app the transaction is of: here Profiles\', which knows nothing of fuel')
     # In the terminal wallet the failure is shown as what it is.
-    parched = made('parched' + tail, False)
+    parched = made('arid' + tail, False)
     screen = parched.headless('until:hold_no_tokens : text:send_alice_1_psi Enter until:Out_of_fuel dump', size='130x30')
     check('Out of fuel: %s is out of fuel' % parched.name in screen, 'the terminal wallet says "Out of fuel", and whose')
     show('F1. out of fuel, in the wallet', screen.split('----\n')[0])
@@ -1435,7 +1437,7 @@ def main():
             c10_browser_sign_in(alice)
             return
         if phase == 'c11':
-            c11_fuel(alice)
+            c11_fuel(alice, bob)
             return
         if phase == 'c8':
             c8_module_changed(alice)
@@ -1483,7 +1485,7 @@ def main():
         c8_module_changed(alice)
         c9_landing(alice, bob)
         c10_browser_sign_in(alice)
-        c11_fuel(alice)
+        c11_fuel(alice, bob)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')

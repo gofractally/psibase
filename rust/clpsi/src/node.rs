@@ -247,7 +247,12 @@ impl Node {
     pub async fn push(&self, signed: Vec<u8>) -> Result<TransactionTrace> {
         let request = self
             .client
-            .post(self.url("transact", "/push_transaction")?)
+            // `wait_for=applied`: answered at once, with the failure of the
+            // speculative run or when the transaction is applied. (Without
+            // it the node waits for "final", and answers a FAILED
+            // transaction only when it has expired.) Whether it stays
+            // applied is what the plugin's events and blocks say.
+            .post(self.url("transact", "/push_transaction?wait_for=applied")?)
             .header("Content-Type", "application/octet-stream")
             .header("Accept", "application/octet-stream")
             .body(signed);

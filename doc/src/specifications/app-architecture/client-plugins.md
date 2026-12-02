@@ -649,6 +649,11 @@ tests):
   import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything
   else (`Broker::sign_in`: for the broker's user, once). The exception had been made because
   no module is part of signing in; that is no reason for the vault to be reached any other way.
+- Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up(tx)`), tokens2's
+  `refuel`, the broker's question to the fuel app before a transaction is signed
+  (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
+  account whose fuel is below its threshold has it refilled in the same transaction, whatever
+  app the transaction is of.
 - A running instance learns that its module changed: clpsi compares what it started with what
   the app has now (the site's ETag makes that a request without a body when nothing changed;
   the SHA-256 of the bytes decides), every minute; a changed client plugin is started again

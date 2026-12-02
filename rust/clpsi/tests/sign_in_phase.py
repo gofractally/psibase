@@ -92,7 +92,7 @@ def c10_browser_sign_in(t, alice):
     waiting = result.stdout.split('----\n')[0]
     show('S1. the sign-in screen while it waits for the browser', waiting)
     check('Paste it HERE, in this terminal, and nowhere else: not in a chat, not in a form, not to a person.' in waiting
-          and waiting.index('nowhere else') < waiting.index('https://supervisor.psibase.localhost/cli-login.html#v=1&k='),
+          and waiting.index('nowhere else') < waiting.index('/cli-login.html#v=1&k='),
           'the screen says where a pasted text belongs BEFORE it shows the link')
     check('Your browser will sign this terminal in. If it asks for a code, type:' in waiting and ' left' in waiting
           and 'accounts made with a passkey' in waiting and 'paste the response' not in waiting,

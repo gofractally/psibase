@@ -226,10 +226,14 @@ impl ApiHandler for Profiles {
         }
         let mut transaction = host::transaction();
         // The service's `setProfile(display_name, bio)`.
-        transaction.add("setProfile", psio::to_pssz(&(display_name, bio)));
+        transaction.add("setProfile", psio::to_pssz(&(display_name.clone(), bio.clone())));
         let applied = transaction.submit().await?;
-        // What is held of the user's own profile is old now.
-        Table::<Mirror>::new().erase(&user).await?;
+        // What is held of the user's own profile is what was just set: the
+        // transaction is applied, and the plugin knows what it said. (Not
+        // read again from the node at once: a query answered right after
+        // "applied" can still be of the block before.)
+        let profile = Profile { account: user.clone(), display_name, bio, avatar: format!("/avatar/{user}") };
+        Table::<Mirror>::new().put(&Mirror { account: user.clone(), found: true, profile, read_at: pcp::now_ms() }).await?;
         emit().profile_changed();
         Ok(applied.id)
     }
