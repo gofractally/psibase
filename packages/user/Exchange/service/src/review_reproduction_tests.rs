@@ -67,20 +67,24 @@ fn pagination_native_funded_101st_market_is_accessible(chain: Chain) -> Result<(
     let native_count = chain.open::<_, MarketTable>().get_index_pk().iter().count();
     assert_eq!(native_count, 101);
     assert_eq!(native_market_balance(&chain, last, f.base), 2);
-    let private: Value = serde_json::from_str(&Wrapper::push_from(&chain, lp).snapshot(lp).get()?)?;
-    let public: Value =
-        serde_json::from_str(&chain.get(crate::SERVICE, "/markets?limit=200")?.text()?)?;
-    for snapshot in [&private, &public] {
-        let rows = snapshot["markets"].as_array().unwrap();
-        assert_eq!(rows.len(), 101);
-        assert!(rows.iter().any(|row| row["id"].as_u64() == Some(last)));
-    }
-    let point: Value = serde_json::from_str(
-        &chain
-            .get(crate::SERVICE, &format!("/market?market={last}"))?
-            .text()?,
-    )?;
-    assert_eq!(point["market"]["id"], last);
+    // The list of markets is a connection: a hundred rows a page, and the
+    // 101st on the next.
+    let first = asked(&chain, Some(lp), "{markets(first:100){edges{node{id}} pageInfo{hasNextPage endCursor}}}");
+    assert!(!was_refused(&first), "{first}");
+    let page = &first["data"]["markets"];
+    assert_eq!(page["edges"].as_array().unwrap().len(), 100);
+    assert_eq!(page["pageInfo"]["hasNextPage"], true);
+    let cursor = page["pageInfo"]["endCursor"].as_str().unwrap();
+    let rest = asked(&chain, Some(lp), &format!("{{markets(first:100, after:\"{cursor}\"){{edges{{node{{id}}}} pageInfo{{hasNextPage}}}}}}"));
+    let rows = rest["data"]["markets"]["edges"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(digits(&rows[0]["node"]["id"]), last.to_string());
+    assert_eq!(rest["data"]["markets"]["pageInfo"]["hasNextPage"], false);
+    // Asking for more than a page gives no more than a page.
+    let greedy = asked(&chain, Some(lp), "{markets(first:101){edges{node{id}}}}");
+    assert!(was_refused(&greedy) || greedy["data"]["markets"]["edges"].as_array().unwrap().len() <= 100, "{greedy}");
+    let point = asked(&chain, Some(lp), &format!("{{market(id:{last}){{id baseFunded}}}}"));
+    assert_eq!(digits(&point["data"]["market"]["id"]), last.to_string());
     audit(&chain);
     Ok(())
 }
