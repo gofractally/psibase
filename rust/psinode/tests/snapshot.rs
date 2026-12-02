@@ -96,8 +96,20 @@ fn subjective_rows(chain: &ForkDb, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     rows
 }
 
+thread_local! {
+    /// The lines the last load wrote on the way.
+    static NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn load_bytes(system_context: &Rc<SystemContext>, bytes: &[u8]) -> Result<psinode::load_snapshot::Loaded, Refused> {
-    load_snapshot(system_context, bytes)
+    let mut notes = Vec::new();
+    let result = load_snapshot(system_context, bytes, &mut notes);
+    NOTES.with(|n| *n.borrow_mut() = notes);
+    result
+}
+
+fn notes() -> Vec<String> {
+    NOTES.with(|n| n.borrow().clone())
 }
 
 /// The database is as a new one: no head, no state, no snapshot row.
@@ -154,7 +166,7 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         }
         let loaded = load_bytes(&system_context, &bytes).unwrap_or_else(|e| panic!("{name}: refused: {e}"));
         assert_eq!(loaded.head, head, "{name}: head");
-        assert!(loaded.notes.contains(&"Verified signature".to_string()), "{name}: {:?}", loaded.notes);
+        assert_eq!(notes(), vec!["Verified signature".to_string()], "{name}");
 
         let ours = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
         let service = assert_rows_equal(name, &ours, &file, SERVICE);
@@ -182,6 +194,34 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         let checksum =
             psinode_native::fork_db::build_state_checksum(&system_context, &chain.get_head_revision()).unwrap();
         assert_eq!(Some(checksum), footer.hash, "{name}: state checksum");
+        // What the C++ `load-snapshot` left in its directory for the same
+        // file (the capture's node `e`, dumped after it had served `g`):
+        // the node-local rows the two programs write (the snapshot row,
+        // the consensus changes, the block data, the block log start).
+        if name == "cluster/c.light.snapshot" {
+            let cpp_dump = SnapshotFile::read(&corpus.join("cluster/node-e.statedump")).unwrap();
+            assert_eq!(file_head(&cpp_dump), head, "node e is not at the snapshot");
+            let cpp_subjective = rows_of(&cpp_dump, DbId::NativeSubjective as u32);
+            let ours_subjective = subjective_rows(&chain, &[]);
+            let mut compared = 0;
+            for prefix in [
+                psio::to_key(&psibase::snapshot_prefix()),
+                psio::to_key(&psibase::consensus_change_prefix()),
+                psio::to_key(&psibase::block_data_prefix()),
+                psio::to_key(&psibase::log_truncate_key()),
+            ] {
+                let table = |rows: &[(Vec<u8>, Vec<u8>)]| -> Vec<(Vec<u8>, Vec<u8>)> {
+                    rows.iter().filter(|(k, _)| k.starts_with(&prefix)).cloned().collect()
+                };
+                let (a, b) = (table(&ours_subjective), table(&cpp_subjective));
+                assert!(!b.is_empty(), "e has no rows with prefix {}", hex(&prefix));
+                assert!(a == b, "node-local rows with prefix {} differ from the C++ tool's", hex(&prefix));
+                compared += a.len();
+            }
+            assert_eq!(compared, ours_subjective.len(), "{name}: rows the C++ tool does not write");
+            assert_rows_equal("e's dump", &ours, &cpp_dump, NATIVE);
+            eprintln!("{name}: {compared} node-local rows equal to those the C++ load-snapshot wrote (node e)");
+        }
         drop(chain);
 
         // Again, over itself (the path with an existing status row).
@@ -199,10 +239,10 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
     }
 }
 
-/// What is done to a file, and the reason the C++ program gives for
-/// refusing the result (recorded from `psibase load-snapshot` of the
-/// reference build by `live/sync_live.py --phase snapshot`, which runs
-/// both programs on the same files).
+/// What is done to a file, and the reason for refusing the result.
+/// (`live/sync_live.py --phase snapshot` makes the same kinds of files
+/// from a new chain, gives each to the C++ `psibase load-snapshot` and to
+/// this port, and compares what the two write.)
 struct Corruption {
     name: &'static str,
     apply: fn(&mut SnapshotFile) -> Option<Vec<u8>>,
@@ -224,7 +264,9 @@ fn corruptions() -> Vec<Corruption> {
                 row.value[at] ^= 1;
                 None
             },
-            reason: "Signature verification failed: service 'verify-k1' aborted with message: signature invalid\nSnapshot is not signed by the block producers",
+            // after the line "Signature verification failed: service
+            // 'verify-k1' aborted with message: signature invalid"
+            reason: "Snapshot is not signed by the block producers",
         },
         Corruption {
             name: "one bit of a service row",
@@ -376,19 +418,12 @@ fn corruptions() -> Vec<Corruption> {
     ]
 }
 
-/// The corruptions, as files: `live/sync_live.py --phase snapshot` gives the
-/// same files to the C++ `psibase load-snapshot` and compares the reasons.
-/// `PSINODE_RS_WRITE_CORRUPT=<dir>` writes them (and `expected.txt`).
+/// Each corruption, loaded into a new database and over a good one.
 #[test]
 fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
     let Some(corpus) = corpus() else { return };
     record_log();
-    let source = std::env::var_os("PSINODE_RS_CORRUPT_SOURCE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| corpus.join("single/a.light.snapshot"));
-    let original = SnapshotFile::read(&source).unwrap();
-    let write_to = std::env::var_os("PSINODE_RS_WRITE_CORRUPT").map(PathBuf::from);
-    let mut expected = String::new();
+    let original = SnapshotFile::read(&corpus.join("single/a.light.snapshot")).unwrap();
 
     // A database that already holds the good snapshot: a refused file must
     // leave it exactly so.
@@ -401,15 +436,10 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
         subjective_rows(&chain, &[])
     };
 
-    for (index, corruption) in corruptions().iter().enumerate() {
+    for corruption in &corruptions() {
         let mut file = original.clone();
         let bytes = (corruption.apply)(&mut file).unwrap_or_else(|| file.to_bytes());
         assert!(bytes != original.to_bytes(), "{}: nothing changed", corruption.name);
-        if let Some(out) = &write_to {
-            let name = format!("corrupt-{index:02}.snapshot");
-            std::fs::write(out.join(&name), &bytes).unwrap();
-            expected.push_str(&format!("{name}\t{}\t{}\n", corruption.name, corruption.reason.replace('\n', "\\n")));
-        }
 
         // into a new database
         let dir = tempfile::tempdir().unwrap();
@@ -419,6 +449,12 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
             Err(refused) => refused,
         };
         assert_eq!(refused.0, corruption.reason, "{}", corruption.name);
+        if corruption.name == "one bit of a state signature" {
+            assert_eq!(
+                notes(),
+                vec!["Signature verification failed: service 'verify-k1' aborted with message: signature invalid".to_string()]
+            );
+        }
         assert_empty(dir.path(), system_context, &shared, corruption.name);
 
         // over the good one. A database that is already at the file's
@@ -443,9 +479,6 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
         );
         drop(chain);
         eprintln!("{}: refused: {}", corruption.name, refused.0.replace('\n', " / "));
-    }
-    if let Some(out) = &write_to {
-        std::fs::write(out.join("expected.txt"), expected).unwrap();
     }
 }
 

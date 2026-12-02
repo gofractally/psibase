@@ -94,9 +94,6 @@ pub struct Loaded {
     pub log_start: BlockNum,
     /// Rows written per database number (the footer is not written).
     pub rows: BTreeMap<u32, u64>,
-    /// The lines the C++ program writes to stderr on the way ("Verified
-    /// signature", "Good signature from ...").
-    pub notes: Vec<String>,
 }
 
 fn to_hex_upper(bytes: &[u8]) -> String {
@@ -705,7 +702,7 @@ fn verify_signatures(
     let Some(hash) = &footer.hash else {
         return refuse("Snapshot is not signed");
     };
-    let mut failed: Option<String> = None;
+    let mut failed = false;
     let info = StateSignatureInfo::new(hash);
     let mut producer_signatures: Vec<Producer> = Vec::new();
     for sig in &footer.signatures {
@@ -729,9 +726,8 @@ fn verify_signatures(
                 }
             }
             Err(e) => {
-                let text = format!("Signature verification failed: {e}");
-                notes.push(text.clone());
-                failed = Some(text);
+                notes.push(format!("Signature verification failed: {e}"));
+                failed = true;
             }
         }
     }
@@ -749,16 +745,15 @@ fn verify_signatures(
             return refuse("Not enough block producer signatures on snapshot");
         }
     } else {
-        // (C++ prints this after any "Signature verification failed".)
-        return refuse(match failed {
-            Some(text) => format!("{text}\nSnapshot is not signed by the block producers"),
-            None => "Snapshot is not signed by the block producers".to_string(),
-        });
+        return refuse("Snapshot is not signed by the block producers");
     }
-    match failed {
-        Some(text) => refuse(text),
-        None => Ok(()),
+    // (C++: `return result`: a signature that does not verify refuses the
+    // file also when the producers' signatures are enough. Its last line
+    // on stderr is then "Verified signature".)
+    if failed {
+        return refuse("Signature verification failed");
     }
+    Ok(())
 }
 
 /// C++ `writeLogTruncateRow`: the block log is whole from `start` to the
@@ -798,7 +793,11 @@ pub fn read_input(name: &str, mut input: impl Read) -> Result<Vec<u8>> {
 
 /// C++ `main` of `load-snapshot.cpp` from `read_header` on. `bytes`: the
 /// uncompressed file. On a refusal the store is as it was.
-pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8]) -> Result<Loaded> {
+///
+/// `notes`: the lines the C++ program writes to stderr on the way
+/// ("Verified signature", "Good signature from ...", "Signature
+/// verification failed: ..."), also when the file is then refused.
+pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &mut Vec<String>) -> Result<Loaded> {
     let shared = &system_context.shared_database;
     let writer = shared.create_writer();
     let database = Database::new(shared.clone(), shared.get_head());
@@ -823,7 +822,6 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8]) -> Result
     };
     let mut blocks = Vec::new();
     let mut rows = BTreeMap::new();
-    let mut notes = Vec::new();
     let mut subjective = Subjective {
         system_context,
         writer: writer.clone(),
@@ -872,7 +870,7 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8]) -> Result
             &validator.auth_services,
             &footer,
             &new_status.consensus,
-            &mut notes,
+            notes,
         )?;
     } else {
         return refuse("Snapshot is not signed");
@@ -918,7 +916,6 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8]) -> Result
         head,
         log_start: log_truncate_row.start,
         rows,
-        notes,
     })
 }
 
@@ -928,6 +925,7 @@ pub fn load_snapshot_file(
     database: &std::path::Path,
     file: &str,
     artifacts: Option<&std::path::Path>,
+    notes: &mut Vec<String>,
 ) -> Result<Loaded> {
     use psinode_native::db::SharedDatabase;
     use psinode_native::vm_engine::WasmCache;
@@ -947,7 +945,7 @@ pub fn load_snapshot_file(
     let cache = artifacts.map(psinode_vm::ArtifactCache::in_directory);
     let wasm_cache = native(WasmCache::new(128, cache))?;
     let system_context = Rc::new(SystemContext::new(shared, wasm_cache));
-    load_snapshot(&system_context, &bytes)
+    load_snapshot(&system_context, &bytes, notes)
 }
 
 #[cfg(test)]

@@ -37,15 +37,20 @@ fn main() {
     }
     let database = PathBuf::from(&positional[0]);
     let artifacts = artifacts.unwrap_or_else(|| Some(database.join("native-aot-rs")));
-    match psinode::load_snapshot::load_snapshot_file(&database, &positional[1], artifacts.as_deref()) {
-        Ok(loaded) => {
-            for note in &loaded.notes {
-                eprintln!("{note}");
-            }
-            eprintln!("{}", loaded.summary());
-        }
+    let mut notes = Vec::new();
+    let result =
+        psinode::load_snapshot::load_snapshot_file(&database, &positional[1], artifacts.as_deref(), &mut notes);
+    for note in &notes {
+        eprintln!("{note}");
+    }
+    match result {
+        Ok(loaded) => eprintln!("{}", loaded.summary()),
         Err(refused) => {
-            eprintln!("{refused}");
+            // (The C++ program ends without another line when the reason
+            // is a signature it has already reported.)
+            if refused.0 != "Signature verification failed" {
+                eprintln!("{refused}");
+            }
             std::process::exit(1);
         }
     }

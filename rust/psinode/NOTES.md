@@ -19,6 +19,10 @@ on reading the C++ sources it says so. Everything ran on arm64 macOS, rustc
 | `src/node.rs` | `Node`: the one object the C++ composes from mixins; the receive path of `routing_base` (dispatch, signature verification, "an error disconnects the peer") | `node.hpp`, `routing_base.hpp:102-219`, `peer_manager.hpp` as seen from above |
 | `src/shortest_path_routing.rs` | the whole class: neighbour, route, source and selected tables, feasibility, retraction, seqno requests and their cache, `RequestRoutes`, envelopes (to this node; forwarded, with `validate_message`), deferred delivery, the broadcast forms, `incrementSeqno` and its timer | `shortest_path_routing.hpp` |
 | `src/blocknet.rs` | connection states *start* and *ready*: the hello exchange, receiving blocks, sending blocks, `update_last_received`, `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`, `peer_has_block`, state checksum messages | `blocknet.hpp:382-533`, `:1007-1191` |
+| `src/snapshot.rs` (T26) | the connection states *SendFastForward*, *SendSnapshot*, *ReceiveFastForward*, *ReceiveSnapshot*; `adjust_peer_for_snapshot`; `light_verify` | `blocknet.hpp:535-587`, `:1193-1386`; `cft.hpp:602-624`; `bft.hpp:1636-1669` |
+| `src/load_snapshot.rs`, `src/bin/psinode-rs-load-snapshot.rs` (T26) | loading a snapshot file into a database: the port of the wasm program `psibase load-snapshot` runs under `psitest` | `programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp` |
+| `../psinode-native/src/fork_db_snapshot.rs` (T26) | `LightHeaderState`, `SnapshotLoader`, `SnapshotSender`, `apply_snapshot`, `get_last_snapshot_id`, `get_next_light_header_num` | `ForkDb.hpp:539-812`, `:1306-1493` |
+| `tests/snapshot.rs` (T26) | snapshot files of the capture loaded; corrupted files; the recorded C++ to C++ snapshot transfer replayed into the receiver and compared with the sender | plan T26 acceptance |
 | `src/cft.rs` | what a node that does not vote runs: `set_producers`, `update_term`, `on_accept_block_header`, `on_accept_block`, the checks of the three message handlers | `cft.hpp:122-221`, `:259-305`, `:344-368`, `:486-586` |
 | `src/bft.rs` | what a node that does not vote runs: `set_producers`, the leader rule, irreversibility proofs, prepare / commit bookkeeping, views, `set_root`, `post_send_block`, the four message handlers | `bft.hpp` except signing, timers and leadership |
 | `src/run.rs` | the event loop: the peer link (`psinode-net`), SIGINT / SIGTERM, the status endpoint, the status line | the subset of `programs/psinode/main.cpp:1588-1700`, `:1948-1960` a node without services needs |
@@ -29,8 +33,8 @@ on reading the C++ sources it says so. Everything ran on arm64 macOS, rustc
 | `tests/replay_capture.rs` | recordings of C++ peer traffic fed to the node (needs a capture) | plan T14 / T16 acceptance |
 | `tests/routing.rs`, unit tests in `shortest_path_routing.rs` | `test_shortest_path_routing.cpp`, ported | plan T16 acceptance |
 | `../psinode-native/tests/fork_db.rs` | fork choice, commit, pruning | plan T14 acceptance |
-| `live/sync_live.py` | the M1 gate against live C++ nodes | plan T17 acceptance |
-| `../psinode-difftest/src/bin/ws_relay.rs` (extended) | mutate mode: `--corrupt KIND@N` | plan T17 acceptance 6 |
+| `live/sync_live.py` | the M1 gate against live C++ nodes; phases `snapshot` and `snapshot-cluster` (T26) | plan T17 and T26 acceptance |
+| `../psinode-difftest/src/bin/ws_relay.rs` (extended) | mutate mode: `--corrupt KIND@N`; for snapshots `part@N` and `snapsig@0` | plan T17 acceptance 6, T26 |
 
 ## How to run
 
@@ -66,6 +70,20 @@ perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build 
 # not required for M1: a C++ node whose only peer is the Rust node
 perl -e 'alarm 900; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase through --time-limit 850 \
      --through-blocks 120 --rs-extra '--log-level trace'
+# snapshots (T26; see "Snapshots"): a new scratch directory each
+perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase snapshot \
+     --time-limit 1450 --work /tmp/psinode-rs-snap-run-A
+perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase snapshot-cluster \
+     --time-limit 1450 --work /tmp/psinode-rs-snap-run-B
+
+# snapshots offline (from rust/psinode-vm; 12 s): needs the full capture
+PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
+PSINODE_RS_TEST_ARTIFACTS=/tmp/psinode-rs-snap-build/artifacts \
+  perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode --test snapshot -- --nocapture --test-threads 1
+
+# a snapshot file into a database directory (new or existing), then the node
+target/debug/psinode-rs-load-snapshot <database> <snapshot file>
+target/debug/psinode-rs <database> --peer <a node of that chain>
 ```
 
 The live script kills every child by PID however it ends, lists any process
@@ -472,12 +490,8 @@ Per connection (`blocknet.rs`, `ConnectionState`):
   the routing layer purges and asks for routes), the peers are re-based,
   `gc`.
 
-Not implemented: *SendFastForward*, *SendSnapshot*, *ReceiveFastForward*,
-*ReceiveSnapshot* (plan T26). A `BlockHeaderMessage`, `SnapshotPartMessage`
-or `SnapshotVerifyMessage` is logged and ignored. This node's block log is
-never truncated, so it never needs to send a snapshot; a peer whose log
-starts above this node's head would send one, and this node would not sync
-from it.
+*SendFastForward*, *SendSnapshot*, *ReceiveFastForward* and
+*ReceiveSnapshot* are in `snapshot.rs` since T26: see "Snapshots" below.
 
 ## What a node that does not produce sends
 
@@ -496,6 +510,7 @@ producer) sent in the recording of the same traffic
 | `StateChecksumMessage` | every one received whose signature is new: to **every** peer, the sender included, after the block |
 | `RoutingEnvelope` | forwarded along the selected route if its content is a confirm, a vote request or response, a prepare, a commit (signature verified first; prepare and commit after the block), or a state checksum. Anything else in an envelope is not forwarded ("Wrong message type") |
 | `BlockMessage` | to a ready peer that is behind |
+| `BlockHeaderMessage`, `SnapshotPartMessage`, `SnapshotVerifyMessage` (T26) | to a peer whose committed hello is below this node's block log start (only a node that itself started from a snapshot has one), and to every ready peer when this node loads a snapshot: the consensus-change headers up to the last signed snapshot, its rows, its signatures |
 | `PrepareMessage`, `CommitMessage` | those held for a block, to a peer when it gets or sends that block (`post_send_block`) |
 | `ViewChangeMessage` | each one received that is new or better: to every peer; all stored ones to a peer on connect (under BFT) and on `RequestViewMessage` |
 | `RequestViewMessage` | to every peer when BFT starts or the producer sets change |
@@ -569,7 +584,7 @@ storage layer's handles to be `Send` (another branch).
 7. **A bounded outbox** (4,096 messages per peer; the C++ queue has no
    bound): a peer that falls that far behind is disconnected.
 8. **Snapshots**: plan T16 says headers and parts are logged and ignored;
-   they are.
+   they were until T26 ("Snapshots" below).
 9. **The live gate is smaller than the plan's**: a chain of a few hundred
    blocks and two minutes of following (the brief's figures), not 2,000
    blocks and 30 minutes; SIGTERM, not ten SIGKILLs (the store has no
@@ -697,7 +712,7 @@ Most serious first.
   exercised by the replays (the node sends blocks back over the mock link)
   but no C++ node synced from the Rust node: it only connects out. See
   "Results", 6.
-* **Snapshot transfer**: not implemented.
+* **Snapshot transfer**: see "Snapshots", "Not verified".
 * **Reconnect timing against the C++**, more than two peers, long runs
   (the longest live run is about ten minutes).
 * **Exactly which frames the C++ sends in response to each frame**: the

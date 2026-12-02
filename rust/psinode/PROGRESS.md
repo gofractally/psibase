@@ -112,3 +112,25 @@ Found so far (details go to NOTES.md):
 * C++: `LightValidator::stateHash` and `StateChecksum hash` in load-snapshot.cpp are uninitialized.
 
 Next: cargo test of all crates + clippy, commit; then `sync_live.py --phase snapshot` (file, receive, create, serve live).
+| commit 1 (`rust: snapshots: ...`, offline work) | done | |
+| `ws-relay --corrupt part@N / snapsig@0` (difftest tool) | done | |
+| status JSON: `logStart`, `snapshot{...}`; two Rust-only info log lines | done | status.rs: additive |
+| `load_snapshot` takes `notes` out-parameter (stderr lines also on refusal) | done; tests 8/8 | |
+| `live/sync_live.py --phase snapshot` | written; run 1 started (`/tmp/psinode-rs-snap-run1`, log `/tmp/psinode-rs-snap-build/live-snapshot-1.log`) | command below |
+
+Live command (from the repository root):
+
+    perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py \
+      --build /Users/dlarimer/psibase-tokens2-build \
+      --state-dump /tmp/psinode-rs-snap-build/state-dump.wasm \
+      --phase snapshot --time-limit 1450 --work /tmp/psinode-rs-snap-runN --keep
+
+(`state-dump.wasm` copied from `/Users/dlarimer/psibase-rust-node/rust/psinode-difftest/state-dump/target/wasm32-wasip1/release/`.)
+| live `--phase snapshot` run 1 | **PASSED: 64 checks, 0 failed** (log and out kept in `/tmp/psinode-rs-snap-build/keep/`) | file: snapshot at block 219 of a 220-block chain, 1,525 rows equal to the C++ tool's load; 14 corrupted files, both tools the same words, Rust db empty after each; receive: rsp loaded block 219 from C++ e (5 headers, 25 parts, 1,517 rows); corrupt relays: same reason as C++ ("State checksum does not match", "signature invalid"), clean retry loads; serve: C++ h from rss (file-loaded), C++ h2 from rsp (p2p-loaded), states byte-identical to the producer's (1,684 rows), nothing above info in their logs; follow 70 s lag <= 1; create-snapshot: rsg/rsf/rss byte-identical to the producer's (38,174,783 bytes), p2p-loaded Rust nodes byte-identical to p2p-loaded C++ g (38,174,751: the empty block proofs) |
+| caveat of run 1 | the `--blocks` file check used a file made without `--blocks` (script bug, fixed): rerun needed | |
+| live `--phase snapshot` run 2 (script with the `--blocks` fix; final binary) | **PASSED: 64 checks, 0 failed** | snapshot at block 219; `--blocks` file: both tools load it, 1,953 rows equal (218 block log rows, 218 proofs), 75,667,157-byte dumps identical; the rest as run 1 (producer ended on 315; create-snapshot 38,174,855 bytes identical for a, e, rsg, rsf, rss; 38,174,823 for g, h, h2, cpart, csnapsig, rsp, rspart, rssnapsig) |
+| offline: Rust-loaded `cluster/c.light.snapshot` (BFT history) has the node-local rows the C++ loader wrote (`node-e.statedump`): 7 rows | passes | |
+| native NOTES: section "Snapshots in the fork database", "In the C++" 7-10 | written | |
+| psinode NOTES: table rows, commands; the "Snapshots" section drafted in `/tmp/psinode-rs-snap-build/notes-snapshots.md` (not yet in NOTES.md) | in progress | |
+| `--phase snapshot-cluster` (test_snapshot.py's chain: CFT, BFT, CFT; BFT proof in the file) | written, not yet run | next |
+| reruns of single / bad / cluster / through | pending | after snapshot-cluster |

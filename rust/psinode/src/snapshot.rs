@@ -67,6 +67,32 @@ pub struct SnapshotStats {
     pub snapshots_sent: u64,
 }
 
+impl SnapshotStats {
+    /// For the status report.
+    pub fn json(&self) -> String {
+        format!(
+            concat!(
+                "{{\"headersReceived\":{},\"partsReceived\":{},\"rowsReceived\":{},",
+                "\"applied\":{},\"ignored\":{},\"appliedBlock\":{},",
+                "\"headersSent\":{},\"partsSent\":{},\"rowsSent\":{},\"sent\":{}}}"
+            ),
+            self.headers_received,
+            self.parts_received,
+            self.rows_received,
+            self.snapshots_applied,
+            self.snapshots_ignored,
+            match &self.applied {
+                Some(xid) => format!("{{\"blockNum\":{},\"id\":\"{}\"}}", xid.num, hex(&xid.id)),
+                None => "null".to_string(),
+            },
+            self.headers_sent,
+            self.parts_sent,
+            self.rows_sent,
+            self.snapshots_sent,
+        )
+    }
+}
+
 impl SnapshotStates {
     /// The peer is gone: what it was sending or being sent is dropped.
     pub(crate) fn forget(&mut self, peer: PeerId) {
@@ -277,6 +303,8 @@ impl Node {
             });
             self.async_send_notify(peer, &message);
             self.snapshot.stats.snapshots_sent += 1;
+            // (Rust only.)
+            log::info!(target: "consensus", "block {} {}: Sent snapshot to peer {peer}", id.num, hex(&id.id));
             self.set_sending(peer);
         }
         Ok(())
@@ -529,6 +557,10 @@ impl Node {
             );
             self.snapshot.stats.snapshots_applied += 1;
             self.snapshot.stats.applied = Some(id);
+            // (Rust only: one line that says what was loaded.)
+            log::info!(target: "consensus", "block {} {}: Loaded snapshot from peer {origin}: {} headers, {} parts, {} rows so far",
+                head_info.header.blockNum, hex(&head_info.blockId),
+                self.snapshot.stats.headers_received, self.snapshot.stats.parts_received, self.snapshot.stats.rows_received);
             log::debug!(target: "consensus", "block {} {}: New head block", head_info.header.blockNum, hex(&head_info.blockId));
             self.reset_producers(&head_info)?;
 

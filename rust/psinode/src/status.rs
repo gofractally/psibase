@@ -40,6 +40,9 @@ pub struct Status {
     pub peers_disconnected_for_error: u64,
     pub last_rejected: Option<(Checksum256, String)>,
     pub last_peer_error: Option<String>,
+    /// T26: where the block log starts, and the snapshot counters.
+    pub log_start: u32,
+    pub snapshot: crate::snapshot::SnapshotStats,
 }
 
 fn json_string(text: &str) -> String {
@@ -99,6 +102,8 @@ impl Status {
             peers_disconnected_for_error: node.stats.peers_disconnected_for_error,
             last_rejected: node.chain.last_rejected.clone(),
             last_peer_error: node.stats.last_peer_error.clone(),
+            log_start: node.chain.get_log_start(),
+            snapshot: node.snapshot.stats.clone(),
         }
     }
 
@@ -147,7 +152,8 @@ impl Status {
                 "\"stateChecksumsReceived\":{},\"stateSignaturesVerified\":{},",
                 "\"checksumsComputed\":{},\"checksumsVerified\":{},",
                 "\"envelopesForwarded\":{},\"peersDisconnectedForError\":{},",
-                "\"lastRejected\":{},\"lastPeerError\":{}}}"
+                "\"lastRejected\":{},\"lastPeerError\":{},",
+                "\"logStart\":{},\"snapshot\":{}}}"
             ),
             self.head_num,
             hex(&self.head_id),
@@ -173,6 +179,8 @@ impl Status {
                 Some(e) => json_string(e),
                 None => "null".to_string(),
             },
+            self.log_start,
+            self.snapshot.json(),
         )
     }
 }
