@@ -37,22 +37,18 @@ pub(crate) fn preserve_integers(value: &mut Value) {
 }
 
 pub(crate) fn order_view(position: &Maker, generation: &Pool, market: &Market) -> Value {
-    let remaining =
-        position.shares as u128 * generation.outgoing as u128 / generation.shares as u128;
-    let proceeds =
-        (position.shares as u128 * generation.index.get() - position.debt.get()) / crate::math::Q;
-    let quote_per_lot = position.price as u128 * market.quote_tick as u128;
-    let (base, quote) = if position.bid {
-        (
-            remaining * market.base_lot as u128 / quote_per_lot,
-            remaining,
-        )
-    } else {
-        (
-            remaining,
-            remaining * quote_per_lot / market.base_lot as u128,
-        )
-    };
+    use exchange_core::claims;
+    let remaining = claims::remaining(position.shares, generation.outgoing, generation.shares);
+    let proceeds = claims::proceeds(position.shares, generation.index.get(), position.debt.get())
+        .expect("order accounting") as u128;
+    let (base, quote) = claims::remaining_both(
+        position.bid,
+        remaining,
+        position.price,
+        market.base_lot,
+        market.quote_tick,
+    );
+    let remaining = remaining as u128;
     json!({"owner":position.owner,"market":position.market,"bid":position.bid,
         "side":if position.bid{"buy"}else{"sell"},"price":position.price,
         "generation":position.generation,"shares":position.shares,"debt":position.debt.to_string(),
@@ -65,10 +61,13 @@ pub(crate) fn order_view(position: &Maker, generation: &Pool, market: &Market) -
 fn stop_view(position: &StopPosition, pool: &StopPool, batch: Option<&StopBatch>) -> Value {
     let (remaining, refund, output, status) = if let Some(batch) = batch {
         assert!(batch.input_total > 0, "stop batch denominator");
-        let refund =
-            position.shares as u128 * batch.refund_total as u128 / batch.input_total as u128;
-        let output =
-            position.shares as u128 * batch.output_total as u128 / batch.input_total as u128;
+        let (refund, output) = exchange_core::claims::stop_claim(
+            position.shares,
+            batch.refund_total,
+            batch.output_total,
+            batch.input_total,
+        );
+        let (refund, output) = (refund as u128, output as u128);
         (
             0,
             refund,
@@ -98,8 +97,11 @@ pub(crate) fn loan_view(position: &Borrower, generation: &Loan) -> Value {
         0
     } else {
         assert!(generation.original_units > 0, "closed loan units");
-        position.units as u128 * generation.original_surplus as u128
-            / generation.original_units as u128
+        exchange_core::claims::loan_claim(
+            position.units,
+            generation.original_surplus,
+            generation.original_units,
+        ) as u128
     };
     json!({"scope":"own-position","generation":position.generation,
         "market":position.market,"long":position.long,"price":position.price,

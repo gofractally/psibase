@@ -6,6 +6,7 @@
 pub mod candles;
 pub mod custody;
 pub mod ledger;
+pub mod outbox;
 pub mod math;
 pub mod pages;
 pub mod snapshot;
@@ -35,11 +36,7 @@ pub mod service {
     }
     const MAX_LOAN_PRICES: usize = 64;
     pub(crate) fn now() -> u64 {
-        psibase::services::transact::Wrapper::call()
-            .currentBlock()
-            .time
-            .floor::<psibase::psio::time::Seconds>()
-            .ticks() as u64
+        crate::outbox::now()
     }
     pub(crate) fn priority(high: bool, p: u64) -> u64 {
         assert!(p > 0 && p <= MAX_PRICE, "price range");
@@ -71,6 +68,7 @@ pub mod service {
     fn save(m: &Market) {
         check(m);
         MarketTable::read_write().put(m).unwrap();
+        crate::outbox::market(m);
     }
     // What a book has committed is cached per (market, token) in
     // EscrowTable and held in the ledger at `book_of(market)`. The two
@@ -86,9 +84,10 @@ pub mod service {
         crate::ledger::require_book(m.id);
     }
     /// The last thing every action does: the ledger checks and transfers
-    /// it owes.
+    /// it owes, then the events of what it changed.
     fn finish() {
-        crate::ledger::settle();
+        let moved = crate::ledger::settle();
+        crate::outbox::flush(moved);
     }
     /// The exchange offers its two escrow types for a token: anybody may
     /// then open a trading balance in it. Done once per token: the
@@ -254,9 +253,7 @@ pub mod service {
         g.original_surplus = out - d;
         g.surplus = out - d;
         put_loan(&g);
-        Wrapper::emit()
-            .history()
-            .liquidated(m.id, long, g.price, c, d, out - d);
+        crate::outbox::liquidated(m.id, long, g.price, c, d, out - d, g.original_units);
         crate::candles::record(m.id, long, c, out, now());
     }
     fn claim_loan(user: AccountNumber, m: &Market, long: bool, p: u64) -> u64 {
@@ -272,14 +269,18 @@ pub mod service {
         if g.active {
             return 0;
         }
-        let paid =
-            amount(pos.units as u128 * g.original_surplus as u128 / g.original_units as u128);
+        let paid = amount(exchange_core::claims::loan_claim(
+            pos.units,
+            g.original_surplus,
+            g.original_units,
+        ) as u128);
         g.units -= pos.units;
         g.surplus -= paid;
         give(user, m.id, if long { m.quote } else { m.base }, paid);
         if g.units == 0 { /* dust retained as non-withdrawable protocol reserve */ }
         LoanTable::read_write().put(&g).unwrap();
         table.erase(&key);
+        crate::outbox::loan(&pos, true);
         paid
     }
     fn pool_save(p: &mut Pool) {
@@ -291,6 +292,7 @@ pub mod service {
         };
         p.active = p.active && p.shares > 0 && p.outgoing >= lot;
         PoolTable::read_write().put(p).unwrap();
+        crate::outbox::level(p);
         let b = BookTable::read_write();
         let key = (p.market, p.bid, priority(p.bid, p.price));
         let existing = b.get_index_pk().get(&key);
@@ -327,14 +329,17 @@ pub mod service {
             .get_index_pk()
             .get(&pos.generation)
             .unwrap();
-        let earned = pos.shares as u128 * pool.index.get() - pos.debt.get();
+        // (exchange-core: the same functions an owner's client computes with.)
+        let earned = exchange_core::claims::earned_scaled(pos.shares, pool.index.get(), pos.debt.get())
+            .expect("order accounting");
         let paid = amount(earned / Q);
-        let refund = amount(pos.shares as u128 * pool.outgoing as u128 / pool.shares as u128);
+        let refund = amount(exchange_core::claims::remaining(pos.shares, pool.outgoing, pool.shares) as u128);
         pool.outgoing -= refund;
         pool.incoming -= paid;
         pool.shares -= pos.shares;
         pool.dust = (pool.dust.get() + earned % Q).into();
         table.erase(&key);
+        crate::outbox::order(&pos, true);
         give(user, m.id, if bid { m.quote } else { m.base }, refund);
         give(user, m.id, if bid { m.base } else { m.quote }, paid);
         if pool.shares == 0 {
@@ -484,9 +489,7 @@ pub mod service {
         }
         assert!(out >= min_out, "minimum output");
         if used > 0 {
-            Wrapper::emit()
-                .history()
-                .traded(m.id, user, sell, used, out);
+            crate::outbox::traded(m.id, sell, used, out);
             crate::candles::record(m.id, sell, used, out, now());
         }
         (used, out, events)
@@ -580,13 +583,14 @@ pub mod service {
             margin_enabled,
         };
         save(&m);
-        LiquidityTable::read_write()
-            .put(&Liquidity {
-                owner,
-                market: id,
-                shares: shares - 1,
-            })
-            .unwrap();
+        crate::outbox::created(&m);
+        let own = Liquidity {
+            owner,
+            market: id,
+            shares: shares - 1,
+        };
+        LiquidityTable::read_write().put(&own).unwrap();
+        crate::outbox::liquidity(&own);
         // One permanently locked share preserves a nonempty relay while every
         // actual LP can redeem their entire owned position after credit clears.
         LiquidityTable::read_write()
@@ -819,6 +823,7 @@ pub mod service {
         pool.shares = add(pool.shares, shares);
         pool.outgoing = add(pool.outgoing, amount);
         MakerTable::read_write().put(&pos).unwrap();
+        crate::outbox::order(&pos, false);
         pool_save(&mut pool);
         shares
     }
@@ -836,10 +841,14 @@ pub mod service {
             .get_index_pk()
             .get(&pos.generation)
             .unwrap();
-        let paid = amount((pos.shares as u128 * pool.index.get() - pos.debt.get()) / Q);
+        let paid = amount(
+            exchange_core::claims::proceeds(pos.shares, pool.index.get(), pos.debt.get())
+                .expect("order accounting") as u128,
+        );
         pos.debt = (pos.debt.get() + paid as u128 * Q).into();
         pool.incoming -= paid;
         MakerTable::read_write().put(&pos).unwrap();
+        crate::outbox::order(&pos, false);
         PoolTable::read_write().put(&pool).unwrap();
         give(get_sender(), m.id, if bid { m.base } else { m.quote }, paid);
         paid
@@ -883,6 +892,7 @@ pub mod service {
             });
         pos.shares = add(pos.shares, n);
         LenderTable::read_write().put(&pos).unwrap();
+        crate::outbox::lender(&pos);
         save(&m);
         n
     }
@@ -913,6 +923,7 @@ pub mod service {
             m.lending_quote -= shares;
         }
         LenderTable::read_write().put(&pos).unwrap();
+        crate::outbox::lender(&pos);
         give(get_sender(), m.id, if base { m.base } else { m.quote }, n);
         save(&m);
         n
@@ -986,6 +997,7 @@ pub mod service {
         assert_eq!(pos.generation, g.generation, "old loan generation");
         pos.units = add(pos.units, units);
         BorrowerTable::read_write().put(&pos).unwrap();
+        crate::outbox::loan(&pos, false);
         put_loan(&g);
         save(&m);
         give(user, m.id, repay_asset, advance);
@@ -1022,6 +1034,7 @@ pub mod service {
         } else {
             t.put(&pos).unwrap();
         }
+        crate::outbox::loan(&pos, pos.units == 0);
         put_loan(&g);
         give(get_sender(), m.id, if long { m.base } else { m.quote }, c);
         save(&m);
@@ -1073,6 +1086,7 @@ pub mod service {
             });
         pos.shares = add(pos.shares, shares);
         LiquidityTable::read_write().put(&pos).unwrap();
+        crate::outbox::liquidity(&pos);
         if crate::stops::armed(market) {
             crate::stops::execute(&mut m, get_sender(), None, true);
         }
@@ -1115,6 +1129,7 @@ pub mod service {
         m.lp_supply = s;
         pos.shares -= shares;
         LiquidityTable::read_write().put(&pos).unwrap();
+        crate::outbox::liquidity(&pos);
         if base_ok && quote_ok && crate::stops::armed(market) {
             crate::stops::execute(&mut m, get_sender(), None, true);
         }
@@ -1235,6 +1250,7 @@ pub mod service {
         pool.shares = add(pool.shares, amount);
         pos.shares = add(pos.shares, amount);
         StopPositionTable::read_write().put(&pos).unwrap();
+        crate::outbox::stop(&pos, &pool, false);
         StopPoolTable::read_write().put(&pool).unwrap();
         StopBookTable::read_write()
             .put(&StopBook {
@@ -1296,6 +1312,7 @@ pub mod service {
         pool.shares -= pos.shares;
         StopPoolTable::read_write().put(&pool).unwrap();
         StopPositionTable::read_write().erase(&(owner, generation));
+        crate::outbox::stop(&pos, &pool, true);
         give(
             owner,
             m.id,
@@ -1465,8 +1482,76 @@ pub mod service {
         finish();
         result
     }
+    // WHAT A CLIENT FOLLOWS. Each of these has its audience as its first
+    // argument, which is what makes the node send it; they are gathered
+    // while an action runs and emitted once at its end (crate::outbox).
+    // None that everybody is sent names an account. Each is of fixed size
+    // or carries ONE bounded list (an event's arguments are at most 2,040
+    // bytes; a record of bounded size cannot later be given a member of
+    // unbounded size: a new fact is a new event).
+
+    /// A market's relay, vaults and term after an action that changed
+    /// them: at most one an action. `time`: the block's, seconds since 1970.
     #[event(history, public)]
-    fn stoptraded(
+    pub fn marketChanged(
+        who: Audience,
+        market: u64,
+        x: u64,
+        y: u64,
+        k_lo: u64,
+        k_hi: u64,
+        lp_supply: u64,
+        vault_base: u64,
+        vault_quote: u64,
+        debt_base: u64,
+        debt_quote: u64,
+        lending_base: u64,
+        lending_quote: u64,
+        maturity: u64,
+        time: u64,
+    ) {
+    }
+    /// A new market, with what never changes about it.
+    #[event(history, public)]
+    pub fn marketCreated(
+        who: Audience,
+        market: u64,
+        base: u32,
+        quote: u32,
+        base_lot: u64,
+        quote_tick: u64,
+        margin_enabled: bool,
+    ) {
+    }
+    /// The levels of a book an action touched, each once, as they are
+    /// after it: at most 36 a record, more records for more levels. A
+    /// level carries its makers' shares and its proceeds index, from which
+    /// each maker computes what its own order still offers and has earned
+    /// (exchange-core): a fill writes no maker's row and tells no maker.
+    #[event(history, public)]
+    pub fn levelsChanged(who: Audience, market: u64, levels: Vec<exchange_core::events::Level>) {}
+    /// A taker's execution, whole: what it gave and got. Not who.
+    #[event(history, public)]
+    pub fn traded(who: Audience, market: u64, sell_base: bool, input: u64, output: u64, time: u64) {}
+    /// A loan cohort was liquidated: all `units` of it at once. Not whose.
+    /// A borrower of the cohort then claims `surplus * its units / units`.
+    #[event(history, public)]
+    pub fn liquidated(
+        who: Audience,
+        market: u64,
+        long: bool,
+        price: u64,
+        collateral: u64,
+        debt: u64,
+        surplus: u64,
+        units: u64,
+        time: u64,
+    ) {
+    }
+    /// The stops of one side that triggered together executed as a batch.
+    #[event(history, public)]
+    pub fn stoptraded(
+        who: Audience,
         market: u64,
         sell_base: bool,
         input: u64,
@@ -1474,14 +1559,50 @@ pub mod service {
         batch: u64,
         margin_first: bool,
         work_steps: u64,
+        time: u64,
     ) {
     }
+    /// A stop generation triggered into a batch: a position of it now
+    /// claims `refund_total` and `output_total` times its shares over
+    /// `input_total`. (Which stops are armed is told to nobody.)
+    #[event(history, public)]
+    pub fn stopBatch(
+        who: Audience,
+        market: u64,
+        generation: u64,
+        batch: u64,
+        input_total: u64,
+        output_total: u64,
+        refund_total: u64,
+    ) {
+    }
+    /// One of an account's own position rows was written, or erased
+    /// (`gone`): to that account alone. `kind` is one of
+    /// `exchange_core::events::position`, which says what `side`, `key`,
+    /// `a`, `b` and `generation` are for each.
+    #[event(history)]
+    pub fn positionChanged(
+        who: Audience,
+        kind: u8,
+        market: u64,
+        side: bool,
+        key: u64,
+        a: u64,
+        b_lo: u64,
+        b_hi: u64,
+        generation: u64,
+        gone: bool,
+    ) {
+    }
+    /// What an action of the exchange moved between an account's trading
+    /// balance and a book, net per token: to that account alone. (A
+    /// deposit or a withdrawal is the account's own transfer in the token
+    /// ledger: the exchange is not told of it and says nothing of it.)
+    #[event(history)]
+    pub fn fundsMoved(who: Audience, moves: Vec<exchange_core::events::FundsMove>) {}
+    /// Stored, streamed to nobody: what a stop auction cost.
     #[event(history, public)]
     fn auctionwork(market: u64, work_steps: u64, stops: u32, margins: u32, margin_first: bool) {}
-    #[event(history, public)]
-    fn traded(market: u64, owner: AccountNumber, sell_base: bool, input: u64, output: u64) {}
-    #[event(history, public)]
-    fn liquidated(market: u64, long: bool, price: u64, collateral: u64, debt: u64, surplus: u64) {}
     #[event(history, public)]
     fn candle5s(market: u64, candle: CurrentCandle) {}
     #[event(history, public)]
