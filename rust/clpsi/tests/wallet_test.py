@@ -166,9 +166,24 @@ class User:
             raise AssertionError('clpsi %s: %s' % (' '.join(args), result.stderr.strip()))
         return result.stdout if ok else result
 
-    def call(self, service, method, args=None, yes=False):
-        out = self.clpsi('call', service, method, json.dumps(args or {}), *(['--yes'] if yes else []))
+    def call(self, service, method, args=None, yes=False, at_least=0):
+        """`at_least`: read no earlier than that block (a block a call
+        before said its transaction was applied in): clpsi asks again
+        until the node's answer is of that block."""
+        out = self.clpsi('call', service, method, json.dumps(args or {}), *(['--yes'] if yes else []),
+                         *(['--at-least-block', str(at_least)] if at_least else []))
         return json.loads(out)
+
+    def call_applied(self, service, method, args=None, yes=False):
+        """A call that sends a transaction: its result, and the number of
+        the block the transaction was applied in (clpsi says it on its
+        error stream), for `at_least` of a later call."""
+        result = subprocess.run([CLPSI, *self.node, *self.dev, 'call', service, method, json.dumps(args or {}), *(['--yes'] if yes else [])],
+                                env=self.env, capture_output=True, text=True, timeout=120)
+        if result.returncode != 0:
+            raise AssertionError('clpsi call %s %s: %s' % (service, method, result.stderr.strip()))
+        said = [line for line in result.stderr.splitlines() if line.startswith('clpsi: applied in block ')]
+        return json.loads(result.stdout), (int(said[-1].split()[4]) if said else 0)
 
     def create(self):
         """A key made in the vault, an account made with it, funded."""
@@ -1451,23 +1466,18 @@ def c15_resources(alice):
         check(fuel['enabled'] and int(fuel['capacity']) > 0, 'fuel(): %s of %s, refilled below %s%%' % (fuel['balance_text'], fuel['capacity_text'], fuel['threshold_percent']))
         # What it is kept at: a larger buffer, never refilled by itself.
         bigger = '%.4f' % (int(fuel['capacity']) / 10000 + 7)
-        check(len(alice.call('vserver', 'set_auto_fill', {'threshold_percent': 0, 'capacity': bigger})) == 64, 'set_auto_fill: one transaction (the service\'s conf_buffer)')
-        now = alice.call('vserver', 'fuel')
-        for _ in range(12):
-            if now['capacity_text'] == bigger:
-                break
-            time.sleep(0.5)
-            now = alice.call('vserver', 'fuel')
+        # Each call is a process of its own, with no memory of the one
+        # before: it reads its predecessor's write by the block that one
+        # said its transaction was applied in (`--at-least-block`).
+        saved, block = alice.call_applied('vserver', 'set_auto_fill', {'threshold_percent': 0, 'capacity': bigger})
+        check(len(saved) == 64 and block > 0, 'set_auto_fill: one transaction (the service\'s conf_buffer), applied in block %d' % block)
+        now = alice.call('vserver', 'fuel', at_least=block)
         check(now['capacity_text'] == bigger and now['threshold_percent'] == 0, 'the buffer is %s now, and not refilled for alice' % bigger)
         refused = alice.clpsi('call', 'vserver', 'fill', '{}', ok=False)
         check(refused.returncode != 0 and 'declined' in refused.stderr, 'fill crosses apps (the wallet\'s transfer): with nobody to approve it, it is not done')
-        filled = alice.call('vserver', 'fill', yes=True)
+        filled, block = alice.call_applied('vserver', 'fill', yes=True)
         check(len(filled) == 64, 'fill, approved: one transaction of the wallet\'s transfer and vserver\'s refresh_res')
-        for _ in range(12):
-            if int(alice.call('vserver', 'fuel')['balance']) > int(now['balance']) + 50000:
-                break
-            time.sleep(0.5)
-        after = alice.call('vserver', 'fuel')
+        after = alice.call('vserver', 'fuel', at_least=block)
         check(int(after['balance']) > int(now['balance']) + 50000, 'the fuel is up: %s -> %s of %s' % (now['balance_text'], after['balance_text'], after['capacity_text']))
         # The landing page's card, and the view.
         screen = alice.headless('until:Your_apps until:Fuel_ dump clickon:Resources until:Your_resources until:Fuel___ dump Esc until:Your_apps', app=None, size='120x34')
@@ -1478,6 +1488,73 @@ def c15_resources(alice):
         check('Your resources' in parts[1] and '█' in parts[1] and 'It is NOT refilled for you' in parts[1] and 'f   Fill it now' in parts[1],
               'the Resources page shows the fuel as a bar, says what happens when it runs out, and offers to fill it')
         alice.call('vserver', 'set_auto_fill', {'threshold_percent': 20, 'capacity': fuel['capacity_text']})
+    finally:
+        alice.dev = dev
+
+
+def c17_cards_without_polling(alice, bob):
+    print('C17: nothing polls: the landing page asks a card when its app says its state changed, and at no other time')
+    dev = alice.dev
+    alice.dev = dev + ['--dev', 'www=' + APPS + '/www', '--dev', 'vserver=' + APPS + '/vserver']
+    asks = lambda: log_of(alice).count('www asks tokens2 for its card')
+    everything = lambda: log_of(alice).count('www asks every app for its card')
+    samples = {}
+    try:
+        lists = everything()
+
+        def later():
+            # While the landing page is open: how often the wallet's card
+            # was asked for by the 6th and by the 12th second (in between
+            # blocks go by and nothing of alice's changes), then a transfer.
+            time.sleep(6)
+            samples['at 6 s'] = asks()
+            time.sleep(6)
+            samples['at 12 s'] = asks()
+            bob.call('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '0.7', 'memo': 'card', 'require_ack': False})
+        thread = threading.Thread(target=later, daemon=True)
+        thread.start()
+        screen = alice.headless('until:Your_apps until:PSI wait:19000 dump', app=None, size='110x30')
+        thread.join(30)
+    finally:
+        alice.dev = dev
+    check(everything() - lists == 1, 'the cards are all asked for once, when the landing page opens')
+    quiet = samples['at 12 s'] - samples['at 6 s']
+    check(quiet == 0, 'over six quiet seconds (six blocks) the wallet\'s card is not asked for: %d requests' % quiet)
+    amount = [e['node']['amount'] for e in alice.call('tokens2', 'balances', PAGE)['edges'] if e['node']['token']['id'] == 1][0]
+    check(amount + ' PSI' in screen.split('----\n')[0], 'a transfer arrives: the card shows the new balance (%s PSI)' % amount)
+    after = asks() - samples['at 12 s']
+    check(1 <= after <= 3, 'because the wallet\'s plugin said its state changed, and the landing page asked that one card: %d request(s)' % after)
+
+
+def c16_block_tags(alice):
+    print('C16: state is tagged with its block: a plugin does not read again to learn of its own write, and an older answer never replaces it')
+    # One session, one instance of Profiles' plugin: each change is
+    # followed AT ONCE by a read. The plugin answers from what it wrote,
+    # as of the block the transaction was applied in; a query answered at
+    # an earlier block (which a read right after "applied" can be) is
+    # dropped by its tag and does not put the old name back.
+    p = alice.session('profiles')
+    for name in ('Alice One', 'Alice Two', 'Alice Three', 'Alice Liddell'):
+        p.call('set_profile', {'display_name': name, 'bio': 'down the rabbit hole'})
+        got = p.call('my_profile')
+        check(got['display_name'] == name, 'set to %s, read at once: %s' % (name, got['display_name']))
+        # The mirror goes stale after a minute; forced here by another
+        # account's read in between, which changes nothing of alice's.
+        p.call('profile', {'account': 'bob'})
+        check(p.call('my_profile')['display_name'] == name, 'and still so after another read')
+    p.close()
+    # The same in Resources: what the buffer is set to is what a read at once says.
+    dev = alice.dev
+    alice.dev = dev + ['--dev', 'vserver=' + APPS + '/vserver']
+    try:
+        v = alice.session('vserver')
+        fuel = v.call('fuel')
+        for extra in (3, 5, 0):
+            capacity = '%.4f' % (int(fuel['capacity']) / 10000 + extra)
+            v.call('set_auto_fill', {'threshold_percent': 20, 'capacity': capacity})
+            got = v.call('fuel')
+            check(got['capacity_text'] == capacity, 'the buffer set to %s, read at once: %s' % (capacity, got['capacity_text']))
+        v.close()
     finally:
         alice.dev = dev
 
@@ -1526,7 +1603,7 @@ def c11_fuel(alice, bob):
     check(int(low['balance']) < capacity * 99 // 100 and int(low['capacity']) == capacity, 'the fuel is below the threshold now')
     psi = float(wet.call('tokens2', 'balances', PAGE)['edges'][0]['node']['amount'])
     time.sleep(11)                                       # what the plugin read is good for ten seconds
-    receipt = wet.call('tokens2', 'send', send)
+    receipt, applied_in = wet.call_applied('tokens2', 'send', send)
     check(len(receipt['transaction']) == 64, 'the next transaction is applied')
     log = log_of(wet)
     check('fuel: tokens2.transfer + vserver.refresh_res added before tokens2\'s transaction' in log,
@@ -1535,21 +1612,11 @@ def c11_fuel(alice, bob):
     check(any(line.startswith('transaction for tokens2 (origin tokens2): tokens2.transfer + vserver.refresh') and line.endswith(' + tokens2.transfer')
               for line in log.splitlines()),
           'one transaction of three actions, and the user is not asked about what was added for fuel')
-    # (A read over HTTP right after "applied" can still be of the block
-    # before: it carries no block yet. Asked until it shows the block.)
-    full = fuel_of(wet)
-    for _ in range(12):
-        if int(full['balance']) > int(low['balance']) + 100000:
-            break
-        time.sleep(0.5)
-        full = fuel_of(wet)
+    # (Another process reads this one's write: no earlier than the block
+    # the transaction was applied in.)
+    full = wet.call('vserver', 'fuel', at_least=applied_in)
     check(int(full['balance']) > int(low['balance']) + 100000, 'the fuel was topped up: %s -> %s' % (low['balance_text'], full['balance_text']))
-    after = float(wet.call('tokens2', 'balances', PAGE)['edges'][0]['node']['amount'])
-    for _ in range(12):
-        if psi - after > 17.5:
-            break
-        time.sleep(0.5)
-        after = float(wet.call('tokens2', 'balances', PAGE)['edges'][0]['node']['amount'])
+    after = float(wet.call('tokens2', 'balances', PAGE, at_least=applied_in)['edges'][0]['node']['amount'])
     check(17.5 < psi - after < 19.5, 'paid from wet\'s balance: %.4f PSI' % (psi - after))
     # Many transactions: it keeps working, and a refill travels with one whenever the fuel is below the threshold.
     s = wet.session('tokens2')
@@ -1599,14 +1666,9 @@ def c11_fuel(alice, bob):
     check(off.returncode != 0 and 'out-of-fuel' in off.stderr, 'with nobody keeping fuel up: out of fuel after a few transactions: ' + off.stderr.strip()[:60])
     # ...and with the resource app's plugin asked, the same transaction is
     # applied: the fuel is bought in it, from what dry holds.
-    dry.call('profiles', 'set_profile', {'display_name': 'Dry', 'bio': ''})
-    got = fuel_of(dry)
-    for _ in range(12):                                  # (a read right after "applied" can be of the block before)
-        if int(got['balance']) > 300000:
-            break
-        time.sleep(0.5)
-        got = fuel_of(dry)
-    held = dry.call('tokens2', 'balances', PAGE)['edges']
+    _, applied_in = dry.call_applied('profiles', 'set_profile', {'display_name': 'Dry', 'bio': ''})
+    got = dry.call('vserver', 'fuel', at_least=applied_in)
+    held = dry.call('tokens2', 'balances', PAGE, at_least=applied_in)['edges']
     left = float(held[0]['node']['amount']) if held else 0.0
     check(int(got['balance']) > 300000, 'asked, the plugin refills in the same transaction and it is applied: dry has %s PSI of fuel '
           '(and %.4f PSI left: a refill takes what is missing, up to all there is)' % (got['balance_text'], left))
@@ -1696,6 +1758,12 @@ def main():
         if phase == 'c14':
             c14_contract(alice)
             return
+        if phase == 'c17':
+            c17_cards_without_polling(alice, bob)
+            return
+        if phase == 'c16':
+            c16_block_tags(alice)
+            return
         if phase == 'c15':
             c15_resources(alice)
             return
@@ -1759,6 +1827,8 @@ def main():
         c13_sub_accounts(alice)
         c14_contract(alice)
         c15_resources(alice)
+        c16_block_tags(alice)
+        c17_cards_without_polling(alice, bob)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')

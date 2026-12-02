@@ -102,6 +102,9 @@ fn ask(from: &str, request: u64, method: &str, body: Vec<u8>) {
 }
 
 fn one(sent: Vec<Envelope>) -> Envelope {
+    // (Without the runtime's own word that the module's state changed,
+    // which it says to the host when a table was written.)
+    let sent: Vec<Envelope> = sent.into_iter().filter(|e| !(e.to == HOST && e.method == "card_changed")).collect();
     assert_eq!(sent.len(), 1, "{sent:?}");
     sent.into_iter().next().unwrap()
 }

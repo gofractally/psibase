@@ -151,6 +151,8 @@ pub enum Msg {
     Subscribe(events::Command),
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
+    /// A transaction was applied in this block.
+    AppliedAt(psibase_client_plugin::stamp::Stamp),
     /// Whether the node still takes this client's key for the signed-in
     /// account (asked once, when a session with an unlocked key starts).
     KeyChecked(bool),
@@ -166,6 +168,27 @@ pub fn retry_after(failures: u32) -> Duration {
         0 => Duration::ZERO,
         n => Duration::from_secs((3u64 << (n - 1).min(5)).min(60)),
     }
+}
+
+/// How often an answer of too early a block is asked for again, and how
+/// long apart: about 10 s in all. Then the answer is given as it is.
+const ASK_AGAIN: (u32, Duration) = (34, Duration::from_millis(300));
+
+/// A query's answer, of block `at_least` or later where one is asked for
+/// (`--at-least-block`): an answer the node stamps with an earlier block
+/// is asked for again. An answer with no stamp is taken as it is.
+async fn read_at_least(node: &Node, service: &str, request: &host::Query, at_least: u32) -> Result<psibase_client_plugin::stamp::Stamped> {
+    let mut answer = node.read(service, &request.content_type, request.body.clone()).await?;
+    for _ in 0..ASK_AGAIN.0 {
+        match &answer.block {
+            Some(block) if block.number < at_least => {
+                tokio::time::sleep(ASK_AGAIN.1).await;
+                answer = node.read(service, &request.content_type, request.body.clone()).await?;
+            }
+            _ => break,
+        }
+    }
+    Ok(answer)
 }
 
 /// A subscription is good once it has lived this long after its answer.
@@ -214,6 +237,10 @@ pub enum Answer {
 struct Sub {
     call: u64,
     app: String,
+    /// What was asked, to ask it again where its answer is of too early a
+    /// block (`--at-least-block`), and how often that was done.
+    command: Option<events::Command>,
+    asked_again: u32,
     /// The block its query was answered at, once it was.
     answered: Option<u32>,
     answered_at: Option<Instant>,
@@ -261,6 +288,12 @@ pub struct Driver {
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): until the terminal acts on it.
     pub key_replaced: bool,
+    /// The block the last transaction of this session was applied in.
+    pub last_applied: Option<psibase_client_plugin::stamp::Stamp>,
+    /// Read no earlier than this block (`--at-least-block`): an answer of
+    /// an earlier block is asked for again, a bounded number of times.
+    /// The client asks again; the node holds nothing.
+    pub at_least: u32,
     /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>`): the next `n`
     /// subscriptions of that service are sent with a query its service
     /// does not answer.
@@ -340,6 +373,8 @@ impl Driver {
             checking_modules: false,
             restarted: VecDeque::new(),
             key_replaced: false,
+            last_applied: None,
+            at_least: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
                 .and_then(|text| text.split_once(':').and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?))))
@@ -521,6 +556,7 @@ impl Driver {
                     self.broker.host_fail(id, &text)
                 }
             },
+            Msg::AppliedAt(block) => self.last_applied = Some(block),
             Msg::KeyChecked(still_this_accounts) => {
                 if !still_this_accounts {
                     self.key_replaced = true;
@@ -611,6 +647,21 @@ impl Driver {
                     self.sub_failed(&app);
                     self.broker.host_fail(call, &failure(kind::REFUSED, format!("the node refused the query ({status}): {text}")));
                     return;
+                }
+                // Of too early a block (`--at-least-block`): asked again.
+                if block < self.at_least && entry.asked_again < ASK_AGAIN.0 {
+                    if let Some(command) = entry.command.clone() {
+                        entry.asked_again += 1;
+                        if let Some(socket) = &self.socket {
+                            let _ = socket.send(events::Command::Unsubscribe { sub });
+                        }
+                        let tx = self.tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(ASK_AGAIN.1).await;
+                            let _ = tx.send(Msg::Subscribe(command));
+                        });
+                        return;
+                    }
                 }
                 entry.answered = Some(block);
                 entry.answered_at = Some(Instant::now());
@@ -753,9 +804,18 @@ impl Driver {
         match call.method.as_str() {
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service) = (self.node.clone(), self.tx.clone(), call.app.clone());
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.at_least);
                 tokio::spawn(async move {
-                    let result = node.query(&service, &a.request.content_type, a.request.body).await.map(|bytes| psio::to_pssz(&bytes));
+                    let result = read_at_least(&node, &service, &a.request, at_least).await.map(|answer| psio::to_pssz(&answer.body));
+                    let _ = tx.send(Msg::Done { id, result });
+                });
+            }
+            // The same with the block the answer was read at.
+            "read" => {
+                let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.at_least);
+                tokio::spawn(async move {
+                    let result = read_at_least(&node, &service, &a.request, at_least).await.map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Done { id, result });
                 });
             }
@@ -768,7 +828,7 @@ impl Driver {
                     // everybody: nothing is asked of the node for it.
                     self.events_socket();
                     let block = self.head.map_or(0, |head| head.block);
-                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()) });
+                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0 });
                     let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
@@ -791,7 +851,7 @@ impl Driver {
                     });
                     return Ok(());
                 }
-                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None });
+                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0 });
                 // The event socket takes a query's body as text, with its
                 // content type; the node's default is GraphQL.
                 let mut query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
@@ -801,6 +861,9 @@ impl Driver {
                 }
                 let content_type = Some(a.request.content_type).filter(|t| t != host::GRAPHQL);
                 let command = events::Command::Subscribe { sub, service: call.app.clone(), query, content_type };
+                if let Some(entry) = self.subs.get_mut(&sub) {
+                    entry.command = Some(command.clone());
+                }
                 // An app whose last subscriptions came to nothing is asked
                 // for again on a schedule, not as fast as its plugin asks.
                 let wait = match self.failed_subs.get(&call.app) {
@@ -1208,7 +1271,7 @@ impl Driver {
             let mut pushed = node.push(signed.clone()).await;
             for _ in 0..PUSH_AGAIN {
                 match &pushed {
-                    Ok(trace) if trace.error_text().map_or(false, |e| !e.is_empty()) => {
+                    Ok((trace, _)) if trace.error_text().map_or(false, |e| !e.is_empty()) => {
                         tokio::time::sleep(Duration::from_millis(1_100)).await;
                         pushed = node.push(signed.clone()).await;
                     }
@@ -1227,7 +1290,7 @@ impl Driver {
                 // Refused before anything was applied: the payer has no fuel.
                 Err(error) if format!("{error:#}").contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&format!("{error:#}"))))),
                 Err(error) => Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))),
-                Ok(trace) => match trace.error_text().filter(|e| !e.is_empty()) {
+                Ok((trace, block)) => match trace.error_text().filter(|e| !e.is_empty()) {
                     // The service's own sentence.
                     // The account's auth service did not take this terminal's
                     // key: the key was replaced since this terminal signed in
@@ -1237,7 +1300,14 @@ impl Driver {
                     }
                     Some(error) if error.contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&error)))),
                     Some(error) => Err(anyhow!("{}", failure(kind::CHAIN, error))),
-                    None => Ok(psio::to_pssz(&host::Applied { id: txid })),
+                    None => {
+                        // (`block` is the block the transaction is IN, as
+                        // `Node::push` reads it: not the reply's own stamp.)
+                        if let Some(block) = &block {
+                            let _ = tx.send(Msg::AppliedAt(block.clone()));
+                        }
+                        Ok(psio::to_pssz(&host::Applied { id: txid, block }))
+                    }
                 },
             };
             let _ = tx.send(Msg::Done { id, result });

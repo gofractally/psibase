@@ -10,11 +10,13 @@
 //!   broker like any call between plugins. A plugin without the method,
 //!   or an app without a client plugin, gives a card that is its name.
 //!
-//! An app's events go to that app's views only, so the landing page does
-//! not hear another app change. It asks the cards again every
-//! [`REFRESH_MS`] for as long as a view goes on reading them (a card is
-//! answered from what a plugin holds: no request to the node is made for
-//! it), and says `cards_changed` when one differs.
+//! An app's events go to that app's views only. That an app's STATE
+//! changed is said by its plugin's runtime to the client (`card_changed`,
+//! at most about once a block), and the client's broker passes it here,
+//! naming the app: the landing page asks that one card again then, and at
+//! no other time (and all of them once, when the view says which apps
+//! there are). It says `cards_changed` to its view when a card differs.
+//! Nothing here polls.
 
 pub use www_client_api as api;
 
@@ -24,10 +26,6 @@ use psibase_client_plugin::{self as pcp, host, table, Connection, Notify, Page, 
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 
-/// How often the cards are asked for again while they are being shown.
-pub const REFRESH_MS: u32 = 1_500;
-/// A view that has not read the cards for this long is not showing them.
-const WATCHED_MS: u64 = 10_000;
 /// The most apps shown.
 const MAX_APPS: usize = 50;
 
@@ -45,8 +43,6 @@ struct State {
     block: u32,
     live: bool,
     head_started: bool,
-    refreshing: bool,
-    last_read: u64,
 }
 
 thread_local! {
@@ -127,30 +123,37 @@ async fn refresh() -> Result<bool> {
     Ok(changed)
 }
 
-/// Asks the cards again and again while a view reads them.
-async fn keep_cards() -> Result<()> {
-    loop {
+/// One app's card again, because its plugin said its state changed.
+///
+/// (When a session starts this happens a couple of times for the wallet,
+/// and that is not polling: the landing page looks at the cards once at
+/// open, before the wallet has read anything; the wallet's tables then
+/// fill from its first answer (said once), and its owned tokens are read
+/// (said once more). After that a card is asked for only when something
+/// of the user's changed: over quiet blocks, not at all.)
+async fn refresh_one(app: &str) -> Result<()> {
+    let Some(place) = STATE.with(|s| s.borrow().apps.iter().position(|a| a == app)) else { return Ok(()) };
+    pcp::log(&format!("www asks {app} for its card (it said it changed)"));
+    let row = CardRow { place: place as u32, card: card_of(app).await };
+    let table = Table::<CardRow>::new();
+    if table.get(&row.place).await?.as_ref() != Some(&row) {
+        table.put(&row).await?;
+        emit().cards_changed();
+    }
+    Ok(())
+}
+
+/// The cards are asked ONCE when the view says which apps there are, and
+/// after that one at a time when its app's plugin says its state changed
+/// (`card_changed`, from the client's broker). Nothing here keeps a timer.
+fn start_cards() {
+    pcp::spawn(async {
+        pcp::log("www asks every app for its card (the list was given)");
         if refresh().await? {
             emit().cards_changed();
         }
-        host::sleep(REFRESH_MS).await?;
-        let watched = STATE.with(|s| pcp::now_ms().saturating_sub(s.borrow().last_read) < WATCHED_MS);
-        if !watched {
-            STATE.with(|s| s.borrow_mut().refreshing = false);
-            return Ok(());
-        }
-    }
-}
-
-fn start_cards() {
-    let start = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.last_read = pcp::now_ms();
-        !std::mem::replace(&mut s.refreshing, true)
+        Ok(())
     });
-    if start {
-        pcp::spawn(keep_cards());
-    }
 }
 
 struct Www;
@@ -185,10 +188,18 @@ impl ApiHandler for Www {
         Ok(())
     }
 
+    async fn card_changed(&self, _app: String) -> Result<()> {
+        // From another app's plugin, through the broker: WHICH app is the
+        // sender, the broker's word (the argument is not what is trusted).
+        let app = host::sender();
+        if app == host::service() || pcp::envelope::is_view(&app) || app == pcp::envelope::HOST {
+            return Ok(());
+        }
+        refresh_one(&app).await
+    }
+
     async fn cards(&self, page: Page) -> Result<Connection<AppCard>> {
         own_view()?;
-        // Somebody is looking: the cards are kept fresh.
-        start_cards();
         Ok(Table::<CardRow>::new().range(page).await?.map(|row| row.card))
     }
 }

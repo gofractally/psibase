@@ -147,7 +147,7 @@ pub enum Connection {
     NotLive(String),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Command {
     /// A query of `service`, and its events after the answer, as number `sub`.
     Subscribe { sub: u32, service: String, query: String, content_type: Option<String> },

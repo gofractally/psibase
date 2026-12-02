@@ -44,10 +44,13 @@ interface! {
         fn network() -> Network;
         /// The apps to show as cards: what the client says it can open
         /// (a view tells its plugin; a plugin does not know the client).
-        /// Their cards are asked for now, and again every few seconds
-        /// while a view goes on asking for them.
+        /// Their cards are asked for now, once; after that a card is
+        /// asked again only when its app's plugin says its state changed.
         fn watch(apps: Vec<String>);
         fn cards(page: Page) -> Connection<AppCard>;
+        /// From the client's broker, as a notification from another app's
+        /// plugin whose state changed: that app's card is asked again.
+        fn card_changed(app: String);
     }
 }
 

@@ -38,8 +38,10 @@ const SNAPSHOT: &str = r#"{"data":{
   "waitingFromMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
 
+/// What the plugin sent, without the runtime's own word to the host that
+/// the plugin's state changed (`card_changed`: tested for itself).
 fn sent() -> Vec<Envelope> {
-    broker::sent()
+    broker::sent().into_iter().filter(|e| !(e.to == HOST && e.method == "card_changed")).collect()
 }
 
 fn one(mut sent: Vec<Envelope>, method: &str) -> Envelope {
@@ -209,7 +211,7 @@ fn a_command_is_a_request_one_transaction_and_its_outcome() {
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].method, "transfer");
 
-    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32) }));
+    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: None }));
     let out = sent();
     assert_eq!(events_of(&out), ["request_changed"]);
     let reply = out.iter().find(|e| e.in_reply_to == Some(11)).unwrap();
@@ -439,4 +441,68 @@ fn resubscribed(out: Vec<Envelope>) -> Envelope {
     let range = one(out, "table_range");
     broker::reply(plugin, range.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default()));
     one(sent(), "subscribe")
+}
+
+#[test]
+fn after_a_reset_every_row_is_stale_until_read_again_and_the_new_answer_stands_whatever_its_block() {
+    // The socket says the chain went another way (EventsReset: the host
+    // ends the subscription with the kind `reset`). A lower block on
+    // another branch cannot be told from an older answer by its number,
+    // so THIS is where a fork is learned of: what is held is stale, the
+    // wallet is read again, and the new answer replaces every row, also
+    // when it is of an earlier block than what was held.
+    let subscription = start();
+    answer(subscription, 40);
+    assert_eq!(balances().edges[0].node.amount, "100.0000");
+    broker::reply(plugin, subscription, ERROR, psio::to_pssz(&"reset: the chain switched forks".to_string()));
+    let out = sent();
+    assert_eq!(events_of(&out), ["stale"]);
+    let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
+    assert_eq!((summary.status.as_str(), summary.block), (sync::STALE, 40), "what is held is said to be stale, as of where it was");
+    // Asked again at once (the host decides when the node is asked).
+    let again = resubscribed(out);
+    let other_branch = SNAPSHOT.replace(r#""own":"1000000""#, r#""own":"250000""#);
+    let update = host::Update { block: 38, answer: Some(other_branch.into_bytes()), events: vec![] };
+    broker::reply(plugin, again.request, NEXT, psio::to_pssz(&update));
+    let out = sent();
+    assert!(events_of(&out).contains(&"balance_changed") && events_of(&out).contains(&"synced"), "{:?}", events_of(&out));
+    let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
+    assert_eq!((summary.status.as_str(), summary.block), (sync::LIVE, 38), "the other branch's answer stands, though its block is lower");
+    assert_eq!(balances().edges[0].node.amount, "25.0000");
+}
+
+#[test]
+fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
+    let subscription = start();
+    // The first answer fills the tables: said once.
+    let update = host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] };
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
+    let said = |sent: Vec<Envelope>| sent.iter().filter(|e| e.to == HOST && e.method == "card_changed").count();
+    assert_eq!(said(broker::sent()), 1, "the tables were written: whoever shows a summary is told");
+    // Blocks with nothing for alice: the block the tables are as of moves
+    // (bookkeeping), and nobody is told anything changed.
+    for block in 41..46 {
+        broker::advance(1_000);
+        let update = host::Update { block, answer: None, events: vec![] };
+        broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
+        assert_eq!(said(broker::sent()), 0, "block {block}: nothing of alice's changed");
+    }
+    // A transfer to alice: said, once.
+    let (alice, bob) = (account("alice"), account("bob"));
+    let paid = Event::Transferred {
+        token: 1,
+        from: Addr::own(bob),
+        from_settings: 0,
+        from_has_row: false,
+        to: Addr::own(alice),
+        amount: 25000,
+        to_settings: 0,
+        to_has_row: false,
+        memo: "hi".into(),
+        data: vec![],
+    };
+    broker::advance(1_000);
+    let update = host::Update { block: 46, answer: None, events: vec![body(paid)] };
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
+    assert_eq!(said(broker::sent()), 1);
 }

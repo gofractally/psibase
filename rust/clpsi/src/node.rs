@@ -127,16 +127,24 @@ impl Node {
 
     /// A GraphQL query of a service, as the signed-in user. The answer's text.
     pub async fn query(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(self.read(service, content_type, body).await?.body)
+    }
+
+    /// A query's answer with the block it was read at: the node's reply
+    /// headers `Psibase-Block` and `Psibase-Block-Id` (a node that does
+    /// not send them: none).
+    pub async fn read(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<psibase_client_plugin::stamp::Stamped> {
         // The service's query endpoint: `/graphql` for GraphQL text. The
         // request and the answer are carried as they are.
         let request = self.client.post(self.url(service, "/graphql")?).header("Content-Type", content_type).body(body);
         let reply = self.authorized(request).send().await?;
         let status = reply.status();
+        let block = stamp_of(reply.headers());
         let body = reply.bytes().await?.to_vec();
         if !status.is_success() {
             bail!("{service}: query refused ({status}): {}", String::from_utf8_lossy(&body).chars().take(200).collect::<String>());
         }
-        Ok(body)
+        Ok(psibase_client_plugin::stamp::Stamped { body, block })
     }
 
     /// A file of an app's site.
@@ -244,7 +252,7 @@ impl Node {
     }
 
     /// Pushes a signed transaction and returns its trace once it is applied.
-    pub async fn push(&self, signed: Vec<u8>) -> Result<TransactionTrace> {
+    pub async fn push(&self, signed: Vec<u8>) -> Result<(TransactionTrace, Option<psibase_client_plugin::stamp::Stamp>)> {
         let request = self
             .client
             // `wait_for=applied`: answered at once, with the failure of the
@@ -262,12 +270,26 @@ impl Node {
             bail!("the node refused the transaction ({status}): {}", reply.text().await.unwrap_or_default());
         }
         let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
+        // The block the transaction is IN: `Psibase-In-Block` where the
+        // node says it (a reply sent by a run that executes inside a
+        // block names that block's number; the block is not finished, so
+        // it has no id yet). A node that does not: the reply's stamp is
+        // the head of the run that answered, which is the parent of the
+        // block the transaction executes in (Transact answers "applied"
+        // from inside that block), so the transaction's block is that
+        // number + 1, by construction.
+        let in_block = reply.headers().get("Psibase-In-Block").and_then(|n| n.to_str().ok()).and_then(|n| n.trim().parse::<u32>().ok());
+        let block = match (in_block, stamp_of(reply.headers())) {
+            (Some(number), _) => Some(psibase_client_plugin::stamp::Stamp { number, id: String::new() }),
+            (None, Some(head)) => Some(psibase_client_plugin::stamp::Stamp { number: head.number + 1, id: String::new() }),
+            (None, None) => None,
+        };
         let body = reply.bytes().await?;
-        if json {
-            Ok(serde_json::from_slice(&body)?)
-        } else {
-            psio::from_pssz::<TransactionTrace>(&body).map_err(|e| anyhow!("the transaction's trace: {e}"))
-        }
+        let trace = match json {
+            true => serde_json::from_slice(&body)?,
+            false => psio::from_pssz::<TransactionTrace>(&body).map_err(|e| anyhow!("the transaction's trace: {e}"))?,
+        };
+        Ok((trace, block))
     }
 
     /// Opens the event socket (service `x-events`, path `/subscribe`).
@@ -326,4 +348,11 @@ impl Node {
 
 fn hex_bytes(text: &str) -> Vec<u8> {
     (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0)).collect()
+}
+
+/// The block a reply says it is of (`Psibase-Block`, `Psibase-Block-Id`).
+fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugin::stamp::Stamp> {
+    let number = headers.get("Psibase-Block")?.to_str().ok()?.trim().parse().ok()?;
+    let id = headers.get("Psibase-Block-Id").and_then(|id| id.to_str().ok()).unwrap_or_default().trim().to_string();
+    Some(psibase_client_plugin::stamp::Stamp { number, id })
 }

@@ -712,6 +712,27 @@ impl Broker {
             if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "submit_under" | "tx_open" | "tx_add" | "tx_submit" | "tx_drop") {
                 return self.transaction(call, instance, serving);
             }
+            // A plugin's runtime says its state changed: the landing
+            // page's plugin is told which app's, by the broker's word, so
+            // that it asks that app's card again (nothing polls). Nobody
+            // else is told, and nothing is told when no landing page runs.
+            if kind == Kind::Plugin && call.notification && call.method == psibase_client_plugin::card::CHANGED {
+                let landing = psibase_client_plugin::card::LANDING;
+                if call.app != landing {
+                    if let Some(instance) = self.instance_of(landing).filter(|_| self.has(landing)) {
+                        let told = Envelope {
+                            instance,
+                            from: call.from.clone(),
+                            to: landing.to_string(),
+                            method: psibase_client_plugin::card::CHANGED.to_string(),
+                            body: psio::to_pssz(&(call.app.clone(),)),
+                            ..Envelope::default()
+                        };
+                        self.hand(landing, told);
+                    }
+                }
+                return;
+            }
             // Presenting a view is the broker's too: whose, and for whom.
             if matches!(call.method.as_str(), "present" | "dismiss") {
                 return self.presentation(call, serving);
@@ -1562,6 +1583,31 @@ mod tests {
         assert!(!broker.is_open(calls[0].id));
         broker.host_reply(calls[0].id, "next", vec![3]);
         assert_eq!(broker.counters.stale_replies, 1);
+    }
+
+    #[test]
+    fn a_plugins_changed_state_is_told_to_the_landing_pages_plugin_and_to_nobody_else() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, www, shop) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        let changed = || Envelope { to: "host".into(), method: "card_changed".into(), ..Envelope::default() };
+        // No landing page runs: it goes nowhere, and is no host call.
+        tokens.send_next(changed());
+        assert!(poke(&mut broker, "tokens2").is_empty());
+        broker.add_plugin("www", Box::new(www.clone()));
+        tokens.send_next(changed());
+        assert!(poke(&mut broker, "tokens2").is_empty(), "the driver is not asked anything");
+        let told = www.last();
+        assert_eq!((told.from.as_str(), told.method.as_str(), told.request), ("tokens2", "card_changed", 0));
+        assert_eq!(psio::from_pssz::<(String,)>(&told.body).unwrap().0, "tokens2", "which app: the broker's word");
+        assert!(shop.seen().iter().all(|e| e.method != "card_changed"));
+        // The landing page's own changes are not told to itself.
+        let before = www.seen().len();
+        www.send_next(changed());
+        poke(&mut broker, "www");
+        assert_eq!(www.seen().iter().filter(|e| e.method == "card_changed").count(), 1);
+        assert!(www.seen().len() > before);
     }
 
     #[test]

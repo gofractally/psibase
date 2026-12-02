@@ -68,6 +68,13 @@ struct NodeOptions {
     /// A certificate authority to trust besides the system's (a PEM file)
     #[arg(long, global = true)]
     cacert: Option<String>,
+    /// Read no earlier than this block: an answer the node gives as of an
+    /// earlier one is asked for again (for a moment) until it is of this
+    /// block or later. What `clpsi call` prints as "applied in block N"
+    /// for a transaction is what the next call passes here to read its
+    /// own write: the client asks again; the node holds nothing.
+    #[arg(long, global = true)]
+    at_least_block: Option<u32>,
     /// An operator's allowance: say `x-psibase-local` to a node on this machine
     #[arg(long, global = true)]
     local: bool,
@@ -229,6 +236,7 @@ struct Context_ {
     session: Session,
     args: apps::NodeArgs,
     dev: HashMap<String, PathBuf>,
+    at_least: u32,
 }
 
 fn context(options: &NodeOptions) -> Result<Context_> {
@@ -267,7 +275,7 @@ fn context(options: &NodeOptions) -> Result<Context_> {
         local: options.local,
         token: session.token.clone(),
     };
-    Ok(Context_ { home, session, args, dev })
+    Ok(Context_ { home, session, args, dev, at_least: options.at_least_block.unwrap_or(0) })
 }
 
 async fn driver(context: &mut Context_) -> Result<Driver> {
@@ -293,7 +301,9 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
         running: Default::default(),
     };
     let user = context.session.user.clone().unwrap_or_default();
-    Ok(Driver::new(apps, node, context.home.clone(), &user, &chain, context.session.key.clone()))
+    let mut driver = Driver::new(apps, node, context.home.clone(), &user, &chain, context.session.key.clone());
+    driver.at_least = context.at_least;
+    Ok(driver)
 }
 
 async fn run(cli: Cli) -> Result<()> {
@@ -377,6 +387,12 @@ async fn run(cli: Cli) -> Result<()> {
             driver.unattended = Some(Unattended { approve: yes });
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             let result = plugin.call(&mut driver, &method, json.as_deref().unwrap_or(""), &mut VecDeque::new()).await?;
+            // A transaction of this call was applied: in which block (on
+            // the error stream, so that the result alone is on the output).
+            // A later call reads its write with `--at-least-block <number>`.
+            if let Some(block) = &driver.last_applied {
+                eprintln!("clpsi: applied in block {} {}", block.number, block.id);
+            }
             println!("{result}");
             Ok(())
         }

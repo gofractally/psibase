@@ -40,6 +40,7 @@ pub mod host;
 mod macros;
 pub mod page;
 pub mod rt;
+pub mod stamp;
 pub mod store;
 pub mod table;
 pub mod term;

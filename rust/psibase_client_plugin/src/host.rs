@@ -71,6 +71,10 @@ pub struct Action {
 pub struct Applied {
     /// The transaction's id, in hex.
     pub id: String,
+    /// The block it was applied in, where the node said (a trailing
+    /// optional, added later). What a plugin changes of its own state
+    /// because of this transaction is as of this block.
+    pub block: Option<crate::stamp::Stamp>,
 }
 
 /// A question for the user, shown by the client and never by a view.
@@ -89,6 +93,10 @@ crate::interface! {
         /// opaque request, the answer's bytes. Use [`query`] for GraphQL
         /// text, [`query_as`] for another form.
         fn query(request: Query) -> Vec<u8>;
+        /// The same, with the block the answer was read at (see
+        /// [`crate::stamp`]). Use [`read`]. A client that has no such
+        /// service answers "the host has no service": then use `query`.
+        fn read(request: Query) -> crate::stamp::Stamped;
         /// The same query on the event socket: answered at a block, then
         /// followed by the service's events from the next block on. Use
         /// [`subscribe`].
@@ -146,6 +154,13 @@ pub async fn query(text: impl Into<String>) -> Result<String> {
 }
 
 /// A query in another form (a compiled query, say): the answer's bytes.
+/// A GraphQL query of the plugin's own service, with the block its answer
+/// was read at: what a plugin that KEEPS the answer uses, so that it can
+/// tell an answer that is older than what it holds.
+pub fn read(query: impl Into<String>) -> Call<crate::stamp::Stamped> {
+    proxy().read(Query::graphql(query))
+}
+
 pub fn query_as(content_type: impl Into<String>, body: Vec<u8>) -> Call<Vec<u8>> {
     proxy().query(Query { content_type: content_type.into(), body })
 }

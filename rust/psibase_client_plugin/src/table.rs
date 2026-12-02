@@ -58,12 +58,19 @@ fn unpack<R: Row>(bytes: &[u8]) -> Result<R> {
     psio::from_pssz::<R>(bytes).map_err(Error::from)
 }
 
-async fn apply(persistent: bool, writes: Vec<Write>) -> Result<bool> {
-    if persistent {
-        host::proxy().table_apply(writes).await
+/// `counts`: the writes are a change of the module's state (what a card
+/// may show), not only its bookkeeping.
+async fn apply(persistent: bool, writes: Vec<Write>, counts: bool) -> Result<bool> {
+    let any = !writes.is_empty();
+    let applied = if persistent {
+        host::proxy().table_apply(writes).await?
     } else {
-        Ok(TRANSIENT.with(|s| s.borrow_mut().apply(&writes)))
+        TRANSIENT.with(|s| s.borrow_mut().apply(&writes))
+    };
+    if applied && any && counts {
+        crate::rt::state_changed();
     }
+    Ok(applied)
 }
 
 impl<R: Row> Table<R> {
@@ -83,11 +90,11 @@ impl<R: Row> Table<R> {
 
     /// Writes the row under its key, replacing what was there.
     pub async fn put(&self, row: &R) -> Result<()> {
-        apply(R::PERSISTENT, vec![self.write(row)]).await.map(|_| ())
+        apply(R::PERSISTENT, vec![self.write(row)], true).await.map(|_| ())
     }
 
     pub async fn erase(&self, key: &R::Key) -> Result<()> {
-        apply(R::PERSISTENT, vec![self.erasure(key)]).await.map(|_| ())
+        apply(R::PERSISTENT, vec![self.erasure(key)], true).await.map(|_| ())
     }
 
     /// Writes `row` only if the row under its key is still `expected`
@@ -96,7 +103,7 @@ impl<R: Row> Table<R> {
         let mut write = self.write(row);
         write.check = true;
         write.expect = expected.map(|row| psio::to_pssz(row));
-        apply(R::PERSISTENT, vec![write]).await
+        apply(R::PERSISTENT, vec![write], true).await
     }
 
     /// A page of the table in the order of its primary key.
@@ -140,6 +147,8 @@ impl<R: Row> Table<R> {
 /// in different places.
 #[derive(Default)]
 pub struct Batch {
+    /// How many of the writes are a change of state (not bookkeeping).
+    counted: usize,
     writes: Vec<Write>,
     persistent: Option<bool>,
     mixed: bool,
@@ -159,6 +168,16 @@ impl Batch {
     }
 
     pub fn put<R: Row>(mut self, row: &R) -> Batch {
+        self.kind::<R>();
+        self.writes.push(Table::<R>::new().write(row));
+        self.counted += 1;
+        self
+    }
+
+    /// A row that is the module's bookkeeping (the block it is current as
+    /// of, say): written with the rest, but not by itself a change of
+    /// state that anybody is told of.
+    pub fn put_bookkeeping<R: Row>(mut self, row: &R) -> Batch {
         self.kind::<R>();
         self.writes.push(Table::<R>::new().write(row));
         self
@@ -185,7 +204,8 @@ impl Batch {
         if self.mixed {
             return Err(Error::new("a batch is of transient tables or of persistent ones, not both"));
         }
-        apply(self.persistent.unwrap_or(false), self.writes).await
+        let counts = self.counted > 0;
+        apply(self.persistent.unwrap_or(false), self.writes, counts).await
     }
 }
 

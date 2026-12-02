@@ -49,6 +49,14 @@ pub struct Card {
 
 /// Whether the task that runs is serving a caller a card is for: the app's
 /// own view, or the landing page's plugin.
+/// What a module's runtime tells the host when the module's state changed
+/// (a table was written), at most about once a block: a notification to
+/// `host`, with no arguments. The broker passes it to the landing page's
+/// plugin as `card_changed(app)`, from that app: the landing page asks
+/// that app's card again then, and at no other time (and once when it
+/// opens). Nothing polls.
+pub const CHANGED: &str = "card_changed";
+
 pub fn for_this_caller() -> bool {
     let sender = crate::host::sender();
     sender == LANDING || (crate::envelope::is_view(&sender) && crate::host::origin() == crate::host::service())

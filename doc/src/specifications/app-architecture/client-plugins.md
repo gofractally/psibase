@@ -253,6 +253,59 @@ envelope (pssz): { instance, request, in_reply_to?, from, to, method, body, … 
 out, WIT typing adds nothing; a plain module needs no WASI, no `cargo component`, and no
 transpiling in a browser. The typed interface is the psio schema.
 
+### Everything read is tagged with its block; nothing polls
+
+- **Every answer says the block it was read at.** A subscription's answer and its events by
+  their number (one ordered channel); an answer over HTTP by the node's reply headers
+  `Psibase-Block` and `Psibase-Block-Id` (`host.read` gives them with the bytes); an applied
+  transaction by the block it was applied in (`Applied.block`).
+- **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
+  head the answer was read at. A write's block is the block the transaction is IN:
+  `Psibase-In-Block` (a number only: the block is not finished and has no id yet), which a
+  node adds to a reply sent by a run that executes inside a block; from a node that does not
+  say it, the reply's `Psibase-Block` + 1 (the "applied" reply is sent from inside that
+  block, whose parent is the head the reply is stamped with). A row a plugin changed by its
+  own transaction is tagged (inBlock, no id): a read stamped BELOW inBlock is older and is
+  dropped; one stamped at inBlock or above replaces it and supplies the id.
+- **"In block N" is provisional** (gofractally/psibase#2357, "A write's block"): block N is
+  still being produced when the reply is sent, and may never be finished or may be replaced.
+  A row the client wrote is tagged (N, no id) with a time by which it must have been seen:
+  a read at N or above that has the write confirms it; one at N or above WITHOUT the write
+  replaces it (the write never came to be); `EventsReset` makes it stale at once; and if
+  nothing at N or above is seen within a few block intervals (`stamp::PROVISIONAL_MS`) the
+  row is read again and the answer stands. The rule is one function, `stamp::judge`. Where a plugin can
+  tell whether an answer has its write (Profiles compares the profile it wrote) it does;
+  where it cannot (Resources: fuel is used by every transaction, so the figure read never
+  equals the figure written) an answer at N or above simply replaces what is held.
+- **State is tagged, and only moves forward.** What a plugin keeps of the chain carries the
+  block it is as of (`psibase_client_plugin::stamp`): what is of a higher block replaces it;
+  what is of a lower block is dropped (an answer that was on its way while something newer
+  arrived); the same number under another id is a reset; an answer that says no block is
+  older than anything tagged.
+- **A fork is learned of from the socket.** A lower number on another branch cannot be told
+  from an older answer by an HTTP reply alone. The event socket says it (`EventsReset`: the
+  host ends the subscription with the kind `reset`): every row tagged from that subscription
+  is then stale until read again, and the plugin's state says so (`stale`) while it
+  re-subscribes; the new answer replaces what was held whatever its block.
+- **A plugin never reads again to learn of its own write.** When its transaction is applied
+  it changes what it holds from what it wrote, tagged with that block. Where a service emits
+  an event for the change, the event does it. Where a service emits none (Profiles'
+  `setProfile`, `vserver`'s fuel being used) that is a gap in the SERVICE: a service whose
+  state a client shows emits a UI event when it changes.
+- **Reading one's own write from another process** (`clpsi call` after `clpsi call`): the
+  first says the block its transaction was applied in, the second passes it
+  (`--at-least-block N`) and the CLIENT asks again until the node's answer is of that block.
+  The node holds nothing.
+- **A transaction is trial-run against the node's last head**, always, in parallel with
+  others; that head can be older than the block whose events this client already has. What a
+  trial says is speculative: nothing is shown to the user from it but "not applied", with the
+  reason. The client's rule: re-send, a bounded number of times, when the refusal is of a
+  block older than its own state; otherwise report it.
+- **Nothing polls.** That a plugin's state changed is said by its runtime (`card_changed` to
+  the host, when a table was written, at most about once a block; a write marked as
+  bookkeeping does not count); the broker passes it to the landing page's plugin, which asks
+  that app's card again then and at no other time.
+
 ### The contract has a version, and grows by adding
 
 Views and plugins are deployed by app authors; clients are upgraded by users; neither waits
@@ -766,6 +819,16 @@ tests):
   view; a card on the landing page). It is NOT live: `vserver` emits no event when fuel is
   used, so the page reads when opened, after a command, and on `r`. That is a gap in the
   service against "a service whose state a client shows emits a UI event when it changes".
+- Block tags (`stamp`, `host.read`, `Applied.block`), used by Profiles and Resources so that
+  neither reads again to learn of its own write; `clpsi call` prints the applied block and
+  takes `--at-least-block`; `card_changed` from the runtime through the broker, and the
+  landing page without its timer. NOT the end state: reads still travel by HTTP (stamped);
+  they move onto the event socket with the protocol revision that adds the pql body
+  (gofractally/psibase#2311). The refused-transaction re-send is unconditional (twice) until
+  the node says which block a trial ran on (#2311, 9a). One timed re-read remains, labelled
+  in the code: tokens2's owned tokens after an issuer's command (three reads over 1.6 s),
+  until the service's `OwnedSet` event is on head. `www` still keeps the head by a
+  subscription that asks no service, and waits 2 s before asking again when that ends.
 - Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
   `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
   wallet's screen 7): an amount set apart under a name is an escrow the user holds for

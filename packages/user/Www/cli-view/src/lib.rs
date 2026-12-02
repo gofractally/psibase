@@ -277,18 +277,13 @@ impl ViewHandler for View {
 
 impl EventsHandler for View {
     async fn head_changed(&self, block: u32, live: bool) -> Result<()> {
-        let read = with(|h| {
+        // (The cards are not read here: the plugin says `cards_changed`
+        // when one changed, and only then are they read again.)
+        with(|h| {
             h.block = block;
             h.live = live;
-            h.since_read += 1;
-            // Reading the cards now and then also tells the plugin that
-            // somebody is looking, so that it keeps them fresh.
-            h.since_read >= 5
         });
         redraw();
-        if read {
-            load_cards().await;
-        }
         Ok(())
     }
 

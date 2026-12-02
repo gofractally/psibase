@@ -330,7 +330,9 @@ async fn publish(block: u32) -> Result<()> {
     let (batch, waiting_changed, waiting_gone) = changes(batch, &waiting(&old), &waiting(&new));
     let held = |data: &WalletData| keyed(data.held_for_me.iter().map(held_row));
     let (batch, held_changed, held_gone) = changes(batch, &held(&old), &held(&new));
-    let batch = batch.put(&Sync {
+    // (The block the tables are current as of is bookkeeping: written with
+    // every block, and not by itself a change anybody is told of.)
+    let batch = batch.put_bookkeeping(&Sync {
         id: 0,
         user: host::user(),
         block,
@@ -806,10 +808,21 @@ pub fn held_of(line: &logic::HeldLine) -> HeldRow {
     held_row(line)
 }
 
-/// After a command of the issuer's: the list is read again, and once more
-/// a moment later if the node's answer did not have the change yet.
+/// After a command of the issuer's: the list of owned tokens is read
+/// again, at most three times over 1.6 s (at once, 0.4 s later, 1.2 s
+/// after that), stopping at the first read that shows a change.
+///
+/// A STOPGAP, and the one place this plugin reads again on a timer to
+/// learn of its own write. It is here because the service says nothing
+/// when an account's list of owned tokens changes; its event for that
+/// (tokens2 event 12, `OwnedSet { account, token, held }`: 0 not in the
+/// list, 1 offered, 2 controlled) is not on head yet. When it is, the
+/// `Owned` table applies it directly (set or remove the entry) and this
+/// function and its timer go.
+pub const OWNED_REREADS_MS: [u32; 3] = [0, 400, 1200];
+
 pub async fn owned_after_command() {
-    for pause in [0, 400, 1200] {
+    for pause in OWNED_REREADS_MS {
         if pause != 0 && host::sleep(pause).await.is_err() {
             return;
         }

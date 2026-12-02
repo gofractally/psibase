@@ -67,6 +67,33 @@ interface! {
     }
 }
 
+/// An amount in the smallest unit as the service writes it.
+fn written(units: u64, decimals: usize) -> String {
+    if decimals == 0 {
+        return units.to_string();
+    }
+    let digits = format!("{units:0>width$}", width = decimals + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - decimals);
+    format!("{whole}.{fraction}")
+}
+
+/// The plugin's own write was applied: what it holds changes from what it
+/// wrote, as of the block the transaction was applied in. Nothing is read
+/// again to learn of it, and an answer of an earlier block no longer
+/// replaces it.
+fn wrote(applied: &host::Applied, change: impl FnOnce((u64, u64, u64)) -> (u64, u64, u64)) {
+    HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        if let Some((held, _)) = h.resources {
+            h.resources = Some((change(held), pcp::now_ms()));
+        }
+        if applied.block.is_some() {
+            h.stamp = applied.block.clone();
+            h.provisional_until = pcp::now_ms() + pcp::stamp::PROVISIONAL_MS;
+        }
+    });
+}
+
 fn percent(balance: u64, capacity: u64) -> u64 {
     if capacity == 0 {
         return 0;
@@ -92,6 +119,13 @@ struct Held {
     billing: Option<((bool, Option<u32>), u64)>,
     /// (balance, capacity, threshold percent), read at (ms).
     resources: Option<((u64, u64, u64), u64)>,
+    /// The block what is held of the resources is as of.
+    stamp: Option<pcp::stamp::Stamp>,
+    /// Not 0: what is held was changed by the user's own transaction,
+    /// said to be "in block N" (a block still being made): it stands on
+    /// that word until this time (ms), unless a read at that block or
+    /// later is seen first. See `stamp::judge`.
+    provisional_until: u64,
 }
 
 thread_local! {
@@ -146,18 +180,50 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
     let now = pcp::now_ms();
     if !fresh {
         if let Some((held, at)) = HELD.with(|h| h.borrow().resources) {
-            if now.saturating_sub(at) < RESOURCES_FRESH_MS {
+            if now.saturating_sub(at) < RESOURCES_FRESH_MS && !HELD.with(|h| pcp::stamp::overdue(h.borrow().provisional_until, now)) {
                 return Ok((held, (String::new(), String::new())));
             }
         }
     }
     // (The account's name is the host's word: letters, digits and dashes.)
     let query = format!(r#"query {{ userResources(account: "{user}") {{ balance bufferCapacity autoFillThresholdPercent }} }}"#);
-    let data = data(&host::query(query).await?)?;
+    // Read with the block the answer is of. (A client without that
+    // service: the plain query, whose answer says no block.)
+    let answer = match host::read(query.clone()).await {
+        Ok(answer) => answer,
+        Err(_) => pcp::stamp::Stamped { body: host::query(query).await?.into_bytes(), block: None },
+    };
+    let text = String::from_utf8(answer.body).map_err(|_| Error::new("the resource service's answer is not text"))?;
+    let data = data(&text)?;
     let row = &data["userResources"];
     let ((balance, balance_text), (capacity, capacity_text)) = (units(&row["balance"])?, units(&row["bufferCapacity"])?);
     let read = (balance, capacity, row["autoFillThresholdPercent"].as_u64().unwrap_or(0));
-    HELD.with(|h| h.borrow_mut().resources = Some((read, now)));
+    // An answer of an earlier block than what is held (the user's own
+    // fill or setting, applied since) is dropped: what is held stands.
+    let kept = HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        // (Fuel is used by every transaction, so an answer is never
+        // compared with what was written: one of the write's block or
+        // later replaces what is held, one below it is dropped, and past
+        // the provisional time the answer stands.)
+        let verdict = pcp::stamp::judge(h.stamp.as_ref(), h.provisional_until, answer.block.as_ref(), false, now);
+        match (verdict, h.resources) {
+            (pcp::stamp::Verdict::Keep, Some((held, _))) => {
+                h.resources = Some((held, now));
+                Some(held)
+            }
+            _ => {
+                h.resources = Some((read, now));
+                h.stamp = answer.block.clone();
+                h.provisional_until = 0;
+                None
+            }
+        }
+    });
+    if let Some(held) = kept {
+        let decimals = capacity_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        return Ok((held, (written(held.0, decimals), written(held.1, decimals))));
+    }
     Ok((read, (balance_text, capacity_text)))
 }
 
@@ -248,7 +314,8 @@ impl ApiHandler for Vserver {
         }
         tx.add("refresh_res", psio::to_pssz(&())).await?;
         let applied = tx.submit().await?;
-        HELD.with(|h| h.borrow_mut().resources = None);
+        let added: u64 = added.parse().unwrap_or(0);
+        wrote(&applied, |(balance, capacity, threshold)| (balance.saturating_add(added), capacity, threshold));
         Ok(applied.id)
     }
 
@@ -274,7 +341,7 @@ impl ApiHandler for Vserver {
         let mut transaction = host::transaction();
         transaction.add("conf_buffer", psio::to_pssz(&(Some((threshold_percent as u8, capacity)),)));
         let applied = transaction.submit().await?;
-        HELD.with(|h| h.borrow_mut().resources = None);
+        wrote(&applied, |(balance, _, _)| (balance, capacity, threshold_percent as u64));
         Ok(applied.id)
     }
 
@@ -332,6 +399,14 @@ mod tests {
         // Over capacity (it was lowered): nothing, and no underflow.
         assert_eq!(refill(5000, 1000, 100), 0);
         assert_eq!(refill(u64::MAX - 1, u64::MAX, 100), 1);
+    }
+
+    #[test]
+    fn an_amount_is_written_as_the_service_writes_it() {
+        assert_eq!(written(1223500, 4), "122.3500");
+        assert_eq!(written(5, 4), "0.0005");
+        assert_eq!(written(0, 4), "0.0000");
+        assert_eq!(written(42, 0), "42");
     }
 
     #[test]

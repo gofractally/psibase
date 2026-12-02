@@ -326,7 +326,49 @@ pub fn spawn(future: impl Future<Output = Result<()>> + 'static) {
 }
 
 /// Runs every task that can run until all of them wait.
+thread_local! {
+    /// The module's tables were written since `card_changed` was last
+    /// said, and when that was (ms).
+    static CHANGED: std::cell::Cell<(bool, u64)> = const { std::cell::Cell::new((false, 0)) };
+}
+
+/// How often, at most, a module says that its state changed (about a block).
+pub const CARD_CHANGED_EVERY_MS: u64 = 1_000;
+
+/// The module's state changed (a table was written): whoever shows a
+/// summary of it (the landing page's card) is told, by the runtime, once
+/// the tasks that are running have run. No plugin writes code for it; a
+/// plugin may also call this itself for state it keeps outside tables.
+pub fn state_changed() {
+    CHANGED.with(|c| c.set((true, c.get().1)));
+}
+
+/// Says `card_changed` to the host if the state changed, at most once in
+/// [`CARD_CHANGED_EVERY_MS`]: what changed sooner is said with the next
+/// delivery after that (a module that follows the chain is delivered to
+/// with every block).
+fn say_changed() {
+    let (changed, said) = CHANGED.with(|c| c.get());
+    let now = now_ms();
+    if !changed || now.saturating_sub(said) < CARD_CHANGED_EVERY_MS && said != 0 {
+        return;
+    }
+    CHANGED.with(|c| c.set((false, now.max(1))));
+    let instance = RT.with(|rt| rt.borrow().instance);
+    send(&Envelope {
+        instance,
+        to: crate::envelope::HOST.to_string(),
+        method: crate::card::CHANGED.to_string(),
+        ..Envelope::default()
+    });
+}
+
 fn run() {
+    run_tasks();
+    say_changed();
+}
+
+fn run_tasks() {
     loop {
         let Some(id) = READY.with(|r| r.borrow_mut().pop_front()) else { break };
         // Out of the table while it runs: the task may spawn, send and wait.
