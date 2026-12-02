@@ -869,6 +869,26 @@ describe("what is left when a call is over", () => {
         await nextCallSeesItsOwnTime(made.supervisor, began - 1);
     });
 
+    it("NEEDS-USER TEXTS are sentences: none begins `<app> <request>: `, the shape the broker of client plugins keeps for itself", async () => {
+        const texts: string[] = [];
+        const text = async (run: Promise<void>) => {
+            const message = await run.then(
+                () => "",
+                (e: Error) => e.message,
+            );
+            expect(message).toMatch(/^needs-user: /);
+            texts.push(message);
+        };
+        vault.request.mockResolvedValueOnce({ ok: false, code: "locked", detail: { account: "alice" } });
+        await text(signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
+        vault.request.mockResolvedValueOnce({ ok: false, code: "no-key", detail: { publicKey: "" } });
+        await text(signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
+        const prompting = supervisorWith("alice", -1, () => prompting.supervisor.requestPrompt());
+        await text(prompting.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
+        expect(texts).toHaveLength(3);
+        for (const message of texts) expect(message).not.toMatch(/^needs-user: \S+ \S+: /);
+    });
+
     it("a LEGACY call, each way it ends: done, a plugin's error, the vault refusing, a prompt", async () => {
         const run = async (plugin: (supervisor: Supervisor) => unknown, answer?: object) => {
             const { supervisor } = supervisorWith("alice");

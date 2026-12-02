@@ -106,15 +106,6 @@ export const keepAccountKey = async (account: string, secret: PrivateKey): Promi
     else await store.putRecord({ id, ...(await seal(await originKey(), id, secret)) } satisfies Kept);
 };
 
-/** The record of the active key kept for `account` on this chain, if there is one. */
-const accountRecord = async (account: string, chain: string): Promise<Kept | undefined> => {
-    for (const id of await store.idsWith("key:")) {
-        const kept = await store.getRecord<Kept>(id);
-        if (kept?.account === account && kept.chain === chain) return kept;
-    }
-    return undefined;
-};
-
 /**
  * Forgets the active key kept for `account` on this chain, whichever key it
  * is: when the account is signed out of this browser. (By account, not by
@@ -129,21 +120,17 @@ export const forgetAccountKey = async (account: string): Promise<void> => {
     }
 };
 
-/** Whether an account's active key is kept here, under its vault. Nothing is opened to say so. */
-export const holdsAccountKey = async (account: string): Promise<boolean> =>
-    !!(await accountRecord(account, bytesToHex(await chainId())));
-
 /**
- * The account's active key as it is kept here, for the vault's own page
- * that hands it to its holder's terminal (cli-login/page.ts). Its vault
- * has to be unlocked; the caller wipes it. Nothing if there is none, or
- * the vault is locked.
+ * Whether a signing key is kept here for `account` on this chain. Nothing is
+ * opened to say so, and which key it is is not said.
  */
-export const accountSecret = async (account: string): Promise<PrivateKey | undefined> => {
+export const keepsAccountKey = async (account: string): Promise<boolean> => {
     const chain = bytesToHex(await chainId());
-    const kept = await accountRecord(account, chain);
-    const under = kept && (await accountKey(account, chain));
-    return kept && under ? unseal(under, kept) : undefined;
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (kept?.account === account && kept.chain === chain) return true;
+    }
+    return false;
 };
 
 /** Keeps a key a caller handed in. Returns the name it is kept under. */

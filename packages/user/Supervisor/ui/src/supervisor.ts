@@ -700,6 +700,14 @@ export class Supervisor implements AppInterface {
     // in `entryQueue`, behind the whole of it, so that nothing of theirs
     // (they dispose the plugins and clear the call context when they end)
     // runs between two rounds of the transaction.
+    //
+    // THE ONE WINDOW, left on purpose: a preload that was ALREADY RUNNING
+    // when a client plugin's transaction opens is not stopped and not
+    // waited for. It adds nothing to a transaction. The worst it does is
+    // clear the call context when it ends, which fails the submit, and a
+    // submit that fails sends nothing: it fails closed. That is why
+    // preloads are not queued outside a host transaction, and why this
+    // must not be "fixed" into something that waits on the load path.
     private behindHostTransaction(run: () => Promise<void>): Promise<void> {
         if (!this.hostTx) return run();
         const next = this.entryQueue.then(run, run);
@@ -1035,6 +1043,15 @@ export class Supervisor implements AppInterface {
                                 throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
                             // THE CHECK, before anything is started: in
                             // every round, on the one transaction.
+                            // What is about ONE PUSH is per round and is
+                            // reset here: today that is `checked` (what the
+                            // door compares the round's push with). The
+                            // counts `seen` and `passed` are the submit's.
+                            // (When a push's reply is read for its block,
+                            // what is read of it is per round too, and is
+                            // reset here: a transaction made again after a
+                            // slow signature carries nothing of the round
+                            // before.)
                             checked = undefined;
                             checked = await this.checkHostSubmit(app, user, transaction);
                             const startTx = () =>
@@ -1172,6 +1189,12 @@ export class Supervisor implements AppInterface {
                                 // back to where they were.
                                 noteVaultLocked(String(answer.detail?.account ?? user));
                                 requestSignIn();
+                                // (A `needs-user` text never begins
+                                // "<app> <request>: ": the broker of client
+                                // plugins reads that shape as its own. The
+                                // sentence comes first; a field naming the
+                                // account, if one is ever added, goes
+                                // after it. host-submit.test.ts holds this.)
                                 throw new Error(
                                     `needs-user: ${user}'s vault is locked. Use your passkey to unlock it, then try again.`,
                                 );
@@ -1185,6 +1208,7 @@ export class Supervisor implements AppInterface {
                                 // back to where they were.
                                 noteKeyMissing(user);
                                 requestSignIn();
+                                // (As above: never "<app> <request>: ".)
                                 throw new Error(
                                     `needs-user: no key for ${user} is kept in this browser. Use your passkey to sign in to ${user} again, then try again.`,
                                 );

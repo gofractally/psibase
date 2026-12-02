@@ -446,17 +446,31 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     return `signing key number ${now.seq} on the chain; the first browser's vault still keeps number 0`;
 });
 
-await step(c, `BEFORE the first browser knows: the terminal sign-in page hands over the key the vault keeps, which is the OLD one; the listener of the test client asks no node and takes it`, async () => {
+await step(c, `the terminal sign-in page, in the first browser, which still keeps the OLD key: it reads ${C}'s present key from the chain, the passkey is used once, and the PRESENT key is handed over; the vault keeps the present key afterwards`, async () => {
+    c.log.length = 0;
     const { arrived, said } = await handOver(c, C, c.password);
     const now = await chainKey(c, C);
     check(arrived.ok && arrived.account === C, `the listener says ${JSON.stringify(arrived)}`);
-    check(xOf(arrived.publicKey) === xOf(stale), "the key handed over is not the one the vault kept");
-    check(xOf(arrived.publicKey) !== xOf(now.key), "the key handed over is the account's present key");
-    return `handed over: the old key (not the account's signing key number ${now.seq}); the listener, in its test mode: ok=${arrived.ok}; its tab: "${said.slice(0, 80)}"`;
+    check(xOf(arrived.publicKey) === xOf(now.key), "the key handed over is not the account's present signing key");
+    check(xOf(arrived.publicKey) !== xOf(stale), "the key handed over is the old one");
+    check(prompts(c).get === 1, `the passkey was asked for ${prompts(c).get} times`);
+    const kept = await vaultKeys(c);
+    check(kept.length === 1 && kept[0].account === C && xOf(kept[0].id) === xOf(now.key), `the vault keeps ${JSON.stringify(kept)}`);
+    return `handed over signing key number ${now.seq} with one use of the passkey; the vault keeps it; the listener's tab: "${said.slice(0, 60)}"`;
+});
+
+await step(c, `the signing key is replaced on the other device again, so that the first browser keeps an old key once more`, async () => {
+    await manage(d.page, C);
+    await act(d.page, "Sign out other devices");
+    await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
+    const now = await chainKey(d, C);
+    const kept = await vaultKeys(c);
+    check(String(now.seq) === "2" && kept.length === 1 && xOf(kept[0].id) !== xOf(now.key), `the chain has ${JSON.stringify(now.seq)}; the first browser's vault keeps ${JSON.stringify(kept)}`);
+    return `signing key number ${now.seq} on the chain; the first browser's vault keeps number 1`;
 });
 
 let told = "";
-await step(c, `in the first browser, NOT signed out: a transfer in the open wallet is not sent; the visitor is taken through ${C}'s passkey, the vault takes the PRESENT key, and they are told the transfer was not sent and can be done again`, async (page) => {
+await step(c, `in the first browser, NOT signed out: a transfer in the open wallet is not sent; the visitor is taken through ${C}'s passkey, the vault takes the PRESENT key, and they are told why (the key was changed on another device), that the transfer was not sent and that it can be done again`, async (page) => {
     await page.goto(`${S}://${wallet}.${root}/send`);
     await page.waitForSelector("#send-to", { timeout: T });
     await page.fill("#send-to", "prod");
@@ -471,7 +485,7 @@ await step(c, `in the first browser, NOT signed out: a transfer in the open wall
     await withPassword(c, c.password, () => visible(page, "#view-done:not([hidden]) #done-go:not([hidden])"));
     told = (await page.locator("#done-detail").innerText()).trim();
     check(new URL(page.url()).host === `supervisor.${root}`, `the visitor is at ${page.url()}`);
-    check(told.includes(`${C} is signed in on this browser again`) && told.includes("was not sent") && told.includes("do it again"), `the page says: ${told}`);
+    check(told.includes(`${C}'s signing key was changed on another device`) && told.includes("was not sent") && told.includes("do it again"), `the page says: ${told}`);
     const now = await chainKey(c, C);
     const kept = await vaultKeys(c);
     check(kept.length === 1 && kept[0].account === C && xOf(kept[0].id) === xOf(now.key), `the vault keeps ${JSON.stringify(kept)}`);

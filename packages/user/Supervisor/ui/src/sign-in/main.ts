@@ -68,6 +68,7 @@ import {
     accountOfUserId,
     canDiscardPasskey,
     forgetVaultKey,
+    vaultKeepsKey,
     canLookUpSilently,
     fetchChainId,
     discardPasskey,
@@ -1068,7 +1069,7 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
                 return;
             }
             rememberChoice(destination.app, name);
-            if (query.get("again") === "1") {
+            if (query.get("again") === "1" || query.get("again") === "replaced") {
                 // Sent here because something in the app needed the
                 // account's signature and the vault had no key for it. That
                 // was not sent, and the app's page cannot carry it on by
@@ -1076,7 +1077,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
                 // again, as after a locked vault was unlocked.
                 const host = `${destination.app}.${rootName}`;
                 $("done-detail").textContent =
-                    `${name} is signed in on this browser again. What you were doing on ${host} was not sent, because this browser did not have ${name}'s present signing key. Go back and do it again: your passkey will not be asked for.`;
+                    query.get("again") === "replaced"
+                        ? `${name}'s signing key was changed on another device, so this browser asked for your passkey and now has the new key. What you were doing on ${host} was not sent. Go back and do it again: your passkey will not be asked for.`
+                        : `${name} is signed in on this browser again. What you were doing on ${host} was not sent, because this browser did not have ${name}'s present signing key. Go back and do it again: your passkey will not be asked for.`;
                 const back = $<HTMLButtonElement>("done-go");
                 back.textContent = `Back to ${host}`;
                 back.hidden = false;
@@ -1479,12 +1482,18 @@ const start = async () => {
             if (window.sessionStorage.getItem(mark)) {
                 window.sessionStorage.removeItem(mark);
             } else {
+                // Why: if the vault keeps a key for the account and it is
+                // not the one the network takes, the account's signing key
+                // was changed on another device. That is said afterwards;
+                // where the vault keeps none (or cannot be asked), the
+                // wording stays neutral.
+                const replaced = (await vaultKeepsKey(missing)) === true;
                 window.location.replace(
                     `${window.location.pathname}?${new URLSearchParams({
                         app: query.get("app") ?? "",
                         path: query.get("path") ?? "/",
                         relogin: missing,
-                        again: "1",
+                        again: replaced ? "replaced" : "1",
                     })}`,
                 );
                 return;

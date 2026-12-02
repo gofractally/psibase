@@ -93,6 +93,18 @@ export const terminalNote = (account: string): Promise<TerminalNote> =>
     ask<TerminalNote>({ op: "pk/terminal", account }).catch(() => ({}));
 
 /**
+ * Whether the vault keeps a signing key for the account at all. (When a
+ * transaction found no key the network takes and the vault does keep one,
+ * the one it keeps is from before the account's key was replaced.)
+ * Undefined if the vault could not be asked.
+ */
+export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
+    ask<{ kept?: boolean }>({ op: "pk/keeps-account-key", account }).then(
+        (answer) => answer.kept === true,
+        () => undefined,
+    );
+
+/**
  * The account is signed out of this browser: the vault forgets the signing
  * key it kept for it, whichever key that is (the plugins can only name the
  * key the chain has now, and the one kept may be older).

@@ -79,6 +79,12 @@ export type PasskeyOp =
      * account's settings can say so where the key is replaced. `{}` if not.
      */
     | { op: "pk/terminal"; account: string }
+    /**
+     * Whether the vault keeps a signing key for the account at all (not
+     * which): so that the sign-in page can say why it asks for the passkey
+     * when a transaction found no key the network takes.
+     */
+    | { op: "pk/keeps-account-key"; account: string }
     /** The account is signed out of this browser: the vault forgets the signing key it kept for it, whichever it is. */
     | { op: "pk/forget-account"; account: string }
     | { op: "pk/relabel"; userId: string; label: PasskeyLabel }

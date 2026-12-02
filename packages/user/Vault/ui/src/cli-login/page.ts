@@ -15,15 +15,21 @@
 // - Nothing a person reads comes from the address. The link's fragment
 //   supplies the terminal's one-time public key, its port and a nonce
 //   (cli-login-link.ts), and that is all: the account is typed here.
-// - It says only what this browser knows: whether this vault keeps a
-//   signing key for the account. It asks the network nothing (the vault's
-//   pages reach no other host). Whether the key is still the account's on
-//   the chain is the terminal's to check, and it does.
-// - The passkey is asked for anew every time: an unlocked vault is not
-//   enough to hand a key out of it. The passkey that opens the account's
-//   vault is the one that counts.
-// - The key is the one the vault keeps, as it keeps it; it is read for the
-//   sealing and wiped. The sealed record is what leaves.
+// - The key handed over is the one the CHAIN names for the account now.
+//   The account's record (its state, its keys and their sequence numbers)
+//   is read through the vault's own host (chain-record.ts: the vault's
+//   pages reach no other), the passkey is asked for anew, and the account's
+//   signing key is derived for the chain's present sequence numbers and
+//   checked to be the chain's key. If the vault kept another key (the
+//   account's signing key was replaced on another device) or none, it is
+//   put right there and then, as when the account is signed in (`adopt`).
+// - It refuses, in words: an account that is not in use (paused, frozen);
+//   a passkey that does not hold the account's owner key; a passkey that
+//   does not make the key the chain has. An unlocked vault is not enough:
+//   the passkey is asked for every time.
+// - Of this browser it requires what it can know without asking anyone: a
+//   vault of the account here (an account signed in here from a key file
+//   has none, and is not handed on).
 // - The one place the sealed record is sent is `http://127.0.0.1:<port>`,
 //   built here from the port's number, by a form posted in a new tab: a
 //   top-level navigation is the one request a public page may make to this
@@ -34,14 +40,14 @@
 //   terminal and talks somebody into sending him the text), so it is
 //   offered only after the delivery was tried, only for the code the
 //   terminal shows, and behind a warning that says so.
-import { accountSecret, holdsAccountKey } from "../keystore";
-import { bytesToHex, publicKeyHex } from "../passkey/account-keys";
+import { accountNumber, bytesToHex, ownerSecret, publicKeyHex } from "../passkey/account-keys";
 import { looksLikeWif, wifDecode, wifEncode } from "../passkey/common-lib";
 import { accountOfUserId } from "../passkey/labels";
-import { openVaultWith } from "../passkey/ops";
+import { activeKeyOf, adopt } from "../passkey/ops";
 import { Cancelled, type Unlocked, fetchChainId, onPasskeyWithoutSecret, readPasskey, unlockWith } from "../passkey/passkey";
 import { idOf, rootHost } from "../session";
 import * as store from "../store";
+import { type ChainRecord, NotSignedIn, readRecord, sameKey } from "./chain-record";
 import { type TerminalLink, codeOf, deliveryUrl, parseLink, recordText, sameCode, sealRecord } from "./cli-login-link";
 
 /**
@@ -183,16 +189,32 @@ class Refused extends Error {
 const sealFor = async (link: TerminalLink, name: string): Promise<Approved> => {
     working("Checking this vault");
     const chain = bytesToHex(await fetchChainId());
-    // What this browser knows: whether a vault of this account, on this
-    // chain, keeps a signing key for it. An account that was signed in here
-    // with its passkey has one; an account signed in from a key file has
-    // not (its key is kept as one that was handed in, under no account).
-    const record = await store.load(await idOf(name));
-    if (!record || !(await holdsAccountKey(name))) {
+    // What this browser knows without asking anyone: whether it has a vault
+    // of this account. An account that was signed in here with its passkey
+    // has one; an account signed in from a key file has not.
+    const vault = await store.load(await idOf(name));
+    if (!vault) {
         throw new Refused(
-            `This vault keeps no signing key for an account named ${name} on ${rootName}. Sign in to it in this browser with its passkey first, then come back to this page. (An account that is signed in here from a key file is not handed on: give the terminal the key file itself.)`,
+            `This vault keeps nothing for an account named ${name} on ${rootName}. Sign in to it in this browser with its passkey first, then come back to this page. (An account that is signed in here from a key file is not handed on: give the terminal the key file itself.)`,
             true,
         );
+    }
+    // What the chain says of the account now, read through this host.
+    let record: ChainRecord | undefined;
+    try {
+        record = await readRecord(name);
+    } catch (e) {
+        if (e instanceof NotSignedIn) {
+            throw new Refused(
+                `This browser is not signed in to ${rootName}, so ${name} cannot be checked with the network and nothing was handed over. Sign in to ${name} in this browser first, then come back to this page.`,
+                true,
+            );
+        }
+        throw new Refused(`Could not check ${name} with the network, so nothing was handed over. Try again.`);
+    }
+    if (!record) throw new Refused(`There is no account named ${name} on ${rootName}.`);
+    if (record.state !== "normal") {
+        throw new Refused(`${name} is ${record.state}: nothing can be done as it for now, in a terminal or here.`);
     }
 
     asking = name;
@@ -203,32 +225,16 @@ const sealFor = async (link: TerminalLink, name: string): Promise<Approved> => {
     try {
         // Anew, whether or not the vault is unlocked. The passkey this
         // vault was made with is asked for where there is one.
-        const known = record.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
+        const known = vault.wrappers.length === 1 ? vault.wrappers[0].credentialId : undefined;
         unlocked = await unlockWith(await readPasskey(known));
         working("Preparing the key", "Sealing it on this device.");
-        try {
-            await openVaultWith(unlocked, name, false);
-        } catch (e) {
-            if (!(e instanceof Error && e.message === "wrong-passkey")) throw e;
-            if (passwordWasUsed) {
-                throw new Refused(
-                    `That password does not open ${name}'s vault with this passkey. Check the entry for ${name} in your password manager.`,
-                );
-            }
-            const labelled = accountOfUserId(unlocked.userId, chain);
-            throw new Refused(
-                labelled && labelled.here && labelled.account !== name
-                    ? `That is the passkey for ${labelled.account}. Choose the one named ${name}.`
-                    : `That passkey does not open ${name}'s vault.`,
-            );
-        }
-        const kept = await accountSecret(name);
-        if (!kept) throw new Refused(`The signing key of ${name} could not be read from this vault, so nothing was handed over. Try again.`);
-        secret = kept.secret;
-        if (kept.curve !== "k1") {
-            throw new Refused(`The signing key this vault keeps for ${name} is not of the kind a terminal is handed.`);
-        }
+        // The account's keys under this passkey, for the sequence numbers
+        // the chain has now. The passkey is the account's if it makes the
+        // account's owner key; the key handed over is the chain's.
+        const keys = await adopted(unlocked, name, record);
+        secret = activeKeyOf(unlocked, name, record.owner.seq, record.active.seq);
         const publicKey = publicKeyHex(secret);
+        if (!sameKey(publicKey, keys.active)) throw new Error("the key is not the one that was checked");
         const expires = Math.floor(Date.now() / 1000) + LIFETIME_S;
         const b = await sealRecord(
             link,
@@ -251,6 +257,63 @@ const sealFor = async (link: TerminalLink, name: string): Promise<Approved> => {
         secret?.fill(0);
         unlocked?.wipe();
     }
+};
+
+/**
+ * Tests the passkey against the account as the chain has it, and, if it is
+ * the account's, makes the vault keep the account's PRESENT signing key (as
+ * a log-in does: `adopt`). Gives the public key that was checked. Throws
+ * `Refused` in words when the passkey is not the account's, or does not
+ * make the key the chain has.
+ */
+const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord): Promise<{ active: string }> => {
+    // Nothing is kept until both keys are known to be the chain's: the
+    // public keys first (pk/account-keys does the same derivation).
+    const owner = (() => {
+        const secret = ownerSecret(unlocked.chainId, unlocked.root, accountNumber(name), record.owner.seq);
+        try {
+            return publicKeyHex(secret);
+        } finally {
+            secret.fill(0);
+        }
+    })();
+    const active = (() => {
+        const secret = activeKeyOf(unlocked, name, record.owner.seq, record.active.seq);
+        try {
+            return publicKeyHex(secret);
+        } finally {
+            secret.fill(0);
+        }
+    })();
+    const ownsIt = sameKey(owner, record.owner.key);
+    const signsForIt = sameKey(active, record.active.key);
+    if (!ownsIt && !signsForIt) {
+        if (passwordWasUsed) {
+            throw new Refused(
+                `That password does not open ${name} with this passkey. Check the entry for ${name} in your password manager.`,
+            );
+        }
+        const labelled = accountOfUserId(unlocked.userId, bytesToHex(unlocked.chainId));
+        throw new Refused(
+            labelled && labelled.here && labelled.account !== name
+                ? `That is the passkey for ${labelled.account}. Choose the one named ${name}.`
+                : `That passkey does not open ${name}.`,
+        );
+    }
+    if (!ownsIt) {
+        throw new Refused(
+            `This passkey does not hold the owner key of ${name}, so it cannot hand its signing key to a terminal.`,
+        );
+    }
+    if (!signsForIt) {
+        throw new Refused(
+            `The signing key ${name} has on the network is not one this passkey makes, so there is nothing here to hand over.`,
+        );
+    }
+    // The account's, and its present key: the vault keeps it from here on
+    // (and no older one), whatever it kept before.
+    await adopt(unlocked, name, record.owner.seq, record.active.seq);
+    return { active };
 };
 
 // ------------------------------------------------------------ delivery

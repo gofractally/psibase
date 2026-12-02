@@ -6,7 +6,7 @@
 // goes back is a public key, a signature, ciphertext or a yes: never a
 // private key. The account's active key, which signs its transactions, is
 // put in the vault's key store from here (`adopt`).
-import { forgetAccountKey, keepAccountKey } from "../keystore";
+import { forgetAccountKey, keepAccountKey, keepsAccountKey } from "../keystore";
 import { openWith } from "../session";
 import { type TerminalRecord, getRecord, terminalNoteId } from "../store";
 import {
@@ -146,7 +146,7 @@ export const activeKeyOf = (kept: Unlocked, account: string, ownerSeq: bigint, a
  * vault's key store, where the plugins have it sign the account's
  * transactions. The key is never anywhere but this origin.
  */
-const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): Promise<Adopted> => {
+export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): Promise<Adopted> => {
     let vault: Adopted["vault"];
     try {
         vault = await openVaultWith(kept, account, false);
@@ -224,6 +224,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/discard":
             await discardPasskey(request.credentialId);
             return {};
+        case "pk/keeps-account-key":
+            return { kept: await keepsAccountKey(String(request.account)) };
         case "pk/forget-account":
             await forgetAccountKey(String(request.account));
             return {};

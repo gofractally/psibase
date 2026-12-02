@@ -44,7 +44,7 @@ const open = async (page, link) => {
 const record = async (p, name) => {
     const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
         headers: { "Content-Type": "application/graphql" },
-        data: `{ account(name: "${name}") { state active { key seq } } }`,
+        data: `{ account(name: "${name}") { state owner { key seq } active { key seq } } }`,
     });
     if (!r.ok()) throw new Error("record query " + r.status() + " " + (await r.text()).slice(0, 120));
     return (await r.json()).data?.account;
@@ -196,7 +196,7 @@ await step(a, "without a terminal's link, or with one that was changed, the page
     return `no link: "${none}"; refused: ${said.join(", ")}; "${await text(page, "bad-title")}"`;
 });
 
-await step(a, "the terminal's link opens the vault's page, which names the network and nothing from the address; an account this vault keeps no key for is refused without a passkey prompt", async (page) => {
+await step(a, "the terminal's link opens the vault's page, which names the network and nothing from the address; an account this browser has no vault of is refused without a passkey prompt", async (page) => {
     const t = await terminal(chain);
     t.stop();
     a.log.length = 0;
@@ -211,9 +211,9 @@ await step(a, "the terminal's link opens the vault's page, which names the netwo
     await page.click("#cl-approve");
     await visible(page, "notice");
     const said = await text(page, "notice");
-    check(/keeps no signing key for an account named nobodyhere/.test(said), "said: " + said);
+    check(/keeps nothing for an account named nobodyhere/.test(said), "said: " + said);
     check(!prompts(a), "the passkey was asked for");
-    await snap(a, "cli-refused-no-key");
+    await snap(a, "cli-refused-no-vault");
     return said.slice(0, 90);
 });
 
@@ -381,51 +381,145 @@ await step(a, "that text, given to the terminal that made the link (the same one
     return `its own terminal: ${arrived.account}, ${arrived.keyType}; another sign-in: "${refused.error}"`;
 });
 
-await step(a, "an account whose key this vault does not keep under its passkey (one signed in from a key file) is not handed on, and no passkey is asked for", async (page) => {
-    const t = await terminal(chain);
-    t.stop();
+/** Opens a terminal's link, names the account and approves: what the page then shows, and the listener's tab if one opened. */
+const approve = async (t, name) => {
+    const { page } = a;
+    a.log.length = 0;
     await open(page, t.link);
     await visible(page, "view-start");
-    // As for an account signed in from a key file: the vault keeps no key under the account's name.
-    const withKey = (put) =>
-        page.evaluate(
-            async ([name, put]) => {
-                const db = await new Promise((ok, no) => {
-                    const r = indexedDB.open("psibase-vault");
-                    r.onsuccess = () => ok(r.result);
-                    r.onerror = () => no(r.error);
-                });
-                const run = (mode, fn) =>
-                    new Promise((ok, no) => {
-                        const q = fn(db.transaction("vaults", mode).objectStore("vaults"));
-                        q.onsuccess = () => ok(q.result);
-                        q.onerror = () => no(q.error);
-                    });
-                try {
-                    if (put) return void (await run("readwrite", (s) => s.put(put)));
-                    const kept = (await run("readonly", (s) => s.getAll())).find((r) => String(r.id).startsWith("key:") && r.account === name);
-                    await run("readwrite", (s) => s.delete(kept.id));
-                    return kept;
-                } finally {
-                    db.close();
-                }
-            },
-            [A, put],
-        );
-    const kept = await withKey();
-    a.log.length = 0;
-    try {
-        await page.fill("#cl-name", A);
-        await page.click("#cl-approve");
-        await visible(page, "notice");
-        const said = await text(page, "notice");
-        check(/key file/.test(said), "said: " + said);
-        check(!prompts(a), "the passkey was asked for");
-        await snap(a, "cli-refused-key-file");
-        return said.slice(0, 100);
-    } finally {
-        await withKey(kept);
+    await page.fill("#cl-name", name);
+    const opened = a.context.waitForEvent("page", { timeout: 20000 }).catch(() => null);
+    await page.click("#cl-approve");
+    await page.waitForFunction(() => !document.querySelector("#view-send").hidden || !document.querySelector("#notice").hidden, null, { timeout: 60000 });
+    const sent = await page.isVisible("#view-send");
+    const tab = sent ? await opened : null;
+    if (tab) {
+        await tab.waitForLoadState("domcontentloaded").catch(() => {});
+        await tab.close();
     }
+    return { sent, said: sent ? "" : await text(page, "notice"), prompts: prompts(a) };
+};
+/** The vault's record of the signing key it keeps for `name`: taken out (and given back), or read. */
+const vaultKey = (page, name, change) =>
+    page.evaluate(
+        async ([name, change]) => {
+            const db = await new Promise((ok, no) => {
+                const r = indexedDB.open("psibase-vault");
+                r.onsuccess = () => ok(r.result);
+                r.onerror = () => no(r.error);
+            });
+            const run = (mode, fn) =>
+                new Promise((ok, no) => {
+                    const q = fn(db.transaction("vaults", mode).objectStore("vaults"));
+                    q.onsuccess = () => ok(q.result);
+                    q.onerror = () => no(q.error);
+                });
+            try {
+                const kept = (await run("readonly", (s) => s.getAll())).filter((r) => String(r.id).startsWith("key:") && r.account === name);
+                if (change === "remove") for (const k of kept) await run("readwrite", (s) => s.delete(k.id));
+                return kept.map((k) => k.id);
+            } finally {
+                db.close();
+            }
+        },
+        [name, change],
+    );
+// A vault's key record is named `key:k1:<compressed point>`.
+const pointOfRecord = (id) => pointOf("3036301006072a8648ce3d020106052b8104000a032200" + id.split(":")[2]);
+
+await step(a, "the vault keeps NO key for the account (its vault is there): the page reads the account's present key from the chain, has the passkey used once, puts the key back in the vault and hands it over", async (page) => {
+    await page.goto(VAULT);
+    const removed = await vaultKey(page, A, "remove");
+    check(removed.length === 1, `the vault kept ${JSON.stringify(removed)}`);
+    const t = await terminal(chain);
+    const did = await approve(t, A);
+    check(did.sent, "nothing was handed over: " + did.said);
+    check(did.prompts === 1, `the passkey was asked for ${did.prompts} times`);
+    const arrived = await t.next();
+    const r = await record(a, A);
+    check(arrived.ok && pointOf(arrived.publicKey) === pointOf(r.active.key), "the key that arrived is not the account's signing key");
+    const kept = await vaultKey(page, A);
+    check(kept.length === 1 && pointOfRecord(kept[0]) === pointOf(r.active.key), `the vault keeps ${JSON.stringify(kept)}`);
+    return `handed over signing key number ${r.active.seq}; the vault keeps it again`;
+});
+
+await step(a, "the chain's record is read through the vault's own host, and nothing else on the network is asked", async (page) => {
+    const asked = [];
+    // What the vault's page itself asks for (the link first passes the address that sends the visitor on).
+    const note = (r) => {
+        try {
+            if (new URL(r.frame().url()).host === `vault.${root}`) asked.push(r.url());
+        } catch {
+            // A request with no frame is not the page's.
+        }
+    };
+    page.on("request", note);
+    const t = await terminal(chain);
+    const did = await approve(t, A);
+    page.off("request", note);
+    check(did.sent, "nothing was handed over: " + did.said);
+    await t.next();
+    const hosts = [...new Set(asked.map((u) => new URL(u).host))];
+    check(hosts.length === 1 && hosts[0] === `vault.${root}`, `the page asked ${hosts.join(", ")}`);
+    check(asked.some((u) => new URL(u).pathname === "/proxy/auth-sig/graphql"), "the account's record was not read");
+    return `${asked.length} requests, all to vault.${root}; the record at /proxy/auth-sig/graphql`;
+});
+
+await step(a, "an account of this network that this browser has no vault of (one signed in from a key file is such) is not handed on, and no passkey is asked for", async () => {
+    const t = await terminal(chain);
+    t.stop();
+    const did = await approve(t, "prod");
+    check(!did.sent && /keeps nothing for an account named prod/.test(did.said) && /key file/.test(did.said), "said: " + did.said);
+    check(did.prompts === 0, "the passkey was asked for");
+    await snap(a, "cli-refused-key-file");
+    return did.said.slice(0, 100);
+});
+
+await step(a, `a passkey that does not make the keys the chain has for ${A} (here: the node's answer is given the keys of another account): refused in words after the passkey, nothing is handed over and the vault's key stays`, async (page) => {
+    // Another account, made in a browser of its own: its keys are what the node is made to answer.
+    const B = `cm${rand()}1`;
+    const b = await newAccount("B", B);
+    const theirs = await record(b, B);
+    const kept = await vaultKey(page, A);
+    const mine = await record(a, A);
+    await a.context.route("**/proxy/auth-sig/graphql", (route) =>
+        route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ data: { account: { state: "normal", owner: { key: theirs.owner.key, seq: "0" }, active: { key: theirs.active.key, seq: String(theirs.active.seq) } } } }),
+        }),
+    );
+    try {
+        const t = await terminal(chain);
+        t.stop();
+        const before = a.context.pages().length;
+        const did = await approve(t, A);
+        check(!did.sent && new RegExp(`That passkey does not open ${A}`).test(did.said), "said: " + did.said);
+        check(did.prompts === 1, `the passkey was asked for ${did.prompts} times`);
+        check(a.context.pages().length === before, "a tab was opened");
+        const after = await vaultKey(page, A);
+        check(JSON.stringify(after) === JSON.stringify(kept) && pointOfRecord(after[0]) === pointOf(mine.active.key), `the vault keeps ${JSON.stringify(after)}`);
+        await snap(a, "cli-refused-not-its-passkey");
+        return did.said;
+    } finally {
+        await a.context.unroute("**/proxy/auth-sig/graphql");
+    }
+});
+
+await step(a, `${A} is paused: the page says so and hands nothing over, and no passkey is asked for`, async (page) => {
+    await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${A}`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 });
+    await page.click('#view-manage .si-tab:has-text("Security")');
+    await page.locator('#view-manage button:has-text("Pause this account")').first().click({ timeout: 30000 });
+    await page.locator('#view-manage button:has-text("click again to confirm")').first().click({ timeout: 30000 });
+    await page.waitForFunction(() => (document.getElementById("mg-notice")?.textContent ?? "").includes("is paused") && !document.getElementById("view-manage").hidden, null, { timeout: 60000 });
+    const t = await terminal(chain);
+    t.stop();
+    const did = await approve(t, A);
+    check(!did.sent && new RegExp(`${A} is paused`).test(did.said), "said: " + did.said);
+    check(did.prompts === 0, "the passkey was asked for");
+    await snap(a, "cli-refused-paused");
+    return did.said;
 });
 
 await done(`account: ${A}`);
