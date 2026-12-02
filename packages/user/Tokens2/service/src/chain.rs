@@ -13,6 +13,7 @@ use tokens2_core::ledger::{
     take_rows, Addr, Config, HeldKey, IconType, Inline, Ledger, LedgerRead, Offer, Record, Row, Rows, Slice, Token,
     WaitKey,
 };
+use tokens2_core::owned::Owned;
 use tokens2_core::{Account, Hash, Nid, State, Tid};
 
 /// The tables of `service`. A query service reads another account's
@@ -63,6 +64,10 @@ fn record_of(row: RecordRow) -> Record {
             .collect(),
         offers: row.offers.iter().map(|o| Offer { kind: o.kind, settings: o.settings }).collect(),
     }
+}
+
+fn owned_of_row(row: &OwnedRow) -> Vec<Owned> {
+    row.entries.iter().map(|e| Owned { token: e.token, offered: e.offered }).collect()
 }
 
 /// The service that owns symbols and says which token each is on.
@@ -210,6 +215,29 @@ impl Ledger for Chain {
                 None => table.erase(&(beneficiary, token, trustee, addr.kind, tag_hi, tag_lo)),
             }
         }
+    }
+    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Owned>)> {
+        let a = acct(account);
+        table!(self, OwnedTable).get_index_pk().range((a, 0)..=(a, token)).next_back().map(|row| (row.start, owned_of_row(&row)))
+    }
+    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<&[Owned]>) {
+        let table = table!(self, OwnedTable);
+        match entries {
+            Some(entries) => table
+                .put(&OwnedRow {
+                    account: acct(account),
+                    start,
+                    entries: entries.iter().map(|e| OwnedEntry { token: e.token, offered: e.offered }).collect(),
+                })
+                .unwrap(),
+            None => table.erase(&(acct(account), start)),
+        }
+    }
+    fn token_of_nft(&self, nft: Nid) -> Option<Tid> {
+        table!(self, TokenTable).get_index_by_nft().get(&nft).map(|row| row.id)
+    }
+    fn nft_service(&self) -> Account {
+        psibase::services::nft::SERVICE.value
     }
     fn account_exists(&self, account: Account) -> bool {
         Accounts::call().exists(acct(account))
@@ -368,6 +396,30 @@ impl LedgerRead for Chain {
                 let key = (r.token, r.beneficiary.value, whole(r.tag_hi, r.tag_lo));
                 (key, Row { amount: r.amount, settings: 0, memo: r.memo, data: r.data })
             });
+        take_rows(rows, slice.limit, slice.from_end)
+    }
+    fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool> {
+        let a = acct(account);
+        let table = table!(self, OwnedTable);
+        let index = table.get_index_pk();
+        // The record that holds the slice's first token starts at or
+        // below it: one lookup backwards finds where to begin, and the
+        // records from there on are read only as far as the page goes.
+        let first = match slice.from {
+            Bound::Included(token) | Bound::Excluded(token) => {
+                index.range((a, 0)..=(a, token)).next_back().map_or(0, |row| row.start)
+            }
+            Bound::Unbounded => 0,
+        };
+        let last = match slice.to {
+            Bound::Included(token) | Bound::Excluded(token) => token,
+            Bound::Unbounded => u32::MAX,
+        };
+        let within = (slice.from, slice.to);
+        let rows = index
+            .range((a, first)..=(a, last))
+            .flat_map(|row| row.entries.into_iter().map(|e| (e.token, e.offered)))
+            .filter(|(token, _)| core::ops::RangeBounds::contains(&within, token));
         take_rows(rows, slice.limit, slice.from_end)
     }
 }

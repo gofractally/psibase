@@ -238,6 +238,12 @@ pub mod Service {
         unimplemented!()
     }
 
+    /// From the `nft` service only: an NFT this service issued moved.
+    #[action]
+    fn nftMoved(nft_id: u32, what: u8, from: AccountNumber, to: AccountNumber) {
+        unimplemented!()
+    }
+
     // The stored history, until the node's own history index is fed from
     // the events it is given.
 

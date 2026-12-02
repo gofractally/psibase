@@ -190,6 +190,19 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     // The second index has the same rows.
     assert_eq!(chain.open::<_, PendingTable>().get_index_by_trustee().iter().count(), pending.len());
 
+    // Who controls which token: the same records, the same entries.
+    let owned: Vec<_> = chain.open::<_, OwnedTable>().get_index_pk().iter().collect();
+    assert_eq!(owned.len(), s.owned.len(), "records of who controls what at {at}");
+    for row in owned {
+        let want = s
+            .owned
+            .get(&(row.account.value, row.start))
+            .unwrap_or_else(|| panic!("the chain has a record of {}'s tokens from {} at {at}", row.account, row.start));
+        let have: Vec<(u32, bool)> = row.entries.iter().map(|e| (e.token, e.offered)).collect();
+        let want: Vec<(u32, bool)> = want.iter().map(|e| (e.token, e.offered)).collect();
+        assert_eq!(have, want, "{}'s tokens from {} at {at}", row.account, row.start);
+    }
+
     let settings = chain.open::<_, SettingsTable>().get_index_pk().get(&()).unwrap();
     assert_eq!(settings.last_token, s.config.last_token);
 }
@@ -905,12 +918,15 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     };
     // As pql: psio's client fetches the schema, compiles the text against
     // it, posts the compiled query and reads the answer. 64-bit integers
-    // as JSON numbers, as the text engine writes them.
+    // as JSON numbers, as the text engine writes them. The client is given
+    // psibase's own leaf types (an account's name in text is a number on
+    // the wire): without them it cannot write an account as an argument.
+    let handlers = psibase::schema_handlers();
     let pql = |user: AccountNumber, query: &str| -> serde_json::Value {
         let login = chain.login(user, Wrapper::SERVICE).unwrap();
         let mut client = psio::graphql::Client::plain_json();
         let answer = client
-            .graphql::<String>(query, &psio::graphql::Variables::new(), None, |post| {
+            .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), |post| {
                 let reply = match post {
                     psio::graphql::Post::Schema => chain.get(Wrapper::SERVICE, "/pql-schema"),
                     psio::graphql::Post::Query(body) => chain.post_auth(
@@ -986,5 +1002,112 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     let history = "{ history(user: \"bob\", last: 5) { edges { node { memo } } } }";
     assert!(pql(bob, history).get("errors").is_some());
     assert!(text(bob, history).get("errors").is_none());
+    Ok(())
+}
+
+/// Who controls a token is whoever holds its NFT, and this service keeps
+/// each account's list of them: `nft` tells it, the issuer, of every
+/// movement somebody makes (the mask it set at install), and the one
+/// movement it makes itself, sending a new token's NFT to its creator, it
+/// records as it makes it. `ownedTokens` reads that list and asks `nft`
+/// nothing.
+#[psibase::test_case(packages("Tokens2"))]
+fn an_accounts_tokens_follow_the_nft_as_it_moves(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::services::nft::notify;
+    use tokens2_core::owned::moved;
+    // One vocabulary on both sides.
+    assert_eq!(
+        (moved::OFFERED, moved::TAKEN_BACK, moved::TAKEN, moved::BURNED, moved::ALL),
+        (notify::OFFERED, notify::TAKEN_BACK, notify::TAKEN, notify::BURNED, notify::ALL)
+    );
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let carol = account!("carol");
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let nfts = |sender: AccountNumber| nft::Wrapper::push_from(&chain, sender);
+    // This service asked, at its install, to be told of all four.
+    assert_eq!(nft::Wrapper::push(&chain).getNotify(Wrapper::SERVICE).get()?, notify::ALL);
+
+    // What an account's list says, as its own query answers.
+    let listed = |user: AccountNumber| -> Vec<(u64, bool)> {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        let reply: serde_json::Value = chain
+            .graphql_auth(
+                Wrapper::SERVICE,
+                &format!("query {{ ownedTokens(user: \"{user}\") {{ edges {{ node {{ token {{ id }} ownershipPending }} }} pageInfo {{ hasNextPage }} }} }}"),
+                &login,
+            )
+            .unwrap();
+        assert!(reply.get("errors").is_none(), "{user}: {reply}");
+        reply["data"]["ownedTokens"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| (edge["node"]["token"]["id"].as_u64().unwrap(), edge["node"]["ownershipPending"].as_bool().unwrap()))
+            .collect()
+    };
+
+    // Alice makes two tokens. A person takes an NFT as it comes, so she
+    // controls both at once: recorded by this service as it sent them.
+    let a = Wrapper::push_from(&chain, alice);
+    let first = a.create(Precision::new(2).unwrap(), 1_000.into()).get()?;
+    let second = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_of = |token: u32| Wrapper::push(&chain).getToken(token).get().unwrap().unwrap().nft;
+    assert_eq!(listed(alice), [(first as u64, false), (second as u64, false)]);
+    assert!(listed(bob).is_empty());
+    a.mint(first, 10.into(), "".into()).get()?;
+
+    // Bob asks to take NFTs by hand, and alice offers him the first
+    // token: it is in his list as offered, and still hers.
+    nfts(bob).setAutoDebit(Some(false)).get()?;
+    nfts(alice).credit(nft_of(first), bob, "yours if you want it".into()).get()?;
+    assert_eq!(listed(bob), [(first as u64, true)]);
+    assert_eq!(listed(alice), [(first as u64, false), (second as u64, false)]);
+    // She takes the offer back.
+    nfts(alice).uncredit(nft_of(first), "on second thought".into()).get()?;
+    assert!(listed(bob).is_empty());
+    // She offers it again and he takes it: his, and no longer hers. He
+    // can mint; she cannot.
+    nfts(alice).credit(nft_of(first), bob, "".into()).get()?;
+    nfts(bob).debit(nft_of(first), "".into()).get()?;
+    assert_eq!(listed(bob), [(first as u64, false)]);
+    assert_eq!(listed(alice), [(second as u64, false)]);
+    Wrapper::push_from(&chain, bob).mint(first, 5.into(), "".into()).get()?;
+    assert!(a.mint(first, 5.into(), "".into()).trace.error_text().is_some());
+    // Carol takes NFTs as they come: sent to her, the second is hers at
+    // once, with no step in between.
+    nfts(alice).transfer(nft_of(second), carol, "".into()).get()?;
+    assert_eq!(listed(carol), [(second as u64, false)]);
+    assert!(listed(alice).is_empty());
+    // She destroys it: nobody controls that token any more.
+    nfts(carol).burn(nft_of(second)).get()?;
+    assert!(listed(carol).is_empty());
+    assert_eq!(chain.open::<_, OwnedTable>().get_index_pk().iter().count(), 1, "only bob has a record");
+
+    // Nobody but `nft` may say an NFT moved.
+    let forged = Wrapper::push_from(&chain, carol).nftMoved(nft_of(first), notify::TAKEN, bob, carol);
+    assert!(forged.trace.error_text().is_some(), "anybody can move a token into their own list");
+    assert_eq!(listed(bob), [(first as u64, false)]);
+
+    // An NFT that is nobody's token moves as it always did: its issuer
+    // asked for nothing and is told nothing. And a mask names only kinds
+    // of movement there are.
+    let plain = nfts(alice).mint(None).get()?;
+    nfts(alice).transfer(plain, carol, "".into()).get()?;
+    assert_eq!(nfts(alice).getNft(plain).get()?.unwrap().owner, carol);
+    assert!(nfts(alice).setNotify(16).trace.error_text().is_some());
+    // An issuer with no service that asks to be told stops its own NFTs
+    // from being moved by others: the call it asked for cannot be made.
+    // (What it does itself it is not told of, so that still works.)
+    nfts(alice).setNotify(notify::TAKEN).get()?;
+    let hers = nfts(alice).mint(None).get()?;
+    nfts(alice).transfer(hers, carol, "".into()).get()?;
+    nfts(carol).credit(hers, bob, "".into()).get()?;
+    assert!(nfts(bob).debit(hers, "".into()).trace.error_text().is_some());
+    nfts(alice).setNotify(0).get()?;
+    nfts(bob).debit(hers, "".into()).get()?;
+    assert_eq!(nfts(alice).getNft(hers).get()?.unwrap().owner, bob);
     Ok(())
 }
