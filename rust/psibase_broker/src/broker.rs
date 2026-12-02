@@ -347,13 +347,35 @@ impl Broker {
     }
 
     /// Starts an app's client plugin: a new instance, and its `login`.
-    pub fn add_plugin(&mut self, app: &str, module: Box<dyn ModuleIo>) {
+    /// `false`: `app` is not an account's name ([`valid_app`]) and nothing
+    /// was started. (An address tells a plugin from a view by its form,
+    /// `app` or `app/view`: a plugin registered under a name of a view's
+    /// form would be taken for a view.)
+    pub fn add_plugin(&mut self, app: &str, module: Box<dyn ModuleIo>) -> bool {
+        if !self.named(app) {
+            return false;
+        }
         self.add(app.to_string(), app, Kind::Plugin, module);
+        true
     }
 
-    /// Starts an app's view.
-    pub fn add_view(&mut self, app: &str, module: Box<dyn ModuleIo>) {
+    /// Starts an app's view. `false`: `app` is not an account's name and
+    /// nothing was started.
+    pub fn add_view(&mut self, app: &str, module: Box<dyn ModuleIo>) -> bool {
+        if !self.named(app) {
+            return false;
+        }
         self.add(envelope::view_address(app), app, Kind::View, module);
+        true
+    }
+
+    fn named(&mut self, app: &str) -> bool {
+        let valid = valid_app(app);
+        if !valid {
+            self.counters.refused += 1;
+            self.log.push(format!("{app:?} is not an account's name: no module is started under it"));
+        }
+        valid
     }
 
     fn add(&mut self, address: String, app: &str, kind: Kind, module: Box<dyn ModuleIo>) {
@@ -738,13 +760,19 @@ impl Broker {
             return self.refuse(sender, instance, &envelope, "a view talks only to its own app's plugin");
         }
         if !self.has(&to) {
+            // Before anything is fetched for a name a module gave: it must be an account's.
+            if !valid_app(&to) {
+                return self.refuse(sender, instance, &envelope, &format!("{to:?} is not an account's name"));
+            }
             // Loaded when first addressed.
             let loaded = match self.loader.as_mut() {
                 Some(loader) => loader(&to),
                 None => Err(anyhow::anyhow!("no client plugin {to}")),
             };
             match loaded {
-                Ok(module) => self.add_plugin(&to, module),
+                Ok(module) => {
+                    self.add_plugin(&to, module);
+                }
                 Err(error) => return self.refuse(sender, instance, &envelope, &format!("{error:#}")),
             }
         }
@@ -1059,7 +1087,9 @@ impl Broker {
                 None => Err(anyhow::anyhow!("no client plugin {fuel}")),
             };
             match loaded {
-                Ok(module) => self.add_plugin(&fuel, module),
+                Ok(module) => {
+                    self.add_plugin(&fuel, module);
+                }
                 Err(error) => {
                     // Said once; nobody is asked again in this session.
                     self.log.push(format!("fuel is not kept up: the fuel app {fuel} has no client plugin here ({error:#})"));
@@ -1248,6 +1278,21 @@ impl Broker {
 /// action is of that app's service: being signed in is the approval.
 /// Whatever crosses apps is asked: another app's view started it, or
 /// another app's plugin added to it.
+/// Whether `name` can be an app: a psibase account name. Lowercase letters,
+/// digits and hyphens, at most 18 characters, beginning with a letter and
+/// not ending with a hyphen. Above all it has no `/`: a member's address
+/// is its app's name, or that with `/view`, and nothing else may read as
+/// either. A host checks this before it fetches anything for a name a
+/// module gave it.
+pub fn valid_app(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 18
+        && bytes[0].is_ascii_lowercase()
+        && bytes[bytes.len() - 1] != b'-'
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
 pub fn must_confirm(origin: &str, opener_app: &str, actions: &[TxAction]) -> bool {
     origin != opener_app || actions.iter().any(|a| a.service != opener_app)
 }
@@ -1589,6 +1634,25 @@ mod tests {
         assert!(!calls[0].confirm, "signed in is the approval");
         let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
         assert_eq!(submit.actions, [TxAction { service: "tokens2".into(), method: "credit".into(), data: vec![1, 2] }]);
+    }
+
+    #[test]
+    fn a_module_is_started_only_under_an_accounts_name() {
+        let mut broker = Broker::new("alice", "c");
+        // A plugin under a name of a view's form would be taken for a view,
+        // and its requests for a page's.
+        for name in ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijklmnopqrs"] {
+            assert!(!valid_app(name), "{name:?}");
+            assert!(!broker.add_plugin(name, Box::new(Fake::default())), "plugin {name:?}");
+            assert!(!broker.add_view(name, Box::new(Fake::default())), "view {name:?}");
+            assert!(!broker.has(name) && !broker.has(&envelope::view_address(name)));
+        }
+        for name in ["a", "tokens2", "auth-sig", "x-events", "abcdefghijklmnopqr"] {
+            assert!(valid_app(name), "{name:?}");
+        }
+        assert!(broker.add_plugin("tokens2", Box::new(Fake::default())));
+        assert!(broker.add_view("tokens2", Box::new(Fake::default())));
+        assert!(broker.has("tokens2") && broker.has("tokens2/view"));
     }
 
     #[test]

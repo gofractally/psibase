@@ -105,6 +105,14 @@ export const fromHex = (hex: string) => {
 };
 
 /**
+ * Whether `name` can be an app: a psibase account name (the broker's
+ * `valid_app`, rust/psibase_broker/src/broker.rs). Above all it has no "/":
+ * a module's address is its app's name, or that with "/view", and nothing
+ * else may read as either.
+ */
+export const validApp = (name: string) => /^[a-z](?:[a-z0-9-]{0,16}[a-z0-9])?$/.test(name);
+
+/**
  * The page a transaction is signed for: the one whose OWN call, still open,
  * is at the root of the chain the broker says the transaction belongs to
  * (`root`: the number the host itself got when that page's call entered the
@@ -218,6 +226,8 @@ export class ClientHost {
 
     /** Starts `app`'s client plugin once. False: the app has none. */
     plugin(app: string): Promise<boolean> {
+        // Before anything is fetched for a name: it must be an account's.
+        if (!validApp(app)) return Promise.resolve(false);
         let started = this.plugins.get(app);
         if (!started) {
             started = (async () => {

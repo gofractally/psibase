@@ -3,7 +3,7 @@
 // the rule of who a transaction is signed for.
 import { describe, expect, it } from "vitest";
 
-import { type Channel, type ClientHost, type Payload, type SubmitRequest, pageThatAsked } from "./host";
+import { type Channel, type ClientHost, type Payload, type SubmitRequest, pageThatAsked, validApp } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). */
@@ -96,6 +96,14 @@ const setup = () => {
     };
     return { frame, page, gone, made: () => made, fake: () => fake, hostChannel, tick };
 };
+
+describe("an app's name", () => {
+    it("is an account's name: nothing that could read as a view's address, and the broker's rule", () => {
+        for (const name of ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijklmnopqrs"])
+            expect(validApp(name), name).toBe(false);
+        for (const name of ["a", "tokens2", "auth-sig", "x-events", "abcdefghijklmnopqr"]) expect(validApp(name), name).toBe(true);
+    });
+});
 
 describe("who a transaction is signed for", () => {
     const channel = (app: string) => ({ app, send: () => undefined }) as Channel;

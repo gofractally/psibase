@@ -152,11 +152,19 @@ impl Apps {
     }
 
     pub fn plugin(&self, service: &str) -> Result<Code> {
+        // Before anything is fetched for a name: it must be an account's.
+        if !psibase_broker::valid_app(service) {
+            anyhow::bail!("{service:?} is not an account's name");
+        }
         let bytes = self.started(service, PLUGIN_FILE).with_context(|| format!("{service} has no client plugin"))?;
         Code::load(&self.engine, service, &bytes, Some(&self.home.path("cache")))
     }
 
     pub fn view(&self, service: &str) -> Result<Code> {
+        // Before anything is fetched for a name: it must be an account's.
+        if !psibase_broker::valid_app(service) {
+            anyhow::bail!("{service:?} is not an account's name");
+        }
         let bytes = self.started(service, VIEW_FILE).with_context(|| format!("{service} has no terminal view"))?;
         Code::load(&self.engine, &format!("{service}/view"), &bytes, Some(&self.home.path("cache")))
     }

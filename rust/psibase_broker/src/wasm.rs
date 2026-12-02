@@ -271,6 +271,9 @@ pub unsafe extern "C" fn add_plugin(
 ) -> u64 {
     let app = text(app, app_len);
     let schema = std::slice::from_raw_parts(schema, schema_len);
+    if !crate::broker::valid_app(&app) {
+        return give(&Outcome { error: Some(format!("{app:?} is not an account's name")), ..Outcome::default() });
+    }
     with(|state| match Reflect::new(&app, schema) {
         Err(e) => give(&Outcome { error: Some(format!("{e:#}")), ..Outcome::default() }),
         Ok(reflect) => {
@@ -303,6 +306,9 @@ pub unsafe extern "C" fn call(
     now: u64,
 ) -> u64 {
     let (app, method, json) = (text(app, app_len), text(method, method_len), text(json, json_len));
+    if !crate::broker::valid_app(&app) {
+        return give(&Outcome { error: Some(format!("{app:?} is not an account's name")), ..Outcome::default() });
+    }
     with(|state| {
         let body = match state.plugins.get(&app) {
             None => Err(format!("{app} has no client plugin here")),
