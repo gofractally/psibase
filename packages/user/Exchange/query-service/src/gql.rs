@@ -8,11 +8,20 @@
 //! a key of the list is refused.
 //!
 //! What is public: markets, a book's aggregate levels, executions,
-//! candles, a token's details. What is an account's own (its orders,
-//! loans, lending and liquidity positions, stops) is answered to that
-//! account only: the field names the account, and the request must be
-//! that account's, made on the exchange's own host and not through
-//! another app's.
+//! candles, a token's details. What is an account's own (its trading
+//! balance, its orders, loans, lending and liquidity positions, stops and
+//! what it can claim) is answered to that account only: the field names
+//! the account, and the request must be that account's, made on the
+//! exchange's own host and not through another app's.
+//!
+//! NOTHING HERE READS ANOTHER SERVICE'S ROWS. A token's details are the
+//! token ledger's declared `getToken`; what the exchange holds for an
+//! account (`funds`) and what the ledger holds for a book (`market`'s
+//! `baseFunded`) are asked through the exchange's own read actions
+//! `heldFor` and `bookFunds`, which only this service may call and which
+//! ask the ledger as the escrow's trustee. Each is a call, so each is made
+//! for what one query names (at most 16 tokens; one market), never for
+//! the rows of a list.
 //!
 //! Amounts and ids that are 64 bits wide are decimal digits in a string:
 //! a JSON number cannot hold them.
@@ -22,7 +31,9 @@ use async_graphql::{Object, OutputType, SimpleObject};
 use core::ops::Bound;
 use exchange_core::claims;
 use exchange::tables::tables::*;
-use psibase::{AccountNumber, Table};
+use psibase::{AccountNumber, ServiceWrapper, Table};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use serde_json::Value;
 
 /// The most rows one page has, whatever is asked for.
@@ -37,6 +48,39 @@ pub struct Token {
     pub precision: u8,
     /// The symbol on the token; empty for none.
     pub symbol: String,
+}
+
+/// What the exchange holds for an account in one token: its trading
+/// balance (`exchange.<account>.16` in the token ledger). Deposits and
+/// withdrawals are the account's own transfers there; what the exchange
+/// pays lands here and not in the account's wallet balance.
+#[derive(SimpleObject, psio::GraphqlObject)]
+pub struct Funds {
+    pub token: u32,
+    pub held: String,
+}
+
+/// Something of an account's that an action of the exchange would pay
+/// out: an order's proceeds (`settle`), a liquidated loan's surplus
+/// (`claim`), a triggered stop's refund and output (`claimstop`). The
+/// amounts are what the action would pay NOW and may be nothing (an order
+/// nothing has filled, a loan still active, a stop still armed).
+#[derive(SimpleObject, psio::GraphqlObject)]
+pub struct Claim {
+    /// `settle`, `claim` or `claimstop`: the action, whose arguments are
+    /// the fields below.
+    pub action: String,
+    pub market: String,
+    /// An order's `bid`, a loan's `long`, a stop's `sell_base`.
+    pub side: bool,
+    /// An order's or a loan's price in ticks; 0 for a stop.
+    pub price: String,
+    /// A stop's number; the level's or the cohort's for the others.
+    pub generation: String,
+    pub base: u32,
+    pub base_amount: String,
+    pub quote: u32,
+    pub quote_amount: String,
 }
 
 /// One book: its relay, its lending vaults, its terms.
@@ -188,36 +232,49 @@ fn digits(v: &Value) -> String {
     }
 }
 
-fn token_of(v: &Value) -> Token {
-    Token {
-        id: v["id"].as_u64().unwrap_or(0) as u32,
-        precision: v["precision"].as_u64().unwrap_or(0) as u8,
-        symbol: v["symbol"].as_str().unwrap_or("").to_string(),
-    }
+thread_local! {
+    /// The tokens' details already asked for in this request: a list of
+    /// markets names the same few tokens over and over.
+    static TOKENS: RefCell<BTreeMap<u32, Option<Token>>> = RefCell::new(BTreeMap::new());
 }
 
-/// A token's details, as the service's own read gives them: two reads.
-fn token_details(id: u32) -> Token {
-    if id > 0 {
-        if let Ok(answer) = serde_json::from_str::<Value>(&exchange::snapshot::token_catalog(id - 1, 1)) {
-            if let Some(found) = answer["tokens"].as_array().and_then(|tokens| tokens.iter().find(|t| t["id"].as_u64() == Some(id as u64))) {
-                return token_of(found);
-            }
-        }
+/// A token's details from the token ledger's declared read (one call a
+/// token and request); none for a number that is no token.
+fn token_lookup(id: u32) -> Option<Token> {
+    if let Some(known) = TOKENS.with(|t| t.borrow().get(&id).cloned()) {
+        return known;
     }
-    Token { id, ..Token::default() }
+    let found = psibase::services::tokens2::Wrapper::call().getToken(id).map(|t| Token {
+        id: t.id,
+        precision: t.precision,
+        symbol: if t.symbol.value == 0 { String::new() } else { t.symbol.to_string() },
+    });
+    TOKENS.with(|t| t.borrow_mut().insert(id, found.clone()));
+    found
+}
+
+fn token_details(id: u32) -> Token {
+    token_lookup(id).unwrap_or(Token { id, ..Token::default() })
+}
+
+/// Whether the ledger holds for a book, in one of its tokens, what the
+/// book's accounts say: the book's cached total (a point read) and the
+/// exchange's `bookFunds` (a call, which asks the ledger as trustee).
+fn funded(market: u64, token: u32) -> bool {
+    let expected = EscrowTable::with_service(exchange::SERVICE)
+        .get_index_pk()
+        .get(&(market, token))
+        .map_or(0, |e| e.balance);
+    exchange::Wrapper::call().bookFunds(market, token) == expected
 }
 
 /// One market with its two tokens. THE READS OF ONE NODE: the market's
-/// row and, for each of its two tokens, the token's row and its symbol
-/// (five point reads). With `backing`, also whether what the book holds
-/// of each token is what it should hold: the book's cached total and its
-/// balance at the token service, for each token (four more, two of them
-/// of another service's tables). A list's rows are made without it.
+/// row, and its two tokens' details (a call to the token ledger for each
+/// token not yet asked for in this request). With `backing`, also whether
+/// the ledger holds for the book what its accounts say, for each token
+/// (two point reads and two calls). A list's rows are made without it.
 fn market_of(id: u64, backing: bool) -> Option<Market> {
     let m = MarketTable::with_service(exchange::SERVICE).get_index_pk().get(&id)?;
-    let point = if backing { exchange::pages::market_point(id, true).ok() } else { None };
-    let funded = |side: &str| point.as_ref().map(|point| point["market"][side]["funded"] == true);
     Some(Market {
         id: id.to_string(),
         base: m.base,
@@ -239,8 +296,8 @@ fn market_of(id: u64, backing: bool) -> Option<Market> {
         maturity: m.maturity.to_string(),
         margin_enabled: m.margin_enabled == Some(true),
         legacy_unsupported: m.margin_enabled.is_none(),
-        base_funded: funded("escrow_base"),
-        quote_funded: funded("escrow_quote"),
+        base_funded: backing.then(|| funded(id, m.base)),
+        quote_funded: backing.then(|| funded(id, m.quote)),
     })
 }
 
@@ -420,6 +477,94 @@ fn lower<K>(after: Option<K>, start: K) -> Bound<K> {
 
 fn upper<K>(before: Option<K>, end: K) -> Bound<K> {
     before.map_or(Bound::Included(end), Bound::Excluded)
+}
+
+/// The most tokens one `funds` query names: each is a call.
+pub const MAX_FUNDS: usize = 16;
+
+/// A row's place in `claims`: which of the three lists, and its key there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimKey {
+    Order(u64, bool, u64),
+    Loan(u64, bool, u64),
+    Stop(u64),
+}
+
+/// `o:market/side/price`, `l:market/side/price` or `s:number`.
+fn claim_from_cursor(text: &str) -> Option<ClaimKey> {
+    let (list, key) = text.split_once(':')?;
+    match list {
+        "o" => side_from_cursor(key).map(|(m, s, p)| ClaimKey::Order(m, s, p)),
+        "l" => side_from_cursor(key).map(|(m, s, p)| ClaimKey::Loan(m, s, p)),
+        "s" => number(key).map(ClaimKey::Stop),
+        _ => None,
+    }
+}
+
+enum ClaimRow {
+    Order(Maker),
+    Loan(Borrower),
+    Stop(StopPosition),
+}
+
+impl ClaimRow {
+    fn cursor(&self) -> String {
+        match self {
+            ClaimRow::Order(p) => format!("o:{}", side_cursor(p.market, p.bid, p.price)),
+            ClaimRow::Loan(p) => format!("l:{}", side_cursor(p.market, p.long, p.price)),
+            ClaimRow::Stop(p) => format!("s:{}", p.generation),
+        }
+    }
+
+    /// What the row's action would pay now. `None` where its level, cohort
+    /// or market cannot be read (the row is then left out).
+    fn claim(&self) -> Option<Claim> {
+        let markets = MarketTable::with_service(exchange::SERVICE);
+        let market = |id: u64| markets.get_index_pk().get(&id);
+        let made = |action: &str, m: &exchange::tables::tables::Market, side: bool, price: u64, generation: u64, base: u64, quote: u64| Claim {
+            action: action.to_string(),
+            market: m.id.to_string(),
+            side,
+            price: price.to_string(),
+            generation: generation.to_string(),
+            base: m.base,
+            base_amount: base.to_string(),
+            quote: m.quote,
+            quote_amount: quote.to_string(),
+        };
+        match self {
+            ClaimRow::Order(p) => {
+                let m = market(p.market)?;
+                let g = PoolTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
+                let paid = claims::proceeds(p.shares, g.index.get(), p.debt.get())?;
+                // A bid is paid in base, an ask in quote.
+                let (base, quote) = if p.bid { (paid, 0) } else { (0, paid) };
+                Some(made("settle", &m, p.bid, p.price, p.generation, base, quote))
+            }
+            ClaimRow::Loan(p) => {
+                let m = market(p.market)?;
+                let g = LoanTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
+                let paid = if g.active { 0 } else { claims::loan_claim(p.units, g.original_surplus, g.original_units) };
+                // A long's surplus is quote, a short's base.
+                let (base, quote) = if p.long { (0, paid) } else { (paid, 0) };
+                Some(made("claim", &m, p.long, p.price, p.generation, base, quote))
+            }
+            ClaimRow::Stop(p) => {
+                let pool = StopPoolTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
+                let m = market(pool.market)?;
+                let (refund, output) = match pool.batch {
+                    Some(id) => {
+                        let b = StopBatchTable::with_service(exchange::SERVICE).get_index_pk().get(&id)?;
+                        claims::stop_claim(p.shares, b.refund_total, b.output_total, b.input_total)
+                    }
+                    None => (0, 0),
+                };
+                // The refund is of its input, the output is the other token.
+                let (base, quote) = if pool.sell_base { (refund, output) } else { (output, refund) };
+                Some(made("claimstop", &m, pool.sell_base, 0, p.generation, base, quote))
+            }
+        }
+    }
 }
 
 pub struct Query {
@@ -635,15 +780,93 @@ impl Query {
 
     /// A token's details by its number; null if there is none.
     async fn token(&self, id: u32) -> async_graphql::Result<Option<Token>> {
-        if id == 0 {
-            return Ok(None);
+        Ok(token_lookup(id))
+    }
+
+    /// Whether the exchange takes deposits of a token: it has offered its
+    /// escrow types for it in the token ledger (`offer(token)`, which
+    /// anybody may call, and `create` calls). A deposit of a token not
+    /// yet offered is refused by the ledger.
+    async fn token_offered(&self, id: u32) -> async_graphql::Result<bool> {
+        Ok(OfferedTable::with_service(exchange::SERVICE).get_index_pk().get(&id).is_some())
+    }
+
+    /// What the exchange holds for `user` in each of the tokens named (at
+    /// most 16): its trading balances. The user only. One call a token;
+    /// the tokens of an account are not listed (the exchange keeps no list
+    /// of them): a client names the tokens of the markets it shows.
+    async fn funds(&self, user: AccountNumber, token_ids: Vec<u32>) -> async_graphql::Result<Vec<Funds>> {
+        self.own(user)?;
+        if token_ids.len() > MAX_FUNDS {
+            return Err("at most 16 tokens a query".into());
         }
-        let answer: Value = serde_json::from_str(&exchange::snapshot::token_catalog(id - 1, 1))
-            .map_err(|_| "the token's details are not JSON")?;
-        Ok(answer["tokens"]
-            .as_array()
-            .and_then(|tokens| tokens.iter().find(|t| t["id"].as_u64() == Some(id as u64)))
-            .map(token_of))
+        let mut ids = token_ids;
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids
+            .into_iter()
+            .map(|token| Funds { token, held: exchange::Wrapper::call().heldFor(user, token).to_string() })
+            .collect())
+    }
+
+    /// What actions of the exchange would pay `user` now: every order
+    /// (`settle`), every loan (`claim`) and every stop (`claimstop`) of
+    /// theirs, in that order and each in the order of its own list, with
+    /// the amounts in the market's two tokens, which may be nothing. Read
+    /// from its start only: `first` rows after `after`. Each row is a few
+    /// point reads; whether the ledger still holds the book's funds is not
+    /// asked here (an action against a short book is refused in the
+    /// service's words). The user only.
+    async fn claims(
+        &self,
+        user: AccountNumber,
+        first: Option<i32>,
+        last: Option<i32>,
+        before: Option<String>,
+        after: Option<String>,
+    ) -> async_graphql::Result<Connection<String, Claim>> {
+        self.own(user)?;
+        if last.is_some() || before.is_some() {
+            return Err("claims are read from the start: give `first` and `after`".into());
+        }
+        let after = cursor(&after, claim_from_cursor)?;
+        // Where each of the three lists starts: after the cursor in its
+        // own list, at the start of a later one, nowhere in an earlier one.
+        let (orders_from, loans_from, stops_from) = match after {
+            None => (Some(None), Some(None), Some(None)),
+            Some(ClaimKey::Order(m, s, p)) => (Some(Some((m, s, p))), Some(None), Some(None)),
+            Some(ClaimKey::Loan(m, s, p)) => (None, Some(Some((m, s, p))), Some(None)),
+            Some(ClaimKey::Stop(g)) => (None, None, Some(Some(g))),
+        };
+        let makers = MakerTable::with_service(exchange::SERVICE);
+        let borrowers = BorrowerTable::with_service(exchange::SERVICE);
+        let stops = StopPositionTable::with_service(exchange::SERVICE);
+        let (maker_index, borrower_index, stop_index) = (makers.get_index_pk(), borrowers.get_index_pk(), stops.get_index_pk());
+        let end = (user, u64::MAX, true, u64::MAX);
+        let orders = orders_from.into_iter().flat_map(|from| {
+            maker_index
+                .range((lower(from.map(|(m, s, p)| (user, m, s, p)), (user, 0, false, 0)), Bound::Included(end)))
+                .map(ClaimRow::Order)
+        });
+        let loans = loans_from.into_iter().flat_map(|from| {
+            borrower_index
+                .range((lower(from.map(|(m, s, p)| (user, m, s, p)), (user, 0, false, 0)), Bound::Included(end)))
+                .map(ClaimRow::Loan)
+        });
+        let stops = stops_from.into_iter().flat_map(|from| {
+            stop_index
+                .range((lower(from.map(|g| (user, g)), (user, 0)), Bound::Included((user, u64::MAX))))
+                .map(ClaimRow::Stop)
+        });
+        let (limit, _) = page_size(first, None)?;
+        let mut taken: Vec<ClaimRow> = orders.chain(loans).chain(stops).take(limit + 1).collect();
+        let more = taken.len() > limit;
+        taken.truncate(limit);
+        let mut connection = Connection::new(after.is_some(), more);
+        connection
+            .edges
+            .extend(taken.iter().filter_map(|row| Some(Edge::new(row.cursor(), row.claim()?))));
+        Ok(connection)
     }
 
     /// `user`'s limit orders, by market, side and price; with `market`,
@@ -866,6 +1089,12 @@ mod tests {
         assert_eq!(side_from_cursor("7/0/1"), Some((7, false, 1)));
         for bad in ["", "7", "7/2/1", "7/1", "7/1/1/1", "-7/1/1", "+7/1/1", "7/1/x", "999999999999999999999/1/1"] {
             assert_eq!(side_from_cursor(bad), None, "{bad}");
+        }
+        assert_eq!(claim_from_cursor("o:7/1/99"), Some(ClaimKey::Order(7, true, 99)));
+        assert_eq!(claim_from_cursor("l:7/0/99"), Some(ClaimKey::Loan(7, false, 99)));
+        assert_eq!(claim_from_cursor("s:12"), Some(ClaimKey::Stop(12)));
+        for bad in ["", "7/1/99", "x:7/1/99", "s:7/1/99", "o:12", "s:", "s:-1"] {
+            assert_eq!(claim_from_cursor(bad), None, "{bad}");
         }
         assert_eq!(lender_from_cursor("3/1"), Some((3, true)));
         assert_eq!(lender_from_cursor("3/2"), None);
