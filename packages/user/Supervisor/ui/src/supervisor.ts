@@ -758,7 +758,10 @@ export class Supervisor implements AppInterface {
 
     // For host/frame.ts only: ONE transaction of `actions`, as `user`, signed
     // by the key store behind `transact` exactly as a legacy plugin's
-    // actions are. Each action is added as its own service's (the broker of
+    // actions are: by the vault (`sign`), which keeps the account's key and
+    // is asked through the frame of it this page already has
+    // (vault-client.ts). Nothing of the old key store is loaded for it.
+    // Each action is added as its own service's (the broker of
     // client plugins has already established that the plugin of that
     // service asked for it): `transact` reads the service from the call
     // stack, so the service is pushed as the caller for that one call.
@@ -768,6 +771,19 @@ export class Supervisor implements AppInterface {
     // action's service must be that app; the account the app is entered as
     // in the key store must be `user`. Anything else is refused before a
     // plugin is loaded.
+    //
+    // THE SIGNATURE. `transact` asks for it when the transaction is
+    // complete and nothing has been sent (`sign` cuts the call off there).
+    // The vault is asked, outside the lock, and the same actions are added
+    // again with the signature there for them: the plugins' clock stands
+    // still and their queries are answered as the first time, so the
+    // transaction made again is the one that was signed (as `lockedEntry`
+    // does for a legacy plugin's call, with its rule for a transaction
+    // that has grown too old meanwhile). A vault that does not sign ends
+    // the transaction: locked, the visitor is sent to unlock it, as `sign`
+    // sends them (`needs-user`); with no key for the account in this
+    // browser, the account must log in again (`not-signed-in`).
+    //
     // Resolves when `finish-tx` returns (the node has the transaction in a
     // block); rejects with the plugin's or the node's reason, as text with
     // a kind (psibase_client_plugin::kind).
@@ -801,48 +817,108 @@ export class Supervisor implements AppInterface {
                     );
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
-                await withTransactionLock(async () => {
-                    this.context = this.getCallContext();
-                    const current = this.supervisorCall(
-                        getCallArgs("host", "accounts", "api", "get-current-user", []),
-                    );
-                    if (current !== user)
-                        throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
-                    const startTx = () =>
-                        this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
-                    startTx();
-                    let finished = false;
+                this.vaultAnswers.clear();
+                this.keyStoreWork.clear();
+                let heldAt = Date.now();
+                let remade = 0;
+                holdPluginClock(heldAt);
+                for (let round = 0; ; ++round) {
+                    beginQueryRound(round > 0);
                     try {
-                        for (const action of actions) {
-                            this.context.stack.push(action.service, "client-plugin");
+                        await withTransactionLock(async () => {
+                            this.context = this.getCallContext();
+                            const current = this.supervisorCall(
+                                getCallArgs("host", "accounts", "api", "get-current-user", []),
+                            );
+                            if (current !== user)
+                                throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
+                            const startTx = () =>
+                                this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
+                            // What the plugins write to their storage in
+                            // this round is written when the round is
+                            // over, and not at all if the round is cut off
+                            // for the signature and made again.
+                            beginRoundWrites();
+                            startTx();
+                            let finished = false;
+                            let asking = false;
                             try {
-                                this.call(
-                                    getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [
-                                        action.method,
-                                        action.data,
-                                    ]),
-                                );
-                            } finally {
-                                this.context.stack.pop();
-                            }
-                        }
-                        finished = true;
-                        this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
-                    } finally {
-                        // An action could not be added: what was added is
-                        // ABANDONED here, not left for a later call. (A
-                        // later call would discard it too, since every
-                        // call begins with `start-tx`, which empties the
-                        // open transaction; this does not rely on that.)
-                        if (!finished) {
-                            try {
-                                startTx();
+                                for (const action of actions) {
+                                    this.context.stack.push(action.service, "client-plugin");
+                                    try {
+                                        this.call(
+                                            getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [
+                                                action.method,
+                                                action.data,
+                                            ]),
+                                        );
+                                    } finally {
+                                        this.context.stack.pop();
+                                    }
+                                }
+                                finished = true;
+                                this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
                             } catch (e) {
-                                console.error("Supervisor: an unfinished transaction could not be emptied:", e);
+                                asking = e instanceof VaultSignal;
+                                throw e;
+                            } finally {
+                                if (asking) abandonRoundWrites();
+                                else commitRoundWrites();
+                                // An action could not be added: what was added is
+                                // ABANDONED here, not left for a later call. (A
+                                // later call would discard it too, since every
+                                // call begins with `start-tx`, which empties the
+                                // open transaction; this does not rely on that.)
+                                if (!finished) {
+                                    try {
+                                        startTx();
+                                    } catch (e) {
+                                        console.error("Supervisor: an unfinished transaction could not be emptied:", e);
+                                    }
+                                }
                             }
+                        });
+                        break;
+                    } catch (e) {
+                        // The one thing the vault is asked here: the
+                        // transaction's signature, once it is complete.
+                        const signature =
+                            e instanceof VaultSignal && (e.request as { op?: string })?.op === "ks/sign";
+                        if (!signature || round >= MAX_REMADE + 1) throw e;
+                        await Promise.all(this.keyStoreWork.values());
+                        const answer = await vaultRequest(e.service, e.account, e.request);
+                        if (!answer.ok) {
+                            if (answer.code === "locked") {
+                                // As `sign` does: the visitor is sent to
+                                // the vault's page to unlock it, and comes
+                                // back to where they were.
+                                noteVaultLocked(String(answer.detail?.account ?? user));
+                                requestSignIn();
+                                throw new Error(
+                                    `needs-user: ${user}'s vault is locked. Use your passkey to unlock it, then try again.`,
+                                );
+                            }
+                            if (answer.code === "no-key")
+                                throw new Error(
+                                    `not-signed-in: no key for ${user} is kept in this browser. Log in again.`,
+                                );
+                            throw new Error(`host: ${answer.message ?? "the vault did not sign"}`);
                         }
+                        if (remade < MAX_REMADE && Date.now() - heldAt > STALE_SIGNATURE_MS) {
+                            // Too old to be sure of being sent in time
+                            // (STALE_SIGNATURE_MS): made anew, signed again.
+                            remade += 1;
+                            heldAt = Date.now();
+                            holdPluginClock(heldAt);
+                        } else {
+                            this.vaultAnswers.set(e.key, answer);
+                        }
+                        // The plugins were stopped part way: they start afresh.
+                        this.plugins.disposeAll();
+                        this.context = undefined;
+                        await this.plugins.instantiateAll();
                     }
-                });
+                }
             } catch (e) {
                 if (e instanceof PromptSignal)
                     throw new Error("needs-user: this needs a question the supervisor cannot ask from here");
@@ -850,6 +926,10 @@ export class Supervisor implements AppInterface {
                 if (err) throw new Error(`chain: ${err.message}`);
                 throw e;
             } finally {
+                holdPluginClock(undefined);
+                endQueryRounds();
+                this.vaultAnswers.clear();
+                this.transientKeys.clear();
                 this.plugins.disposeAll();
                 this.cleanupSessionState();
             }
