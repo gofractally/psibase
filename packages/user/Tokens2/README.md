@@ -140,7 +140,7 @@ For every token, at every moment: what was issued less what was burned equals th
 | `setTokenConf(token, index, enabled)` | The owner | 0: unrecallable, which cannot be turned off |
 | `setIcon`, `removeIcon` | The owner | |
 | `setSymbol(token, symbol)` | The `symbol` service | Which symbol the token has; none takes it off |
-| `getToken`, `getBalance`, `getEscrow`, `getOffer` | Other services | `getEscrow` answers the escrow's trustee, its beneficiary and the token's owner |
+| `getToken`, `getBalance`, `getEscrow`, `getOffer` | Other services | `getBalance` answers the account itself and the token's owner; `getEscrow` the escrow's trustee, its beneficiary and the token's owner; anybody else is refused both. `getToken` and `getOffer` are public |
 
 An amount is a `Quantity`, a token's precision a `Precision` (at most 8 decimal places, which is what a 64-bit amount can use) and a memo a `Memo` (at most 80 bytes): the types of the service this one replaces, in the actions and in what the reads return. An argument outside its type is refused before the action runs.
 

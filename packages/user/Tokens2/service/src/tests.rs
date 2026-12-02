@@ -352,8 +352,21 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert_eq!(escrow.tag.len(), 32);
 
     let read = Wrapper::push(&chain);
-    assert_eq!(read.getBalance(token, alice).get()?.value, 70);
-    assert_eq!(read.getBalance(token, bob).get()?.value, 0);
+    // A balance is read by its account and by the token's owner (alice
+    // owns this token), and by nobody else: not a third account, and not
+    // whoever pushes with no particular sender.
+    assert_eq!(a.getBalance(token, alice).get()?.value, 70);
+    assert_eq!(a.getBalance(token, bob).get()?.value, 0);
+    assert_eq!(Wrapper::push_from(&chain, bob).getBalance(token, bob).get()?.value, 0);
+    for stranger in [carol, dave] {
+        let refused = Wrapper::push_from(&chain, stranger).getBalance(token, alice);
+        assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")), "{stranger} read alice's balance");
+    }
+    let refused = read.getBalance(token, bob);
+    assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")), "anybody read bob's balance");
+    // Bob, who does not own the token, is not told alice's.
+    let refused = Wrapper::push_from(&chain, bob).getBalance(token, alice);
+    assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")), "bob read alice's balance");
     assert!(read.getToken(99).get()?.is_none());
     assert_eq!(read.getOffer(token, alice, 16).get()?, None);
 
@@ -366,13 +379,13 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     // Bob accepts: he moves the waiting transfer to his own balance.
     let b = Wrapper::push_from(&chain, bob);
     b.transfer(token, escrow.clone(), Address::own(bob), 30.into(), "".into(), vec![], false).get()?;
-    assert_eq!(read.getBalance(token, bob).get()?.value, 30);
+    assert_eq!(b.getBalance(token, bob).get()?.value, 30);
     assert_eq!(chain.open::<_, PendingTable>().get_index_pk().iter().count(), 0);
 
     // Bob says he accepts the token: the next one lands.
     b.setState(token, State::Accept as u8).get()?;
     a.transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], false).get()?;
-    assert_eq!(read.getBalance(token, bob).get()?.value, 35);
+    assert_eq!(b.getBalance(token, bob).get()?.value, 35);
 
     // The token's owner reads an escrow it is no party to: what bob sent
     // carol, which waits for her. An account that is neither party nor
@@ -975,7 +988,7 @@ fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), ps
         assert!(sent.trace.error_text().is_none(), "{}: {:?}", psio::to_hex(data), sent.trace.error_text());
         taken += 1;
     }
-    assert_eq!(Wrapper::push(&chain).getBalance(token, bob).get()?.value, taken);
+    assert_eq!(Wrapper::push_from(&chain, bob).getBalance(token, bob).get()?.value, taken);
 
     // Refused: what is not a frame at all, a frame cut short, and more
     // than 256 bytes of anything.
@@ -989,7 +1002,7 @@ fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), ps
         let refused = send(data);
         assert!(refused.trace.error_text().is_some(), "{what} was taken");
     }
-    assert_eq!(Wrapper::push(&chain).getBalance(token, bob).get()?.value, taken);
+    assert_eq!(Wrapper::push_from(&chain, bob).getBalance(token, bob).get()?.value, taken);
     Ok(())
 }
 

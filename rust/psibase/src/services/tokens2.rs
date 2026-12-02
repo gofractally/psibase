@@ -218,7 +218,8 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// What `account` can spend itself.
+    /// What `account` can spend itself. For the account and the token's
+    /// owner; nobody else is told.
     #[action]
     fn getBalance(token_id: u32, account: AccountNumber) -> Quantity {
         unimplemented!()

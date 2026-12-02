@@ -150,8 +150,12 @@ const signUp = async (p, name) => {
 const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
 const cli = findCli(port);
 const billed = cli?.networkToken() || 0;
+// A balance is told to its own account and to the token's owner, nobody
+// else. The network's token is owned by the genesis service, which the
+// command line can act as on a local chain; it is given fuel for that.
+if (billed) cli.fuel("genesis");
 /** What an account can spend of the network's token, in its smallest unit. */
-const balance = (who) => Number(cli.pushed([{ sender: "prod", service: "tokens2", method: "getBalance", data: { token_id: billed, account: who } }], "tokens2", "getBalance")?.value ?? -1);
+const balance = (who) => Number(cli.pushed([{ sender: "genesis", service: "tokens2", method: "getBalance", data: { token_id: billed, account: who } }], "tokens2", "getBalance")?.value ?? -1);
 // A name that is never created: its would-be creator cannot pay.
 const A4 = A.slice(0, -1) + "x";
 
