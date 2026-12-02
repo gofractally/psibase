@@ -33,7 +33,7 @@ pub struct Reach<'a> {
 
 fn book_field(alias: &str, market: u64, bid: bool, reach: &Reach) -> Result<String, String> {
     Ok(format!(
-        r#"{alias}: book(market:"{market}", bid:{bid}, first:{}{}){{edges{{cursor node{{price outgoing active}}}} {PAGE_INFO}}}"#,
+        r#"{alias}: book(market:{market}, bid:{bid}, first:{}{}){{edges{{cursor node{{price outgoing active}}}} {PAGE_INFO}}}"#,
         reach.first,
         after(reach.after)?
     ))
@@ -44,7 +44,7 @@ fn book_field(alias: &str, market: u64, bid: bool, reach: &Reach) -> Result<Stri
 pub fn open(market: u64, rows: u32) -> String {
     let reach = Reach { first: rows, after: None };
     format!(
-        r#"query{{market(id:"{market}"){{{MARKET}}} {} {}}}"#,
+        r#"query{{market(id:{market}){{{MARKET}}} {} {}}}"#,
         book_field("bids", market, true, &reach).unwrap_or_default(),
         book_field("asks", market, false, &reach).unwrap_or_default()
     )
@@ -60,13 +60,13 @@ pub fn markets(reach: &Reach) -> Result<String, String> {
 
 /// Several markets by their numbers, in one query (at most 100).
 pub fn markets_by_id(ids: &[u64]) -> String {
-    let fields: Vec<String> = ids.iter().take(100).map(|id| format!(r#"m{id}: market(id:"{id}"){{{MARKET}}}"#)).collect();
+    let fields: Vec<String> = ids.iter().take(100).map(|id| format!(r#"m{id}: market(id:{id}){{{MARKET}}}"#)).collect();
     format!("query{{{}}}", fields.join(" "))
 }
 
 pub fn trades(market: u64, reach: &Reach) -> Result<String, String> {
     Ok(format!(
-        r#"query{{trades(market:"{market}", first:{}{}){{edges{{cursor node{{eventId sellBase baseAmount quoteAmount time kind}}}} {PAGE_INFO}}}}}"#,
+        r#"query{{trades(market:{market}, first:{}{}){{edges{{cursor node{{eventId sellBase baseAmount quoteAmount time kind}}}} {PAGE_INFO}}}}}"#,
         reach.first,
         after(reach.after)?
     ))
@@ -74,7 +74,7 @@ pub fn trades(market: u64, reach: &Reach) -> Result<String, String> {
 
 pub fn candles(market: u64, interval: u32, reach: &Reach) -> Result<String, String> {
     Ok(format!(
-        r#"query{{candles(market:"{market}", interval:{interval}, first:{}{}){{edges{{cursor node{{time open high low close volume trades complete}}}} {PAGE_INFO}}}}}"#,
+        r#"query{{candles(market:{market}, interval:{interval}, first:{}{}){{edges{{cursor node{{time open high low close volume trades complete}}}} {PAGE_INFO}}}}}"#,
         reach.first,
         after(reach.after)?
     ))
@@ -98,7 +98,7 @@ pub fn own(list: &str, user: &str, market: u64, reach: &Reach) -> Result<String,
     if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
         return Err("not an account".to_string());
     }
-    let within = if market > 0 && list != "stops" { format!(r#", market:"{market}""#) } else { String::new() };
+    let within = if market > 0 && list != "stops" { format!(", market:{market}") } else { String::new() };
     Ok(format!(
         r#"query{{{list}(user:"{user}"{within}, first:{}{}){{edges{{cursor node{{{fields}}}}} {PAGE_INFO}}}}}"#,
         reach.first,
@@ -213,15 +213,15 @@ mod tests {
     #[test]
     fn a_query_names_what_it_asks_and_takes_only_a_cursor_for_a_cursor() {
         let q = open(7, 50);
-        assert!(q.contains(r#"market(id:"7")"#) && q.contains(r#"bids: book(market:"7", bid:true, first:50)"#) && q.contains("asks: book"));
+        assert!(q.contains(r#"market(id:7)"#) && q.contains(r#"bids: book(market:7, bid:true, first:50)"#) && q.contains("asks: book"));
         let reach = Reach { first: 20, after: Some("64990") };
         assert!(book(7, false, &reach).unwrap().contains(r#"bid:false, first:20, after:"64990""#));
         assert!(book(7, false, &Reach { first: 20, after: Some("\"){x}") }).is_err());
-        assert!(own("orders", "alice", 7, &Reach { first: 10, after: Some("7/1/64990") }).unwrap().contains(r#"orders(user:"alice", market:"7", first:10, after:"7/1/64990")"#));
+        assert!(own("orders", "alice", 7, &Reach { first: 10, after: Some("7/1/64990") }).unwrap().contains(r#"orders(user:"alice", market:7, first:10, after:"7/1/64990")"#));
         assert!(own("stops", "alice", 7, &Reach { first: 10, after: None }).unwrap().contains(r#"stops(user:"alice", first:10)"#));
         assert!(own("orders", "ali\"ce", 0, &Reach { first: 10, after: None }).is_err());
         assert!(own("everything", "alice", 0, &Reach { first: 10, after: None }).is_err());
-        assert!(markets_by_id(&[3, 9]).contains(r#"m3: market(id:"3")"#));
+        assert!(markets_by_id(&[3, 9]).contains(r#"m3: market(id:3)"#));
     }
 
     #[test]

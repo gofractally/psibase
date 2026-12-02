@@ -68,7 +68,7 @@ fn start(user: &str) {
 fn open(bids: &[(u64, u64)], asks: &[(u64, u64)], more_bids: bool, block: u32) -> api::Market {
     let out = ask(1, "open", psio::to_pssz(&(7u64,)));
     let (request, query) = the_read(&out);
-    assert!(query.contains(r#"market(id:"7")"#) && query.contains("bids: book") && query.contains("asks: book"), "one query, one block: {query}");
+    assert!(query.contains(r#"market(id:7)"#) && query.contains("bids: book") && query.contains("asks: book"), "one query, one block: {query}");
     let out = answer(request, format!(r#"{{"market":{MARKET},"bids":{},"asks":{}}}"#, side(bids, more_bids), side(asks, false)), block);
     assert_eq!(events_of(&out), ["market_changed", "book_changed"]);
     reply_to(&out, 1).unwrap()
@@ -115,7 +115,7 @@ fn a_book_is_only_of_the_market_that_is_open_and_only_forward() {
     let out = ask(5, "book", psio::to_pssz(&(7u64, true, Page::after(10, "1"))));
     assert!(reply_to::<Connection<api::Level>>(&out, 5).unwrap_err().contains("not a cursor"));
     let out = ask(6, "refresh", psio::to_pssz(&()));
-    assert!(the_read(&out).1.contains(r#"market(id:"7")"#));
+    assert!(the_read(&out).1.contains(r#"market(id:7)"#));
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn executions_and_bars_are_pages_read_from_the_node() {
     open(&[], &[], false, 40);
     let out = ask(2, "trades", psio::to_pssz(&(7u64, Page::first(2))));
     let (request, query) = the_read(&out);
-    assert!(query.contains(r#"trades(market:"7", first:2)"#), "{query}");
+    assert!(query.contains(r#"trades(market:7, first:2)"#), "{query}");
     let out = answer(
         request,
         r#"{"trades":{"edges":[{"cursor":"9","node":{"eventId":"9","sellBase":true,"baseAmount":"50000000","quoteAmount":"325000000","time":"2026-11-21T06:00:07.000000Z","kind":"trade"}},{"cursor":"8","node":{"eventId":"8","sellBase":false,"baseAmount":"10000","quoteAmount":"65010","time":"","kind":"stop"}}],"pageInfo":{"hasNextPage":true,"hasPreviousPage":false}}}"#.to_string(),
@@ -178,7 +178,7 @@ fn executions_and_bars_are_pages_read_from_the_node() {
     // Bars: in the order of time, read from the newest.
     let out = ask(4, "candles", psio::to_pssz(&(7u64, 60u32, Page::last(3))));
     let (request, query) = the_read(&out);
-    assert!(query.contains(r#"candles(market:"7", interval:60, first:3)"#), "{query}");
+    assert!(query.contains(r#"candles(market:7, interval:60, first:3)"#), "{query}");
     let bar = |cursor: &str, time: u64, complete: bool| {
         format!(r#"{{"cursor":"{cursor}","node":{{"time":"{time}","open":"650000000000000000","high":"660000000000000000","low":"640000000000000000","close":"655000000000000000","volume":"50000000","trades":"3","complete":{complete}}}}}"#)
     };
@@ -219,7 +219,7 @@ fn what_is_the_users_own_is_for_the_signed_in_user_in_the_apps_own_view() {
     );
     // The row names a market the plugin does not hold: one read for it.
     let (request, query) = the_read(&out);
-    assert!(query.contains(r#"m7: market(id:"7")"#), "{query}");
+    assert!(query.contains(r#"m7: market(id:7)"#), "{query}");
     let out = answer(request, format!(r#"{{"m7":{MARKET}}}"#), 60);
     let orders: Connection<api::Order> = reply_to(&out, 3).unwrap();
     assert_eq!(orders.block, 60);
