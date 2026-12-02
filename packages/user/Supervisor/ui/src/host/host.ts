@@ -631,6 +631,17 @@ export class ClientHost {
     private floor = 0;
 
     /**
+     * The user's last transaction was applied in `block`, a moment before
+     * this host was told (remote.ts: a frame's hello states it from the
+     * record the signing frame wrote, floor-record.ts): the host that held
+     * that floor ended with its last tab, and this one takes it up. The
+     * floor only rises; anything but a block number is ignored.
+     */
+    notBelow(block: number) {
+        if (Number.isSafeInteger(block) && block > this.floor && block <= 0xffff_ffff) this.floor = block;
+    }
+
+    /**
      * A query's answer of block `atLeast` or later: an answer the node stamps
      * with an earlier block is asked for again, a bounded number of times
      * (`ASK_AGAIN`); then it is given as it is, and its stamp says so. An
@@ -791,8 +802,17 @@ export class ClientHost {
             this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false });
             this.events().subscribe(sub, call.app, query);
         };
-        const wait = this.retryAfter(call.app);
-        if (wait) this.deps.setTimeout(send, wait);
-        else send();
+        const begin = () => {
+            const wait = this.retryAfter(call.app);
+            if (wait) this.deps.setTimeout(send, wait);
+            else send();
+        };
+        // The floor holds for a subscription as for a read: its first answer is the state as of the node's
+        // head, so it is not asked for while the head is below the block of the user's last transaction
+        // (a host started right after one: the answer would be the state before the user's own write, and
+        // a plugin that fills what it shows from it would show that). At most about a block, once; nothing
+        // is waited for when the head was already seen there. At the bound it is asked for as it is.
+        if (this.floor > this.seen) void this.reachedFloor().then(begin, begin);
+        else begin();
     }
 }

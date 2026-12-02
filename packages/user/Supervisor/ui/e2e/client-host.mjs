@@ -117,6 +117,10 @@ const LEGACY_HARNESS_PATH = "/common/rootdomain";
 //                     there does;
 //   "other-protocol"  it says it is ready with a protocol nobody speaks,
 //                     before its own script can say anything.
+// And one mode in which it does NOT fail:
+//   "in-frame"        the frame's address is given `?host=frame` before its
+//                     script runs (src/host/frame.ts: the host then lives in
+//                     the frame, as in a browser with no SharedWorker).
 const HOST_FRAME_SWITCH = "__e2e-host-frame";
 await context.addInitScript(
     ([clientPath, legacyPath, hostFrameSwitch]) => {
@@ -131,6 +135,7 @@ await context.addInitScript(
             }
             if (mode === "absent") window.location.replace("about:blank");
             else if (mode === "other-protocol") window.parent.postMessage({ type: "CLIENT_HOST_READY", protocol: 99 }, "*");
+            else if (mode === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
             return;
         }
         const client = async () => {
@@ -482,16 +487,78 @@ await step("a send the chain refuses rejects with the reason, and nothing change
     return r.slice(0, 120);
 });
 
+/** The supervisor's frame of `p`: the host-only frame, or the legacy one. */
+const supFrame = (p = page) => p.frames().find((f) => f.url().startsWith(`https://supervisor.${root}`));
+/**
+ * A write whose receipt names its block and that leaves the balance as it was: a sub-account made with an
+ * amount, and the amount withdrawn again. A read as of the block BEFORE the withdrawal shows the balance
+ * 0.2500 short: that is how a read below the write is told from one at it.
+ */
+const writeAndBack = (p = page) =>
+    p.evaluate(async (name) => {
+        await window.plugin.call("create_sub_account", { token: 1, name, amount: "0.2500", keep_when_empty: true });
+        return window.plugin.call("sub_withdraw", { token: 1, name, amount: "0.2500" });
+    }, `r${Date.now() % 1000000}`);
+const psiOf = (got) => got.edges.find((e) => e.node.token.id === 1)?.node.amount;
+/**
+ * THE RELOAD RIGHT AFTER A WRITE. A receipt is of APPLICATION: it names block N while the node's head is
+ * N-1. The host keeps the session from reading below N, but the host ENDS with its last tab; the only tab
+ * loaded again at once starts a new host, and its first read must still not be below the write (the
+ * Profiles page showed an empty profile after "Saved"). Returns what it saw.
+ */
+const reloadedAfterWrite = async (expected) => {
+    const before = await page.evaluate(() => window.live());
+    const receipt = await writeAndBack();
+    expect(Number.isInteger(receipt.block) && receipt.block > 0, `the receipt names no block: ${JSON.stringify(receipt)}`);
+    // What the signing frame wrote down as the receipt passed: the block, and a time. Read before the page goes.
+    const record = await supFrame().evaluate((name) => window.localStorage.getItem(name), `psibase-client-host-floor:${await page.evaluate(async () => (await fetch("/common/chainid")).json())}:${A}`);
+    expect(JSON.parse(record ?? "{}").floor === receipt.block, `the record of the last transaction's block is ${record}, the receipt names block ${receipt.block}`);
+    // At once: nothing is waited for between the receipt and the navigation.
+    await harness("tokens2");
+    const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
+    const state = await page.evaluate(() => window.live());
+    expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
+    // It is ANOTHER host (the one that held the floor is gone): otherwise this step proved nothing.
+    expect(state.session !== before.session, `the host survived the reload (session ${state.session}): nothing was proved`);
+    expect(Number.isInteger(got.block) && got.block >= receipt.block, `the new host's FIRST read is of block ${got.block}: below the write, which is in block ${receipt.block}`);
+    expect(psiOf(got) === expected, `the first read after the reload shows ${psiOf(got)} PSI: the state before the write (expected ${expected})`);
+    return `the write is in block ${receipt.block}; a new host (session ${state.session}, was ${before.session}); its first read is of block ${got.block}`;
+};
+
+await step("the only tab loaded again RIGHT AFTER a receipt (the host that held the floor ends with it): the new host's first read is not below the write (the signing frame wrote the block down, the new frame stated it)", async () => {
+    return reloadedAfterWrite("98.5000");
+});
+
+await step("the same with the host IN THE FRAME (no SharedWorker: every reload ends the host): the first read after the reload is not below the write", async () => {
+    return hostFrame("in-frame", async () => {
+        await harness("tokens2");
+        expect(new URL(supFrame().url()).search === "?host=frame", `the supervisor's frame is at ${supFrame().url()}`);
+        await page.evaluate(() => window.live());
+        const note = await reloadedAfterWrite("98.5000");
+        expect(new URL(supFrame().url()).search === "?host=frame", `after the reload the supervisor's frame is at ${supFrame().url()}`);
+        return note;
+    });
+});
+
 await step("loaded again, the page is live as the user and answered (the token is read from the key store each start: nothing of it is at rest)", async () => {
     requests.length = 0;
     await harness("tokens2");
     const state = await page.evaluate(() => window.live());
     expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
     await page.evaluate(() => window.plugin.call("balances", window.page1));
-    const atRest = await page.frames().find((f) => f.url().startsWith(`https://supervisor.${root}`))?.evaluate(() =>
-        Object.keys(window.localStorage).filter((k) => k.includes("client-host")),
+    // What the host has at rest in localStorage: only the record of the block of the user's last transaction
+    // (src/host/floor-record.ts), which is a block number and a time and NOTHING else: no token is in it.
+    const atRest = await supFrame().evaluate(() =>
+        Object.keys(window.localStorage)
+            .filter((k) => k.includes("client-host"))
+            .map((k) => [k, window.localStorage.getItem(k)]),
     );
-    expect(atRest && atRest.length === 0, `the supervisor's localStorage holds ${atRest}`);
+    const chainId = await page.evaluate(async () => (await fetch("/common/chainid")).json());
+    for (const [name, value] of atRest) {
+        expect(name === `psibase-client-host-floor:${chainId}:${A}`, `the supervisor's localStorage holds ${name}`);
+        expect(/^\{"floor":[0-9]{1,10},"at":[0-9]{13}\}$/.test(value), `the record of the last transaction's block is ${value}: more than a block number and a time`);
+    }
+    expect(atRest.length === 1, `the supervisor's localStorage holds ${JSON.stringify(atRest.map(([k]) => k))}: the record of the last transaction's block was expected, alone`);
     return `${requests.length} requests in all, ${legacyPluginRequests().length} of them legacy plugin files`;
 });
 
@@ -524,6 +591,24 @@ await step("a second tab of the same user is served by the SAME host: one sessio
     return `session ${mine.session}; the second tab: ${secondTab}`;
 });
 
+await step("a tab that JOINS a live host right after a write in another tab reads nothing below it: it is the same host, which holds the floor", async () => {
+    const mine = await page.evaluate(() => window.live());
+    const receipt = await writeAndBack();
+    const other = await context.newPage();
+    watch(other);
+    try {
+        await harness("tokens2", other);
+        const got = await other.evaluate(() => window.plugin.call("balances", window.page1));
+        const theirs = await other.evaluate(() => window.live());
+        expect(theirs.session === mine.session, `two hosts: sessions ${mine.session} and ${theirs.session}`);
+        expect(Number.isInteger(got.block) && got.block >= receipt.block, `the joining tab's first read is of block ${got.block}, the write is in block ${receipt.block}`);
+        expect(psiOf(got) === "98.0000", `the joining tab's first read shows ${psiOf(got)} PSI`);
+        return `the write is in block ${receipt.block}; the joining tab's first read is of block ${got.block}, in the same session ${theirs.session}`;
+    } finally {
+        await other.close();
+    }
+});
+
 await step("clearHostState(), as sign-out will call it, while a tab's host holds the tables open: it resolves at once with the database gone, and the host goes on", async () => {
     // The function itself (src/host/storage-keys.ts, which imports nothing),
     // run in a page of the supervisor's origin in a second tab. A host that
@@ -544,11 +629,19 @@ await step("clearHostState(), as sign-out will call it, while a tab's host holds
             }),
     );
     expect(rowsBefore > 0, "the plugin kept nothing on the device, so the step proves nothing");
+    // The records of the last transaction's block (floor-record.ts) go too: this user's, written by the
+    // signing frame in the steps above, and one of another user on another network.
+    const floors = () => other.evaluate(() => Object.keys(window.localStorage).filter((k) => k.startsWith("psibase-client-host-floor:")));
+    await other.evaluate(() => window.localStorage.setItem("psibase-client-host-floor:beef:somebody", JSON.stringify({ floor: 7, at: Date.now() })));
+    const floorsBefore = await floors();
+    expect(floorsBefore.length === 2, `the records of a last transaction's block before it are ${JSON.stringify(floorsBefore)}`);
     const took = await other.evaluate(async () => {
         const began = performance.now();
         await window.clearHostState();
         return Math.round(performance.now() - began);
     });
+    const floorsAfter = await floors();
+    expect(floorsAfter.length === 0, `after clearHostState() these records are left: ${JSON.stringify(floorsAfter)}`);
     const left = await other.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
     await other.close();
     expect(took < 1500, `it took ${took} ms: the deletion was held up`);
@@ -557,7 +650,7 @@ await step("clearHostState(), as sign-out will call it, while a tab's host holds
     await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     expect(got.edges.length > 0, "the plugin no longer answers");
-    return `${rowsBefore} row(s) removed, database deleted, in ${took} ms`;
+    return `${rowsBefore} row(s) removed, database deleted, in ${took} ms; ${floorsBefore.length} records of a last transaction's block removed`;
 });
 
 await step("clearHostState() clears the host's record of standing permissions: one app's with an app named, all of it with none", async () => {

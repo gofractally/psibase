@@ -17,14 +17,18 @@
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
 import { failure } from "./failure";
+import { statedBlock } from "./floor-record";
 import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest, Submitted } from "./host";
 
 export type ToHost =
     /**
      * `token`: the user's, if this frame has it at hand (a guest's always);
      * none: the host says whether it needs one (`welcome`).
+     * `floor`: the block of this user's transaction of a moment ago, where
+     * the frame's origin has a young record of one (floor-record.ts): the
+     * host reads nothing below it. A block number; absent: none.
      */
-    | { t: "hello"; user: string; token: string | undefined; chain: string; siblingTemplate: string; lock: string }
+    | { t: "hello"; user: string; token: string | undefined; chain: string; siblingTemplate: string; lock: string; floor?: number }
     | { t: "attach"; ch: string; app: string }
     | { t: "detach"; ch: string }
     | { t: "call"; ch: string; id: number; method: string; args: string }
@@ -82,6 +86,13 @@ const SIGNED_OUT = "signed-out: the network no longer takes this sign-in; sign i
  * that later states another token (somebody signed in again, in any tab)
  * starts a new host, and every page still attached is served by it without
  * a reload.
+ *
+ * THE FLOOR A FRAME STATES (`hello.floor`: the block of the user's
+ * transaction of a moment ago, written down by the frame that had it signed)
+ * is given to the host BEFORE it serves anything, and to a live host when a
+ * frame that joins states a higher one: the host that held the floor in its
+ * memory may have ended with its last tab (a reload) and this one would
+ * otherwise answer its first read below the user's own write.
  */
 export const serveHost = (
     make: (
@@ -106,6 +117,8 @@ export const serveHost = (
     /** The token the node refused last: never taken again. */
     let retired: string | undefined;
     let signedOut = false;
+    /** The highest block a frame has stated as the user's last write (0: none): no host of this user reads below it. */
+    let floor = 0;
     let askedAt = -Infinity;
     let waitingForToken = false;
     const frames = new Set<Connected>();
@@ -183,7 +196,11 @@ export const serveHost = (
         if (host || !first || needToken()) return;
         signedOut = false;
         attached = new WeakSet();
-        const made = make(first, { token: () => token, submit, refused: ask });
+        // (Told its floor before anybody is given the host: its first read is already held to it.)
+        const made = make(first, { token: () => token, submit, refused: ask }).then((h) => {
+            if (floor) h.notBelow(floor);
+            return h;
+        });
         host = made;
         // A host that could not be made is made again at the next hello.
         made.catch(() => {
@@ -228,6 +245,15 @@ export const serveHost = (
                 greeted = true;
                 frames.add(frame);
                 whenGone(message.lock, () => gone(frame));
+                // Only a block number is taken, and only upwards (a frame that joins a live host too).
+                const says = statedBlock(message.floor);
+                if (says > floor) {
+                    floor = says;
+                    void host?.then(
+                        (h) => h.notBelow(says),
+                        () => undefined,
+                    );
+                }
                 stated(message.token);
                 port.post({ t: "welcome", needToken: needToken() });
                 if (needToken()) awaitToken();

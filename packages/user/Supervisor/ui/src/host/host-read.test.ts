@@ -63,7 +63,7 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
         return { method: found.method, value: JSON.parse(found.json) };
     };
     const page = (app: string, root: number) => inner.open.set(root, { channel: { app, send: () => undefined }, id: 1 });
-    return { call, answerTo, reads, waits, page, extra };
+    return { call, answerTo, reads, waits, page, extra, host };
 };
 const request = { content_type: "application/graphql", body: toHex(text("{ balances }")) };
 const waitsToAskAgain = (waits: number[]) => waits.filter((ms) => ms === ASK_AGAIN.ms).length;
@@ -262,5 +262,64 @@ describe("the floor holds for a WRITE: a transaction is not sent while the node'
         await h.answerTo(send(h));
         expect((await h.answerTo(send(h))).method).toBe("ok");
         expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
+    });
+});
+
+describe("a host told the block of the user's transaction of a moment ago (a frame's hello: the host that held the floor ended with its only tab)", () => {
+    const send = (h: ReturnType<typeof made>) => {
+        h.page("tokens2", 7);
+        return h.call("submit", { actions: [{ service: "tokens2", method: "transfer", data: "010203" }] });
+    };
+    it("holds its FIRST read while the node answers below that block, and answers when the head reaches it", async () => {
+        const below = { body: text("no profile yet"), block: 59, id: ID };
+        const at = { body: text("what was saved"), block: 60, id: ID };
+        for (const [method, args] of [
+            ["read", { request }],
+            ["query", { request }],
+            ["read_at", { request, at_least: 10 }],
+        ] as const) {
+            const h = made([below, below, at]);
+            h.host.notBelow(60);
+            const got = await h.answerTo(h.call(method, args));
+            expect(h.reads, method).toHaveLength(3);
+            expect(waitsToAskAgain(h.waits), method).toBe(2);
+            expect(method === "query" ? got.value : got.value.body, method).toBe(toHex(text("what was saved")));
+        }
+    });
+    it("holds nothing once the node is there: a read at that block or later is answered at once, and so is every read after it", async () => {
+        const h = made([{ body: text("a"), block: 60, id: ID }]);
+        h.host.notBelow(60);
+        await h.answerTo(h.call("read", { request }));
+        await h.answerTo(h.call("read", { request }));
+        expect(h.reads).toHaveLength(2);
+        expect(waitsToAskAgain(h.waits)).toBe(0);
+    });
+    it("holds its first WRITE too: not sent until the head is at that block", async () => {
+        const h = made([], { id: "", block: 61 });
+        h.extra.heads = [59, 60];
+        h.host.notBelow(60);
+        const first = send(h);
+        expect(h.extra.submits).toBe(0);
+        expect((await h.answerTo(first)).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 2, submits: 1 });
+    });
+    it("is BOUNDED as the session's own floor is: a node that never reaches it is answered from as it is, its stamp saying so", async () => {
+        const h = made([{ body: text("old"), block: 48, id: ID }]);
+        h.host.notBelow(60);
+        const got = await h.answerTo(h.call("read", { request }));
+        expect(got.value.block.number).toBe(48);
+        expect(h.reads).toHaveLength(1 + ASK_AGAIN.times);
+    });
+    it("only raises the floor: a lower block than the session's own, and anything that is not a block number, change nothing", async () => {
+        const h = made([{ body: text("a"), block: 60, id: ID }], { id: "", block: 60 });
+        await h.answerTo(send(h));
+        for (const stated of [59, 0, -1, 1.5, NaN, Infinity, 2 ** 32, "70" as unknown as number, undefined as unknown as number]) h.host.notBelow(stated);
+        await h.answerTo(h.call("read", { request }));
+        expect(h.reads).toHaveLength(1);
+        // (And what is not a block number does not make a floor where there was none.)
+        const none = made([{ body: text("a"), block: 3, id: ID }]);
+        for (const stated of [0, -1, 1.5, NaN, Infinity, 2 ** 32, "70" as unknown as number]) none.host.notBelow(stated);
+        await none.answerTo(none.call("read", { request }));
+        expect(none.reads).toHaveLength(1);
     });
 });

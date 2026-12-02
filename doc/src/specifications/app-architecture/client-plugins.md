@@ -1054,6 +1054,15 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   (5 s) the row is read again rather than kept on the write's word. What is NOT built: the
   status stream that would say `final` (or that the block was replaced) for a transaction
   (#2311, section 9a): today nothing tells a page that a receipt's block became final.
+  *The floor outlives the host:* the host that holds the session's floor ends with its last
+  tab, so the only tab loaded again right after a receipt would start a host that reads
+  below the user's own write; the frame that had the transaction signed therefore writes
+  the receipt's block and the time at the supervisor's origin (`localStorage`,
+  `psibase-client-host-floor:<chain>:<user>` = `{ floor, at }`: a block number and a time,
+  no credential, removed by `clearHostState()`), a frame that greets a host within ten
+  seconds of it states that block in its hello, and a host started or joined with one takes
+  the higher of it and its own (floor-record.ts; an older or malformed record is never
+  stated: a stale block would hold every read until the bound).
   A host service this host does not have is refused
   as `no such method: <name>`, the one form a plugin recognises
   (`Error::is_unknown_method`), in the browser host and in the broker's own arm.

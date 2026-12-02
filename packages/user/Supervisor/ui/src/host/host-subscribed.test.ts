@@ -11,7 +11,7 @@ import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
-const made = (user: string, known: string[]) => {
+const made = (user: string, known: string[], over: Partial<HostDeps> = {}) => {
     const connections: object[] = [];
     const subscribed = memorySubscribed(known);
     const host = new ClientHost({
@@ -36,6 +36,7 @@ const made = (user: string, known: string[]) => {
         setTimeout: () => 0,
         clearTimeout: () => undefined,
         log: () => undefined,
+        ...over,
     } as unknown as HostDeps);
     const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
     inner.answer = () => undefined;
@@ -98,5 +99,43 @@ describe("the connection opened ahead of a plugin's first subscription", () => {
         subscribe("tokens2");
         await turns();
         expect(subscribed.all()).toEqual([]);
+    });
+});
+
+describe("a subscription of a host told the block of the user's transaction of a moment ago", () => {
+    /** A node whose head is `heads`, asked turn by turn (the last one again); time does not pass, waits are counted. */
+    const node = (heads: number[]) => {
+        const seen = { stamps: 0, waits: 0 };
+        const over = {
+            headStamp: async () => heads[Math.min(seen.stamps++, heads.length - 1)],
+            setTimeout: (run: () => void) => (++seen.waits, queueMicrotask(run), 0),
+        } as unknown as Partial<HostDeps>;
+        return { seen, over };
+    };
+    it("is not asked for while the node's head is below that block (its first answer would be the state before the user's own write), and is when the head is there", async () => {
+        const { seen, over } = node([59, 59, 60]);
+        const { host, subscribe, connections } = made("alice", [], over);
+        host.notBelow(60);
+        subscribe("tokens2");
+        expect(connections).toHaveLength(0);
+        await turns();
+        expect(seen.stamps).toBe(3);
+        expect(connections).toHaveLength(1);
+    });
+    it("is asked for at once where no block was stated: the node is asked nothing first", async () => {
+        const { seen, over } = node([59]);
+        const { subscribe, connections } = made("alice", [], over);
+        subscribe("tokens2");
+        expect(connections).toHaveLength(1);
+        expect(seen.stamps).toBe(0);
+    });
+    it("is asked for all the same when the node never gets there: held for the bound, not for ever", async () => {
+        const { seen, over } = node([59]);
+        const { host, subscribe, connections } = made("alice", [], over);
+        host.notBelow(60);
+        subscribe("tokens2");
+        for (let i = 0; i < 20 && !connections.length; ++i) await turns();
+        expect(connections).toHaveLength(1);
+        expect(seen.stamps).toBeGreaterThan(30);
     });
 });

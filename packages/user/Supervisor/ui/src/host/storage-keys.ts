@@ -19,6 +19,13 @@
 //     client plugin subscribed the last time it ran here (subscribed.ts):
 //     the host opens the event socket's connection ahead only then. A
 //     fact about an app's code: no credential, no user, no data.
+//   - `HOST_FLOOR_PREFIX`<chain id>:<user> (localStorage; floor-record.ts):
+//     the block of that user's last transaction through the host and the
+//     time its receipt passed, `{ floor, at }`: two numbers. A host started
+//     within a few seconds of it (the only tab reloaded: the host ended
+//     with it) is told that block and reads nothing below it. A block
+//     number and a time: NO credential, no token, no key, nothing of a
+//     page or of a transaction's content.
 //   - Nothing else. No token is kept at rest in any form: the host reads
 //     it from the legacy store each time it starts and holds it in memory.
 //     `HOST_IDENTITY_KEY` names a localStorage item an earlier form of the
@@ -32,6 +39,8 @@ export const HOST_VOUCHES_DB = "psibase-client-host-vouches";
 export const HOST_VOUCHES_STORE = "vouches";
 export const HOST_HABITS_DB = "psibase-client-host-habits";
 export const HOST_HABITS_STORE = "subscribed";
+/** The start of the name of each user's floor record: `<this><chain id>:<user>` (floor-record.ts). */
+export const HOST_FLOOR_PREFIX = "psibase-client-host-floor:";
 
 const ROWS = "rows";
 /** How long the removal of the database is waited for after its rows are gone. */
@@ -199,6 +208,20 @@ export const clearHostState = async (app?: string): Promise<void> => {
     } catch (e) {
         console.error("client host: an old record could not be removed:", e);
     }
+    // The floor records (floor-record.ts), of every user and network: they are no app's, so they
+    // go only when everything goes. (One left behind is ignored ten seconds after it was written.)
+    if (app === undefined)
+        try {
+            const storage = globalThis.localStorage;
+            const names: string[] = [];
+            for (let i = 0; storage && i < storage.length; ++i) {
+                const name = storage.key(i);
+                if (name?.startsWith(HOST_FLOOR_PREFIX)) names.push(name);
+            }
+            for (const name of names) storage.removeItem(name);
+        } catch (e) {
+            console.error("client host: the record of the last transaction's block could not be removed:", e);
+        }
     const idb = globalThis.indexedDB;
     if (!idb) return;
     await removeRows(idb, app);

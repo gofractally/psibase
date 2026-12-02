@@ -49,6 +49,7 @@ import { accountFor } from "../sign-in/device";
 import type { ConsentStores, HostTransaction } from "./consent";
 import { enteredAs } from "./entered-as";
 import { failure } from "./failure";
+import { freshFloor, recordFloor } from "./floor-record";
 import { serviceFromOrigin } from "./origin";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
@@ -139,8 +140,20 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const { checkSubmit } = await import("./consent");
         await checkSubmit(transaction, app, user, await chainIdPromise, await stores(origin, user));
         const { block, floor } = await legacy.submit(origin, user, transaction);
+        // The receipt's block is written down for a host that starts in the next moment (this tab
+        // reloaded: the host that holds the floor ends with it). A block number and a time, at this
+        // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
+        recordFloor(storage(), await chainIdPromise, user, { block, floor }, Date.now());
         // The key store does not say the transaction's id; the node said its block.
         return { id: "", block, floor };
+    };
+    /** This origin's localStorage, where there is one. */
+    const storage = () => {
+        try {
+            return window.localStorage;
+        } catch {
+            return undefined;
+        }
     };
 
     /** The check's stores as a document of this origin has them. */
@@ -170,16 +183,23 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         };
     };
 
-    /** This frame's hello: a guest's token is at hand; a user's is read from the key store only if the host asks. */
-    const greeting = async (user: string, lock: string) =>
-        ({
+    /**
+     * This frame's hello: a guest's token is at hand; a user's is read from the key store only if the host asks.
+     * `floor`: the block of the user's transaction of a moment ago, if there was one (floor-record.ts): a host
+     * that starts now, or is joined now, reads nothing below it.
+     */
+    const greeting = async (user: string, lock: string) => {
+        const chain = await chainIdPromise;
+        return {
             t: "hello",
             user,
             token: user ? undefined : loadGuestSession()?.token,
-            chain: await chainIdPromise,
+            chain,
             siblingTemplate: siblingUrl(null, APP_PLACEHOLDER, "/"),
             lock,
-        }) as const;
+            floor: freshFloor(storage(), chain, user, Date.now()),
+        } as const;
+    };
     /** The user's token from the key store, if the key store still has this page's app entered as `user`. */
     const tokenOf = (origin: string, user: string) => async () => {
         const now = await legacy.identity(origin, user);
