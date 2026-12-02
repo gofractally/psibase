@@ -194,7 +194,7 @@ pub fn check_keys(options: &Options) -> Result<usize, String> {
         let proof = options.keys.prove(data, claim).map_err(|e| e.to_string())?;
         psinode_prover::NativeEcdsaVerifier
             .exec_verify_proof(&psibase::sha256(data), claim, &proof)
-            .map_err(|e| format!("key {}: {e}", psio::hex::to_hex(&psinode_prover::fingerprint(&claim.rawData))))?;
+            .map_err(|e| format!("key {}: {e}", psio::hex::to_hex(psinode_prover::fingerprint(&claim.rawData))))?;
     }
     Ok(claims.len())
 }

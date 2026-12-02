@@ -542,8 +542,11 @@ callback failure.
 ## Threads
 
 Everything here is single-threaded: `Rc`, `Cell`, `RefCell`, and the raw
-pointer to the suspended host context. That follows the storage layer
-(psitri's handles are not `Send`). What a move to threads touches: the
+pointer to the suspended host context. That followed the storage layer
+(psitri's handles were not `Send`; from revision `e52df935` they are, and
+the adapter `psinode-storage` and `db.rs` here are what is left: the list of
+types and the order of work for queries on other threads is in
+`../psinode/NOTES.md`, "Threads"). What a move to threads touches: the
 context types become `Arc` with a lock per context or stay thread-confined
 (the C++ rule is that a `TransactionContext` never migrates, plan R11,
 which is what the `Rc` types already enforce at compile time); the engines

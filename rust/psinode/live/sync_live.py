@@ -3,11 +3,13 @@
 C++ nodes.
 
 C++ nodes are booted from an existing build (never written to) in a new
-scratch directory `/tmp/psinode-rs-sync-*`, every node on a unix socket
-inside it. The Rust node connects to them, syncs, follows, is stopped and
-restarted, and is compared with them.
+scratch directory `/tmp/psinode-rs-integ-*`, every node on a unix socket
+inside it. The Rust node is started as the C++ test harness starts a C++
+node (a config file in its database directory with a logger section, the
+same command line, `--peer` for its peers); it connects to the C++ nodes,
+syncs, follows, is stopped and restarted, and is compared with them.
 
-  sync_live.py --build <C++ build tree> --phase single|bad|cluster [options]
+  sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill [options]
 
 Phases (one chain each; run them one at a time, each under a time limit):
 
@@ -20,11 +22,19 @@ Phases (one chain each; run them one at a time, each under a time limit):
               sampled every second; SIGTERM and restart mid-follow;
            4. the end: everything stops at one block; the state of each
               Rust node is compared row for row with the C++ producer's;
-           5. SIGKILL of a Rust node and a restart: reported, not required.
+  kill     One C++ producer as in `single`. For each `database-sync` mode
+           (none, flush) a Rust node is killed with SIGKILL --kills times
+           at random moments while it syncs from an empty database, and
+           --kills times while it follows. After every kill it is started
+           on the same directory: it must recover its store, read a head
+           that is not behind any head it had reported, and go on. At the
+           end every node is compared with the C++ producer (block ids,
+           state rows), and its store is read by the C++ psitest.
   bad      A relay between the C++ producer and the node under test changes
            one block (its signature, a header field, its producer, a
            transaction). A Rust node and a C++ node are put behind the same
            kind of relay and what each does is compared.
+  through  A C++ node with an empty database whose only peer is a Rust node.
   cluster  Four C++ producers: CFT with three, BFT with four, the BFT
            leader stopped (a view change) and restarted, CFT again, the CFT
            leader stopped (an election). A Rust node and a C++ node that
@@ -61,6 +71,10 @@ LOG_FORMAT = ('[{TimeStamp}] [{Severity}]{?: [{Channel}]}{?: [peer {PeerId}]}{?:
               '{?: {TransactionId}}{?: {BlockId}}'
               '{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}{?: {ResponseBytes}}}}')
 SNAPSHOT_MAGIC = 0x7388cf00
+# The same lines in the logs of both kinds of node (the Rust node logs
+# through the loggers of its config file, in the C++ format).
+ACCEPTED = r'\]: (?:Produced block|Accepted block)[^0-9A-F\n]*([0-9A-F]{64})\s*$'
+COMMITTING = r'^\[(\S+)\] \[debug\][^\n]*: Committing block (\d+)'
 
 
 def unix_get(path, target, timeout=10):
@@ -112,10 +126,33 @@ def read_dump(path):
     return rows
 
 
-class RustNode:
-    """A psinode-rs process on a database directory."""
+# The config file a Rust node is given: the one the C++ test harness writes
+# for a C++ node (programs/psinode/tests/psinode.py, `_default_config`), with
+# the logger the C++ nodes of this script have (LOG_FORMAT, the capture's
+# filter). Its three options have no subsystem in psinode-rs yet and are
+# reported in its log as "not implemented in psinode-rs yet".
+RS_CONFIG = '''# psinode config
+mount  = $PSIBASE_DATADIR/packages
 
-    def __init__(self, live, scenario, name, peers, extra=None):
+http-timeout = 4
+usage-flush-interval = 1
+%s
+[logger.stderr]
+type   = console
+filter = %s
+format = %s
+'''
+NOT_IMPLEMENTED = 'not implemented in psinode-rs yet'
+
+
+class RustNode:
+    """A psinode-rs process on a database directory, started as the C++ test
+    harness starts a C++ node: a `config` file in the directory, `-l
+    <dir>/socket --host psibase.localhost --p2p` on the command line; and
+    `--peer <url>` for each peer, which the C++ takes too (x-admin reads
+    it). Only the last line of options is psinode-rs's own."""
+
+    def __init__(self, live, scenario, name, peers, extra=None, sync=None, env=None):
         self.live = live
         self.name = name
         self.dir = os.path.join(live.work, scenario, name)
@@ -125,20 +162,27 @@ class RustNode:
         self.outpath = os.path.join(self.dir, 'psinode-rs.out')
         self.peers = list(peers)
         self.extra = list(extra or [])
+        self.sync = sync
+        self.env = dict(env or {})
         self.child = None
         self.starts = 0
+        config = os.path.join(self.dir, 'config')
+        if not os.path.exists(config):
+            with open(config, 'x') as f:
+                f.write(RS_CONFIG % ('database-sync = %s\n' % sync if sync else '', cc.LOG_FILTER, LOG_FORMAT))
 
     def start(self):
-        argv = [self.live.psinode_rs, self.dir, '-l', self.socketpath,
-                '--log-level', 'debug', '--status-interval', '1', '--reconnect-seconds', '2',
-                '--artifacts', self.live.rs_artifacts]
+        argv = [self.live.psinode_rs, self.dir, '-l', self.socketpath, '--host', 'psibase.localhost', '--p2p']
         for peer in self.peers:
             argv += ['--peer', peer]
+        argv += ['--status-interval', '1', '--reconnect-seconds', '2', '--artifacts', self.live.rs_artifacts]
         argv += self.extra
+        env = dict(os.environ)
+        env.update(self.env)
         with open(self.logpath, 'a') as log, open(self.outpath, 'a') as out:
             log.write('==== start %d\n' % self.starts)
             log.flush()
-            self.child = subprocess.Popen(argv, stdout=out, stderr=log)
+            self.child = subprocess.Popen(argv, stdout=out, stderr=log, env=env)
         self.starts += 1
         self.live.children.append(self.child)
         return self
@@ -193,23 +237,35 @@ class RustNode:
         with open(self.logpath, errors='replace') as f:
             return f.read()
 
-    def accepted(self):
-        """{blockNum: id} of every "Accepted block" line."""
+    def accepted(self, text=None):
+        """{blockNum: id} of every "Accepted block" line (the C++ line: the
+        id after the text; a block's number is the first four bytes of its
+        id)."""
         ids = {}
-        for m in re.finditer(r'block (\d+) ([0-9A-Fa-f]{64}): Accepted block', self.log_text()):
-            ids[int(m.group(1))] = m.group(2).upper()
+        for m in re.finditer(ACCEPTED, self.log_text() if text is None else text, re.M):
+            ids[int(m.group(1)[:8], 16)] = m.group(1)
         return ids
+
+    def read_heads(self):
+        """The block number of every "Read head block" line: one per start."""
+        return [int(m.group(1)[:8], 16)
+                for m in re.finditer(r'\]: Read head block ([0-9A-F]{64})\s*$', self.log_text(), re.M)]
+
+    def complaints(self):
+        """Lines above info, without the options that are not implemented."""
+        return [line for line in self.log_text().splitlines()
+                if re.search(r'\] \[(warning|error|critical)\]', line) and NOT_IMPLEMENTED not in line]
 
     def commits(self):
         """[(time, N)] of every "Committing block N" line."""
         out = []
-        for m in re.finditer(r'^(\S+) \[debug\] \[chain\] Committing block (\d+)', self.log_text(), re.M):
+        for m in re.finditer(COMMITTING, self.log_text(), re.M):
             out.append((parse_time(m.group(1)), int(m.group(2))))
         return out
 
     def dump(self, path, dbs='0,2'):
         r = subprocess.run([self.live.psinode_rs, self.dir, '--dump-state', path, '--dump-dbs', dbs,
-                            '--artifacts', 'none', '--log-level', 'warning'],
+                            '--artifacts', 'none'],
                            capture_output=True, text=True, timeout=180)
         if r.returncode != 0:
             raise Exception('--dump-state failed: %s %s' % (r.stdout[-500:], r.stderr[-500:]))
@@ -250,13 +306,13 @@ class Live(cc.Capture):
     def cpp_ids(self, node):
         """{blockNum: id} a C++ node logged for blocks it produced or accepted."""
         ids = {}
-        for m in re.finditer(r'\]: (?:Produced block|Accepted block)[^0-9A-F\n]*([0-9A-F]{64})\s*$', self.cpp_log(node), re.M):
+        for m in re.finditer(ACCEPTED, self.cpp_log(node), re.M):
             ids[int(m.group(1)[:8], 16)] = m.group(1)
         return ids
 
     def cpp_commits(self, node):
         out = []
-        for m in re.finditer(r'^\[(\S+)\] \[debug\][^\n]*: Committing block (\d+)', self.cpp_log(node), re.M):
+        for m in re.finditer(COMMITTING, self.cpp_log(node), re.M):
             out.append((parse_time(m.group(1)), int(m.group(2))))
         return out
 
@@ -403,10 +459,10 @@ class Live(cc.Capture):
         self.check(stopped_at < target, 'the SIGTERM came mid-sync (block %d of %d)' % (stopped_at, target))
         rs2.start()
         s = rs2.wait_head(self.head(a)['blockNum'], timeout=600)
-        resumed = re.findall(r'block (\d+) [0-9A-Fa-f]{64}: Read head block', rs2.log_text())
+        resumed = rs2.read_heads()
         self.check(len(resumed) == 2 and int(resumed[1]) == stopped_at,
                    'rs2 restarted from its stored head %s (not from genesis) and reached the C++ head %d' % (resumed[1:], s['head']['blockNum']))
-        reexecuted = [n for n in re.findall(r'block (\d+) [0-9A-Fa-f]{64}: Accepted block', rs2.log_text().split('==== start 1')[1]) if int(n) <= stopped_at]
+        reexecuted = [n for n in rs2.accepted(rs2.log_text().split('==== start 1')[1]) if n <= stopped_at]
         self.check(not reexecuted, 'no block at or below the stored head was executed again after the restart')
 
         # A C++ node that does not produce, for reference.
@@ -455,7 +511,7 @@ class Live(cc.Capture):
                                  'blocks': samples[-1][1] - samples[0][1]}
         self.check(term_code == 0, 'SIGTERM mid-follow: rs2 exited with status %s at block %s' % (term_code, term_head))
         s = rs2.wait_head(self.head(a)['blockNum'], timeout=300)
-        resumed = re.findall(r'block (\d+) [0-9A-Fa-f]{64}: Read head block', rs2.log_text())
+        resumed = rs2.read_heads()
         self.check(len(resumed) == 3 and term_head is not None and abs(int(resumed[2]) - term_head) <= 1,
                    'rs2 restarted mid-follow from its stored head %s and caught up to %d' % (resumed[2:], s['head']['blockNum']))
 
@@ -644,46 +700,243 @@ class Live(cc.Capture):
             for line in lines[:8]:
                 self.note('%s: %s' % (n.hostname, line[:260]))
 
-        # ---- 5. SIGKILL (reported; psitri recovery is not in the path dependency) ----
-        self.sigkill_trial(scenario, cluster, a, rs2)
         self.save(scenario, cluster, [rs1, rs2] + ([rs3] if rs3 else []))
 
-    def sigkill_trial(self, scenario, cluster, a, rs):
-        self.say('single: SIGKILL trial (reported, not required)')
-        try:
-            a.start()
-            for _ in range(60):
-                if self.head(a) is not None:
+    # ---- phase: kill -------------------------------------------------------
+
+    def kill_once(self, rs, why):
+        """SIGKILL now. Returns the last head the node reported before it
+        (None if it had not answered yet)."""
+        s = rs.status()
+        seen = s['head']['blockNum'] if s else None
+        # The status is answered between two blocks; a kill right after it
+        # would always land at the start of the next one. Up to 80 ms later
+        # it lands anywhere in a block's execution or publication.
+        wait = self.kill_rng.uniform(0.0, 0.08)
+        time.sleep(wait)
+        rs.child.kill()
+        rs.child.wait()
+        self.kills.append({'node': rs.name, 'when': why, 'head_seen': seen, 'ms_after_status': round(wait * 1000)})
+        return seen
+
+    def kill_phase(self):
+        """SIGKILL at random points, mid-sync and mid-follow, for
+        `database-sync` none and flush. After every kill the node is started
+        again on the same directory: it must recover its store, read a head
+        that is not behind any head it had reported, and go on. At the end
+        each node must be equal to the C++ producer, and its store readable
+        by the C++ psitest."""
+        import random
+        scenario = 'kill'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        seed = self.args.seed if self.args.seed is not None else int(time.time())
+        rng = random.Random(seed)
+        self.kill_rng = rng
+        self.say('kill: seed %d' % seed)
+        self.report['seed'] = seed
+        self.kills = []
+        want = self.args.kills
+        cluster = self.cluster(scenario)
+        a = self.cpp_node(cluster, 'a')
+        self.say('kill: booting the C++ producer')
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        key1 = self.new_key(a)
+        self.step('producer a gets a key (cft)',
+                  lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
+        self.step('setSnapTime 1',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
+        self.workload(a)
+        self.say('kill: %d s of transfers before the Rust nodes start' % self.args.before_seconds)
+        self.follow(a, self.args.before_seconds)
+        failed_steps = [x for x in self.steps if not x['ok']]
+        self.check(not failed_steps, 'the workload on the C++ chain ran (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
+
+        modes = self.args.sync_modes.split(',')
+        nodes = {}
+        generation = {}
+        behind = []      # (node, head read after a kill, head it had reported)
+        notsaid = []     # starts on a killed store that did not say "recovering"
+
+        def restart(rs, seen):
+            """Starts a killed node again and checks what it read."""
+            before = len(rs.read_heads())
+            rs.start()
+            deadline = time.time() + 180
+            while time.time() < deadline:
+                heads = rs.read_heads()
+                if len(heads) > before:
                     break
+                if not rs.alive():
+                    raise Exception('%s did not start after SIGKILL (exit status %s): %s'
+                                    % (rs.name, rs.child.returncode, rs.log_text().splitlines()[-3:]))
+                time.sleep(0.05)
+            else:
+                raise TimeoutError('%s did not read its head in 180 s after SIGKILL' % rs.name)
+            read = heads[-1]
+            self.kills[-1]['head_read'] = read
+            if seen is not None and read < seen:
+                behind.append((rs.name, read, seen))
+            last_start = rs.log_text().split('==== start %d' % (rs.starts - 1))[1]
+            if 'The database was not shut down cleanly; recovering it' not in last_start:
+                notsaid.append((rs.name, rs.starts - 1))
+            return read
+
+        # ---- mid-sync ----
+        for mode in modes:
+            done = 0
+            generation[mode] = 0
+            while done < want:
+                # A directory gives kills until its node has caught up; then
+                # a new one starts from an empty database.
+                name = 'rs-%s%s' % (mode, '' if generation[mode] == 0 else '-%d' % generation[mode])
+                generation[mode] += 1
+                rs = RustNode(self, scenario, name, [a.socketpath], sync=mode)
+                nodes.setdefault(mode, []).append(rs)
+                rs.start()
+                self.say('kill: %s (database-sync %s) syncs from an empty database' % (name, mode))
+                while done < want:
+                    # A random moment: before it answers at all (the first
+                    # blocks take seconds), or some blocks further on.
+                    delay = rng.choice([rng.uniform(0.05, 1.0), rng.uniform(1.0, 4.0), rng.uniform(4.0, 9.0)])
+                    end = time.time() + delay
+                    caught_up = False
+                    while time.time() < end:
+                        self.transfers(a, 1, 'sync')
+                        s = rs.status()
+                        ha = self.head(a)
+                        if s and ha and s['head']['blockNum'] >= ha['blockNum'] - 3:
+                            caught_up = True
+                            break
+                        if not rs.alive():
+                            raise Exception('%s exited by itself with status %s' % (rs.name, rs.child.returncode))
+                        time.sleep(0.2)
+                    if caught_up:
+                        break
+                    seen = self.kill_once(rs, 'sync')
+                    read = restart(rs, seen)
+                    done += 1
+                    self.say('  kill %d/%d mid-sync of %s: head seen %s, head read after the restart %d (C++ head %s)'
+                             % (done, want, rs.name, seen, read, (self.head(a) or {}).get('blockNum')))
+            self.check(done >= want, 'database-sync %s: %d SIGKILLs mid-sync (in %d directories), each followed by a restart that recovered the store'
+                       % (mode, done, generation[mode]))
+        # Everybody to the head.
+        for mode in modes:
+            for rs in nodes[mode]:
+                s = rs.wait_head(self.head(a)['blockNum'], timeout=600)
+                ids_a = self.cpp_ids(a)
+                self.check(s['head']['id'].upper() == ids_a.get(s['head']['blockNum']),
+                           '%s reached the C++ head after its kills mid-sync; block %d has the id the C++ node logged' % (rs.name, s['head']['blockNum']))
+
+        # ---- mid-follow ----
+        followers = [nodes[mode][0] for mode in modes]
+        done = {rs.name: 0 for rs in followers}
+        self.say('kill: mid-follow')
+        i = 0
+        while min(done.values()) < want:
+            rs = followers[i % len(followers)]
+            i += 1
+            if done[rs.name] >= want:
+                continue
+            # The node is following: at the head or one behind.
+            deadline = time.time() + 240
+            while time.time() < deadline:
+                self.transfers(a, 1, 'follow')
+                s, ha = rs.status(), self.head(a)
+                if s and ha and s['head']['blockNum'] >= ha['blockNum'] - 1:
+                    break
+                time.sleep(0.3)
+            else:
+                raise TimeoutError('%s did not catch up before a kill mid-follow' % rs.name)
+            end = time.time() + rng.uniform(0.0, 2.5)
+            while time.time() < end:
+                self.transfers(a, 1, 'follow')
+                time.sleep(rng.uniform(0.0, 0.3))
+            seen = self.kill_once(rs, 'follow')
+            # The chain goes on while it is down.
+            for _ in range(rng.randint(0, 3)):
+                self.transfers(a, 1, 'down')
                 time.sleep(0.5)
-            rs.start()
-            before = self.head(a)['blockNum']
-            rs.wait_head(before + 5, timeout=120)
-            # Kill while it follows: a block a second, so mid-block or between blocks.
-            time.sleep(0.4)
-            s = rs.status()
-            rs.child.kill()
-            rs.child.wait()
-            self.note('SIGKILL at head %s' % (s and s['head']['blockNum']))
-            rs.start()
+            read = restart(rs, seen)
+            done[rs.name] += 1
+            self.say('  kill %d/%d mid-follow of %s: head seen %s, head read after the restart %d'
+                     % (done[rs.name], want, rs.name, seen, read))
+        for rs in followers:
+            self.check(done[rs.name] >= want, '%s: %d SIGKILLs mid-follow, each followed by a restart that recovered the store' % (rs.name, done[rs.name]))
+        self.check(not behind, 'after no kill was the stored head behind a head the node had reported (%d kills)%s'
+                   % (len(self.kills), '' if not behind else ': %s' % behind[:5]))
+        self.check(not notsaid, 'every start after a kill said that it recovers the database (%d starts)%s'
+                   % (len(self.kills), '' if not notsaid else ': not %s' % notsaid[:5]))
+
+        # ---- the end: one block for everybody ----
+        everyone = [rs for mode in modes for rs in nodes[mode]]
+        self.step('setSnapTime off',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1000000}))
+        settle = self.head(a)['blockNum'] + 6
+        self.wait_head(a, settle, timeout=60)
+        for rs in everyone:
+            rs.wait_head(settle, timeout=300)
+        complaints = self.cpp_complaints(a)
+        a.shutdown()
+        time.sleep(1.0)
+        ids_a = self.cpp_ids(a)
+        final_a = max(ids_a)
+        final = {}
+        for rs in everyone:
             try:
-                s2 = rs.wait_head(self.head(a)['blockNum'] + 3, timeout=120)
-                ids = self.cpp_ids(a)
-                same = ids.get(s2['head']['blockNum']) == s2['head']['id'].upper()
-                self.note('after SIGKILL: restarted, resumed from %s, followed to block %d; head id equal to the C++ id: %s'
-                          % (re.findall(r'block (\d+) [0-9A-Fa-f]{64}: Read head block', rs.log_text())[-1:], s2['head']['blockNum'], same))
-                self.report['sigkill'] = 'recovered' if same else 'restarted with a different head'
+                rs.wait_head(final_a, timeout=120)
             except Exception as e:
-                tail = rs.log_text().splitlines()[-6:]
-                self.note('after SIGKILL: the node did not come back: %s' % str(e)[:300])
-                for line in tail:
-                    self.note('  ' + line[:300])
-                self.report['sigkill'] = 'did not recover: %s' % str(e)[:200]
-            rs.stop(signal.SIGTERM)
-            a.shutdown()
-        except Exception as e:
-            self.note('SIGKILL trial did not run: %r' % (e,))
-            self.report['sigkill'] = 'not run: %r' % (e,)
+                self.note('%s did not reach the last block of a (%d): %s' % (rs.name, final_a, e))
+            final[rs.name] = rs.status()
+            code = rs.stop(signal.SIGTERM)
+            self.check(code == 0, '%s stopped on SIGTERM with status %s' % (rs.name, code))
+        dump_a = os.path.join(out, 'a.statedump')
+        self.cpp_statedump(a.dir, dump_a)
+        for rs in everyone:
+            s = final[rs.name]
+            self.check(s is not None and s['head']['blockNum'] == final_a and s['head']['id'].upper() == ids_a[final_a],
+                       '%s ended on the last block of the C++ producer (%d)' % (rs.name, final_a))
+            # Every block it ever accepted, over all its lives: the C++ id.
+            mine = rs.accepted()
+            common = sorted(set(mine) & set(ids_a))
+            differ = [n for n in common if mine[n] != ids_a[n]]
+            missing = [n for n in range(2, final_a + 1) if n not in mine]
+            self.check(len(common) > 0 and not differ and not missing,
+                       '%s: %d block ids equal to the ids the C++ producer logged (blocks %d..%d), none missing over %d starts%s'
+                       % (rs.name, len(common), common[0] if common else 0, common[-1] if common else 0, rs.starts,
+                          '' if not differ else '; first difference at block %d' % differ[0]))
+            self.report.setdefault('ids', {})[rs.name] = len(common)
+            text = rs.log_text()
+            failures = len(re.findall(r'Consensus failure', text))
+            self.check(failures == 0 and s is not None and s['lastRejected'] is None,
+                       '%s: no consensus failure, no block rejected (%d state checksums verified against the signed ones over the run)'
+                       % (rs.name, len(re.findall(r'Verified state checksum', text))))
+            path = os.path.join(out, rs.name + '.statedump')
+            self.note(rs.dump(path))
+            ok, rows, text = self.compare_dumps('%s against the C++ producer' % rs.name, dump_a, path)
+            self.check(ok, text)
+            self.report.setdefault('rows', {})[rs.name] = rows
+            path_cpp = os.path.join(out, rs.name + '.by-cpp.statedump')
+            try:
+                self.cpp_statedump(rs.dir, path_cpp)
+                ok, rows, text = self.compare_dumps("%s's database read by the C++ psitest, against the C++ producer" % rs.name, dump_a, path_cpp)
+                self.check(ok, text)
+            except Exception as e:
+                self.check(False, "the C++ psitest reads %s's database: %s" % (rs.name, str(e)[:300]))
+        p2p = [line for line in complaints if '[p2p]' in line or '[peer ' in line or '[consensus]' in line]
+        self.note('lines above info about a peer in the C++ producer\'s log (its peers were killed %d times): %d' % (len(self.kills), len(p2p)))
+        for line in p2p[:4]:
+            self.note('  ' + line[:240])
+        self.report['kills'] = self.kills
+        per = {}
+        for k in self.kills:
+            key = '%s %s' % (k['node'], k['when'])
+            per[key] = per.get(key, 0) + 1
+        self.report['kills_per_node'] = per
+        self.note('kills: %s' % per)
+        self.save(scenario, cluster, everyone)
 
     def save(self, scenario, cluster, rust_nodes):
         logs = os.path.join(self.out, scenario, 'logs')
@@ -719,7 +972,8 @@ class Live(cc.Capture):
                   lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
         self.step('blocks', lambda: self.wait_blocks(a, self.args.through_blocks, timeout=600), required=True)
         x = self.cpp_node(cluster)
-        rs = RustNode(self, scenario, 'rs', [a.socketpath, x.socketpath], extra=self.args.rs_extra.split()).start()
+        rs = RustNode(self, scenario, 'rs', [a.socketpath, x.socketpath], extra=self.args.rs_extra.split(),
+                      env={'PSINODE_RS_TRACE': '1'} if self.args.rs_trace else None).start()
         t0 = time.time()
         want = self.head(a)['blockNum']
         try:
@@ -772,10 +1026,10 @@ class Live(cc.Capture):
         self.check(ok, text)
         sent = len(re.findall(r'Sending message: block:', rs.log_text()))
         self.note('the Rust node sent %d block messages; %s' % (sent, s and 'received %d' % s['blocksReceived']))
-        # How long the link took over each large write (trace level only).
+        # How long the link took over each large write (--rs-trace only).
         text = rs.log_text()
-        starts = [(parse_time(m.group(1)), int(m.group(2))) for m in re.finditer(r'^(\S+) \[trace\] \[p2p-link\] write of (\d+) bytes starts', text, re.M)]
-        ends = [(parse_time(m.group(1)), int(m.group(2))) for m in re.finditer(r'^(\S+) \[trace\] \[p2p-link\] write of (\d+) bytes ended', text, re.M)]
+        starts = [(parse_time(m.group(1)), int(m.group(2))) for m in re.finditer(r'^\[(\S+)\] \[debug\] \[p2p-link\][^\n]*?: write of (\d+) bytes starts', text, re.M)]
+        ends = [(parse_time(m.group(1)), int(m.group(2))) for m in re.finditer(r'^\[(\S+)\] \[debug\] \[p2p-link\][^\n]*?: write of (\d+) bytes ended', text, re.M)]
         slow = sorted(((e[0] - s0[0], s0[1]) for s0, e in zip(starts, ends) if s0[1] == e[1]), reverse=True)[:1]
         if slow:
             self.check(slow[0][0] < 10, 'the slowest of %d writes took %.2f s (%d bytes)' % (len(ends), slow[0][0], slow[0][1]))
@@ -854,7 +1108,7 @@ class Live(cc.Capture):
                     return re.search(r'corrupted block (\d+): \S+ id (\S+) -> (\S+)', f.read())
 
             def warnings_rs():
-                return [line for line in rs.log_text().splitlines() if re.search(r' \[(warning|error)\] ', line)]
+                return rs.complaints()
 
             def warnings_cpp():
                 return [line for line in self.cpp_log(v).splitlines()
@@ -952,7 +1206,7 @@ class Live(cc.Capture):
             res['recovered'] = {'rust': ok_rs, 'cpp': ok_v}
             self.check(ok_rs and ok_v, '%s: both recovered and reached block %d (Rust %s, C++ %s)' % (kind, target, ok_rs, ok_v))
             if rs_exit is not None:
-                resumed = re.findall(r'Read head block: block (\d+)', rs.log_text())
+                resumed = rs.read_heads()
                 self.note('%s: the Rust node restarted at block %s' % (kind, resumed[-1:]))
             code = rs.stop(signal.SIGTERM)
             self.check(code == 0, '%s: the Rust node stopped on SIGTERM (status %s)' % (kind, code))
@@ -981,7 +1235,7 @@ class Live(cc.Capture):
         result = {}
         for who, commits, complaints in (
                 ('cpp', self.cpp_commits(g), self.cpp_complaints(g)),
-                ('rs', rs_aux.commits(), [line for line in rs_aux.log_text().splitlines() if re.search(r' \[(warning|error)\] ', line)])):
+                ('rs', rs_aux.commits(), rs_aux.complaints())):
             with open(os.path.join(out, 'logs', 'relay-aux-%s.log' % who)) as f:
                 notes = re.findall(r'aux rewritten in block (\d+): proof of block (\d+): (\d+) commits, all now the commit of (\S+)', f.read())
             proofs = [(int(blk), int(of), int(n), prod) for blk, of, n, prod in notes]
@@ -1270,7 +1524,7 @@ class Live(cc.Capture):
         self.note('rs followed these producer sets: %s' % actives)
         self.check(any(x.startswith('BFT:') for x in actives) and sum(1 for x in actives if x.startswith('CFT:[a,b,c]')) >= 2,
                    'rs followed CFT (3 producers), BFT (4), and CFT again')
-        views = re.findall(r'\[consensus\] view change: term=(\d+) leader=(\S+)', text)
+        views = re.findall(r'\[consensus\][^\n]*?: view change: term=(\d+) leader=(\S+)', text)
         self.note('rs logged view changes to terms %s' % views)
         lagmax = max((s[2] - s[3]) for s in samples) if samples else None
         self.note('head lag of rs behind the front producer over %d samples: at most %s blocks' % (len(samples), lagmax))
@@ -1306,7 +1560,7 @@ class Live(cc.Capture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
-    parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through'])
+    parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill'])
     parser.add_argument('--psinode-rs', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -1323,15 +1577,19 @@ def main():
     parser.add_argument('--transfers', type=int, default=10)
     parser.add_argument('--no-conformance', action='store_true')
     parser.add_argument('--rs-extra', default='', help='through: extra options for psinode-rs')
+    parser.add_argument('--rs-trace', action='store_true', help='through: PSINODE_RS_TRACE=1 (the link logs every write)')
     parser.add_argument('--through-timeout', type=int, default=240)
     parser.add_argument('--through-blocks', type=int, default=10, help='through: blocks before the two nodes start')
+    parser.add_argument('--kills', type=int, default=5, help='kill: SIGKILLs mid-sync and again mid-follow, per database-sync mode')
+    parser.add_argument('--sync-modes', default='none,flush', help='kill: the database-sync modes')
+    parser.add_argument('--seed', type=int, help='kill: the seed of the random moments (default: the time)')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
     parser.add_argument('--aot-cache', default='/tmp/psinode-rs-fixtures-cache/native-aot',
                         help="the C++ nodes' cache of compiled services")
     args = parser.parse_args()
     if args.work is None:
-        args.work = tempfile.mkdtemp(prefix='psinode-rs-sync-', dir='/tmp')
+        args.work = tempfile.mkdtemp(prefix='psinode-rs-integ-', dir='/tmp')
     args.work = os.path.realpath(args.work)
     if args.out is None:
         args.out = os.path.join(args.work, 'out')
@@ -1347,7 +1605,8 @@ def main():
     status = 0
     try:
         os.makedirs(live.out, exist_ok=True)
-        {'single': live.single, 'bad': live.bad, 'cluster': live.cluster_phase, 'through': live.through}[args.phase]()
+        {'single': live.single, 'bad': live.bad, 'cluster': live.cluster_phase, 'through': live.through,
+         'kill': live.kill_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)

@@ -156,6 +156,29 @@ done; done
 
 ## What psitri's Rust port lacks (do not work around in psitri; for its workers)
 
+**State on 2026-12-02, with psitri at git revision `e52df935`** (the table
+below was written against the earlier local checkout and is kept for what
+each gap blocked):
+
+* 2 (recovery) and 3 (`checksum_on_commit`) are closed in psitri **and used
+  here**: a read-write open recovers a store that was not closed
+  (`storage_contract.rs`), `Flush` and `Full` are opened with commit
+  checksums as the C++ does, and `needs_recovery(path)` says whether an open
+  will recover. Verified with the node: 20 SIGKILLs per run of
+  `rust/psinode/live/sync_live.py --phase kill`, `database-sync` none and
+  flush (`rust/psinode/NOTES.md`, "Crash recovery and durability").
+  `DatabaseConfig::allow_sync_without_checksums` is no longer needed by
+  anything.
+* 1 (handles that cross threads) is closed in psitri (`Database`,
+  `SharedTree`: `Send + Sync + Clone`; sessions: `Send`; a `Transaction`
+  stays on its thread) and **still open in this adapter**: its types hold
+  `Rc` and cells. What changing that involves is in `rust/psinode/NOTES.md`,
+  "Threads".
+* 4 to 6 (compactor, the numbers of a refused write, `usage()`): psitri has
+  them at this revision according to the commit that pinned it
+  (`667e3c8ce`); this adapter does not use them yet (`usage()` still reports
+  `disk_bound` false and `blocks_reserved` true). Not looked at further.
+
 | # | Missing | C++ equivalent | What it blocks here |
 |---|---|---|---|
 | 1 | Handles that cross threads: `psitri::big::{Database, WriteSession, ReadSession, Tree, Cursor}` are `Rc`, not `Send` | `engine.start_read_session()` per reading thread and a pool of 32 (`psitriStorage.cpp:158-195`, `:413-460`); the cache root's writer thread with its own `start_write_session()` (`:197-330`); `owned_writer`'s own session (`:1340-1395`); `shared_tree` copied and dropped on any thread | Every type of both crates is single-threaded. Enough for offline replay (M0) and a one-thread sync loop; **blocks** HTTP queries beside block execution, service threads, the event indexer thread, the compile-cache writer (M2 onward) |

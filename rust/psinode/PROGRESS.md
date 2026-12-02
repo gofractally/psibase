@@ -90,7 +90,7 @@ and end up in `NOTES.md`.
 | # | Step | State |
 |---|---|---|
 | 1 | merge `rust-node-sync` (six add/add conflicts in `rust/psinode`) | done: commit `3e43914d9`; offline tests of both sides passed at it |
-| 2 | the binary reads the C++ command line and config file; ported logging; "not implemented" report | code done and committed; offline: psinode-options 17 tests, psinode 19 (3 new in `tests/cli.rs`: help bytes, the 301-entry corpus through the binary: 179 taken / 122 refused as the C++, 160 host configurations equal, 120 messages equal; a start on the stock config). `live/sync_live.py` NOT yet adapted to the new command line and log format: next |
+| 2 | the binary reads the C++ command line and config file; ported logging; "not implemented" report | code done and committed; offline: psinode-options 17 tests, psinode 19 (3 new in `tests/cli.rs`: help bytes, the 301-entry corpus through the binary: 179 taken / 122 refused as the C++, 160 host configurations equal, 120 messages equal; a start on the stock config). `live/sync_live.py` adapted (Rust nodes get the C++ harness's config file and command line; regexes read the C++ line format; new phase `kill`) |
 | 3 | crash recovery (SIGKILL), `database-sync` none and flush | not started |
 | 4 | threads: handles, notes, `run.rs` structure for a second subsystem | not started |
 | 5 | acceptance runs, notes, review notes | not started |
@@ -155,3 +155,23 @@ and end up in `NOTES.md`.
 10. The database is opened with the C++ arguments: `open_mode::resize`,
    32 MiB sizing hints (the sync side used `Create` and 1 GiB hints; the
    hints reserve nothing).
+
+## Live runs with the integrated binary (logs: `/tmp/psinode-rs-integ-build/live-*.log`)
+
+* through (run 0): PASSED, 7 checks, 0 failed. 209 blocks, 1,256 rows
+  byte-identical on the C++ node behind the Rust node, slowest of 378
+  writes 0.12 s, SIGTERM 0.02 s.
+* kill (run 0, seed 20261202, `--before-seconds 90`): PASSED, 22 checks,
+  0 failed. 20 SIGKILLs: 5 mid-sync + 5 mid-follow for `database-sync`
+  none and for flush; every restart said "recovering", read a head not
+  behind the last head it had reported (equal in all 20), went on; both
+  nodes ended on the producer's last block 269 with 268 ids equal and
+  1,336 rows byte-identical, also when their stores were read by the C++
+  psitest. (In this run the kill came within a millisecond of a status
+  answer; the script now waits a random 0 to 80 ms first, so that it lands
+  anywhere in a block. Rerun pending.)
+* clippy `-D warnings` clean: psinode, psinode-native (node workspace);
+  psinode-options, psinode-config, psinode-storage (`rust/`). Two findings
+  fixed in `run.rs` and `main.rs` after the two runs above (no behaviour
+  change); all phases are rerun with the final binary: single, bad,
+  cluster, through, kill, in that order (`live-*-final.log`).

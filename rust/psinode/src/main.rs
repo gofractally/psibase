@@ -39,7 +39,7 @@ fn main() -> ExitCode {
         Outcome::Help => {
             eprint!("{}", options::help_text());
             if set("PSINODE_RS_HELP") {
-                eprint!("{}\n", options::rust_only_help());
+                eprintln!("{}", options::rust_only_help());
             }
             return ExitCode::FAILURE;
         }

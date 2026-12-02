@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Differential check of `psinode-rs` (rust/psinode) against the C++ `psinode`.
+"""Differential check of `psinode-rs` (rust/psinode, with rust/psinode-options) against the C++ `psinode`.
 
 For every entry of a corpus of command lines and config files, both programs
 are run in the same new directory with the same arguments:
 
-  psinode-rs db ARGS...   parses, prints the effective configuration, exits
+  PSINODE_RS_PRINT_CONFIG=1 psinode-rs db ARGS...
+                          parses, prints the effective configuration, exits
+                          (without the variable it would start a node)
   psinode    db ARGS...   the reference build, read only
 
 and what they did is compared:
@@ -29,14 +31,16 @@ compared byte for byte.
 
 `--help` and `--version` are compared first.
 
-Everything is in a new /tmp/psinode-rs-prover-* directory; nodes listen on
+Everything is in a new /tmp/psinode-rs-integ-* directory; nodes listen on
 unix sockets in it and, for the entries about `--listen`, on free high
 loopback ports. Every child is stopped by PID; the script fails if a process
 naming the directory is left.
 
-  cargo build -p psinode -p psinode-prover
-  perl -e 'alarm 880; exec @ARGV' python3 psinode/capture/config_check.py \\
-      --build /Users/dlarimer/psibase-tokens2-build --out psinode/fixtures
+  (from rust/)
+  cargo build -p psinode-options -p psinode-prover       # psinode-config-tool, prover-tool
+  (cd psinode-vm && cargo build -p psinode)               # psinode-rs
+  perl -e 'alarm 1700; exec @ARGV' python3 psinode-options/capture/config_check.py \\
+      --build /Users/dlarimer/psibase-tokens2-build --out /tmp/psinode-rs-integ-cfgout
 """
 import argparse
 import http.client
@@ -208,7 +212,7 @@ class Check:
         os.makedirs(os.path.join(self.prefix, 'share'))
         os.symlink(os.path.join(self.build, 'share', 'psibase'), os.path.join(self.prefix, 'share', 'psibase'))
         self.psinode_rs = os.path.join(self.prefix, 'bin', 'psinode-rs')
-        shutil.copy2(os.path.join(self.tools, 'psinode-rs'), self.psinode_rs)
+        shutil.copy2(args.psinode_rs, self.psinode_rs)
         self.config_tool = os.path.join(self.prefix, 'bin', 'psinode-config-tool')
         shutil.copy2(os.path.join(self.tools, 'psinode-config-tool'), self.config_tool)
         self.prover_tool = os.path.join(self.tools, 'prover-tool')
@@ -261,8 +265,12 @@ class Check:
         return env
 
     def run_rs(self, cwd, argv, env):
+        # The node binary: with this variable it prints what it read and
+        # exits instead of starting a node.
+        rs_env = self.env(env)
+        rs_env['PSINODE_RS_PRINT_CONFIG'] = '1'
         r = subprocess.run([self.psinode_rs] + argv, cwd=cwd, capture_output=True, text=True, timeout=30,
-                           env=self.env(env))
+                           env=rs_env)
         out = {'exit': r.returncode, 'stderr': r.stderr, 'stdout': r.stdout}
         if r.returncode == 0:
             out['config'] = json.loads(r.stdout)
@@ -604,9 +612,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, share/)')
     parser.add_argument('--out', required=True, help='directory for config-check.json')
-    parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinode-rs-prover-*)')
+    parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinode-rs-integ-*)')
     parser.add_argument('--keep', action='store_true')
-    parser.add_argument('--tools', default=os.path.join(REPO, 'rust', 'target', 'debug'))
+    parser.add_argument('--tools', default=os.path.join(REPO, 'rust', 'target', 'debug'),
+                        help='where psinode-config-tool and prover-tool are')
+    parser.add_argument('--psinode-rs', default=os.path.join(REPO, 'rust', 'psinode-vm', 'target', 'debug', 'psinode-rs'),
+                        help='the node binary (the node workspace builds it)')
     parser.add_argument('--only', help='run only the entries whose name contains this')
     parser.add_argument('--verbose', action='store_true')
     parser.add_argument('--start-timeout', type=float, default=40)
@@ -615,7 +626,7 @@ def main():
     args = parser.parse_args()
     if args.work is None:
         # Short: the path of a unix socket has at most 103 characters.
-        args.work = tempfile.mkdtemp(prefix='psinode-rs-prover-', dir='/tmp')
+        args.work = tempfile.mkdtemp(prefix='psinode-rs-integ-', dir='/tmp')
     args.work = os.path.realpath(args.work)
     os.makedirs(args.aot_cache, exist_ok=True)
     check = Check(args)
