@@ -36,7 +36,8 @@
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { type ConsentStores, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
+import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
+import { readVerifiers } from "./verifiers";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
@@ -98,6 +99,12 @@ export type SubmitRequest = {
     under: string | undefined;
     /** How many leading actions the broker obtained from the fuel app's plugin (the broker's word). */
     fuel: number;
+    /**
+     * The evidence the plugin's `submit_with` carries (the broker's
+     * `Submit.evidence`), in its order; absent: none. The plugin's bytes:
+     * nothing here reads a claim or a proof.
+     */
+    evidence?: Evidence[];
     /**
      * The page whose call this transaction answers, as THE HOST knows it
      * (not the broker): the one channel of `origin`'s app with a call open.
@@ -346,6 +353,9 @@ export class ClientHost {
                 this.broker = broker;
                 // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
                 if (this.deps.user) broker.setFuelApp(FUEL_APP);
+                // Which verify services an app's plugin may name in evidence is this host's to say, from
+                // the chain (`verifiers` below). Nobody signed in: no transaction, so nothing is listed.
+                if (this.deps.user) broker.listsVerifiers();
             }));
     }
 
@@ -521,6 +531,22 @@ export class ClientHost {
                     method: a.method,
                     data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
                 }));
+                // The evidence, if the plugin's `submit_with` carries any: the broker's record again, in its order.
+                let evidence: Evidence[] | undefined;
+                if (args.evidence !== undefined && args.evidence !== null) {
+                    const bytes = (b: unknown) => (typeof b === "string" ? fromHex(b) : Array.isArray(b) ? Uint8Array.from(b as number[]) : undefined);
+                    const read = Array.isArray(args.evidence)
+                        ? (args.evidence as { verify_service: unknown; claim: unknown; proof: unknown }[]).map((piece) => ({
+                              verifyService: piece?.verify_service,
+                              claim: bytes(piece?.claim),
+                              proof: bytes(piece?.proof),
+                          }))
+                        : undefined;
+                    // What cannot be read is refused here, not signed without it.
+                    if (!read || read.some((piece) => typeof piece.verifyService !== "string" || !piece.claim || !piece.proof))
+                        return this.fail(id, failure("host", "evidence: the broker's evidence cannot be read"));
+                    if (read.length > 0) evidence = read as Evidence[];
+                }
                 const request: SubmitRequest = {
                     actions,
                     confirm: call.confirm,
@@ -528,6 +554,7 @@ export class ClientHost {
                     origin: call.origin,
                     under: call.under ?? undefined,
                     fuel: call.fuel ?? 0,
+                    ...(evidence ? { evidence } : {}),
                     channel,
                 };
                 // THE CHECK, on the bytes: consent.ts. It is made again by
@@ -583,6 +610,16 @@ export class ClientHost {
                 const { chain, user, vouches } = this.deps;
                 const done = call.method === "vouch" ? vouches.put(chain, user, service, app) : vouches.remove(chain, user, service, app);
                 return void (call.notification ? done.catch((e) => this.deps.log(`${call.method}: ${e}`)) : settle(done.then(() => null)));
+            }
+            case "verifiers": {
+                // The broker asks which verify services `args.app`'s plugin may name in evidence; a
+                // transaction waits for the answer. It is read from the chain, with nothing of the
+                // plugin's in it (verifiers.ts); unreadable is said as that, and what waited is refused.
+                const app = String(args.app ?? "");
+                return void this.verifiers(app).then((list) => {
+                    if (list === undefined) this.deps.log(`${app}: which verify services are its own could not be read: evidence is refused`);
+                    if (!this.ended) this.process(this.broker!.setVerifiers(app, list, this.deps.now()));
+                });
             }
             case "load_fuel": {
                 // The fuel app's plugin and the wallet's, which it calls for the transfer.
@@ -707,9 +744,16 @@ export class ClientHost {
     }
 
     /** The check's stores as this host has them. */
+    /** The verify services `app`'s plugin may name in evidence, as the chain says now; undefined: it could not be read. */
+    private verifiers(app: string): Promise<string[] | undefined> {
+        if (!validApp(app)) return Promise.resolve(undefined);
+        return readVerifiers(app, async (service, query) => new TextDecoder().decode(await this.deps.query(service, GRAPHQL, new TextEncoder().encode(query))));
+    }
+
     private stores(): ConsentStores {
         const { deps } = this;
         return {
+            verifiers: (app) => this.verifiers(app),
             // Only a document reads the key store: where this host cannot, the user it was
             // started for stands (the frame said who that is), and the frame that signs reads it.
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
