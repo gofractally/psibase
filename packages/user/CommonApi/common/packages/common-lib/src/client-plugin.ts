@@ -82,6 +82,10 @@
 //   "session-ended", `user` may be another, and EVERYTHING THE PAGE READ IS
 //   VOID. Read again (or reload the page). Event handlers stay registered.
 //   `onSession(handler)` is told exactly then, and not at the first one.
+//   It is also told when the USER the page was told of changes before any
+//   session was numbered (the page is still `starting`, session 0, and the
+//   account is changed in another tab): every change of the user a page
+//   was told of is told, once.
 //   - A reload of the page starts the plugin again: its tables are read
 //     again from the node; what it keeps on the device (its persistent
 //     tables) is still there; what it kept only in memory (for example a
@@ -223,7 +227,9 @@ export interface ClientPlugin<
     onState(handler: (state: ClientPluginState) => void): () => void;
     /**
      * Told when the session the page was talking to is over and another
-     * began: what the page read is void. Returns the stop.
+     * began, and at every change of the user the page was told of (also
+     * one that comes while the page is still `starting`): what the page
+     * read is void. Returns the stop.
      */
     onSession(handler: (state: ClientPluginState) => void): () => void;
     /**
@@ -312,6 +318,8 @@ const connect = (): ClientPlugin => {
         { of: ClientHostAnswer; answer: (payload: any) => void }
     >();
     let target: Target | undefined;
+    /** Whether the frame has told this page a state yet (the one above is this page's own guess). */
+    let told = false;
 
     const safely = (run: () => void) => {
         try {
@@ -334,7 +342,19 @@ const connect = (): ClientPlugin => {
         if (payload.kind === "state") {
             const before = state;
             state = payload.state;
-            if (before.session !== 0 && before.session !== state.session) {
+            // The session the page was talking to is over: its number
+            // changed; OR the user the page was TOLD of changed while no
+            // session was numbered yet (the page was attached and told
+            // `starting` as one user, and before that host's first state
+            // the frame says `starting` as another: both with session 0).
+            // Either way what the page was told is void, and it is told
+            // once: the new host's first numbered state is then not a
+            // change (0 to a number, the same user).
+            const over =
+                (before.session !== 0 && before.session !== state.session) ||
+                (told && before.user !== state.user);
+            told = true;
+            if (over) {
                 // What was open was asked of a session that is over.
                 const ended = [...waiting.values()];
                 waiting.clear();
