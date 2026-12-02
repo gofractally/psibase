@@ -34,6 +34,25 @@ namespace SystemService::http_detail
       std::erase_if(request.headers, [](const auto& header) { return header.matches(viaHeader); });
    }
 
+   /// How long a browser may keep the answer to a preflight, in seconds.
+   /// Without it a browser keeps one for 5 seconds, so every page load pays
+   /// an OPTIONS before each request made across apps with a session (a
+   /// client plugin's file, a query). What a preflight is answered does not
+   /// depend on who asks or when (no credential reaches it), so it may be
+   /// kept: 7200 is the longest Chromium keeps one; Firefox allows a day.
+   /// A browser keeps it per (asking origin, address), in memory only.
+   inline constexpr std::string_view preflightMaxAge = "7200";
+
+   /// Says how long the answer to a preflight may be kept, unless the
+   /// service that answered it said so itself.
+   inline void setPreflightMaxAge(std::vector<psibase::HttpHeader>& headers)
+   {
+      for (const auto& header : headers)
+         if (header.matches("access-control-max-age"))
+            return;
+      headers.push_back({"Access-Control-Max-Age", std::string(preflightMaxAge)});
+   }
+
    /// Authorization is a CORS non-wildcard request header: '*' alone never
    /// authorizes it. Generic public preflight remains non-credentialed.
    inline std::vector<psibase::HttpHeader> defaultPreflightHeaders()
@@ -42,6 +61,7 @@ namespace SystemService::http_detail
       for (auto& header : headers)
          if (header.matches("access-control-allow-headers"))
             header.value = "*, Authorization";
+      setPreflightMaxAge(headers);
       return headers;
    }
 }  // namespace SystemService::http_detail
