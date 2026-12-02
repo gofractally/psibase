@@ -158,6 +158,7 @@ fn state(chain: &Chain) -> Value {
         "ledger_escrows":chain.open::<_,tokens2::tables::tables::EscrowTable>().get_index_pk().iter().collect::<Vec<_>>(),
         "ledger_pending":chain.open::<_,tokens2::tables::tables::PendingTable>().get_index_pk().iter().collect::<Vec<_>>(),
         "escrow":chain.open::<_,EscrowTable>().get_index_pk().iter().collect::<Vec<_>>()
+        ,"offered":chain.open::<_,OfferedTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_pool":chain.open::<_,StopPoolTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_book":chain.open::<_,StopBookTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_position":chain.open::<_,StopPositionTable>().get_index_pk().iter().collect::<Vec<_>>()
@@ -1254,15 +1255,19 @@ fn offer_opens_a_token_to_deposits_once_and_writes_nothing_else(chain: Chain) ->
     Wrapper::push_from(&chain, alice).offer(token).get()?;
     assert_eq!(offers(), (Some(26), Some(25)));
     let once = state(&chain);
-    // It wrote the two offers and nothing of the exchange's own.
+    // It wrote the two offers, the exchange's own note that it made them
+    // (so that the next call asks the ledger nothing), and nothing else.
+    assert_eq!(once["offered"].as_array().unwrap().len(), 1);
     for table in [
         "market", "pool", "book", "maker", "loan", "loanbook", "borrower", "lender", "lp",
         "escrow", "stop_pool", "stop_book", "stop_position", "stop_batch",
     ] {
         assert!(once[table].as_array().unwrap().is_empty(), "{table}");
     }
-    // Again, by anybody: nothing changes.
-    Wrapper::push_from(&chain, issuer).offer(token).get()?;
+    // Again, by anybody: nothing changes, and the ledger is not asked.
+    let again = Wrapper::push_from(&chain, issuer).offer(token);
+    assert_eq!(cost_benchmark_tests::ledger_calls(&again.trace).3, 0);
+    again.get()?;
     Wrapper::push_from(&chain, alice).offer(token).get()?;
     assert_eq!(state(&chain), once);
     // A token that does not exist is refused.
@@ -1281,10 +1286,45 @@ fn offer_opens_a_token_to_deposits_once_and_writes_nothing_else(chain: Chain) ->
     Ok(())
 }
 
+#[psibase::test_case(packages("Exchange"))]
+fn an_action_needs_in_the_trading_balance_what_it_commits_net(chain: Chain) -> Result<(), Error> {
+    let f = setup(&chain, true)?;
+    let alice = account!("alice");
+    Wrapper::push_from(&chain, account!("bob"))
+        .limit(f.market, true, 90, 900_000)
+        .get()?;
+    // With an event budget of one, a sale runs the relay to the resting
+    // bid's price and stops: about 54,000 of whatever amount was named.
+    let probe = chain.fork();
+    let (used, _, events) = Wrapper::push_from(&probe, alice)
+        .trade(f.market, true, 5_000_000, 0, 1)
+        .get()?;
+    assert!(events == 1 && used > 50_000 && used < 60_000, "{used}");
+    // Alice keeps only a little more than that in her trading balance and
+    // names an amount far above it: what is moved is what executed.
+    withdraw(&chain, alice, f.base, 10_000_000 - used - 7)?;
+    // One unit short of what executes: refused whole, by the ledger.
+    let short = chain.fork();
+    withdraw(&short, alice, f.base, 8)?;
+    rejects!(
+        short,
+        Wrapper::push_from(&short, alice).trade(f.market, true, 5_000_000, 0, 1)
+    );
+    let result = Wrapper::push_from(&chain, alice).trade(f.market, true, 5_000_000, 0, 1);
+    let transfers = cost_benchmark_tests::ledger_calls(&result.trace).1;
+    assert_eq!(result.get()?.0, used);
+    assert_eq!(transfers, 2, "one transfer in, one out");
+    assert_eq!(held(&chain, alice, f.base), 7);
+    audit(&chain);
+    Ok(())
+}
+
 #[path = "test_metrics.rs"]
 mod metrics;
 #[path = "stop_benchmark_tests.rs"]
 mod stop_benchmark_tests;
+#[path = "cost_benchmark_tests.rs"]
+mod cost_benchmark_tests;
 #[path = "stop_security_tests.rs"]
 mod stop_security_tests;
 
