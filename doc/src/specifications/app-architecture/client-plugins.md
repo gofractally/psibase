@@ -229,14 +229,23 @@ transpiling in a browser. The typed interface is the psio schema.
   base, written against the things a host is given (`HostDeps`), so that where it runs is a
   choice and not a rewrite. It instantiates `supervisor.wasm` (the broker, the same bytes of
   policy `clpsi` links) and each app's `/client-plugin.wasm`, owns the one event socket and the
-  persistent tables, and answers the pages through the supervisor's frame. **Built:** it runs
-  in the supervisor's frame, one host per tab and user. **Not built, the design:** two modes
-  chosen by feature detection. *Plan A,* a shared worker per signed-in user: one set of
-  plugins and one socket for all of that user's tabs. *Plan B,* one elected tab (Web Locks
-  and BroadcastChannel); the others relay; when it closes another takes over and plugins
-  rebuild. Nothing may assume the host survives a navigation. Shared workers are recent on
-  Chrome for Android (2026), and whether one worker is shared across a network's app
-  subdomains must be tested per browser.
+  persistent tables, and answers the pages through the supervisor's frame. Two modes, chosen
+  by feature detection:
+  - ***Plan A, built:* a shared worker per signed-in user** (`host/worker.ts`, named for the
+    chain and the user): one set of plugins and ONE event socket for all of that user's tabs.
+    A tab's frame connects to it and relays (`host/remote.ts`); an event a plugin emits
+    reaches every tab's page of that app. The worker ends when its last tab is gone, so
+    nothing may assume the host survives a navigation. A frame's port has no "closed" event:
+    each frame holds a Web Lock for as long as it lives and the worker is granted that lock
+    exactly when the frame is gone.
+  - ***Plan B, not built:* one elected tab** (Web Locks and BroadcastChannel) carrying the
+    same messages; the others relay; when it closes another takes over and plugins rebuild.
+    Until then a browser without `SharedWorker` gets a host in each tab's frame (the same
+    code, `?host=frame` forces it): tabs agree because each follows the chain, and share the
+    persistent tables, but not what is only in memory.
+  - Shared workers are recent on Chrome for Android (2026), and whether one worker is shared
+    across a network's app subdomains must be tested per browser (it is in Chromium: the
+    supervisor's frame is same-site with every app's page). Only Chromium has been tried.
   - *What only a document of the supervisor's origin has stays with the frame* in either
     plan, and the host asks the frame for it: who an app is entered as and their token, the
     key store that signs, and any table bound to a store a worker cannot read (below). A
@@ -553,8 +562,9 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   and app), and `clearHostState(app?)` there removes it: all of it when the browser is signed
   out or the network's chain id changes, one app's when one app is signed out.
 - `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
-- **Not built in the browser:** the shared worker and the elected tab (each tab has its own
-  host); the vault as its own origin; the question to the user for a transaction that crosses
+- The shared worker (plan A): two tabs of one user are one host and one session; a
+  transaction is signed by the frame of a tab that has a page of the app that started it.
+- **Not built in the browser:** the elected tab (plan B); the vault as its own origin; the question to the user for a transaction that crosses
   apps (such a transaction is refused, not sent unasked) and `host.ask`; bringing another
   app's page to the front for `present`; loading a plugin that another plugin addresses and no
   page has opened; the modules in the packages (`supervisor.wasm` in Supervisor,
