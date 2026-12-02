@@ -72,6 +72,12 @@ interface! {
         /// with no permission given anywhere. Whether the host took it,
         /// and the host's words if it did not.
         fn vouch_as(app: String) -> (bool, String);
+        /// Has ANOTHER app's plugin (`to`, which must be this same test
+        /// plugin served under another account) tell the host
+        /// `vouch(app)`: the case a plugin cannot produce alone, a vouch
+        /// said by the plugin of one app on a chain of requests that a
+        /// view of another app started. What that plugin answered.
+        fn vouch_through(to: String, app: String) -> (bool, String);
         /// Asks the host for a service it does not have, as a plugin built
         /// for a newer host would: whether the failure is recognised as
         /// "no such method" (`Error::is_unknown_method`), which is what a
@@ -177,6 +183,9 @@ impl ApiHandler for Echo {
             Ok(()) => Ok((true, String::new())),
             Err(error) => Ok((false, error.message().to_string())),
         }
+    }
+    async fn vouch_through(&self, to: String, app: String) -> Result<(bool, String)> {
+        api::Proxy(Remote::to(&to)).vouch_as(app).await
     }
     async fn ask_newer_host(&self) -> Result<(bool, String)> {
         match Remote::to("host").call_raw("a_service_of_a_newer_host", Vec::new()).await {
