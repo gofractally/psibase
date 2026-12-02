@@ -35,11 +35,17 @@ of which it is the trustee (`service/src/custody.rs`):
   reverse. Neither is an action of the exchange, and the exchange keeps no
   record of either: the trading balance is the ledger's row, not an IOU.
 - **Every action of the exchange spends from the trading balance and pays into
-  it.** A commitment is one transfer, trading balance to the book's escrow; a
-  payout (a fill's output, a refund, proceeds, a claim) is one transfer back.
-  Nothing the exchange pays goes to an account's own balance: proceeds are not
-  in the user's wallet balance until the user withdraws them. The wallet shows
-  them as held for the user by the exchange.
+  it, once per token.** While an action runs, what it commits and what it pays
+  out are added up per token (`service/src/ledger.rs`); at its end the NET is
+  moved, one `tokens2.transfer` per token, between the trading balance and the
+  book's escrow. A market order across a hundred price levels is one transfer
+  in and one out: a maker's fill moves nothing in the ledger (its proceeds
+  stay in the book, accrued in the level's index, until the maker settles or
+  cancels). So an action needs in the trading balance only what it finally
+  commits: the unspent part of an order's amount is never moved. Nothing the
+  exchange pays goes to an account's own balance: proceeds are not in the
+  user's wallet balance until the user withdraws them. The wallet shows them
+  as held for the user by the exchange.
 - **The exchange accepts a token once it has offered it.** A user can open a
   trading balance only in a token for which the exchange offers its escrow
   types in the ledger. `offer(token)` makes the two offers (16 and 17); anybody
@@ -48,8 +54,9 @@ of which it is the trustee (`service/src/custody.rs`):
   harmless: what is deposited stays the depositor's and can be withdrawn, and
   no market exists until somebody funds one. It costs the caller's own
   transaction and writes the two offers in the exchange's one ledger record for
-  that token and nothing else: one record a token, nothing per caller, and the
-  second call changes nothing. A deposit of a token not yet offered is refused
+  that token, and one row of the exchange's own saying they are made
+  (`OfferedTable`): one of each a token, nothing per caller. A second call
+  reads that row, changes nothing and asks the ledger nothing. A deposit of a token not yet offered is refused
   by the ledger ("no such escrow, and the trustee does not offer one").
 - An aggressive limit order keeps its already-committed remainder inside the
   same transaction while posting it; it is not returned and committed a second
@@ -178,7 +185,7 @@ burns administration. Otherwise an issuer could first recall its reserves,
 then make the token immutable and reuse phantom old claims against newly
 deposited guaranteed funds. Every book has its own escrow in each of its
 tokens. A cached total per book and token is compared with what the ledger
-holds in that escrow, PER TOKEN: committing new funds to a book needs both of
+holds in that escrow, PER TOKEN, once per token and action: committing new funds to a book needs both of
 its tokens intact; paying out needs only the token paid to be intact (so the
 side of a book an issuer did not recall from can still be cancelled and
 withdrawn); liquidation and the stop auction need the whole book. In a book
