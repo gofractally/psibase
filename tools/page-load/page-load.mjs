@@ -532,7 +532,20 @@ const signIn = async (apps) => {
             // Whatever is shown is answered until the app is reached.
             const end = Date.now() + 120000;
             let created = false;
+            let approved = false;
             while (new URL(page.url()).host !== appHost("home") && Date.now() < end) {
+                // A local chain's sign-up goes through a stand-in for the
+                // identity provider, a page of its own that asks who and
+                // has one button (tools/tokens2-demo): say who, approve.
+                if (
+                    !approved &&
+                    (await page.locator("#login").isVisible().catch(() => false)) &&
+                    (await page.locator("#approve").isVisible().catch(() => false))
+                ) {
+                    await page.fill("#login", name).catch(() => {});
+                    await page.click("#approve").catch(() => {});
+                    approved = true;
+                }
                 if (!created && (await page.locator("#acct-create:not([disabled])").isVisible().catch(() => false))) {
                     await page.click("#acct-create").catch(() => {});
                     created = true;
