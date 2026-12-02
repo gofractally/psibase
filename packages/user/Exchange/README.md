@@ -12,10 +12,14 @@ provides read-only market/catalog/snapshot endpoints. `ui/` is the browser app;
 the repository's `demo/` scripts boot and seed a local development chain.
 
 `client-plugin/` and `cli-view/` are the exchange for a client that runs
-client plugins (`clpsi`): today the reads only (markets, a book, executions,
-bars as a chart of characters, the user's positions), not live, and they
-need the query service's GraphQL, which is not on head yet. See
-[client-plugin/README.md](client-plugin/README.md).
+client plugins (`clpsi`, and a page through `clientPlugin()`): an opened
+market followed live by the service's events, every action as a command, and
+deposits and withdrawals through the wallet's plugin. Commands are by
+`clpsi call`; the terminal view shows; tickets in the view come next. See
+[client-plugin/README.md](client-plugin/README.md). `core/` is the arithmetic
+and the events' records the service and the plugin share. The legacy browser
+plugin is gone; `ui/` still speaks to it and to the REST endpoints and does
+not work until it is moved onto the client plugin.
 
 See [PAGINATION.md](PAGINATION.md) for bounded public/owner reads, exact market
 and asset lookups, snapshot coverage, and explicit receipt-scan continuations.
@@ -127,6 +131,9 @@ out):
 | Market order, 128 levels | 4.52 ms | 4.50–4.51 ms | 7 | 7,863 |
 | Worst stop cascade (64 stops, 64 loans, 128 prices) | 3.76 ms | 3.74–3.83 ms | 134 | 21,757 |
 | 100 small trades (a busy block) | 39.1 ms | 40.7–46.6 ms | 300 | 43,900 |
+
+(Taken before tokens2's `getEscrow` stopped asking `nft` for a trustee's own
+read: every figure is now two calls an action cheaper.)
 
 The difference between on and off is inside the run-to-run noise of the
 machine (a few percent either way) for every action: gathering is a few map

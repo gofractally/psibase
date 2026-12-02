@@ -80,6 +80,39 @@ pub fn candles(market: u64, interval: u32, reach: &Reach) -> Result<String, Stri
     ))
 }
 
+/// The user's trading balances in some tokens, with each token's details.
+pub fn funds(user: &str, tokens: &[u32]) -> Result<String, String> {
+    if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("not an account".to_string());
+    }
+    let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
+    let details: Vec<String> = tokens.iter().map(|id| format!("t{id}: token(id:{id}){{id precision symbol}}")).collect();
+    Ok(format!(r#"query{{funds(user:"{user}", tokenIds:[{}]){{token held}} {}}}"#, ids.join(","), details.join(" ")))
+}
+
+/// Whether the exchange takes deposits of a token yet.
+pub fn token_offered(id: u32) -> String {
+    format!("query{{tokenOffered(id:{id}) token(id:{id}){{id precision symbol}}}}")
+}
+
+/// A stretch of what the user's positions would pay.
+pub fn claims(user: &str, first: u32, cursor: &str) -> Result<String, String> {
+    if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("not an account".to_string());
+    }
+    // A claim's cursor has a colon in it: `o:7/1/90`.
+    let after = if cursor.is_empty() {
+        String::new()
+    } else if cursor.len() <= 64 && cursor.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b':') {
+        format!(r#", after:"{cursor}""#)
+    } else {
+        return Err("not a cursor".to_string());
+    };
+    Ok(format!(
+        r#"query{{claims(user:"{user}", first:{first}{after}){{edges{{cursor node{{action market side price generation baseAmount quoteAmount}}}} {PAGE_INFO}}}}}"#
+    ))
+}
+
 pub fn token(id: u32) -> String {
     format!("query{{token(id:{id}){{id precision symbol}}}}")
 }

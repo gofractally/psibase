@@ -29,7 +29,6 @@ members = [
     "Exchange/core",
     "Exchange/service",
     "Exchange/query-service",
-    "Exchange/plugin",
     "Branding",
     "Branding/service",
     "Branding/plugin",
