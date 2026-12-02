@@ -952,9 +952,15 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   and `Psibase-Block-Id`; `host.read_at(query, block)` asks again while the node answers below
   that block (34 times, 300 ms apart, about 10 s; then the answer is given as it is and its
   stamp says so); `query`, `read` and `read_at` are never answered below the block of the
-  session's own last applied transaction; `Applied.block` is `Psibase-In-Block` of the
-  push's reply, else that reply's stamp + 1 (read where the legacy `transact` plugin's push
-  is answered: `Supervisor.pushAnswered`). A host service this host does not have is refused
+  session's own last applied transaction. *A host transaction waits for application, not
+  for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
+  the transaction is in a block; finality is a later status), and that is the reply on
+  which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read
+  where the legacy `transact` plugin's push is answered: `Supervisor.pushAnswered`). The
+  fallback "the reply's stamp + 1" is tied to that wait: only a reply sent at application
+  comes from inside the transaction's block, with that block's parent as its stamp. A reply
+  that did not come at application is of a later head, so it names no block, and the
+  session then reads from that reply's stamp. A host service this host does not have is refused
   as `no such method: <name>`, the one form a plugin recognises
   (`Error::is_unknown_method`), in the browser host and in the broker's own arm.
 - **Consent step one (on head since 806d30335, 2 December 2026; the plugins' side and the standing-permission steps since dbf0298eb):** the check above in

@@ -30,7 +30,7 @@ export type ToHost =
     | { t: "call"; ch: string; id: number; method: string; args: string }
     /** The network's name, for the page `ch` (answered as a payload). */
     | { t: "network-name"; ch: string; id: number }
-    | { t: "submitted"; n: number; ok: true; id: string; block?: number }
+    | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
     | { t: "submitted"; n: number; ok: false; error: string }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
     | { t: "token"; token: string | undefined };
@@ -240,7 +240,7 @@ export const serveHost = (
                 const asked = waiting.get(message.n);
                 if (!asked || asked.frame !== frame) return;
                 waiting.delete(message.n);
-                if (message.ok) asked.resolve({ id: message.id, block: message.block });
+                if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor });
                 else asked.reject(new Error(message.error));
                 return;
             }
@@ -332,7 +332,7 @@ export const remoteHost = (
         else if (message.t === "submit") {
             const answer = (work: Promise<Submitted>) =>
                 work.then(
-                    ({ id, block }) => port.post({ t: "submitted", n: message.n, ok: true, id, block }),
+                    ({ id, block, floor }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor }),
                     (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
                 );
             // Signed only for a page this frame still has.

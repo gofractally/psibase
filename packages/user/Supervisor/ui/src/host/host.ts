@@ -73,7 +73,16 @@ export type Stamped = { body: Uint8Array; block: number; id?: string };
  * reply is sent from inside the block the transaction executes in, whose
  * parent is the head the reply is stamped with): as rust/clpsi/src/node.rs.
  */
-export type Submitted = { id: string; block?: number };
+export type Submitted = {
+    id: string;
+    block?: number;
+    /**
+     * The block the session reads from afterwards: `block`, or, where the
+     * node named none (a reply that did not come at application), the
+     * reply's stamp: the write is in the state as of that block.
+     */
+    floor?: number;
+};
 /** How often an answer of too early a block is asked for again, and how long apart: about 10 s in all (clpsi's `ASK_AGAIN`). Then it is given as it is. */
 export const ASK_AGAIN = { times: 34, ms: 300 };
 
@@ -492,10 +501,12 @@ export class ClientHost {
                 return void settle(
                     checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores())
                         .then(() => this.deps.submit(request))
-                        .then(({ id, block }) => {
+                        .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
-                            const number = Number.isSafeInteger(block) && (block as number) > 0 ? (block as number) : 0;
-                            if (number > this.floor) this.floor = number;
+                            const whole = (n: unknown) => (Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : 0);
+                            const number = whole(block);
+                            const from = number || whole(floor);
+                            if (from > this.floor) this.floor = from;
                             // `Applied { id, block }`: the block has no id yet (it is not finished when the node answers).
                             return { id, block: number ? { number, id: "" } : null };
                         }),
