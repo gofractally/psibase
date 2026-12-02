@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {bars,chartWindow,CANDLE_INTERVALS,CANDLE_ZOOMS} from '../src/candle-history.js';
+import {bars,chartWindow,CANDLE_INTERVALS,CANDLE_ZOOMS} from '../src/charts.js';
 
 const bar=(time,o,h,l,c,volume='10000',complete=true)=>({node:{time,open:o,high:h,low:l,close:c,close_text:'',volume,volume_text:'0.0001',trades:1,complete,gap:false,label:'12:00:00'},cursor:'c'+time});
 test('the plugin\'s bars keep exact prices and volume, in the order of time, with the cursor of what is older',()=>{

@@ -7,16 +7,15 @@
   <link rel="icon" href="data:,">
   <title>Relay — Psibase Exchange</title>
   <link rel="stylesheet" href="./style.css">
-  <!-- The page's modules, named here so that they are asked for with the document's first wave and not after app.js was read
-       (every one is a round trip to the node). These are all of them: src/app.js and what it imports. A module added to src/
-       is added here (test/page-view.test.mjs holds the two lists to each other). -->
+  <!-- The page's modules, named here so that they are asked for with the stylesheet, in the one wave after the document, and not
+       after app.js was read (every wave is a round trip to the node). With the stylesheet they are SIX requests: as many as a
+       browser makes to one host at a time over HTTP/1.1, which is how a node answers; a seventh would wait for a wave of its
+       own. Hence the page's helpers are three modules and not more (test/links.test.mjs holds this list to src/ and to six). -->
   <link rel="modulepreload" href="/common/common-lib.js">
   <link rel="modulepreload" href="./src/app.js">
   <link rel="modulepreload" href="./src/amounts.js">
-  <link rel="modulepreload" href="./src/market-chart.js">
-  <link rel="modulepreload" href="./src/candle-history.js">
-  <link rel="modulepreload" href="./src/page-view.js">
-  <link rel="modulepreload" href="./src/wallet-link.js">
+  <link rel="modulepreload" href="./src/charts.js">
+  <link rel="modulepreload" href="./src/links.js">
 </head>
 <body>
   <header class="topbar">
