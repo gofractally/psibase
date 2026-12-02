@@ -144,6 +144,31 @@ pub struct Reader {
 }
 table!(Reader, persistent, String, |row| row.app.clone());
 
+/// What another app asked that the user decides in the wallet's own view.
+/// Kept by the host, so that it is still there if the program (or a
+/// browser's page) is not the same when the user decides, and when the
+/// app that asked comes back for the answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Asked {
+    pub id: String,
+    pub app: String,
+    pub origin: String,
+    /// `api::what::*`
+    pub what: String,
+    /// `api::decision::*`
+    pub status: String,
+    pub token_id: u32,
+    pub each: String,
+    pub total: String,
+    pub days: u32,
+    pub asked_at: u64,
+}
+table!(Asked, persistent, String, |row| row.id.clone());
+
+pub fn decisions_changed() {
+    emit().decisions_changed();
+}
+
 // ---------------------------------------------------------------------
 // What is held outside the tables: the fold's own state
 
@@ -397,11 +422,15 @@ async fn follow(answered: &mut bool) -> Result<String> {
         };
         match &update.answer {
             Some(answer) => {
-                *answered = true;
                 // The answer is the service's bytes; that they are JSON is
                 // `logic`'s to know (the one module of query text and parsing).
                 let answer = std::str::from_utf8(answer).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?;
-                let view = logic::view_from_snapshot(answer, me, update.block, &watch)?;
+                // An answer that cannot be read (the service says the
+                // query is not one of its: its shape changed) is no answer:
+                // the stream is let go of, and the failure is the reason.
+                let view = logic::view_from_snapshot(answer, me, update.block, &watch)
+                    .map_err(|e| pcp::Error::of(pcp::kind::REFUSED, e.to_string()))?;
+                *answered = true;
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     s.view = Some(view);
@@ -453,9 +482,10 @@ async fn follow(answered: &mut bool) -> Result<String> {
 /// Keeps the tables current for as long as the instance lives: subscribe,
 /// follow, and when that can no longer be trusted say so and start again.
 /// The host answers the next subscription when the node is reachable, so
-/// this waits on the host and never on a timer; only a subscription that
-/// failed before it was answered (a query the node refuses) is tried again
-/// after a pause, not at once.
+/// this waits on the host and never on a timer: also when the node refuses
+/// the query itself (the state then says `failed` with the node's word,
+/// reads that wait for a first answer fail, and the host asks again on its
+/// schedule).
 async fn keep_current() -> Result<()> {
     loop {
         let mut answered = false;
@@ -469,26 +499,37 @@ async fn keep_current() -> Result<()> {
         // on). `no-place`: the node answered and sends no events: what was
         // read stands and is shown, as a snapshot. Anything else: what is
         // held can no longer be trusted to be complete.
-        let status = if kind == pcp::kind::NO_PLACE && answered { sync::ANSWERED } else { sync::STALE };
-        let of_the_connection =
-            [pcp::kind::NO_PLACE, pcp::kind::LOST, pcp::kind::TOO_SLOW, pcp::kind::RESET, pcp::kind::HOST].contains(&kind.as_str());
-        if !answered && !of_the_connection {
-            // The node refused the query itself: asking again at once
-            // would be refused again. (After a lost connection or a full
-            // node there is NO pause here: the host holds the next
-            // subscription until the node can be asked, for every plugin.)
+        let refused = !answered
+            && (kind == pcp::kind::REFUSED
+                || ![pcp::kind::NO_PLACE, pcp::kind::LOST, pcp::kind::TOO_SLOW, pcp::kind::RESET, pcp::kind::HOST].contains(&kind.as_str()));
+        let status = if kind == pcp::kind::NO_PLACE && answered {
+            sync::ANSWERED
+        } else if refused {
+            sync::FAILED
+        } else {
+            sync::STALE
+        };
+        if refused {
+            // Asked again at once: the HOST holds the next subscription
+            // back on its schedule (as it does after a lost connection or
+            // a full node), for every plugin. Nothing spins, and nothing
+            // here keeps a timer.
             pcp::log(&format!("the wallet could not be read: {reason}"));
-            host::sleep(3_000).await?;
         }
-        let had_view = STATE.with(|s| {
+        let (had_view, waiting) = STATE.with(|s| {
             let mut s = s.borrow_mut();
-            // Before the first answer there is nothing to call stale.
-            if s.view.is_some() {
+            // Before the first answer there is nothing to call stale; a
+            // query the node refuses is said either way.
+            if s.view.is_some() || refused {
                 s.status = status;
             }
             s.reason = text.clone();
-            s.view.is_some()
+            (s.view.is_some(), s.synced.clone())
         });
+        if refused {
+            // The reads that wait for the first answer: there is none.
+            waiting.notify_all();
+        }
         if had_view {
             if let Some(mut row) = Table::<Sync>::new().get(&0).await? {
                 row.status = status.to_string();
@@ -514,15 +555,23 @@ pub fn start() {
 
 /// Returns once the tables have been filled a first time: a read that
 /// arrives before the first answer simply awaits it.
-pub async fn ready() {
+///
+/// Fails (`refused`, with the node's word) if the node refused the
+/// wallet's query and nothing was ever read: there is no answer to wait
+/// for. (The query is asked again, on the client's schedule; a read made
+/// after it was answered succeeds.)
+pub async fn ready() -> Result<()> {
     loop {
         let waiting = STATE.with(|s| {
             let s = s.borrow();
-            (s.shown.is_none()).then(|| s.synced.wait())
-        });
+            if s.shown.is_none() && s.status == sync::FAILED {
+                return Err(pcp::Error::of(pcp::kind::REFUSED, s.reason.clone()));
+            }
+            Ok((s.shown.is_none()).then(|| s.synced.wait()))
+        })?;
         match waiting {
             Some(waiting) => waiting.await,
-            None => return,
+            None => return Ok(()),
         }
     }
 }

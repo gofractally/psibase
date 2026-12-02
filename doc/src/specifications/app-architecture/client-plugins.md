@@ -163,6 +163,10 @@ the rule that a plugin acts only on its own service holds.
   app the user is now in. *Why saved:* in a browser this is a page navigation, and nothing in
   memory may be assumed to survive it.
 - **`host.ask` is only for the host's own questions**, such as the vault's passphrase.
+- **While the user decides, no caller's clock runs.** The broker holds the request that needs
+  the decision, and tells its requester and every requester up the chain (to the view that
+  started it) that their own waits are not timed meanwhile (`held`); when the decision is
+  made each is a request between modules again, timed from then.
 
 ## The wasm boundary
 
@@ -245,8 +249,33 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   text and JSON; a compiled query with a packed answer is another content type). Query text
   and answer parsing are in one module per plugin.
 - Failures carry a kind (`declined`, `chain`, `unknown-outcome`, `instance-ended`,
-  `not-signed-in`, `host`, `needs-user`); a subscription's end too (`no-place`, `lost`,
-  `too-slow`, `reset`), and the wait before a full node is asked again is the host's.
+  `not-signed-in`, `host`, `needs-user`, `refused`); a subscription's end too (`no-place`,
+  `lost`, `too-slow`, `reset`), and the wait before a full node is asked again is the host's.
+
+On the branch `claude/clpsi-next` (terminal only; each covered by `wallet_test.py` and native
+tests):
+
+- tokens2's `request_permission` and `balances_of_user` are redirects to the wallet's own view
+  (the same mechanism as profiles: a persistent request table, `host.present`, `needs-user`,
+  the broker delivering the caller's request once more). The wallet's view explains the limits
+  and takes the decision; a request can be decided in another run of the program; a decision
+  waits on record until the app that asked has heard it. Nothing of tokens2 uses `host.ask`.
+- A caller's wait while a presentation is open: held, as said under "Asking the user".
+- A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
+  on forever: the plugin's sync state says `failed` with the node's word, reads that waited
+  for the first answer fail with the kind `refused`, the plugin asks again at once and the
+  HOST holds an app's next subscription back on a schedule (3 s, doubling, at most a minute)
+  after one came to nothing. A stream a plugin lets go of is cancelled at the node (`cancel`).
+- The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
+  (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key
+  import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything
+  else (`Broker::sign_in`: for the broker's user, once). The exception had been made because
+  no module is part of signing in; that is no reason for the vault to be reached any other way.
+- A running instance learns that its module changed: clpsi compares what it started with what
+  the app has now (the site's ETag makes that a request without a body when nothing changed;
+  the SHA-256 of the bytes decides), every minute; a changed client plugin is started again
+  as a new instance that rebuilds from the node, its view is started again, and the frame
+  says so.
 
 - tokens2's node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `holdings`,
   `heldForMe`, `waitingForMe`, `waitingFromMe` and `ownedTokens`, with stored keys token-first;
@@ -273,21 +302,19 @@ Known shortcuts and gaps in the prototype:
   (`virtual-server`'s auto-fill): an account that only uses `clpsi` runs dry in the end.
 - The client plugins that pack a service's actions are built for `wasm32-wasip1` with six
   inert WASI imports because the `psibase` crate needs them.
-- tokens2's `request_permission` and `balances_of_user` still put their question through
-  `host.ask`; they are to become the same redirect to the wallet's own view. Standing
-  permissions have two stores while both kinds of plugin exist: the legacy plugin's (the
+- Standing permissions have two stores while both kinds of plugin exist: the legacy plugin's (the
   browser) and the client plugin's persistent table (`clpsi`).
-- `vault.wasm` takes P-256 keys (PEM); a secp256k1 WIF key is not taken yet. Signing in
-  (`clpsi login`) asks the vault directly: it is the host's own act, with no module in it.
 - The tokens2 client plugin keeps the first page of each list current by events; rows beyond
-  it are read from the node at a block and not folded with events. Its table of owned tokens
+  it are read from the node at a block and not folded with events. A list longer than a page
+  may miss or repeat rows past the first page after rows inside the page come or go (the
+  continuation starts where the node's first page ends now, not at what the plugin holds;
+  fixed when `logic.rs` gives the view's reach as a cursor). Its table of owned tokens
   is read again on a token's change, a movement and the user's own commands, not on a change
   of owner made elsewhere.
-- A caller's own wait (120 s between modules) is not extended while a presentation is open:
-  it is told nothing more and asks again.
 - Two `clpsi` of one user are two brokers; they share only the plugins' persistent tables
   (a file, written whole under a lock). One broker per user that others attach to is not built.
-- A running instance does not learn that its module changed on the chain.
+- A module's change is found by asking (a minute apart), not told by the chain: there is no
+  notice of a site's file changing yet.
 
 ## Where legacy code departs from these principles
 

@@ -46,6 +46,15 @@ pub const VIEWS: &str = "view";
 pub const OK: &str = "ok";
 pub const ERROR: &str = "error";
 pub const NEXT: &str = "next";
+/// From the broker, about a request that is open: the user is deciding
+/// something it needs, in another app's view. Its requester's own wait
+/// does not run from here on (the broker's does, and it answers in the
+/// end); nothing else is to be done about it.
+pub const HELD: &str = "held";
+/// To the host, a notification: the sender no longer wants the answers of
+/// a request of its own that is still open (a stream it let go of). The
+/// body is that request's number, as the sender gave it.
+pub const CANCEL: &str = "cancel";
 
 /// The first message of an instance's life, from the broker.
 pub const LOGIN: &str = "login";

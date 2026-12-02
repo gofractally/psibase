@@ -136,6 +136,25 @@ impl Node {
         Ok(reply.bytes().await?.to_vec())
     }
 
+    /// An app's file with the tag its site gives it, unless it is still
+    /// what `etag` names (the node's 304): then `None`, and nothing was
+    /// sent but headers.
+    pub async fn fetch_if_changed(&self, service: &str, path: &str, etag: Option<&str>) -> Result<Option<(Vec<u8>, Option<String>)>> {
+        let mut request = self.client.get(self.url(service, path)?);
+        if let Some(etag) = etag {
+            request = request.header("If-None-Match", etag);
+        }
+        let reply = self.authorized(request).send().await?;
+        if reply.status().as_u16() == 304 {
+            return Ok(None);
+        }
+        if !reply.status().is_success() {
+            bail!("{service}{path}: {}", reply.status());
+        }
+        let etag = reply.headers().get("etag").and_then(|value| value.to_str().ok()).map(str::to_string);
+        Ok(Some((reply.bytes().await?.to_vec(), etag)))
+    }
+
     /// A service's schema (its actions with their argument types), as the
     /// `packages` service gives it.
     pub async fn schema(&self, service: &str) -> Result<psibase::ServiceSchema> {
@@ -149,7 +168,7 @@ impl Node {
 
     /// Signs in: the node checks a signed `loginSys` that is never
     /// broadcast, and answers with a bearer token.
-    pub async fn login(&self, user: AccountNumber, sign: impl Fn(Transaction) -> Result<Vec<u8>>) -> Result<String> {
+    pub async fn login(&self, user: AccountNumber, sign: impl FnOnce(Transaction) -> Result<Vec<u8>>) -> Result<String> {
         let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(10))
             .ok_or_else(|| anyhow!("the clock is out of range"))?;
         let transaction = Transaction {

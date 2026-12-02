@@ -178,7 +178,7 @@ impl<R> Future for Next<'_, R> {
 impl<R> Drop for Stream<R> {
     fn drop(&mut self) {
         if !self.ended {
-            rt::forget(self.request);
+            rt::cancel(self.request);
         }
     }
 }

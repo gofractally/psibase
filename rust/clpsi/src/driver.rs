@@ -119,7 +119,26 @@ pub enum Msg {
     /// A transaction's actions with their arguments decoded, for the
     /// question that is asked before it is signed.
     Described { id: u64, app: String, lines: Vec<String> },
+    /// A subscription that was held back is due.
+    Subscribe(events::Command),
+    /// The modules that are no longer what their app has: (service, file).
+    Modules(Vec<(String, String)>),
 }
+
+/// How long an app's next subscription is held back after `failures` of
+/// its subscriptions in a row came to nothing (the node refused the query,
+/// or the plugin let go of the answer at once: it could not read it): 3 s,
+/// then twice as long each time, at most a minute. The schedule is the
+/// host's, for every plugin; a plugin asks again at once and never spins.
+pub fn retry_after(failures: u32) -> Duration {
+    match failures {
+        0 => Duration::ZERO,
+        n => Duration::from_secs((3u64 << (n - 1).min(5)).min(60)),
+    }
+}
+
+/// A subscription is good once it has lived this long after its answer.
+const PROVEN_AFTER: Duration = Duration::from_secs(2);
 
 /// A question only clpsi asks: drawn by clpsi, answered to clpsi.
 #[derive(Debug, Clone)]
@@ -163,8 +182,10 @@ pub enum Answer {
 
 struct Sub {
     call: u64,
+    app: String,
     /// The block its query was answered at, once it was.
     answered: Option<u32>,
+    answered_at: Option<Instant>,
 }
 
 struct Tables {
@@ -193,6 +214,23 @@ pub struct Driver {
     socket: Option<mpsc::UnboundedSender<events::Command>>,
     subs: HashMap<u32, Sub>,
     next_sub: u32,
+    /// By app: how many of its subscriptions in a row came to nothing, and
+    /// when the last did. See [`retry_after`].
+    failed_subs: HashMap<String, (u32, Instant)>,
+    /// How often the running modules are compared with what their apps
+    /// have now (`CLPSI_MODULE_CHECK_MS`; default a minute), when that was
+    /// last done, and whether it is being done.
+    module_check: Duration,
+    last_module_check: Instant,
+    checking_modules: bool,
+    /// Apps whose client plugin was started again because it changed
+    /// (`true`), or whose view is to be (`false`): until the terminal
+    /// acts on it.
+    pub restarted: VecDeque<(String, bool)>,
+    /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>`): the next `n`
+    /// subscriptions of that service are sent with a query its service
+    /// does not answer.
+    break_queries: HashMap<String, u32>,
     pub connection: Connection,
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
@@ -246,6 +284,18 @@ impl Driver {
             socket: None,
             subs: HashMap::new(),
             next_sub: 0,
+            failed_subs: HashMap::new(),
+            module_check: Duration::from_millis(
+                std::env::var("CLPSI_MODULE_CHECK_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(60_000u64).max(200),
+            ),
+            last_module_check: Instant::now(),
+            checking_modules: false,
+            restarted: VecDeque::new(),
+            break_queries: std::env::var("CLPSI_BREAK_QUERY")
+                .ok()
+                .and_then(|text| text.split_once(':').and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?))))
+                .into_iter()
+                .collect(),
             connection: Connection::Connecting,
             head: None,
             tables: HashMap::new(),
@@ -298,6 +348,19 @@ impl Driver {
     /// timeout), at most `limit`, and handles it. `false`: the time passed.
     pub async fn step(&mut self, limit: Duration) -> bool {
         self.settle();
+        // From time to time: is each running module still what its app
+        // has? Asked on a thread of its own; the answer comes as a message.
+        if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
+            self.checking_modules = true;
+            let (apps, tx) = (self.apps.clone(), self.tx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Modules(apps.changed()));
+            });
+        }
+        let limit = match self.checking_modules {
+            true => limit,
+            false => limit.min(self.module_check.saturating_sub(self.last_module_check.elapsed()) + Duration::from_millis(1)),
+        };
         let now = now_ms();
         let until_deadline = self
             .broker
@@ -352,6 +415,25 @@ impl Driver {
                 }
             }
             Msg::Socket(event) => self.socket_event(event),
+            Msg::Modules(changed) => {
+                self.checking_modules = false;
+                self.last_module_check = Instant::now();
+                for (app, file) in changed {
+                    self.module_changed(&app, &file);
+                }
+            }
+            Msg::Subscribe(command) => {
+                // Still wanted (its asker may have ended meanwhile)?
+                let wanted = match &command {
+                    events::Command::Subscribe { sub, .. } => self.subs.get(sub).map_or(false, |s| self.broker.is_open(s.call)),
+                    _ => true,
+                };
+                if wanted {
+                    let _ = self.events_socket().send(command);
+                } else if let events::Command::Subscribe { sub, .. } = &command {
+                    self.subs.remove(sub);
+                }
+            }
         }
     }
 
@@ -365,6 +447,12 @@ impl Driver {
             }
             events::Event::Head(head) => {
                 self.head = Some(head);
+                // A subscription that has lived a while is a good one.
+                let proven: Vec<String> =
+                    self.subs.values().filter(|s| s.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER)).map(|s| s.app.clone()).collect();
+                for app in proven {
+                    self.failed_subs.remove(&app);
+                }
                 // The block moved on for everybody, also for those it held
                 // nothing for.
                 let calls: Vec<u64> = self
@@ -382,15 +470,18 @@ impl Driver {
                 let Some(entry) = self.subs.get_mut(&sub) else { return };
                 let call = entry.call;
                 if status != 200 {
+                    let app = entry.app.clone();
                     self.subs.remove(&sub);
                     if let Some(socket) = &self.socket {
                         let _ = socket.send(events::Command::Unsubscribe { sub });
                     }
                     let text = String::from_utf8_lossy(&body).chars().take(200).collect::<String>();
-                    self.broker.host_fail(call, &format!("the query was refused ({status}): {text}"));
+                    self.sub_failed(&app);
+                    self.broker.host_fail(call, &failure(kind::REFUSED, format!("the node refused the query ({status}): {text}")));
                     return;
                 }
                 entry.answered = Some(block);
+                entry.answered_at = Some(Instant::now());
                 let update = host::Update {
                     block,
                     // As the service gave it: what it is, is the plugin's to know.
@@ -401,6 +492,9 @@ impl Driver {
             }
             events::Event::Events { sub, block, bodies } => {
                 if let Some(entry) = self.subs.get(&sub).filter(|s| s.answered.is_some()) {
+                    if entry.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER) {
+                        self.failed_subs.remove(&entry.app);
+                    }
                     let update = host::Update { block, answer: None, events: bodies };
                     self.broker.host_reply(entry.call, NEXT, psio::to_pssz(&update));
                 }
@@ -512,13 +606,47 @@ impl Driver {
                 let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
                 self.next_sub += 1;
                 let sub = self.next_sub;
-                self.subs.insert(sub, Sub { call: id, answered: None });
+                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None });
                 // The event socket takes a query's body as text, with its
                 // content type; the node's default is GraphQL.
-                let query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
+                let mut query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
+                if let Some(left) = self.break_queries.get_mut(&call.app).filter(|left| **left > 0) {
+                    *left -= 1;
+                    query = "query { clpsiTestNoSuchField }".to_string();
+                }
                 let content_type = Some(a.request.content_type).filter(|t| t != host::GRAPHQL);
                 let command = events::Command::Subscribe { sub, service: call.app.clone(), query, content_type };
-                self.events_socket().send(command).map_err(|_| anyhow!("the event socket is gone"))?;
+                // An app whose last subscriptions came to nothing is asked
+                // for again on a schedule, not as fast as its plugin asks.
+                let wait = match self.failed_subs.get(&call.app) {
+                    Some((failures, when)) => retry_after(*failures).saturating_sub(when.elapsed()),
+                    None => Duration::ZERO,
+                };
+                if wait.is_zero() {
+                    self.events_socket().send(command).map_err(|_| anyhow!("the event socket is gone"))?;
+                } else {
+                    crate::dev_log(&format!("{}: its subscription is asked for again in {} ms", call.app, wait.as_millis()));
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let _ = tx.send(Msg::Subscribe(command));
+                    });
+                }
+            }
+            // From the broker: a subscription its plugin let go of.
+            psibase_broker::broker::CANCELLED => {
+                let found = self.subs.iter().find(|(_, s)| s.call == id).map(|(sub, _)| *sub);
+                if let Some(sub) = found {
+                    let entry = self.subs.remove(&sub).unwrap();
+                    // Let go of before it lived: it was of no use to the
+                    // plugin (an answer it could not read).
+                    if entry.answered_at.map_or(true, |at| at.elapsed() < PROVEN_AFTER) {
+                        self.sub_failed(&entry.app);
+                    }
+                    if let Some(socket) = &self.socket {
+                        let _ = socket.send(events::Command::Unsubscribe { sub });
+                    }
+                }
             }
             // From the broker: an app's own view to bring to the front,
             // for a decision that app explains. Whose view and on whose
@@ -612,6 +740,49 @@ impl Driver {
             other => return Err(anyhow!("the host has no service `{other}`")),
         }
         Ok(())
+    }
+
+    /// A running module is no longer what its app has. A client plugin is
+    /// started again from the new bytes: a new instance, which gets its
+    /// `login` and rebuilds what it holds from the node (linear memory is
+    /// a cache; its persistent tables are the host's and stay). What the
+    /// old instance was asked fails with `instance-ended`; what it had
+    /// asked for is forgotten, and its subscriptions are ended at the
+    /// node. The terminal is told, and starts the app's view again so
+    /// that it reads everything anew. A view that changed is started again
+    /// by the terminal.
+    fn module_changed(&mut self, app: &str, file: &str) {
+        if file != crate::apps::PLUGIN_FILE {
+            crate::dev_log(&format!("{app}: its view changed on the network: it is started again"));
+            self.restarted.push_back((app.to_string(), false));
+            return;
+        }
+        if !self.broker.has(app) {
+            return;
+        }
+        let started = self.apps.plugin(app).and_then(|code| code.start());
+        match started {
+            Ok(module) => {
+                crate::dev_log(&format!("{app}: its client plugin changed on the network: it is started again"));
+                self.broker.add_plugin(app, Box::new(module));
+                let ended: Vec<u32> = self.subs.iter().filter(|(_, s)| !self.broker.is_open(s.call)).map(|(sub, _)| *sub).collect();
+                for sub in ended {
+                    self.subs.remove(&sub);
+                    if let Some(socket) = &self.socket {
+                        let _ = socket.send(events::Command::Unsubscribe { sub });
+                    }
+                }
+                self.restarted.push_back((app.to_string(), true));
+            }
+            // What runs keeps running; asked again at the next check.
+            Err(error) => crate::dev_log(&format!("{app}: its client plugin changed, and the new one does not start: {error:#}")),
+        }
+    }
+
+    /// A subscription of `app`'s came to nothing: the next is held back.
+    fn sub_failed(&mut self, app: &str) {
+        let failures = self.failed_subs.get(app).map_or(0, |(n, _)| *n) + 1;
+        self.failed_subs.insert(app.to_string(), (failures, Instant::now()));
     }
 
     fn events_socket(&mut self) -> &mpsc::UnboundedSender<events::Command> {

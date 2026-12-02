@@ -163,15 +163,24 @@ enum VaultCommand {
 enum KeyCommand {
     /// Make a key
     Generate { name: String },
-    /// Take in a key file (PEM) or a WIF key
+    /// Take in a key: a PEM file (P-256 or secp256k1), or a file holding
+    /// a secp256k1 key in WIF
     Import {
         file: PathBuf,
         /// The key's name in the vault (default: the file's name)
         #[arg(long)]
         name: Option<String>,
     },
-    /// Write a key out, as a key file
-    Export { name: String },
+    /// Write a key out: as it was taken in, or in the form asked for
+    Export {
+        name: String,
+        /// As a PKCS #8 PEM document
+        #[arg(long, conflicts_with = "wif")]
+        pem: bool,
+        /// As WIF (a secp256k1 key only)
+        #[arg(long)]
+        wif: bool,
+    },
     /// A key's public key
     Public { name: String },
     /// The keys in the vault
@@ -233,6 +242,7 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
         dev: context.dev.clone(),
         node: context.args.clone(),
         home: context.home.clone(),
+        running: Default::default(),
     };
     let user = context.session.user.clone().unwrap_or_default();
     Ok(Driver::new(apps, node, context.home.clone(), &user, &chain, context.session.key.clone()))
@@ -261,8 +271,9 @@ async fn run(cli: Cli) -> Result<()> {
                     eprintln!("the key `{name}` is in the vault; its public key:");
                     println!("{}", public.trim_end());
                 }
-                KeyCommand::Export { name } => {
-                    println!("{}", vault.export(&name, &passphrase("The key's passphrase: ")?)?.trim_end());
+                KeyCommand::Export { name, pem, wif } => {
+                    let form = if pem { "pem" } else if wif { "wif" } else { "" };
+                    println!("{}", vault.export(&name, &passphrase("The key's passphrase: ")?, form)?.trim_end());
                 }
                 KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?.trim_end()),
                 KeyCommand::List => {
@@ -383,12 +394,15 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     context.args.token = None;
     let node = context.args.node()?;
     let chain = node.chain_id().await.context("asking the node which network it is")?;
-    // Signing in is the host's own act (no plugin, no view is part of
-    // it): clpsi asks the vault itself for this one signature.
+    // No plugin and no view is part of signing in, but its signature is
+    // released like every other: by the broker (of the user who signs in),
+    // which is the only thing the vault is reached through.
+    let mut broker = psibase_broker::broker::Broker::new(account, &chain);
     let token = node
         .login(user, |transaction| {
             let (packed, digest) = vault.prepare(key, transaction)?;
-            Ok(VaultClient::assemble(packed, vault.sign_digest(key, &digest)?))
+            let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
+            Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
         })
         .await?;
     context.session.chain = Some(chain.clone());

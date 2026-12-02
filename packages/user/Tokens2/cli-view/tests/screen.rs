@@ -95,8 +95,12 @@ fn open(lines: Vec<api::BalanceLine>, more: bool) -> String {
     let asked_page = psio::from_pssz::<args::balances>(&asked[0].body).unwrap().page;
     assert_eq!(asked_page, Page::first(9));
     let (frame, asked) = reply(&asked[0], &page(lines, more));
+    // And what other apps asked that waits for the user: nothing.
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "decisions");
+    let (later, asked) = reply(&asked[0], &Connection::<api::Asking>::default());
     assert!(asked.is_empty());
-    frame.unwrap()
+    later.or(frame).unwrap()
 }
 
 #[test]

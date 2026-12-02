@@ -48,7 +48,7 @@
 //!   it beforehand (`submit_under`: a standing permission that plugin keeps).
 
 use anyhow::Result;
-use psibase_client_plugin::envelope::{self, Envelope, ERROR, HOST, LOGIN, NEXT, OK, VAULT, VIEWS};
+use psibase_client_plugin::envelope::{self, Envelope, ERROR, HELD, HOST, LOGIN, NEXT, OK, VAULT, VIEWS};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::{failure, kind};
 use psio::{JsonText, PsszPack, PsszUnpack};
@@ -85,6 +85,9 @@ pub const PRESENTATION_TIMEOUT_MS: u64 = 30 * 60_000;
 /// The host service the broker hands the driver to bring an app's view to
 /// the front for a decision: its body is a packed [`Presentation`].
 pub const PRESENT: &str = "present";
+/// The host call (a notification) that says a call handed out before is no
+/// longer wanted: its `id` is that call's. A subscription is ended by it.
+pub const CANCELLED: &str = "cancelled";
 pub const DISMISS: &str = "dismiss";
 
 /// An app's view to bring to the front, and on whose account. Everything
@@ -162,6 +165,9 @@ struct Pending {
     call: Option<(String, Vec<u8>)>,
     /// It waits for the decision of this presentation of its callee's.
     parked: Option<String>,
+    /// It, or a request made for it, waits for the user: its deadline is
+    /// a decision's, and its requester was told so.
+    held: bool,
     redelivered: bool,
 }
 
@@ -228,6 +234,8 @@ pub struct Broker {
     outside: Vec<Outside>,
     /// Apps for which events to views also go outside (`clpsi call` is the view).
     listening: Vec<String>,
+    /// The sign-in's signature was asked for ([`Broker::sign_in`]).
+    signed_in: bool,
     loader: Option<Loader>,
     pub counters: Counters,
     now: u64,
@@ -251,6 +259,7 @@ impl Broker {
             host_calls: Vec::new(),
             outside: Vec::new(),
             listening: Vec::new(),
+            signed_in: false,
             loader: None,
             counters: Counters::default(),
             now: 0,
@@ -426,6 +435,7 @@ impl Broker {
                     let pending = self.pending.get_mut(&id).unwrap();
                     pending.parked = Some(request);
                     pending.deadline = deadline;
+                    self.hold(id, deadline);
                     return;
                 }
             }
@@ -456,6 +466,39 @@ impl Broker {
                 method: method.to_string(),
                 body,
             }),
+        }
+    }
+
+    /// The request `id` waits for the user's decision in another app's
+    /// view. Neither it nor the requests it was made for (whoever asked
+    /// for what led to it, up to the view that started it) are timed as
+    /// requests between modules while that lasts: each gets the time a
+    /// decision may take, and each requester that is a module is told
+    /// (`held`), so that its own clock stops too. They are timed again
+    /// when the presentation ends ([`Broker::end_presentation`]).
+    fn hold(&mut self, id: u64, deadline: u64) {
+        let mut at = Some(id);
+        let mut told = Vec::new();
+        for _ in 0..32 {
+            let Some(pending) = at.and_then(|id| self.pending.get_mut(&id)) else { break };
+            if pending.deadline != 0 {
+                pending.deadline = pending.deadline.max(deadline);
+            }
+            pending.held = true;
+            told.push((pending.requester.clone(), pending.requester_instance, pending.local));
+            at = pending.parent;
+        }
+        for (requester, instance, local) in told {
+            let envelope = Envelope {
+                instance,
+                in_reply_to: Some(local),
+                from: HOST.to_string(),
+                to: requester.clone(),
+                method: HELD.to_string(),
+                ..Envelope::default()
+            };
+            // (An outside requester has no clock of the broker's kind.)
+            self.hand(&requester, envelope);
         }
     }
 
@@ -504,6 +547,32 @@ impl Broker {
         // The request the sender is serving, if it says one that is its own.
         let serving = envelope.on_behalf_of.filter(|id| self.pending.get(id).map_or(false, |p| p.callee == sender));
         let to = envelope.to.clone();
+        if to == HOST && envelope.request == 0 && envelope.method == envelope::CANCEL {
+            // A request of the sender's own that it no longer wants (a
+            // stream it let go of): forgotten here, so that what still
+            // comes for it is dropped, and the host is told to stop.
+            let Ok(local) = psio::from_pssz::<u64>(&envelope.body) else { return };
+            let found = self
+                .pending
+                .iter()
+                .find(|(_, p)| p.requester == sender && p.requester_instance == instance && p.local == local && p.callee == HOST)
+                .map(|(id, _)| *id);
+            if let Some(id) = found {
+                self.pending.remove(&id);
+                self.host_calls.push(HostCall {
+                    id,
+                    from: sender.to_string(),
+                    app,
+                    kind,
+                    origin,
+                    method: CANCELLED.to_string(),
+                    body: Vec::new(),
+                    notification: true,
+                    confirm: false,
+                });
+            }
+            return;
+        }
         if to == HOST {
             let notification = envelope.request == 0;
             let mut id = 0;
@@ -522,6 +591,7 @@ impl Broker {
                         parent: serving,
                         call: None,
                         parked: None,
+                        held: false,
                         redelivered: false,
                     },
                 );
@@ -616,6 +686,7 @@ impl Broker {
                     parent: serving,
                     call: Some((envelope.method.clone(), envelope.body.clone())),
                     parked: None,
+                    held: false,
                     redelivered: false,
                 },
             );
@@ -722,6 +793,27 @@ impl Broker {
             }
         }
         again.sort_by_key(|e| e.request);
+        // What was held for it is a request between modules again, with a
+        // request's time from now (unless something else still holds it).
+        let mut still = std::collections::HashSet::new();
+        for (id, pending) in self.pending.iter() {
+            if pending.parked.is_some() {
+                let mut at = Some(*id);
+                for _ in 0..32 {
+                    let Some(id) = at else { break };
+                    still.insert(id);
+                    at = self.pending.get(&id).and_then(|p| p.parent);
+                }
+            }
+        }
+        for (id, pending) in self.pending.iter_mut() {
+            if pending.held && !still.contains(id) {
+                pending.held = false;
+                if pending.deadline != 0 {
+                    pending.deadline = now + REQUEST_TIMEOUT_MS;
+                }
+            }
+        }
         for envelope in again {
             self.hand(app, envelope);
         }
@@ -886,6 +978,26 @@ impl Broker {
                 Ok(VaultCall { submit, user: self.user.clone(), digest })
             }
         }
+    }
+
+    /// The host asks for the signature that signs this broker's user in:
+    /// the digest of the node's sign-in transaction. No module is part of
+    /// signing in, but the vault is still reached through the broker and
+    /// by nothing else: for the user this broker is for, and once (a
+    /// session signs in once; another sign-in is another broker).
+    pub fn sign_in(&mut self, digest: Vec<u8>) -> std::result::Result<VaultCall, String> {
+        if digest.len() != 32 {
+            return Err("what the vault signs is a transaction's digest: 32 bytes".to_string());
+        }
+        if self.user.is_empty() {
+            return Err("nobody to sign in: a broker is for one user".to_string());
+        }
+        if std::mem::replace(&mut self.signed_in, true) {
+            self.counters.refused += 1;
+            return Err("a session signs in once".to_string());
+        }
+        self.log.push(format!("{} signs in", self.user));
+        Ok(VaultCall { submit: 0, user: self.user.clone(), digest })
     }
 
     /// Carries messages until every module waits. Returns the calls to the
@@ -1217,6 +1329,27 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_its_asker_let_go_of_is_cancelled_at_the_host() {
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::default();
+        plugin.send_next(request("host", "subscribe", 3));
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        let calls = broker.pump();
+        let subscription = calls[0].id;
+        // Somebody else's number, or a number that is nobody's: nothing.
+        plugin.send_next(Envelope { to: "host".into(), method: "cancel".into(), body: psio::to_pssz(&99u64), ..Envelope::default() });
+        assert!(poke(&mut broker, "tokens2").is_empty());
+        assert!(broker.is_open(subscription));
+        plugin.send_next(Envelope { to: "host".into(), method: "cancel".into(), body: psio::to_pssz(&3u64), ..Envelope::default() });
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!((calls[0].method.as_str(), calls[0].id, calls[0].notification), (CANCELLED, subscription, true));
+        assert!(!broker.is_open(subscription));
+        // What the host still sends for it is dropped.
+        broker.host_reply(subscription, "next", vec![1]);
+        assert_eq!(broker.counters.stale_replies, 1);
+    }
+
+    #[test]
     fn a_plugin_is_loaded_when_first_addressed_and_an_outside_caller_is_answered() {
         let mut broker = Broker::new("alice", "c");
         let loaded = Rc::new(RefCell::new(Vec::new()));
@@ -1524,6 +1657,16 @@ mod tests {
         assert!(broker.sign(calls[0].id, vec![9; 32]).is_err());
     }
 
+    #[test]
+    fn signing_in_reaches_the_vault_through_the_broker_for_its_user_and_once() {
+        let mut broker = Broker::new("alice", "c");
+        assert!(broker.sign_in(vec![1; 5]).is_err(), "not a digest");
+        let call = broker.sign_in(vec![1; 32]).unwrap();
+        assert_eq!((call.user.as_str(), call.digest.len()), ("alice", 32));
+        assert!(broker.sign_in(vec![1; 32]).unwrap_err().contains("once"));
+        assert!(Broker::new("", "c").sign_in(vec![1; 32]).is_err(), "nobody to sign in");
+    }
+
     // ---- a decision in another app's own view ----
 
     /// tokens2's view asks tokens2, which asks profiles; profiles has no
@@ -1563,9 +1706,14 @@ mod tests {
             Presentation { app: "profiles".into(), route: "request".into(), request: "r7".into(), asker: "tokens2".into(), origin: "tokens2".into() },
             "whose view, and for whom: the broker's own record, not a claim"
         );
-        // The caller hears nothing yet: its request waits for the decision.
-        assert!(tokens.seen().iter().all(|e| e.in_reply_to != Some(2)));
-        assert_eq!(view.seen().len(), 1);
+        // The caller has no answer yet: its request waits for the decision.
+        // It, and the view whose request it was serving, are told that
+        // their own clocks do not run meanwhile, and nothing else.
+        let about = |module: &Fake, request: u64| -> Vec<String> {
+            module.seen().iter().filter(|e| e.in_reply_to == Some(request)).map(|e| e.method.clone()).collect()
+        };
+        assert_eq!(about(&tokens, 2), ["held"]);
+        assert_eq!(about(&view, 1), ["held"]);
         broker.host_reply(call.id, "ok", vec![]);
         // The decision is made: the original call is delivered once more,
         // as it was, under the same number, from the same sender.
@@ -1628,8 +1776,32 @@ mod tests {
 
         let (mut broker, _view, tokens, _profiles, _at, _call) = asked();
         broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
-        assert!(tokens.seen().iter().all(|e| e.in_reply_to != Some(2)), "it waits longer than a call between modules");
+        assert!(tokens.seen().iter().all(|e| e.in_reply_to != Some(2) || e.method == "held"), "it waits longer than a call between modules");
         broker.expire(PRESENTATION_TIMEOUT_MS + 2, 0);
         assert_eq!(psio::from_pssz::<String>(&answer_to(&tokens, 2).body).unwrap(), "timed out");
+    }
+
+    #[test]
+    fn while_the_user_decides_no_caller_in_the_chain_times_out_and_afterwards_each_is_timed_again() {
+        let (mut broker, view, tokens, profiles, at_profiles, call) = asked();
+        broker.host_reply(call.id, "ok", vec![]);
+        // The user takes ten minutes. Neither tokens2's request to
+        // profiles nor the view's request to tokens2 (which is not parked
+        // itself: it waits for tokens2) is failed.
+        broker.expire(10 * 60_000, 0);
+        assert!(view.seen().iter().chain(tokens.seen().iter()).all(|e| e.method != "error"), "nobody timed out");
+        // Decided: delivered once more; profiles answers; tokens2 answers its view.
+        broker.set_now(10 * 60_000);
+        profiles.send_next(Envelope { to: "host".into(), method: "dismiss".into(), body: psio::to_pssz(&("r7".to_string(),)), ..Envelope::default() });
+        poke(&mut broker, "profiles");
+        profiles.send_next(Envelope { in_reply_to: Some(at_profiles), method: "ok".into(), body: vec![42], ..Envelope::default() });
+        poke(&mut broker, "profiles");
+        assert_eq!(answer_to(&tokens, 2).body, [42]);
+        // The view's request is a request between modules again: tokens2
+        // has a request's time from the decision on, no more.
+        broker.expire(10 * 60_000 + REQUEST_TIMEOUT_MS - 1, 0);
+        assert!(view.seen().iter().all(|e| e.method != "error"));
+        broker.expire(10 * 60_000 + REQUEST_TIMEOUT_MS + 1, 0);
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&view, 1).body).unwrap(), "timed out");
     }
 }

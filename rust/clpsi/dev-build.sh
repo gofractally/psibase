@@ -5,6 +5,8 @@
 #   <out>/tokens2/client-plugin.wasm   packages/user/Tokens2/client-plugin  (wasm32-wasip1)
 #   <out>/tokens2/cli.view.wasm        packages/user/Tokens2/cli-view       (wasm32-unknown-unknown)
 #   <out>/echo/client-plugin.wasm      rust/clpsi/tests/echo-plugin         (wasm32-unknown-unknown)
+#   <out>/shop/client-plugin.wasm      the echo plugin once more, as another app: a shop
+#   <out>/shop/cli.view.wasm           rust/clpsi/tests/echo-view           (wasm32-unknown-unknown)
 #   <out>/symbol|nft|sites|profiles/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
 #   <out>/symbol|profiles/cli.view.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
 #   <out>/supervisor.wasm              rust/psibase_broker                  (wasm32-unknown-unknown)
@@ -37,8 +39,10 @@ cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rus
     cargo build --release -p tokens2-cli-view -p symbol-cli-view -p profiles-cli-view --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-plugin" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
+(cd "$HERE/tests/echo-view" && CARGO_TARGET_DIR="$TARGET/echo" \
+    cargo build --release --target wasm32-unknown-unknown)
 
-mkdir -p "$OUT/tokens2" "$OUT/echo" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles"
+mkdir -p "$OUT/tokens2" "$OUT/echo" "$OUT/shop" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles"
 for app in symbol nft sites profiles; do
     cp "$TARGET/user/wasm32-wasip1/release/${app}_client_plugin.wasm" "$OUT/$app/client-plugin.wasm"
 done
@@ -47,6 +51,8 @@ cp "$TARGET/user/wasm32-unknown-unknown/release/tokens2_cli_view.wasm" "$OUT/tok
 cp "$TARGET/user/wasm32-unknown-unknown/release/symbol_cli_view.wasm" "$OUT/symbol/cli.view.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/profiles/cli.view.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/client-plugin.wasm"
+cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/client-plugin.wasm"
+cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/shop/cli.view.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_broker.wasm" "$OUT/supervisor.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$OUT/vault.wasm"
 ls -l "$OUT"/*/*.wasm "$OUT"/*.wasm

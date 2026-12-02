@@ -137,6 +137,10 @@ pub enum Mode {
     Token(api::TokenInfo),
     /// Something shown first (a price), and the command Enter then runs.
     Confirm { title: String, text: Vec<String>, line: String },
+    /// Another app's request that the user decides here: the client
+    /// brought this view forward for it (or the user opened it from the
+    /// Permissions screen). The whole screen is this.
+    Asking(api::Asking),
 }
 
 pub struct Wallet {
@@ -153,6 +157,8 @@ pub struct Wallet {
     /// The user's symbols that are on no token (the first page).
     pub symbols: Vec<api::HeldSymbol>,
     pub permissions: List<api::StandingPermission>,
+    /// What other apps asked that waits for the user's decision.
+    pub asked: Vec<api::Asking>,
     /// What others hold for the user (for a token's details).
     pub held: List<api::Held>,
     /// The display names of the accounts shown, as Profiles gave them
@@ -182,6 +188,7 @@ thread_local! {
         owned: List::default(),
         symbols: Vec::new(),
         permissions: List::default(),
+        asked: Vec::new(),
         held: List::default(),
         names: std::collections::BTreeMap::new(),
         names_refused: false,
@@ -199,6 +206,7 @@ thread_local! {
     static PERMISSIONS: Watcher = Watcher::new();
     static HELD: Watcher = Watcher::new();
     static NAMES: Watcher = Watcher::new();
+    static DECISIONS: Watcher = Watcher::new();
 }
 
 fn with<R>(f: impl FnOnce(&mut Wallet) -> R) -> R {
@@ -228,6 +236,7 @@ fn words(error: &pcp::Error) -> String {
         }
         pcp::kind::CHAIN => format!("The chain refused it: {}", error.text()),
         pcp::kind::INSTANCE_ENDED => "The wallet was started again: ask once more.".to_string(),
+        pcp::kind::REFUSED => format!("The network did not answer the wallet's question: {}. It is asked again shortly.", error.text()),
         _ => error.text().to_string(),
     }
 }
@@ -432,13 +441,23 @@ async fn load_more() -> Result<()> {
     let (tab, size) = with(|w| (w.tab, w.page_size()));
     macro_rules! more {
         ($list:ident, |$page:ident| $call:expr) => {{
-            let cursor = with(|w| {
-                w.$list.loading = true;
-                w.$list.info.end_cursor.clone()
-            });
-            let $page = Page::after(size, cursor);
-            let rows = $call.await?;
-            with(|w| w.$list.append(rows));
+            // A page may come back short, or empty with more to follow
+            // (past the first rows a list is read from the network a
+            // stretch at a time): asked again, a few times at most for one
+            // movement; "more below" stays, and the next movement goes on.
+            for _ in 0..3 {
+                let cursor = with(|w| {
+                    w.$list.loading = true;
+                    w.$list.info.end_cursor.clone()
+                });
+                let $page = Page::after(size, cursor);
+                let rows = $call.await?;
+                let empty = rows.edges.is_empty() && rows.page_info.has_next_page;
+                with(|w| w.$list.append(rows));
+                if !empty {
+                    break;
+                }
+            }
         }};
     }
     match tab {
@@ -469,6 +488,18 @@ async fn show(tab: Tab) {
 // ---------------------------------------------------------------------
 // Commands
 
+/// What other apps asked that waits for the user.
+async fn load_decisions() -> Result<()> {
+    let watcher = DECISIONS.with(Watcher::clone);
+    watcher
+        .run(|| async {
+            let rows = plugin().decisions(Page::first(20)).await?;
+            with(|w| w.asked = rows.edges.into_iter().map(|e| e.node).filter(|a| a.status == api::decision::WAITING).collect());
+            Ok(())
+        })
+        .await
+}
+
 /// What a key asked for that needs the plugin.
 enum Act {
     Nothing,
@@ -477,6 +508,8 @@ enum Act {
     More,
     Line(String),
     Details(u32),
+    /// The user's decision of another app's request.
+    Decide(String, bool),
     /// Whose name to show in the send form.
     Name(String),
 }
@@ -699,6 +732,27 @@ async fn run(act: Act) {
             redraw();
             say(&line(text).await);
         }
+        Act::Decide(id, allow) => {
+            let asking = with(|w| match std::mem::replace(&mut w.mode, Mode::Normal) {
+                Mode::Asking(asking) => Some(asking),
+                other => {
+                    w.mode = other;
+                    None
+                }
+            });
+            let result = plugin().decide(id, allow).await;
+            let app = asking.as_ref().map(|a| a.app.clone()).unwrap_or_default();
+            let what = match asking.as_ref().map(|a| a.what.as_str()) {
+                Some(api::what::BALANCES) => "see your balances",
+                _ => "take payments",
+            };
+            say(&result.map(|_| match allow {
+                true => format!("{app} may {what}"),
+                false => format!("{app} may not {what}"),
+            }));
+            let _ = load_decisions().await;
+            redraw();
+        }
         Act::Details(id) => {
             let result = plugin().token(id).await;
             match result {
@@ -830,6 +884,11 @@ impl Wallet {
                 }
                 _ => Act::Nothing,
             },
+            Mode::Asking(asking) => match code {
+                "a" => Act::Decide(asking.id.clone(), true),
+                "d" => Act::Decide(asking.id.clone(), false),
+                _ => Act::Nothing,
+            },
             Mode::Token(token) => {
                 let id = token.id.to_string();
                 let held = self.held.rows.iter().find(|h| h.token_id == token.id && h.withdrawable).cloned();
@@ -907,6 +966,14 @@ impl Wallet {
                             ));
                             Act::Nothing
                         }
+                        "r" => {
+                            // A request that waited (it could not be
+                            // presented when it was made): decide it now.
+                            if let Some(asking) = self.asked.first().cloned() {
+                                self.mode = Mode::Asking(asking);
+                            }
+                            Act::Nothing
+                        }
                         "x" => match self.permissions.current() {
                             Some(p) => Act::Line(format!("revoke {} {}", p.app, p.token_id)),
                             None => Act::Nothing,
@@ -968,11 +1035,12 @@ impl Wallet {
             (Mode::Form(_), _) => "Tab next field   Enter next, and on the last field: do it   Esc cancel",
             (Mode::Command(_), _) => "Enter run   Esc cancel",
             (Mode::Confirm { .. }, _) => "Enter: buy   Esc: no",
+            (Mode::Asking(_), _) => "a allow   d decline",
             (Mode::Token(_), _) => "s send  d deposit  w withdraw  b burn  a accept deposits  k ask first  r reject  Esc back",
             (_, Tab::Balances) => "1-6 screens   ↑↓ move   Enter token   s send   : command   q quit",
             (_, Tab::Waiting) => "1-6 screens   ↑↓ move   a accept   d decline   c take back   q quit",
             (_, Tab::Issuer) => "n new  m mint  r recall  f recallable  i icon  x no icon  y buy symbol  e name  u unname  o own",
-            (_, Tab::Permissions) => "1-6 screens   ↑↓ move   a allow an app   x take it back   q quit",
+            (_, Tab::Permissions) => "1-6 screens   ↑↓ move   a allow an app   x take it back   r decide a request   q quit",
             _ => "1-6 screens   ↑↓ move (more is loaded as you go)   s send   : command   q quit",
         }
     }
@@ -1015,7 +1083,8 @@ impl ViewHandler for View {
             // The first screen: the summary and the first page of balances.
             let result = async {
                 load_summary().await?;
-                load_balances().await
+                load_balances().await?;
+                load_decisions().await
             }
             .await;
             if let Err(error) = result {
@@ -1026,8 +1095,21 @@ impl ViewHandler for View {
         Ok(())
     }
 
-    async fn present(&self, _route: String, _request: String) -> Result<()> {
-        // This app presents nothing for another app's request yet.
+    async fn present(&self, _route: String, request: String) -> Result<()> {
+        // The client brought this view to the front for a request of
+        // another app's: what it is, the plugin recorded when it was asked.
+        match plugin().decision(request).await {
+            Ok(Some(asking)) if asking.status == api::decision::WAITING => {
+                with(|w| {
+                    w.mode = Mode::Asking(asking);
+                    w.message.clear();
+                    w.failed = false;
+                });
+            }
+            Ok(_) => say(&Ok("That request was decided already.".to_string())),
+            Err(error) => say(&Err(error)),
+        }
+        term::client().hint(with(|w| w.hint()).to_string());
         redraw();
         Ok(())
     }
@@ -1120,6 +1202,19 @@ impl ViewHandler for View {
 impl EventsHandler for View {
     async fn synced(&self, _block: u32) -> Result<()> {
         load_summary().await?;
+        // What could not be read before (the wallet's first answer had
+        // failed) is read now.
+        let tab = with(|w| w.tab);
+        if !with(|w| w.loaded(tab)) {
+            if load(tab).await.is_ok() {
+                with(|w| {
+                    if w.failed {
+                        w.failed = false;
+                        w.message.clear();
+                    }
+                });
+            }
+        }
         redraw();
         Ok(())
     }
@@ -1182,6 +1277,12 @@ impl EventsHandler for View {
 
     async fn permission_changed(&self, _app: String, _token_id: u32) -> Result<()> {
         changed(Tab::Permissions).await
+    }
+
+    async fn decisions_changed(&self) -> Result<()> {
+        load_decisions().await?;
+        redraw();
+        Ok(())
     }
 
     async fn notice(&self, _text: String) -> Result<()> {

@@ -25,8 +25,14 @@
 //! AES-256-GCM with a key derived from the passphrase by
 //! PBKDF2-HMAC-SHA256; the key's name is authenticated with it.
 //!
-//! Keys are P-256 (what `psibase` makes for an account, and what the
-//! browser's key store holds). A secp256k1 key in WIF is not taken yet.
+//! Keys are of the two curves the chain's signature service accepts:
+//! P-256 (what `psibase` makes for an account, and what the browser's key
+//! store holds), as a PEM file (PKCS #8 or SEC1); and secp256k1, as a PEM
+//! file or as WIF (the form `psibase` reads and writes for it). A key is
+//! kept as the text it was taken in as. A secp256k1 key's public key has
+//! its point in the form the key says (WIF's compression flag; the form
+//! of the point in a PEM file, uncompressed if it holds none): a claim
+//! must name the key byte for byte as the account stores it.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -34,6 +40,11 @@ use p256::ecdsa::signature::hazmat::PrehashSigner;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use p256::SecretKey;
+
+/// WIF, as the `psibase` tool reads and writes it: its one module, by path.
+#[allow(dead_code)]
+#[path = "../../psibase/src/wif.rs"]
+mod wif;
 use psio::{PsszPack, PsszUnpack};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -49,7 +60,9 @@ pub mod method {
     /// `name`, `passphrase`, `file`: unlocks the key until `lock`, or
     /// until the module's instance ends. Gives the public key (`text`).
     pub const OPEN: &str = "open";
-    /// `name`, `passphrase`, `file`: the key's text, as it was taken in.
+    /// `name`, `passphrase`, `file`: the key's text, as it was taken in;
+    /// or, with `text` `pem` or `wif`, in that form (a PKCS #8 PEM
+    /// document; WIF, which only a secp256k1 key has).
     pub const EXPORT: &str = "export";
     /// `file`: the public key (`text`, PEM). Needs no passphrase.
     pub const PUBLIC: &str = "public";
@@ -123,17 +136,122 @@ fn cipher(passphrase: &str, salt: &[u8], iterations: u32) -> Result<Aes256Gcm, S
     Aes256Gcm::new_from_slice(&key).map_err(|_| "deriving the key".to_string())
 }
 
-/// The signing key a key's text describes: a PEM PKCS #8 or SEC1 document
-/// of a P-256 key.
-fn signing_key(text: &str) -> Result<SecretKey, String> {
-    let text = text.trim();
-    SecretKey::from_pkcs8_pem(text)
-        .or_else(|_| SecretKey::from_sec1_pem(text))
-        .map_err(|_| "not a private key the vault takes: a P-256 key as a PEM file (a secp256k1 WIF key is not taken yet)".to_string())
+/// A key the vault signs with.
+#[derive(Clone)]
+enum Key {
+    P256(SecretKey),
+    /// secp256k1, and whether its public key is written compressed.
+    K1(k256::SecretKey, bool),
 }
 
-fn public_pem(key: &SecretKey) -> Result<String, String> {
-    key.public_key().to_public_key_pem(LineEnding::LF).map_err(|_| "the public key".to_string())
+/// The signing key a key's text describes: a PEM PKCS #8 or SEC1 document
+/// of a P-256 or a secp256k1 key, or a secp256k1 key in WIF.
+fn signing_key(text: &str) -> Result<Key, String> {
+    let text = text.trim();
+    if wif::looks_like_wif(text) {
+        let key = wif::wif_decode(text).map_err(|e| format!("not a WIF key: {e}"))?;
+        let secret = k256::SecretKey::from_slice(&key.secret).map_err(|_| "not a WIF key: not a secp256k1 key".to_string())?;
+        return Ok(Key::K1(secret, key.compressed));
+    }
+    if let Ok(key) = SecretKey::from_pkcs8_pem(text).or_else(|_| SecretKey::from_sec1_pem(text)) {
+        return Ok(Key::P256(key));
+    }
+    {
+        use k256::pkcs8::DecodePrivateKey;
+        if let Ok(key) = k256::SecretKey::from_pkcs8_pem(text).or_else(|_| k256::SecretKey::from_sec1_pem(text)) {
+            // The form of the point the file holds, if it holds one.
+            let compressed = match p256::pkcs8::der::Document::from_pem(text) {
+                Ok((_, document)) => {
+                    let der = document.as_bytes();
+                    let has = |point: &[u8]| der.windows(point.len()).any(|w| w == point);
+                    let public = key.public_key();
+                    !has(&k1_point(&public, false)) && has(&k1_point(&public, true))
+                }
+                Err(_) => false,
+            };
+            return Ok(Key::K1(key, compressed));
+        }
+    }
+    Err("not a private key the vault takes: a P-256 or secp256k1 key as a PEM file, or a secp256k1 key in WIF".to_string())
+}
+
+fn k1_point(public: &k256::PublicKey, compressed: bool) -> Vec<u8> {
+    use k256::elliptic_curve::sec1::ToEncodedPoint;
+    public.to_encoded_point(compressed).as_bytes().to_vec()
+}
+
+impl Key {
+    /// The public key as a DER SubjectPublicKeyInfo: what a claim holds.
+    fn spki(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Key::P256(key) => Ok(key.public_key().to_public_key_der().map_err(|_| "the public key".to_string())?.as_bytes().to_vec()),
+            Key::K1(key, compressed) => {
+                // SEQUENCE { SEQUENCE { ecPublicKey, secp256k1 }, BIT STRING point }
+                let point = k1_point(&key.public_key(), *compressed);
+                let mut der = vec![0x30, (18 + 3 + point.len()) as u8];
+                der.extend_from_slice(&[0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a]);
+                der.extend_from_slice(&[0x03, (point.len() + 1) as u8, 0x00]);
+                der.extend_from_slice(&point);
+                Ok(der)
+            }
+        }
+    }
+
+    fn public_pem(&self) -> Result<String, String> {
+        let document = p256::pkcs8::der::Document::try_from(self.spki()?).map_err(|_| "the public key".to_string())?;
+        document.to_pem("PUBLIC KEY", LineEnding::LF).map_err(|_| "the public key".to_string())
+    }
+
+    /// r and s, 64 bytes, s in the lower half of the order (the chain
+    /// takes no other).
+    fn sign(&self, digest: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Key::P256(key) => {
+                let signature: Signature = SigningKey::from(key).sign_prehash(digest).map_err(|_| "signing".to_string())?;
+                Ok(signature.normalize_s().unwrap_or(signature).to_bytes().to_vec())
+            }
+            Key::K1(key, _) => {
+                let signature: k256::ecdsa::Signature =
+                    k256::ecdsa::SigningKey::from(key).sign_prehash(digest).map_err(|_| "signing".to_string())?;
+                Ok(signature.normalize_s().unwrap_or(signature).to_bytes().to_vec())
+            }
+        }
+    }
+
+    /// The key in another form: `pem` (PKCS #8) or `wif`.
+    fn text_as(&self, form: &str) -> Result<String, String> {
+        match (self, form) {
+            (Key::P256(key), "pem") => Ok(key.to_pkcs8_pem(LineEnding::LF).map_err(|_| "writing the key".to_string())?.to_string()),
+            (Key::K1(key, compressed), "pem") => {
+                // PKCS #8 around a SEC1 key that holds its public key with
+                // the point in THIS key's form, so that the file read
+                // again is the same key with the same public key bytes.
+                let point = k1_point(&key.public_key(), *compressed);
+                let mut ec = vec![0x02, 0x01, 0x01, 0x04, 0x20];
+                ec.extend_from_slice(&key.to_bytes());
+                ec.extend_from_slice(&[0xa1, (point.len() + 3) as u8, 0x03, (point.len() + 1) as u8, 0x00]);
+                ec.extend_from_slice(&point);
+                let mut inner = vec![0x02, 0x01, 0x00];
+                inner.extend_from_slice(&[0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a]);
+                inner.extend_from_slice(&[0x04, (ec.len() + 2) as u8, 0x30, ec.len() as u8]);
+                inner.extend_from_slice(&ec);
+                let mut der = vec![0x30];
+                if inner.len() >= 128 {
+                    der.push(0x81);
+                }
+                der.push(inner.len() as u8);
+                der.extend_from_slice(&inner);
+                let document = p256::pkcs8::der::Document::try_from(der).map_err(|_| "writing the key".to_string())?;
+                Ok(document.to_pem("PRIVATE KEY", LineEnding::LF).map_err(|_| "writing the key".to_string())?)
+            }
+            (Key::K1(key, compressed), "wif") => {
+                let secret: [u8; 32] = key.to_bytes().into();
+                wif::wif_encode(&secret, *compressed, wif::WifNetwork::Mainnet).map_err(|e| format!("writing the key: {e}"))
+            }
+            (Key::P256(_), "wif") => Err("only a secp256k1 key has a WIF form; this key is P-256: export it as PEM".to_string()),
+            (_, other) => Err(format!("a key is written as `pem` or `wif`, not `{other}`")),
+        }
+    }
 }
 
 fn decrypt(name: &str, passphrase: &str, file: &[u8]) -> Result<String, String> {
@@ -151,7 +269,7 @@ fn decrypt(name: &str, passphrase: &str, file: &[u8]) -> Result<String, String> 
 /// The vault's state: the keys that are unlocked. Nothing else.
 #[derive(Default)]
 pub struct Vault {
-    unlocked: BTreeMap<String, SecretKey>,
+    unlocked: BTreeMap<String, Key>,
 }
 
 impl Vault {
@@ -183,11 +301,11 @@ impl Vault {
                 let (key, text) = if r.text.trim().is_empty() {
                     let key = SecretKey::from_slice(&seed[..32]).map_err(|_| "making a key: ask again".to_string())?;
                     let text = key.to_pkcs8_pem(LineEnding::LF).map_err(|_| "making a key".to_string())?.to_string();
-                    (key, text)
+                    (Key::P256(key), text)
                 } else {
                     (signing_key(&r.text)?, r.text.trim().to_string())
                 };
-                let public_key = public_pem(&key)?;
+                let public_key = key.public_pem()?;
                 let sealed = cipher(&r.passphrase, salt, ITERATIONS)?
                     .encrypt(Nonce::from_slice(nonce), Payload { msg: text.as_bytes(), aad: r.name.as_bytes() })
                     .map_err(|_| "encrypting".to_string())?;
@@ -208,11 +326,18 @@ impl Vault {
             }
             method::OPEN => {
                 let key = signing_key(&decrypt(&r.name, &r.passphrase, &r.file)?)?;
-                let text = public_pem(&key)?;
+                let text = key.public_pem()?;
                 self.unlocked.insert(r.name.clone(), key);
                 Ok(Reply { text, ..Reply::default() })
             }
-            method::EXPORT => Ok(Reply { text: decrypt(&r.name, &r.passphrase, &r.file)?, ..Reply::default() }),
+            method::EXPORT => {
+                let kept = decrypt(&r.name, &r.passphrase, &r.file)?;
+                let text = match r.text.as_str() {
+                    "" => kept,
+                    form => signing_key(&kept)?.text_as(form)?,
+                };
+                Ok(Reply { text, ..Reply::default() })
+            }
             method::PUBLIC => {
                 let file: KeyFile = serde_json::from_slice(&r.file).map_err(|_| format!("the vault has no key `{}`", r.name))?;
                 Ok(Reply { text: file.public_key, ..Reply::default() })
@@ -220,19 +345,14 @@ impl Vault {
             method::UNLOCKED => Ok(Reply { flag: self.unlocked.contains_key(&r.name), ..Reply::default() }),
             method::SPKI => {
                 let key = self.unlocked.get(&r.name).ok_or_else(|| format!("the key `{}` is locked", r.name))?;
-                let der = key.public_key().to_public_key_der().map_err(|_| "the public key".to_string())?;
-                Ok(Reply { bytes: der.as_bytes().to_vec(), ..Reply::default() })
+                Ok(Reply { bytes: key.spki()?, ..Reply::default() })
             }
             method::SIGN => {
                 let key = self.unlocked.get(&r.name).ok_or_else(|| format!("the key `{}` is locked", r.name))?;
                 if r.bytes.len() != 32 {
                     return Err("what is signed is a SHA-256 digest: 32 bytes".to_string());
                 }
-                let signature: Signature =
-                    SigningKey::from(key).sign_prehash(&r.bytes).map_err(|_| "signing".to_string())?;
-                // The chain takes the s in the lower half of the order only.
-                let signature = signature.normalize_s().unwrap_or(signature);
-                Ok(Reply { bytes: signature.to_bytes().to_vec(), ..Reply::default() })
+                Ok(Reply { bytes: key.sign(&r.bytes)?, ..Reply::default() })
             }
             method::LOCK => {
                 self.unlocked.clear();
@@ -339,6 +459,67 @@ mod tests {
         assert_eq!(copy.text, sealed.text);
         again.handle(&request(method::LOCK, ""));
         assert!(!again.handle(&request(method::UNLOCKED, "alice")).flag);
+    }
+
+    /// A secp256k1 key: secret 1 (its public key is the curve's generator).
+    const WIF_COMPRESSED: &str = "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn";
+    const WIF_UNCOMPRESSED: &str = "5HpHagT65TZzG1PH3CSu63k8DbpvD8s5ip4nEB3kEsreAnchuDf";
+
+    #[test]
+    fn a_secp256k1_key_is_taken_as_wif_and_as_pem_and_signs() {
+        use k256::ecdsa::signature::hazmat::PrehashVerifier;
+        let mut vault = Vault::new();
+        let seal = |vault: &mut Vault, name: &str, text: &str| {
+            vault.handle(&Request { passphrase: "p".into(), text: text.into(), entropy: vec![5; 60], ..request(method::SEAL, name) })
+        };
+        let sealed = seal(&mut vault, "k", WIF_COMPRESSED);
+        assert_eq!(sealed.error, None);
+        assert!(sealed.text.contains("BEGIN PUBLIC KEY"));
+        // The claim's key: secp256k1, the point compressed as the WIF says.
+        let spki = vault.handle(&request(method::SPKI, "k")).bytes;
+        assert_eq!(spki.len(), 56);
+        assert_eq!(&spki[23..], k256::PublicKey::from_sec1_bytes(&spki[23..]).unwrap().to_sec1_bytes().as_ref());
+        assert_eq!(spki[23], 0x02, "the generator's y is even");
+        let other = seal(&mut vault, "u", WIF_UNCOMPRESSED);
+        assert_eq!(vault.handle(&request(method::SPKI, "u")).bytes.len(), 88, "uncompressed, as that WIF says");
+        assert_ne!(other.text, sealed.text);
+        // It signs: 64 bytes, s low, verified under the key.
+        let digest = [7u8; 32];
+        let signed = vault.handle(&Request { bytes: digest.to_vec(), ..request(method::SIGN, "k") });
+        assert_eq!((signed.error, signed.bytes.len()), (None, 64));
+        let signature = k256::ecdsa::Signature::from_slice(&signed.bytes).unwrap();
+        assert!(signature.normalize_s().is_none());
+        let public = k256::PublicKey::from_sec1_bytes(&spki[23..]).unwrap();
+        k256::ecdsa::VerifyingKey::from(public).verify_prehash(&digest, &signature).unwrap();
+
+        // Out as it came in; as PEM; and that PEM taken in is the same key
+        // (a PEM file with no point in it: uncompressed).
+        let export = |vault: &mut Vault, name: &str, form: &str| {
+            vault.handle(&Request { passphrase: "p".into(), text: form.into(), file: match name { "k" => sealed.file.clone(), _ => other.file.clone() }, ..request(method::EXPORT, name) })
+        };
+        assert_eq!(export(&mut vault, "k", "").text, WIF_COMPRESSED);
+        assert_eq!(export(&mut vault, "k", "wif").text, WIF_COMPRESSED);
+        assert_eq!(export(&mut vault, "u", "wif").text, WIF_UNCOMPRESSED);
+        let pem = export(&mut vault, "k", "pem").text;
+        assert!(pem.contains("BEGIN PRIVATE KEY"));
+        let again = seal(&mut vault, "again", &pem);
+        assert_eq!(again.error, None);
+        let exported = vault.handle(&Request { passphrase: "p".into(), text: "wif".into(), file: again.file.clone(), ..request(method::EXPORT, "again") });
+        assert_eq!(exported.text, WIF_COMPRESSED, "the same secret, and the same form of its public key");
+        assert_eq!(again.text, sealed.text);
+        let pem = export(&mut vault, "u", "pem").text;
+        assert_eq!(seal(&mut vault, "again2", &pem).text, other.text, "an uncompressed key stays uncompressed through PEM");
+        assert!(export(&mut vault, "k", "der").error.is_some());
+
+        // A P-256 key has no WIF form, and says so; as PEM it is itself.
+        let made = vault.handle(&Request { passphrase: "p".into(), entropy: (1..=60).collect(), ..request(method::SEAL, "r1") });
+        let as_wif = vault.handle(&Request { passphrase: "p".into(), text: "wif".into(), file: made.file.clone(), ..request(method::EXPORT, "r1") });
+        assert!(as_wif.error.unwrap().contains("only a secp256k1 key has a WIF form"));
+        let as_pem = vault.handle(&Request { passphrase: "p".into(), text: "pem".into(), file: made.file.clone(), ..request(method::EXPORT, "r1") });
+        assert!(as_pem.text.contains("BEGIN PRIVATE KEY"));
+        // What is neither is refused, saying what is taken.
+        assert!(seal(&mut vault, "bad", "5HpHagT65TZzG1PH3CSu63k8DbpvD8s5ip4nEB3kEsreAnchuDg").error.unwrap().contains("WIF"));
+        assert!(seal(&mut vault, "bad", "hello").error.unwrap().contains("secp256k1"));
     }
 
     #[test]
