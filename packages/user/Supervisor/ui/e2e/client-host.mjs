@@ -10,7 +10,7 @@
 // `/client-plugin.wasm` on the sites of tokens2 and symbol.
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
-//   node client-host.mjs [port] [name]
+//   node client-host.mjs <port> [name]
 //
 // Every step asserts what it says and prints PASS or FAIL.
 import fs from "node:fs";
@@ -22,7 +22,12 @@ const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-p
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 
 const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-const port = process.argv[2] ?? "8573";
+// The port is always given: a default would be somebody's chain.
+const port = process.argv[2];
+if (!/^\d+$/.test(port ?? "")) {
+    console.error("usage: node client-host.mjs <port> [name]   (the port of the chain to test against; there is no default)");
+    process.exit(2);
+}
 const A = process.argv[3] ?? `host${rand()}`;
 const root = `psibase.localhost:${port}`;
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -78,6 +83,11 @@ plugin.onState((s) => window.states.push(s));
 for (const name of ["synced", "stale", "balance_changed"])
     plugin.on(name, (args) => window.events.push({ name, args }));
 window.plugin = plugin;
+window.lib = lib;
+window.sessions = [];
+plugin.onSession?.((s) => window.sessions.push(s));
+window.changes = 0;
+plugin.onSessionChanged?.(() => (window.changes += 1));
 window.page1 = { page: { first: 20, after: null, last: null, before: null } };
 window.live = () => new Promise((resolve) => {
     const stop = plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } });
@@ -85,6 +95,16 @@ window.live = () => new Promise((resolve) => {
 window.ready = true;
 </script>`;
 await context.route(`**${HARNESS_PATH}`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: HARNESS }));
+// A page that uses the LEGACY supervisor, to ask it what the host's page is answered without it.
+const LEGACY_HARNESS_PATH = "/__legacy-harness.html";
+const LEGACY_HARNESS = `<!doctype html><meta charset="utf-8"><title>legacy harness</title>
+<body><script type="module">
+import * as lib from "/common/common-lib.js";
+const supervisor = lib.getSupervisor();
+window.accounts = (intf, method, params = []) => supervisor.functionCall({ service: "host", plugin: "accounts", intf, method, params });
+window.ready = true;
+</script>`;
+await context.route(`**${LEGACY_HARNESS_PATH}`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: LEGACY_HARNESS }));
 
 let failed = 0;
 const step = async (label, fn) => {
@@ -94,6 +114,13 @@ const step = async (label, fn) => {
     } catch (e) {
         failed += 1;
         console.log(`FAIL ${label} — ${String(e.message).slice(0, 500)}`);
+        console.log("     at " + page.url());
+        // SHOTS=<dir>: what every tab shows when a step fails.
+        if (process.env.SHOTS)
+            for (const [i, p] of context.pages().entries()) {
+                console.log(`     tab ${i} at ${p.url()}`);
+                await p.screenshot({ path: path.join(process.env.SHOTS, `client-host-fail-${failed}-tab${i}.png`) }).catch(() => undefined);
+            }
         for (const l of log.slice(-12)) console.log("     " + l);
     }
 };
@@ -358,8 +385,167 @@ await step("a host-only frame that speaks other messages: the same, at once", as
 });
 
 await step("the wallet's own page (the legacy path) still shows the balance", async () => {
-    await page.goto(`https://tokens2.${root}/`);
-    await page.waitForFunction(() => /98\.[05]/.test(document.body.innerText), null, { timeout: 60000 });
+    // In a tab of its own, closed afterwards: the steps below go on in the first tab. (The
+    // legacy page has been seen to keep its tab from navigating on for 30 s and more.)
+    const wallet = await context.newPage();
+    try {
+        await wallet.goto(`https://tokens2.${root}/`);
+        await wallet.waitForFunction(() => /98\.[05]/.test(document.body.innerText), null, { timeout: 60000 });
+    } finally {
+        await wallet.close();
+    }
+});
+
+// ---------------------------------------------------------------------
+// WHO IS SIGNED IN, for a page's own chrome: `session()`, `networkName()`,
+// `signInUrls`, and the frame hearing of a change made in another tab.
+const B = `hosb${rand()}`;
+const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
+const sessionOf = (p = page) => p.evaluate(() => window.plugin.session());
+const notAnswered = () => log.filter((l) => /the session is not answered here/.test(l));
+const onTokens2 = (p) => p.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/", { timeout: 60000 });
+/** The page's state says `user`, and it is no longer starting. */
+const enteredAs = (user, p = page) =>
+    p.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status !== "starting" && window.plugin.state().session !== 0, user, { timeout: 30000 });
+const legacyAnswers = async (p) => {
+    await p.goto(`https://tokens2.${root}${LEGACY_HARNESS_PATH}`);
+    await p.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
+    return p.evaluate(async () => ({ user: (await window.accounts("api", "getCurrentUser")) ?? null, accounts: await window.accounts("activeApp", "getConnectedAccounts") }));
+};
+const other = await context.newPage();
+watch(other);
+/** What the second tab and its frames ask for, apart from the first tab's. */
+const otherRequests = [];
+other.on("request", (r) => otherRequests.push(r.url()));
+const otherLoadedLegacy = () => otherRequests.filter((u) => /\/assets\/(main|supervisor|legacy-start)-/.test(u) || (/\/plugin\.wasm|\/[a-z-]+\.wasm/.test(u) && !/client-plugin\.wasm|supervisor\.wasm/.test(u)));
+
+await step("session(): who the app is entered as and the accounts connected to it, answered by the host-only frame with none of the legacy supervisor loaded; the same as the legacy calls answer", async () => {
+    requests.length = 0;
+    log.length = 0;
+    await harness("tokens2");
+    await page.evaluate(() => window.live());
+    const session = await sessionOf();
+    expect(JSON.stringify(session) === JSON.stringify({ user: A, accounts: [A] }), `session() is ${JSON.stringify(session)}`);
+    expect(legacyBundleRequests().length === 0 && legacyPluginRequests().length === 0, `the legacy path was loaded: ${[...legacyBundleRequests(), ...legacyPluginRequests()].slice(0, 3).join(" ")}`);
+    expect(notAnswered().length === 0, notAnswered()[0]);
+    const legacy = await legacyAnswers(other);
+    expect(JSON.stringify(legacy) === JSON.stringify(session), `the legacy calls answer ${JSON.stringify(legacy)}`);
+    return JSON.stringify(session);
+});
+
+await step("networkName(): the host's one stamped query of the branding service; asked again it is answered from the host's memory", async () => {
+    requests.length = 0;
+    const first = await page.evaluate(() => window.plugin.networkName());
+    const again = await page.evaluate(() => window.plugin.networkName());
+    expect(typeof first.name === "string" && first.name.length > 0 && Number.isInteger(first.block), `networkName() is ${JSON.stringify(first)}`);
+    expect(JSON.stringify(again) === JSON.stringify(first), `asked again it is ${JSON.stringify(again)}`);
+    const asked = requests.filter((u) => u === `https://branding.${root}/graphql`).length;
+    // (The page's frame relays; the worker's own requests are not the page's to see. So: none by the page or its frame.)
+    expect(asked === 0, `the page or its frame asked branding ${asked} time(s)`);
+    expect(legacyBundleRequests().length === 0, "the legacy path was loaded for it");
+    return `${JSON.stringify(first)}${first.block ? "" : " (this node does not stamp its answers: block 0)"}`;
+});
+
+await step("signInUrls: the five addresses, for this page's own app", async () => {
+    const urls = await page.evaluate((b) => {
+        const u = window.lib.signInUrls;
+        return { switchTo: u.switchTo(b, "/"), connect: u.connect("/"), logOut: u.logOut(), manage: u.manage("/"), profile: u.profile() };
+    }, B);
+    const want = {
+        switchTo: `${SIGN_IN}?step=account&switch=${B}&app=tokens2&path=%2F`,
+        connect: `${SIGN_IN}?step=account&app=tokens2&path=%2F`,
+        logOut: `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`,
+        manage: `${SIGN_IN}?step=manage&app=tokens2&path=%2F`,
+        profile: `https://homepage.${root}/?account=profile`,
+    };
+    expect(JSON.stringify(urls) === JSON.stringify(want), `they are ${JSON.stringify(urls)}`);
+});
+
+// From here the page that is WATCHED is in the second tab, and the first tab is where the visitor
+// acts (it has the passkey: the virtual authenticator is the first tab's).
+await step("the watched page: a host-only page of tokens2 in the second tab", async () => {
+    otherRequests.length = 0;
+    log.length = 0;
+    await harness("tokens2", other);
+    const state = await other.evaluate(() => window.live());
+    expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
+});
+
+await step(`another account (${B}) is made and entered in ANOTHER tab: this tab's page is attached to the new user's host without a reload, onSession fires, session() says both accounts`, async () => {
+    await other.evaluate(() => { window.marker = "not reloaded"; window.sessions.length = 0; window.changes = 0; });
+    const before = await other.evaluate(() => window.plugin.state());
+    // A passkey is only asked for in the tab that is in front.
+    await page.bringToFront();
+    await page.goto(`${SIGN_IN}?step=account&intent=new&app=tokens2&path=/`);
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
+    await page.fill("#start-name", B);
+    await page.click("#btn-create");
+    await page.click(`button:has-text("Create ${B} with")`, { timeout: 60000 });
+    await onTokens2(page);
+    await enteredAs(B, other);
+    const state = await other.evaluate(() => window.plugin.state());
+    expect(state.session !== before.session, "the page is still on the first user's host");
+    const session = await sessionOf(other);
+    expect(JSON.stringify(session) === JSON.stringify({ user: B, accounts: [A, B] }), `session() is ${JSON.stringify(session)}`);
+    const told = await other.evaluate(() => ({ marker: window.marker, sessions: window.sessions.length }));
+    expect(told.marker === "not reloaded", "the page was reloaded");
+    expect(told.sessions >= 1, "onSession did not fire");
+    // The new user's plugin answers this page.
+    const got = await other.evaluate(() => window.plugin.call("balances", window.page1));
+    expect(Array.isArray(got.edges), "the new host's plugin did not answer");
+    return `state ${state.status} as ${state.user}; onSession fired ${told.sessions} time(s)`;
+});
+
+await step(`switched back to ${A} in the other tab, by signInUrls.switchTo: the page follows, and session() says so`, async () => {
+    await other.evaluate(() => (window.sessions.length = 0));
+    await page.goto(await other.evaluate((a) => window.lib.signInUrls.switchTo(a, "/"), A));
+    await onTokens2(page);
+    await enteredAs(A, other);
+    const session = await sessionOf(other);
+    expect(JSON.stringify(session) === JSON.stringify({ user: A, accounts: [A, B] }), `session() is ${JSON.stringify(session)}`);
+    expect((await other.evaluate(() => window.marker)) === "not reloaded", "the page was reloaded");
+    const got = await other.evaluate(() => window.plugin.call("balances", window.page1));
+    expect(got.edges.find((e) => e.node.token.id === 1), `${A}'s balances are not answered`);
+});
+
+await step(`${B} is disconnected from the app in the other tab (the user stays ${A}): the page is told session-changed, is NOT moved to another host, and session() has the shorter list`, async () => {
+    await other.evaluate(() => { window.sessions.length = 0; window.changes = 0; });
+    const before = await other.evaluate(() => window.plugin.state().session);
+    await page.goto(`https://tokens2.${root}${LEGACY_HARNESS_PATH}`);
+    await page.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
+    await page.evaluate((b) => window.accounts("activeApp", "disconnect", [b]), B);
+    await other.waitForFunction(() => window.changes > 0, null, { timeout: 20000 });
+    const session = await sessionOf(other);
+    expect(JSON.stringify(session) === JSON.stringify({ user: A, accounts: [A] }), `session() is ${JSON.stringify(session)}`);
+    const now = await other.evaluate(() => ({ session: window.plugin.state().session, sessions: window.sessions.length, changes: window.changes }));
+    expect(now.session === before && now.sessions === 0, `the page was moved to another host (session ${before} -> ${now.session}, onSession ${now.sessions})`);
+    return `session-changed ${now.changes} time(s)`;
+});
+
+await step("logged out of the app in the other tab, by signInUrls.logOut: the page is nobody's, session() says nobody and keeps the connected account", async () => {
+    await page.goto(await other.evaluate(() => window.lib.signInUrls.logOut()));
+    await other.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
+    const session = await sessionOf(other);
+    expect(JSON.stringify(session) === JSON.stringify({ user: null, accounts: [A] }), `session() is ${JSON.stringify(session)}`);
+    expect((await other.evaluate(() => window.marker)) === "not reloaded", "the page was reloaded");
+    expect(notAnswered().length === 0, notAnswered()[0]);
+    // Through all of it (two changes of user, a change of the list, a log-out) the watched page's frame loaded nothing of the legacy supervisor.
+    expect(otherLoadedLegacy().length === 0, `the watched page's frame loaded the legacy path: ${otherLoadedLegacy().slice(0, 3).join(" ")}`);
+});
+
+await step("in the legacy supervisor's frame session() is `unavailable` and networkName() is refused as unavailable: such a page asks the legacy supervisor", async () => {
+    const url = `https://supervisor.${root}/host.html`;
+    await context.route(url, (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "not found" }));
+    try {
+        await harness("tokens2");
+        await page.evaluate(() => window.live());
+        const session = await sessionOf();
+        expect(JSON.stringify(session) === JSON.stringify({ unavailable: true }), `session() is ${JSON.stringify(session)}`);
+        const name = await page.evaluate(() => window.plugin.networkName().then((v) => JSON.stringify(v), (e) => `${e.source}/${e.code}`));
+        expect(name === "host/unavailable", `networkName() gave ${name}`);
+    } finally {
+        await context.unroute(url);
+    }
 });
 
 console.log(failed ? `${failed} FAILED` : "all passed");

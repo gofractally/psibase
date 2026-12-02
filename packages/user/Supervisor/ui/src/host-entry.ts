@@ -11,6 +11,12 @@
 // WHAT IS LOADED WHEN
 //   at once      this file, host/frame.ts and what they import (the device's
 //                record of accounts, the messages), and `/common/chainid`.
+//   when a page  who its app is entered as and the accounts connected to it,
+//   opens, asks  by the session reader (host/session-reader.ts: the same
+//   `session`,   records, read-only, with WebCrypto). No answer is told to
+//   or the       the page as `unavailable`; the legacy path is NOT loaded
+//   store        for it.
+//   changes
 //   if the host  the user's token, by the direct reader (host/token-reader.ts:
 //   asks for it  the legacy store's own records, read-only, with WebCrypto).
 //                Only the FIRST frame of a user is asked.
@@ -25,12 +31,11 @@
 //
 // Nothing here is given to a page: the rules of host/frame.ts hold (the app
 // is read from the origin of the window that posted, never from a message).
-import { CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientPluginRequest } from "@psibase/common-lib/messaging";
+import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientPluginRequest } from "@psibase/common-lib/messaging";
 
 import { createClientPluginHost } from "./host/frame";
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
-import { accountFor } from "./sign-in/device";
 
 /** The network's chain id, as `/common/chainid` answers (host.html asks for it with the script). */
 const chainId: Promise<string> = fetch("/common/chainid", { credentials: "same-origin" }).then((r) => {
@@ -54,10 +59,9 @@ const legacySupervisor = () =>
 
 const host = createClientPluginHost(
     {
-        identity: async (origin) => {
+        identity: async (origin, expected) => {
             const app = serviceFromOrigin(origin);
-            // Who the device's record says the app is entered as: the one frame.ts started the host for.
-            const expected = (app && accountFor(app)) || "";
+            // `expected`: who frame.ts started the asking host for. The reader answers that user's token or nothing.
             if (app && expected) {
                 const read = await readIdentity(app, expected, await chainId, browserEnv());
                 if (read.ok) return read.identity;
@@ -99,4 +103,6 @@ window.addEventListener("message", (event) => {
 
 // The page waits for this before it opens its channel. It says nothing but
 // that this is the host-only frame and which messages it speaks.
-if (window.parent !== window) window.parent.postMessage({ type: CLIENT_HOST_READY, protocol: CLIENT_HOST_PROTOCOL }, "*");
+// `answers`: what this frame answers besides protocol 1's requests (a page asks only for what is named).
+if (window.parent !== window)
+    window.parent.postMessage({ type: CLIENT_HOST_READY, protocol: CLIENT_HOST_PROTOCOL, answers: [...CLIENT_HOST_ANSWERS] }, "*");

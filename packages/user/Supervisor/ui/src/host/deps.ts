@@ -43,6 +43,22 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         const token = env.token();
         return token ? { Authorization: `Bearer ${token}` } : {};
     };
+    const post = async (app: string, contentType: string, body: Uint8Array, tellRefused: boolean) => {
+        const res = await fetch(env.sibling(app, "/graphql"), {
+            method: "POST",
+            headers: { "Content-Type": contentType, ...authorized() },
+            body: body as BodyInit,
+        });
+        if (res.status === 401 || res.status === 403) {
+            if (tellRefused) env.refused?.();
+            throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
+        }
+        if (!res.ok)
+            throw new Error(failure("refused", `the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`));
+        // The block the answer is as of, where the node says it (gofractally/psibase#2357).
+        const block = Number(res.headers.get("Psibase-Block") ?? 0);
+        return { body: new Uint8Array(await res.arrayBuffer()), block: Number.isSafeInteger(block) && block > 0 ? block : 0 };
+    };
     return {
         user,
         chain,
@@ -55,20 +71,10 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
             return res.ok ? res : undefined;
         },
-        query: async (app, contentType, body) => {
-            const res = await fetch(env.sibling(app, "/graphql"), {
-                method: "POST",
-                headers: { "Content-Type": contentType, ...authorized() },
-                body: body as BodyInit,
-            });
-            if (res.status === 401 || res.status === 403) {
-                env.refused?.();
-                throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
-            }
-            if (!res.ok)
-                throw new Error(failure("refused", `the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`));
-            return new Uint8Array(await res.arrayBuffer());
-        },
+        query: async (app, contentType, body) => (await post(app, contentType, body, true)).body,
+        // The host's own question (the network's name): a refusal of it fails that question and
+        // does not put the user's sign-in in doubt (a guest without a token is refused it).
+        stamped: (app, contentType, body) => post(app, contentType, body, false),
         submit: env.submit,
         socket: {
             codec: socketCodec,
