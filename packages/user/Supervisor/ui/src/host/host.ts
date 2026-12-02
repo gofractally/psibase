@@ -529,6 +529,13 @@ export class ClientHost {
                         .then(() => this.deps.submit(request))
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
+                            // THIS BLOCK IS OF A FIRST PUSH, ALWAYS: the node names a LATER block when a transaction
+                            // already applied is pushed again (gofractally/psibase#2368, item 2), and a receipt's
+                            // block must not be taken from such a reply. The browser host has no path that sends a
+                            // transaction twice: it re-sends no refusal, and the key store's side refuses a second
+                            // push for one request (supervisor.ts, hostSubmit's guard: "one transaction is sent for
+                            // a client plugin's request, not two"). Whoever adds a re-send must keep the block of
+                            // the first reply that named one.
                             const whole = (n: unknown) => (Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : 0);
                             const number = whole(block);
                             const from = number || whole(floor);

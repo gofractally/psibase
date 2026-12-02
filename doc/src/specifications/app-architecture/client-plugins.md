@@ -960,7 +960,9 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   read or an event already showed it; otherwise the event socket's blocks say it, or one
   small stamped request of the supervisor's own origin, asked again as `read_at` asks, and
   at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
-  blind from the browser. *A host transaction waits for application, not
+  blind from the browser, and no transaction is pushed twice: so a receipt's block is always
+  that of a first push (a node names a later block when a transaction already applied is
+  pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). *A host transaction waits for application, not
   for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
   the transaction is in a block; finality is a later status), and that is the reply on
   which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read
