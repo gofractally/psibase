@@ -15,6 +15,7 @@ dependencies = [
 [[package]]
 name = "adb"
 version = "0.1.0"
+source = "git+https://github.com/gofractally/psitri.git?rev=e52df935#e52df935e3cf93a5962898052e21371e9bd369cf"
 
 [[package]]
 name = "addcheckinit"
@@ -4059,6 +4060,7 @@ dependencies = [
 [[package]]
 name = "psitri"
 version = "0.1.0"
+source = "git+https://github.com/gofractally/psitri.git?rev=e52df935#e52df935e3cf93a5962898052e21371e9bd369cf"
 dependencies = [
  "adb",
  "sal",
@@ -4598,13 +4600,16 @@ dependencies = [
 [[package]]
 name = "sal"
 version = "0.1.0"
+source = "git+https://github.com/gofractally/psitri.git?rev=e52df935#e52df935e3cf93a5962898052e21371e9bd369cf"
 dependencies = [
  "libc",
+ "xxhash-rust",
 ]
 
 [[package]]
 name = "sal_art_ref"
 version = "0.1.0"
+source = "git+https://github.com/gofractally/psitri.git?rev=e52df935#e52df935e3cf93a5962898052e21371e9bd369cf"
 dependencies = [
  "sal",
 ]
@@ -6994,6 +6999,12 @@ name = "writeable"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e9df38ee2d2c3c5948ea468a8406ff0db0b29ae1ffde1bcf20ef305bcc95c51"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yoke"

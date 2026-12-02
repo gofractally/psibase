@@ -434,7 +434,7 @@ fn read_value(
                 continue;
             }
             match list.subtree()? {
-                Some(tree) => roots[i as usize] = retain(state, tree),
+                Some(tree) => roots[i as usize] = retain(state, tree.share()),
                 None => return Err(Error::runtime("invalid owned root-list entry")),
             }
         }
@@ -1325,8 +1325,8 @@ impl Database {
                 {
                     return Err(Error::runtime("psibase manifest identity mismatch"));
                 }
-                top = retain(&state, reader.get_root(TOP_ROOT_INDEX)?);
-                local = retain(&state, reader.get_root(LOCAL_ROOT_INDEX)?);
+                top = retain(&state, reader.get_root(TOP_ROOT_INDEX)?.share());
+                local = retain(&state, reader.get_root(LOCAL_ROOT_INDEX)?.share());
             } else {
                 let writer = state.writer()?;
                 if fresh {

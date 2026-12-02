@@ -604,20 +604,11 @@ fn a_manifest_without_the_identity_is_refused() {
 #[test]
 fn durability_levels() {
     let base = Scratch::new("durability");
-    // What the C++ configures for a flushed store (checksum_on_commit) the
-    // Rust engine refuses; nothing is left behind by the refusal.
-    let mut flushed = config();
-    flushed.sync = Durability::Flush;
-    let refused = Database::open(&base.join("checksummed"), &flushed, OpenMode::CreateNew);
-    assert!(
-        refused.is_err(),
-        "the engine accepted checksum_on_commit: remove allow_sync_without_checksums"
-    );
-    assert!(!base.join("checksummed").exists());
+    // A flushed store is opened as the C++ configures it, with
+    // checksum_on_commit (the engine refused that before psitri e52df935).
     for (name, sync) in [("flush", Durability::Flush), ("full", Durability::Full)] {
         let mut cfg = config();
         cfg.sync = sync;
-        cfg.allow_sync_without_checksums = true;
         let path = base.join(name);
         {
             let db = Database::open(&path, &cfg, OpenMode::CreateNew).unwrap();
@@ -705,9 +696,9 @@ fn engine_environment_overrides_are_refused_before_a_store_is_opened() {
 }
 
 #[test]
-fn a_store_that_was_not_closed_is_refused_and_left_as_it_is() {
-    // The C++ engine recovers such a store on a read-write open. The Rust
-    // engine has no recovery: both opens are refused, and nothing is touched.
+fn a_store_that_was_not_closed_is_recovered_by_a_read_write_open() {
+    // As the C++: a read-only open refuses such a store and changes nothing;
+    // a read-write open recovers it.
     let base = Scratch::new("unclean");
     let path = base.join("db");
     {
@@ -724,11 +715,13 @@ fn a_store_that_was_not_closed_is_refused_and_left_as_it_is() {
         message(Database::open(&path, &config(), OpenMode::ReadOnly)),
         "database was not shut down cleanly; open it read-write once to recover it"
     );
-    let refused = Database::open(&path, &config(), OpenMode::ReadWrite);
-    assert!(
-        matches!(&refused, Err(Error::Engine(_))),
-        "the engine recovered an unclean store: {}",
-        message(refused)
-    );
     assert_eq!(digest(&path), before, "a refused open changed the store");
+    {
+        let db = Database::open(&path, &config(), OpenMode::ReadWrite).unwrap();
+        let w = db.start_write_session();
+        assert_eq!(get(&w, &w.get_top_root(), b"key"), b"value");
+    }
+    // Closed cleanly now: a read-only open reads it.
+    let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
+    drop(db);
 }
