@@ -6225,6 +6225,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea2f10b9bb0928dfb1b42b65e1f9e36f7f54dbdf08457afefb38afcdec4fa2bb"
 
 [[package]]
+name = "www-cli-view"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+ "www-client-api",
+]
+
+[[package]]
+name = "www-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "www-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+ "www-client-api",
+]
+
+[[package]]
 name = "xxhash-rust"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -188,6 +188,14 @@ impl Server {
                 write_private(&path, &reply.file)?;
                 Answer { text: reply.text, ..Answer::default() }
             }
+            // A key is put aside, not destroyed: its file is renamed, so
+            // that it is no longer a key of the vault under that name.
+            "put_aside" => {
+                let path = self.key_path(&ask.name)?;
+                let aside = self.home.path(format!("keys/{}.aside-{}", ask.name, std::process::id()));
+                std::fs::rename(&path, &aside).with_context(|| format!("the vault has no key `{}`", ask.name))?;
+                Answer::default()
+            }
             "unlock" => {
                 let file = self.file(&ask.name)?;
                 let reply = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::OPEN) })?;
@@ -351,6 +359,10 @@ impl VaultClient {
     /// as `pem` or `wif`.
     pub fn export(&self, name: &str, passphrase: &str, form: &str) -> Result<String> {
         Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: form.to_string(), ..Self::named("export", name) })?.text)
+    }
+    /// Takes a key out of the vault's list (its file is kept, renamed).
+    pub fn put_aside(&self, name: &str) -> Result<()> {
+        self.ask(Self::named("put_aside", name)).map(|_| ())
     }
     pub fn public_key(&self, name: &str) -> Result<String> {
         Ok(self.ask(Self::named("public", name))?.text)

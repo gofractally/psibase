@@ -9,6 +9,7 @@
 #   <out>/shop/cli.view.wasm           rust/clpsi/tests/echo-view           (wasm32-unknown-unknown)
 #   <out>/symbol|nft|sites|profiles/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
 #   <out>/symbol|profiles/cli.view.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
+#   <out>/www/client-plugin.wasm, cli.view.wasm   packages/user/Www/client-plugin, cli-view   (wasm32-unknown-unknown)
 #   <out>/supervisor.wasm              rust/psibase_broker                  (wasm32-unknown-unknown)
 #   <out>/vault.wasm                   rust/psibase_vault                   (wasm32-unknown-unknown; also beside clpsi)
 #
@@ -35,14 +36,17 @@ cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rus
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
     cargo build --release -p tokens2-client-plugin -p symbol-client-plugin -p nft-client-plugin \
         -p sites-client-plugin -p profiles-client-plugin --target wasm32-wasip1)
+# The landing page: no chain crate in it, so no WASI.
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
-    cargo build --release -p tokens2-cli-view -p symbol-cli-view -p profiles-cli-view --target wasm32-unknown-unknown)
+    cargo build --release -p www-client-plugin --target wasm32-unknown-unknown)
+(cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
+    cargo build --release -p tokens2-cli-view -p symbol-cli-view -p profiles-cli-view -p www-cli-view --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-plugin" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-view" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
 
-mkdir -p "$OUT/tokens2" "$OUT/echo" "$OUT/shop" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles"
+mkdir -p "$OUT/tokens2" "$OUT/echo" "$OUT/shop" "$OUT/www" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles"
 for app in symbol nft sites profiles; do
     cp "$TARGET/user/wasm32-wasip1/release/${app}_client_plugin.wasm" "$OUT/$app/client-plugin.wasm"
 done
@@ -50,6 +54,8 @@ cp "$TARGET/user/wasm32-wasip1/release/tokens2_client_plugin.wasm" "$OUT/tokens2
 cp "$TARGET/user/wasm32-unknown-unknown/release/tokens2_cli_view.wasm" "$OUT/tokens2/cli.view.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/symbol_cli_view.wasm" "$OUT/symbol/cli.view.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/profiles/cli.view.wasm"
+cp "$TARGET/user/wasm32-unknown-unknown/release/www_client_plugin.wasm" "$OUT/www/client-plugin.wasm"
+cp "$TARGET/user/wasm32-unknown-unknown/release/www_cli_view.wasm" "$OUT/www/cli.view.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/client-plugin.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/client-plugin.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/shop/cli.view.wasm"

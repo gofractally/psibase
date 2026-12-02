@@ -434,6 +434,37 @@ impl ApiHandler for Tokens2 {
         Ok(state::summary())
     }
 
+    async fn card(&self) -> Result<psibase_client_plugin::card::Card> {
+        use psibase_client_plugin::card::{self, Card};
+        // The user's own summary, on the user's own home: for the landing
+        // page and this app's view, without a question; nobody else.
+        if !card::for_this_caller() {
+            return Err(Error::new("a card is for the landing page; another app asks for balances with balances_of_user"));
+        }
+        let mut card = Card { title: "Wallet".to_string(), ..Card::default() };
+        if host::user().is_empty() {
+            card.lines.push("Sign in to see what you hold".to_string());
+            return Ok(card);
+        }
+        state::ready().await?;
+        let rows = Table::<Balance>::new().range(Page::first(2)).await?;
+        let tokens = tokens_of(rows.nodes().map(|b| b.token_id)).await?;
+        for balance in rows.nodes() {
+            card.lines.push(format!("{} {}", balance.amount, label(&tokens, balance.token_id)));
+        }
+        if card.lines.is_empty() {
+            card.lines.push("You hold no tokens yet".to_string());
+        } else if rows.page_info.has_next_page {
+            card.lines.push("and more".to_string());
+        }
+        let summary = state::summary();
+        let plus = if summary.more_waiting { "+" } else { "" };
+        if summary.waiting_for_me > 0 {
+            card.notice = format!("{}{plus} waiting for you to accept", summary.waiting_for_me);
+        }
+        Ok(card)
+    }
+
     async fn balances(&self, page: Page) -> Result<Connection<api::BalanceLine>> {
         state::ready().await?;
         let block = state::block();

@@ -10,7 +10,7 @@ network, the user's keys and the terminal.
 ```sh
 clpsi -a https://psibase.example key import alice.pem --name alice   # into the vault, under a passphrase
 clpsi -a https://psibase.example login alice                         # the node gives a token; remembered
-clpsi                                                                # the home screen: your apps; open one, F1 comes back
+clpsi                                                                # the landing page (the app www): sign in, your apps as cards; Enter opens one, F1 comes back
 clpsi apps                                                           # which apps have a client plugin, a terminal view
 clpsi tokens2                                                        # the wallet, full screen
 clpsi describe tokens2                                               # methods, events, tables (from the module's schema)
@@ -49,6 +49,7 @@ subscriptions with a query it does not answer.
 | `tui.rs` | the terminal itself (crossterm), and the headless mode |
 | `reflect.rs` | `call`, `describe` (`--typescript`: the types a web view is checked with), `session`: a plugin with no view, by its schema |
 | `apps.rs` | where modules come from: the app's site, or `--dev` |
+| `signin.rs` | signing in: clpsi's own screen, reached from a view's `sign_in` (the landing page's "Sign in"). An account whose key is in the vault, or an account name and a key file; the node says whether the key is the account's. Its first entry, signing in through the browser, is one function still to be written |
 
 ## Build
 

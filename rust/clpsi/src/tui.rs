@@ -50,12 +50,23 @@ pub struct App {
     size: (u16, u16),
     selected: usize,
     typed: String,
+    /// The landing page: the app whose view is "home" (the network's
+    /// `www`), if this client can show it. Without one, clpsi's own list.
+    home: Option<String>,
+    /// The client's own sign-in screen, while it is shown.
+    signin: Option<crate::signin::SignIn>,
 }
 
 impl App {
     /// `first`: the app to open at once; none: the home screen.
     pub fn start(driver: Driver, first: Option<&str>, available: Vec<String>, network: &str, size: (u16, u16)) -> Result<App> {
         let mut driver = driver;
+        // The landing page is an app; the others are what it lists.
+        let landing = psibase_client_plugin::card::LANDING;
+        let home = available.iter().any(|app| app == landing).then(|| landing.to_string());
+        let available: Vec<String> = available.into_iter().filter(|app| app != landing).collect();
+        driver.listed = available.clone();
+        let direct = first.is_some() && home.is_none();
         // A terminal is open: a view can be brought to the front.
         driver.can_present = true;
         let mut app = App {
@@ -63,7 +74,7 @@ impl App {
             available,
             open: Vec::new(),
             front: None,
-            direct: first.is_some(),
+            direct,
             home_selected: 0,
             notice: String::new(),
             presenting: None,
@@ -72,9 +83,12 @@ impl App {
             size,
             selected: 0,
             typed: String::new(),
+            home,
+            signin: None,
         };
-        if let Some(service) = first {
-            app.open(service)?;
+        match first {
+            Some(service) => app.open(service)?,
+            None => app.go_home(),
         }
         Ok(app)
     }
@@ -93,6 +107,7 @@ impl App {
             // notice is shown on the frame while the app is in the background.
             self.driver.broker.listen(service);
             self.open.push(service.to_string());
+            self.driver.open_apps = self.open.clone();
         }
         self.front = Some(service.to_string());
         self.notice.clear();
@@ -100,6 +115,18 @@ impl App {
         self.driver.broker.notify(&view_address(service), "resize", psio::to_pssz(&(cols, rows)));
         self.settle();
         Ok(())
+    }
+
+    /// Back to the landing page (the app that is home), or to clpsi's own
+    /// list where the network has none this client can show.
+    fn go_home(&mut self) {
+        self.front = None;
+        if let Some(home) = self.home.clone() {
+            if let Err(error) = self.open(&home) {
+                self.notice = format!("{home} could not be opened: {error:#}");
+                self.home = None;
+            }
+        }
     }
 
     fn view(&self) -> Option<String> {
@@ -121,6 +148,19 @@ impl App {
             if let Ok((text,)) = psio::from_pssz::<(String,)>(&message.body) {
                 self.notice = format!("{app}: {text}");
             }
+        }
+        // A view asked the client to open an app, or for the sign-in screen.
+        if let Some(app) = self.driver.open_request.take() {
+            let known = self.driver.listed.contains(&app) || self.home.as_deref() == Some(app.as_str());
+            if !known {
+                self.notice = format!("{app} has no view for a terminal");
+            } else if let Err(error) = self.open(&app) {
+                self.notice = format!("{app} could not be opened: {error:#}");
+                self.go_home();
+            }
+        }
+        if let Some(then) = self.driver.sign_in_request.take() {
+            self.signin = Some(crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then));
         }
         // A module changed on the network. Its plugin was started again by
         // the driver; the view is started again here, so that it reads
@@ -185,10 +225,11 @@ impl App {
             if self.presenting.as_ref().map_or(false, |(p, _)| p.app == done) {
                 // The user left the presented view without deciding.
                 self.leave_presentation();
-            } else if self.direct {
+            } else if self.direct || self.home.as_deref() == Some(done.as_str()) {
+                // The app clpsi was started for, or the landing page: out.
                 self.driver.quit = true;
             } else if self.front.as_deref() == Some(done.as_str()) {
-                self.front = None;
+                self.go_home();
             }
         }
     }
@@ -209,6 +250,22 @@ impl App {
     pub async fn step(&mut self, limit: Duration) -> bool {
         let handled = self.driver.step(limit).await;
         self.settle();
+        // The sign-in screen has something to ask the node.
+        if let Some(attempt) = self.signin.as_mut().and_then(|signin| signin.attempt.take()) {
+            let result = self.driver.try_sign_in(&attempt.account, &attempt.key).await;
+            if let Some(signin) = self.signin.as_mut() {
+                match result {
+                    Ok(()) => {
+                        signin.succeeded();
+                        // One user per broker: this session ends, the next is theirs.
+                        self.driver.switch = Some(Some(attempt.account));
+                        self.driver.quit = true;
+                    }
+                    Err(error) => signin.failed(format!("{error:#}"), self.driver.vault()),
+                }
+            }
+            return true;
+        }
         handled
     }
 
@@ -228,6 +285,13 @@ impl App {
     /// clpsi's own (F1: the home screen); otherwise to the view in front.
     pub fn key(&mut self, key: Key) {
         let Some(question) = self.driver.question() else {
+            // The client's own sign-in screen takes every key while shown.
+            if let Some(signin) = self.signin.as_mut() {
+                if let crate::signin::Step::Leave = signin.key(&key, self.driver.vault()) {
+                    self.signin = None;
+                }
+                return;
+            }
             if key.code == "F1" && self.presenting.is_some() {
                 // Out of the presented view, undecided.
                 self.leave_presentation();
@@ -235,7 +299,7 @@ impl App {
                 return;
             }
             if key.code == "F1" && !self.direct {
-                self.front = None;
+                self.go_home();
                 return;
             }
             match self.view() {
@@ -324,7 +388,7 @@ impl App {
     }
 
     pub fn mouse(&mut self, kind: &str, x: u16, y: u16) {
-        if self.driver.question().is_some() {
+        if self.driver.question().is_some() || self.signin.is_some() {
             return;
         }
         let (vx, vy, cols, rows) = screen::view_region(self.size.0, self.size.1);
@@ -379,7 +443,13 @@ impl App {
 
     pub fn grid(&self) -> Grid {
         let home;
-        let (name, frame, hint) = match &self.front {
+        let (name, frame, hint) = match (&self.signin, &self.front) {
+            (Some(signin), _) => {
+                let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                home = signin.frame(cols, rows);
+                ("sign in", Some(&home), signin.hint())
+            }
+            (None, front) => match front {
             Some(service) => (
                 service.as_str(),
                 self.driver.frames.get(service),
@@ -389,6 +459,7 @@ impl App {
                 home = self.home();
                 ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
             }
+            },
         };
         let chrome = Chrome {
             app: name,
@@ -401,10 +472,12 @@ impl App {
             presenting: self.presenting.as_ref().map(|(p, _)| (p.asker.as_str(), p.app.as_str())),
             leave: if self.presenting.is_some() {
                 "F1 back, undecided"
-            } else if self.direct || self.front.is_none() {
+            } else if self.signin.is_some() {
+                "Esc back  Ctrl-C leaves"
+            } else if self.direct || self.front.is_none() || self.front == self.home {
                 "Ctrl-C leaves"
             } else {
-                "F1 apps  Ctrl-C leaves"
+                "F1 home  Ctrl-C leaves"
             },
             question: self.driver.question(),
             selected: self.selected,

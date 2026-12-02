@@ -150,6 +150,18 @@ pub fn query_as(content_type: impl Into<String>, body: Vec<u8>) -> Call<Vec<u8>>
     proxy().query(Query { content_type: content_type.into(), body })
 }
 
+/// The content type of a subscription that asks nothing of any service:
+/// the chain's head. The host answers at once with the head it knows (an
+/// [`Update`] whose answer is empty; block 0 if it knows none yet) and
+/// then says each new block. It needs no account: it is how a plugin whose
+/// app has no service of its own to ask shows that the network is alive.
+pub const HEAD: &str = "application/x-psibase-head";
+
+/// The chain's head, block after block. See [`HEAD`].
+pub fn subscribe_head() -> Stream<Update> {
+    api::Proxy(Streaming::new(HOST)).subscribe(Query { content_type: HEAD.to_string(), body: Vec::new() })
+}
+
 /// The query's answer, then the service's events after it. See [`Update`].
 pub fn subscribe(query: impl Into<String>) -> Stream<Update> {
     api::Proxy(Streaming::new(HOST)).subscribe(Query::graphql(query))
