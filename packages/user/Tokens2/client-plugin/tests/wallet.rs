@@ -253,14 +253,30 @@ fn another_apps_plugin_may_not_give_the_wallets_commands() {
     assert!(psio::from_pssz::<String>(&reply.body).unwrap().contains("shop may not"));
 }
 
-#[test]
-fn a_list_goes_on_at_the_node_past_the_first_page() {
-    // The service says alice holds more than the page it answered.
+/// The wallet's first answer with one of its lists said to have more.
+fn started_with_more(list_with_more: &str) -> u64 {
     let subscription = start();
-    let first_page = SNAPSHOT.replacen(r#""pageInfo":{"hasNextPage":false}"#, r#""pageInfo":{"hasNextPage":true}"#, 1);
+    let needle = format!(r#""{list_with_more}":{{"edges":["#);
+    let at = SNAPSHOT.find(&needle).expect("the list");
+    let end = at + SNAPSHOT[at..].find(r#""pageInfo":{"hasNextPage":false}"#).expect("its page info");
+    let mut first_page = SNAPSHOT.to_string();
+    first_page.replace_range(end..end + r#""pageInfo":{"hasNextPage":false}"#.len(), r#""pageInfo":{"hasNextPage":true}"#);
     let update = host::Update { block: 40, answer: Some(first_page.into_bytes()), events: vec![] };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     sent();
+    subscription
+}
+
+fn query_of(envelope: &Envelope) -> String {
+    String::from_utf8(psio::from_pssz::<args::query>(&envelope.body).unwrap().request.body).unwrap()
+}
+
+const CAT: &str = r#""token":{"id":7,"precision":2,"flags":0,"nft":9,"issued":"1000","burned":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}"#;
+
+#[test]
+fn a_list_goes_on_at_the_node_after_what_the_view_holds() {
+    // The service says alice holds more than the page it answered.
+    started_with_more("holdings");
     let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
     assert!(summary.more_balances && summary.balances == 1, "the count is of the first page, and says there are more");
     // The table's page ends where the table does, and says where to go on.
@@ -269,119 +285,107 @@ fn a_list_goes_on_at_the_node_past_the_first_page() {
     assert!(page.page_info.has_next_page);
     assert_eq!(page.page_info.end_cursor, "n:0:");
 
-    // Going on: where the node's first page ends is the node's to say...
+    // Going on: ONE query, for the rows after the last key the view holds
+    // (token 1): where that is needs no asking.
     let next = Page::after(10, page.page_info.end_cursor.clone());
     broker::request(plugin, VIEW, 901, "balances", psio::to_pssz(&(next,)));
-    let query = |envelope: &Envelope| String::from_utf8(psio::from_pssz::<args::query>(&envelope.body).unwrap().request.body).unwrap();
     let asked = one(sent(), "query");
-    assert_eq!(query(&asked), r#"query { holdings(user: "alice", first: 100) { pageInfo { hasNextPage endCursor } } }"#);
-    let end = br#"{"data":{"holdings":{"pageInfo":{"hasNextPage":true,"endCursor":"1"}}}}"#.to_vec();
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&end));
-    // ...then the rows after it, from the same connection.
-    let asked = one(sent(), "query");
-    assert!(query(&asked).starts_with(r#"query { holdings(user: "alice", first: 10, after: "1") { edges { node { tokenId own "#), "{}", query(&asked));
-    let rows = br#"{"data":{"holdings":{"edges":[{"node":{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],
-        "token":{"id":7,"precision":2,"flags":0,"nft":9,"issued":"1000","burned":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}}}],
-        "pageInfo":{"hasNextPage":false,"endCursor":"7"}},"tokens":[]}}"#
-        .to_vec();
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows));
-    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(901)).expect("the page");
+    let text = query_of(&asked);
+    assert!(text.contains(r#"holdings(user: "alice", first: 10, after: "1")"#) && text.contains("headBlock"), "{text}");
+    let rows = format!(
+        r#"{{"data":{{"holdings":{{"edges":[{{"node":{{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],{CAT}}}}}],
+        "pageInfo":{{"hasNextPage":false}}}},"headBlock":77}}}}"#
+    );
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "query"));
+    let reply = out.into_iter().find(|e| e.in_reply_to == Some(901)).expect("the page");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let page: Connection<api::BalanceLine> = psio::from_pssz(&reply.body).unwrap();
     assert_eq!(page.edges.len(), 1);
     assert_eq!((page.edges[0].node.amount.as_str(), page.edges[0].node.token.symbol.as_str()), ("2.50", "cat"));
     assert!(!page.page_info.has_next_page);
+    assert_eq!(page.block, 77, "stamped with the block it was read at");
     // What was read there is not kept: the tables hold the first page.
     assert_eq!(balances().edges.len(), 1);
-    // Such a list is read forward only, and a cursor that is not the node's is not put in a query.
+    // Such a list is read forward only, and a cursor that is not the service's is not put in a query.
     let back: Result<Connection<api::BalanceLine>, String> = call("balances", psio::to_pssz(&(Page::before(10, "n:0:1"),)));
     assert!(back.unwrap_err().contains("forward"));
     let bad: Result<Connection<api::BalanceLine>, String> = call("balances", psio::to_pssz(&(Page::after(10, "n:0:1\") { x }"),)));
-    assert!(bad.unwrap_err().contains("not a cursor"));
+    assert!(bad.is_err());
+    assert!(sent().iter().all(|e| e.method != "query"));
 }
 
 #[test]
 fn a_node_page_with_no_row_of_the_kind_is_answered_empty_and_not_followed_in_the_same_call() {
     // What is held for alice past the tables: the escrows with rows of
     // their own, then her records (of which only those that keep an escrow
-    // yield a row). A page of records that keeps none is answered as it
+    // yield a row). The view holds the first whole: it is passed over with
+    // no query. A page of records that keeps no escrow is answered as it
     // is: empty, with more to follow. One call never reads on by itself.
-    let subscription = start();
-    let first_page = SNAPSHOT.replacen(r#""pageInfo":{"hasNextPage":false}"#, r#""pageInfo":{"hasNextPage":true}"#, 1);
-    let update = host::Update { block: 40, answer: Some(first_page.into_bytes()), events: vec![] };
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
-    sent();
-    let query = |envelope: &Envelope| String::from_utf8(psio::from_pssz::<args::query>(&envelope.body).unwrap().request.body).unwrap();
-    let page_of = |request: u64| -> Connection<api::Held> {
-        let reply = sent().into_iter().find(|e| e.in_reply_to == Some(request)).expect("the page");
-        assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
-        psio::from_pssz(&reply.body).unwrap()
-    };
+    started_with_more("holdings");
     let table: Connection<api::Held> = call("held_for_me", psio::to_pssz(&(Page::first(10),))).unwrap();
     assert!(table.edges.is_empty() && table.page_info.has_next_page);
     assert_eq!(table.page_info.end_cursor, "n:0:");
-
-    // heldForMe has nothing past its first page: one query, an empty page, and on to the records.
-    broker::request(plugin, VIEW, 910, "held_for_me", psio::to_pssz(&(Page::after(10, "n:0:"),)));
+    broker::request(plugin, VIEW, 911, "held_for_me", psio::to_pssz(&(Page::after(10, "n:0:"),)));
     let asked = one(sent(), "query");
-    assert!(query(&asked).contains("heldForMe("));
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&br#"{"data":{"heldForMe":{"pageInfo":{"hasNextPage":false,"endCursor":null}}}}"#.to_vec()));
-    let page = page_of(910);
-    assert!(page.edges.is_empty() && page.page_info.has_next_page);
-    assert_eq!(page.page_info.end_cursor, "n:1:");
-
-    // A page of records none of which keeps an escrow: two queries, an
-    // empty page with more to follow, and NO third query.
-    broker::request(plugin, VIEW, 911, "held_for_me", psio::to_pssz(&(Page::after(10, "n:1:"),)));
-    let asked = one(sent(), "query");
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&br#"{"data":{"holdings":{"pageInfo":{"hasNextPage":true,"endCursor":"1"}}}}"#.to_vec()));
-    let asked = one(sent(), "query");
-    assert!(query(&asked).contains(r#"holdings(user: "alice", first: 10, after: "1")"#));
-    let rows = br#"{"data":{"holdings":{"edges":[{"node":{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],
-        "token":{"id":7,"precision":2,"flags":0,"nft":9,"issued":"1000","burned":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}}}],
-        "pageInfo":{"hasNextPage":true,"endCursor":"7"}},"tokens":[]}}"#
-        .to_vec();
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows));
+    assert!(query_of(&asked).contains(r#"holdings(user: "alice", first: 10, after: "1")"#), "{}", query_of(&asked));
+    let rows = format!(
+        r#"{{"data":{{"holdings":{{"edges":[{{"node":{{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],{CAT}}}}}],
+        "pageInfo":{{"hasNextPage":true}}}},"headBlock":78}}}}"#
+    );
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
     let out = sent();
     assert!(out.iter().all(|e| e.method != "query"), "the call does not read on by itself");
     let reply = out.into_iter().find(|e| e.in_reply_to == Some(911)).expect("the page");
+    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let page: Connection<api::Held> = psio::from_pssz(&reply.body).unwrap();
     assert!(page.edges.is_empty() && page.page_info.has_next_page);
     assert_eq!(page.page_info.end_cursor, "n:1:7");
 }
 
-/// KNOWN FAULT (the Tokens2 owner's review of pages.rs): a list is
-/// continued after where the node's first page ends NOW, not after what
-/// the tables hold (`View::reach`). 103 waiting transfers, the tables hold
-/// 100 through key K100; five are accepted; the node's first page is now
-/// all 98 with no next page, so the continuation says "no more" and
-/// K101..K103 are in neither. The fix needs `logic::held_through` and
-/// `logic::list_page_query` / `list_page_from_json`, which its owner adds;
-/// then `beyond` starts at the view's own reach and asks nothing to learn
-/// where. Until then this reproduces it.
+/// The fault this replaces: a list was continued after where the node's
+/// first page ends NOW. With rows inside the held stretch gone since, that
+/// page reaches further than the view ever held, and the rows between
+/// were in neither (logic's own test of the same name says it with a
+/// ledger: five wait, the view holds two, one of the two is taken).
 #[test]
-#[ignore = "known fault: a list is continued from the node's first page as it is now, not from the view's reach; fixed when logic.rs has held_through and list_page_query"]
-fn a_list_goes_on_after_what_the_tables_hold_whatever_the_first_page_has_become() {
+fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     let subscription = start();
+    let waits = |tag: &str, amount: &str| {
+        format!(
+            r#"{{"node":{{"tokenId":1,"trustee":"bob","beneficiary":"alice","kind":PENDING,"tag":"{tag}","amount":"{amount}","settings":0,"memo":"","data":"",
+            "token":{{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","burned":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}}}}"#
+        )
+        .replace("PENDING", &tokens2_core::kind::PENDING.to_string())
+    };
+    let (first, second, third) = ("00000000000000000000000000000001", "00000000000000000000000000000002", "00000000000000000000000000000003");
     let first_page = SNAPSHOT.replacen(
         r#""waitingForMe":{"edges":[],"pageInfo":{"hasNextPage":false}}"#,
-        r#""waitingForMe":{"edges":[{"node":{"tokenId":1,"trustee":"bob","beneficiary":"alice","kind":1,"tag":"00000000000000000000000000000064","amount":"10","settings":0,"memo":"","data":"",
-            "token":{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","burned":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],"pageInfo":{"hasNextPage":true}}"#,
+        &format!(r#""waitingForMe":{{"edges":[{},{}],"pageInfo":{{"hasNextPage":true}}}}"#, waits(first, "10"), waits(second, "20")),
         1,
     );
-    assert!(first_page.contains("hasNextPage\":true") || first_page.contains(r#""hasNextPage":true"#));
     let update = host::Update { block: 40, answer: Some(first_page.into_bytes()), events: vec![] };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     sent();
-    // Rows inside the held stretch went since: the node's first page is
-    // now the whole list as far as IT is concerned.
+    let table: Connection<api::PendingTransfer> = call("waiting", psio::to_pssz(&(Page::first(10),))).unwrap();
+    assert_eq!(table.edges.len(), 2);
+    assert_eq!(table.page_info.end_cursor, "n:0:");
+    // Whatever became of the rows the view holds, it goes on after the
+    // last key it EVER held of the list (the second), with that key as the
+    // cursor and nothing asked to learn it.
     broker::request(plugin, VIEW, 920, "waiting", psio::to_pssz(&(Page::after(10, "n:0:"),)));
     let asked = one(sent(), "query");
-    let text = String::from_utf8(psio::from_pssz::<args::query>(&asked.body).unwrap().request.body).unwrap();
-    // Right: the first thing asked is the rows AFTER the last key the
-    // tables hold, with that key as the cursor. (Wrong, today: where the
-    // node's first page ends now.)
-    assert!(text.contains("after:"), "the continuation starts from the view's reach, with no query to learn where: {text}");
+    let text = query_of(&asked);
+    assert!(text.contains(&format!(r#"waitingForMe(user: "alice", first: 10, after: "1/bob/{second}")"#)), "{text}");
+    let rows = format!(r#"{{"data":{{"waitingForMe":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"headBlock":9}}}}"#, waits(third, "30"));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(920)).expect("the page");
+    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+    let page: Connection<api::PendingTransfer> = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(page.edges.iter().map(|e| e.node.tag.as_str()).collect::<Vec<_>>(), [third]);
+    assert_eq!(page.block, 9);
+    assert!(!page.page_info.has_next_page, "the transfers alice sent are held whole: nothing goes on");
 }
 
 #[test]
