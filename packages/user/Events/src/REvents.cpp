@@ -15,6 +15,7 @@
 
 #include "SchemaCache.hpp"
 #include "eventKeys.hpp"
+#include "numericBounds.hpp"
 #include "types.hpp"
 
 using namespace psibase;
@@ -832,16 +833,12 @@ KeyResult double_to_key(const Float& type, double value, std::vector<char>& out)
    }
    else if (type == Float{.exp = 8, .mantissa = 24})
    {
-      auto fvalue = static_cast<float>(value);
-      auto result = KeyResult::exact;
-      psio::to_key(fvalue, out);
-      if (fvalue != value)
-      {
-         result = KeyResult::rounded;
-         if (fvalue < value)
-            ++out.back();
-      }
-      return result;
+      // The first float that is not below the value: its key is the key
+      // of that float, not the key of the float below with a byte changed
+      // (which is no neighbour when that byte is ff, or the float negative)
+      const auto bound = numeric_bounds::floatAtOrAbove(value);
+      psio::to_key(bound.value, out);
+      return bound.above ? KeyResult::rounded : KeyResult::exact;
    }
    abortMessage("Only single and double precision floating-point are supported");
 }
@@ -852,16 +849,11 @@ KeyResult sql_to_key(const Float& type, sqlite3_value* key, std::vector<char>& o
    {
       case SQLITE_INTEGER:
       {
-         auto value  = sqlite3_value_int64(key);
-         auto dvalue = static_cast<double>(value);
-         if (static_cast<sqlite_int64>(dvalue) < value)
-         {
-            dvalue = std::nextafter(dvalue, std::numeric_limits<double>::infinity());
-         }
-         auto result = double_to_key(type, sqlite3_value_int64(key), out);
-         if (static_cast<sqlite_int64>(dvalue) < value)
-            return KeyResult::rounded;
-         return result;
+         // An integer that no double is: the key is that of the first
+         // double above it (SQLite compares the two exactly)
+         const auto bound  = numeric_bounds::doubleAtOrAbove(sqlite3_value_int64(key));
+         const auto result = double_to_key(type, bound.value, out);
+         return bound.above ? KeyResult::rounded : result;
       }
       case SQLITE_FLOAT:
          return double_to_key(type, sqlite3_value_double(key), out);
@@ -889,6 +881,42 @@ KeyResult account_to_key(sqlite3_value* key, std::vector<char>& out)
                              static_cast<std::size_t>(sqlite3_value_bytes(key))};
    psio::to_key(AccountNumber{s}, out);
    return KeyResult::exact;
+}
+
+// Whether the value is the text of an account: of the account the column
+// is sought for with it. A text that is not a name is no account (it
+// would be sought as account zero, the account of the columns that name
+// nobody: what was minted came from nowhere), and equals none.
+bool is_account_name(sqlite3_value* value)
+{
+   if (sqlite3_value_type(value) == SQLITE_NULL)
+      return false;
+   auto s = std::string_view{reinterpret_cast<const char*>(sqlite3_value_text(value)),
+                             static_cast<std::size_t>(sqlite3_value_bytes(value))};
+   return AccountNumber{s}.str() == s;
+}
+
+// A bound on the row number, as SQLite compares a row number with a
+// value: exactly, whatever the value is (numeric_bounds::boundRow has the
+// rule). A text that is a number is that number (a row number has integer
+// affinity). Narrows [low, high]; false: no row is admitted.
+bool boundRowId(char op, sqlite3_value* value, std::uint64_t& low, std::uint64_t& high)
+{
+   using numeric_bounds::ValueKind;
+   switch (sqlite3_value_numeric_type(value))
+   {
+      case SQLITE_NULL:
+         return numeric_bounds::boundRow(op, ValueKind::null, 0, 0, low, high);
+      case SQLITE_INTEGER:
+         return numeric_bounds::boundRow(op, ValueKind::integer, sqlite3_value_int64(value), 0, low,
+                                         high);
+      case SQLITE_FLOAT:
+         // (never a NaN: SQLite has none, a NaN is NULL)
+         return numeric_bounds::boundRow(op, ValueKind::real, 0, sqlite3_value_double(value), low,
+                                         high);
+      default:
+         return numeric_bounds::boundRow(op, ValueKind::other, 0, 0, low, high);
+   }
 }
 
 KeyResult blob_to_key(sqlite3_value* key, std::vector<char>& out)
@@ -961,35 +989,15 @@ int event_filter(sqlite3_vtab_cursor* cursor,
       c->idHigh     = ~std::uint64_t{0};
       c->mergeEof   = true;
       c->parts.clear();
-      bool none = false;
+      // The account: a text that is the name of one. NULL equals nothing,
+      // and neither a number nor a text that is no name is an account; the
+      // empty name is the account of the columns that name nobody, which
+      // is not asked for here.
+      bool none = sqlite3_value_type(argv[0]) != SQLITE_TEXT || !is_account_name(argv[0]) ||
+                  sqlite3_value_bytes(argv[0]) == 0;
       // The bounds on the row number (the first argument is the account)
-      for (int i = 1; i < argc; ++i)
-      {
-         const auto n = sqlite3_value_int64(argv[i]);
-         switch (argTypes[i + 1])
-         {
-            case '=':
-               if (n < 0)
-                  none = true;
-               else
-                  c->idLow = c->idHigh = static_cast<std::uint64_t>(n);
-               break;
-            case '(':
-            case '[':
-               if (n >= 0)
-                  c->idLow = std::max(c->idLow, static_cast<std::uint64_t>(n) +
-                                                    (argTypes[i + 1] == '(' ? 1 : 0));
-               break;
-            case ')':
-            case ']':
-               if (n < 0 || (n == 0 && argTypes[i + 1] == ')'))
-                  none = true;
-               else
-                  c->idHigh = std::min(c->idHigh, static_cast<std::uint64_t>(n) -
-                                                      (argTypes[i + 1] == ')' ? 1 : 0));
-               break;
-         }
-      }
+      for (int i = 1; i < argc && !none; ++i)
+         none = !boundRowId(argTypes[i + 1], argv[i], c->idLow, c->idHigh);
       if (none || c->idLow > c->idHigh)
          return SQLITE_OK;
       for (int column : vtab->accountColumns())
@@ -1052,11 +1060,19 @@ int event_filter(sqlite3_vtab_cursor* cursor,
    };
    for (int i = 0; i < argc; ++i)
    {
+      // A comparison with NULL admits no row (IS NULL is not asked here)
+      if (sqlite3_value_type(argv[i]) == SQLITE_NULL)
+         return c->setEof();
       key.resize(c->prefixLen);
       auto adj = sql_to_key(keyType, argv[i], key);
       switch (argTypes[i + 1])
       {
          case '=':
+            // An account column equals the name of an account, and no
+            // other text (which would be sought, and compared, as account
+            // zero)
+            if (keyType.kind == ColumnKind::account && !is_account_name(argv[i]))
+               return c->setEof();
             if (adj != KeyResult::exact)
                return c->setEof();
             c->key = key;
