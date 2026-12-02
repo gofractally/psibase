@@ -49,6 +49,31 @@ consensus rule as the network runs it, or needs your decision.
    `push_transaction?wait_for=applied` returns before the next push sees the
    effect; `psibase install` with no package source exits 0.
 
+### Found in the C++ configuration and logging (T21, T22; reproduced, nothing changed)
+
+Details and the capture that shows each are in `rust/psinode/NOTES.md` and
+`rust/psinode-config/NOTES.md`.
+
+- `PUT /config` with `http_timeout: -1` writes `http-timeout = -1 us`, which
+  psinode then refuses to read: the node does not restart until the line is
+  fixed by hand.
+- `PUT /config` with a huge `service_threads` returns 200, then the node logs
+  `vector` and exits.
+- Any change through x-admin comments out every config key except the host
+  options and seven kept ones: `usage-*`, `proof-timeout-ms`,
+  `max-websockets`, `ui-events` and `transaction-traces` silently revert to
+  defaults at the next start.
+- A logger's filter never sees `Message`; a pipe logger's `command` is missing
+  from the JSON, so the admin API cannot round-trip it; `{Indent}` and the
+  JSON format have small formatting faults.
+- x-admin stops the node on any unknown config key or argument.
+- The `psibase` CLI cannot read a P-256 private key file with a compressed
+  public point, which is the form the node generates.
+- `listen`, `key` and `tls-trustfile` on the command line hide the config
+  file's values, while `mount`, `pkcs11-module` and `usage-trusted-proxy` add.
+- Unloading a PKCS #11 module (SoftHSM) on a thread that later exits
+  segfaults; the node should unload only on a long-lived thread.
+
 ## Decisions made without you (please check)
 
 - **There is a node workspace, and its root is `rust/psinode-vm`.**
@@ -76,6 +101,16 @@ consensus rule as the network runs it, or needs your decision.
   in the wrong database; `Consensus::wasmConfig` is `BlockHeaderWasmConfig`;
   some header and row fields became public; `AccountNumber` and
   `MethodNumber` are ordered.
+- **The Rust prover refuses four key encodings the C++ loads** (an embedded
+  public key that belongs to another private key, in PKCS #8 and SEC1; a
+  hybrid point; trailing bytes after the DER). The first two give a prover
+  that can never make a valid signature. A few lines in
+  `rust/psinode-prover/src/keys.rs` reverse it.
+- **Crypto is pure Rust, pinned exactly** (`k256`, `p256`, `aes-gcm`,
+  `scrypt`, `cryptoki` for PKCS #11); OpenSSL is not linked. Rust signs
+  deterministically (RFC 6979) where OpenSSL does not, so signatures are
+  checked by verification both ways, not byte equality.
+- **Config and logging are in a new crate, `psinode-config`.**
 - **The first milestone uses a native outgoing-only peer connector.** In C++
   the `/p2p` handshake is done by the `x-peers` wasm service.
 
