@@ -77,6 +77,61 @@ pub struct Applied {
     pub block: Option<crate::stamp::Stamp>,
 }
 
+/// Evidence a transaction carries: a claim that a verify service of the
+/// chain checks against a proof BEFORE any action runs. An action that
+/// requires the claim (it recomputes it from its own arguments) then knows
+/// the proof was accepted: a finality proof of another chain, say. The
+/// claim and the proof are the plugin's bytes: no host interprets them, and
+/// they have no part in which keys sign.
+///
+/// The verify service is constrained by the host, not by the plugin: an
+/// app's plugin may name only its own account or an account installed by
+/// the same package as the app, and never one of the chain's key verifiers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Evidence {
+    /// The account of a verify service.
+    pub verify_service: String,
+    /// The claim's bytes: 1 to [`MAX_CLAIM`].
+    pub claim: Vec<u8>,
+    /// The proof for it: at most [`MAX_PROOF`] bytes.
+    pub proof: Vec<u8>,
+}
+
+/// The most pieces of evidence one transaction carries.
+pub const MAX_EVIDENCE: usize = 8;
+/// The most bytes of one proof.
+pub const MAX_PROOF: usize = 1 << 20;
+/// The most bytes of all the proofs of one transaction together. (A node
+/// does not bill a proof to the sender today, neither its bytes nor the
+/// time of checking it, gofractally/psibase#2367: so the bound is here.)
+pub const MAX_PROOFS_TOTAL: usize = 1 << 20;
+/// The most bytes of one claim (and it has at least one).
+pub const MAX_CLAIM: usize = 64;
+
+/// The chain's key verifiers: what checks the signatures of accounts. No
+/// evidence names one, whatever a package lists.
+pub const KEY_VERIFIERS: &[&str] = &["verify-sig", "verify-k1", "verify-r1", "verify-br1"];
+
+/// Why evidence is out of bounds, in words; `None`: within them. The
+/// broker checks this, and the host once more before it signs.
+pub fn evidence_out_of_bounds(evidence: &[Evidence]) -> Option<String> {
+    if evidence.len() > MAX_EVIDENCE {
+        return Some(format!("a transaction carries at most {MAX_EVIDENCE} pieces of evidence"));
+    }
+    for piece in evidence {
+        if piece.claim.is_empty() || piece.claim.len() > MAX_CLAIM {
+            return Some(format!("a claim is 1 to {MAX_CLAIM} bytes"));
+        }
+        if piece.proof.len() > MAX_PROOF {
+            return Some(format!("a proof is at most {MAX_PROOF} bytes"));
+        }
+    }
+    if evidence.iter().map(|piece| piece.proof.len()).sum::<usize>() > MAX_PROOFS_TOTAL {
+        return Some(format!("the proofs of one transaction are at most {MAX_PROOFS_TOTAL} bytes together"));
+    }
+    None
+}
+
 /// A question for the user, shown by the client and never by a view.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Question {
@@ -130,6 +185,14 @@ crate::interface! {
         /// calling plugin's own service's, as always: a plugin vouches for
         /// what its own service does and for nothing else.
         fn submit_under(actions: Vec<Action>, permission: String) -> Applied;
+        /// `submit`, with evidence ([`Evidence`]): one transaction of the
+        /// calling plugin's own service's actions that also carries claims
+        /// and their proofs. The only way evidence gets into a
+        /// transaction: none can be added to a shared transaction, and
+        /// none goes under a standing permission. Use
+        /// [`Transaction::evidence`]. A host without it answers "no such
+        /// method".
+        fn submit_with(actions: Vec<Action>, evidence: Vec<Evidence>) -> Applied;
         /// Brings the calling plugin's OWN app's view to the front, for a
         /// decision only that app can explain to the user (see [`present`]).
         fn present(route: String, request: String);
@@ -288,6 +351,7 @@ pub fn sleep(ms: u32) -> Call<()> {
 #[derive(Debug, Default)]
 pub struct Transaction {
     actions: Vec<Action>,
+    evidence: Vec<Evidence>,
 }
 
 pub fn transaction() -> Transaction {
@@ -301,16 +365,32 @@ impl Transaction {
         self.actions.push(Action { method: method.into(), data });
         self
     }
+    /// Evidence the transaction carries: `claim`, checked by
+    /// `verify_service` against `proof` before any action runs. See
+    /// [`Evidence`] for which verify service a plugin may name and for the
+    /// bounds. A transaction with evidence is the plugin's own service's
+    /// alone, and is not submitted under a standing permission.
+    pub fn evidence(&mut self, verify_service: impl Into<String>, claim: Vec<u8>, proof: Vec<u8>) -> &mut Self {
+        self.evidence.push(Evidence { verify_service: verify_service.into(), claim, proof });
+        self
+    }
     /// Shown to the user, signed, pushed. The user may take their time, so
     /// the wait has no limit of the plugin's; the host has its own for the
     /// network's part.
     pub async fn submit(self) -> Result<Applied> {
-        api::Proxy(Remote::new(HOST).timeout(0)).submit(self.actions).await
+        if self.evidence.is_empty() {
+            api::Proxy(Remote::new(HOST).timeout(0)).submit(self.actions).await
+        } else {
+            api::Proxy(Remote::new(HOST).timeout(0)).submit_with(self.actions, self.evidence).await
+        }
     }
     /// Signed and pushed without a question, under a permission the user
     /// gave this plugin beforehand (said in `permission`, which the client
     /// shows). The plugin is the one that checks the permission.
     pub async fn submit_under(self, permission: impl Into<String>) -> Result<Applied> {
+        if !self.evidence.is_empty() {
+            return Err(crate::Error::new("a transaction with evidence is not submitted under a standing permission"));
+        }
         api::Proxy(Remote::new(HOST).timeout(0)).submit_under(self.actions, permission.into()).await
     }
 }

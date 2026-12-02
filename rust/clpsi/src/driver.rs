@@ -14,7 +14,7 @@ use anyhow::{anyhow, Result};
 use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
 use psibase_client_plugin::envelope::{NEXT, OK};
 use psibase_client_plugin::{failure, kind};
-use psibase_client_plugin::host::{self, api::args};
+use psibase_client_plugin::host::{self, api::args, Evidence};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::term::{self, Frame};
 use std::collections::{HashMap, VecDeque};
@@ -160,6 +160,80 @@ pub enum Msg {
     /// Whether the node still takes this client's key for the signed-in
     /// account (asked once, when a session with an unlocked key starts).
     KeyChecked(bool),
+    /// The verify services an app's plugin may name in evidence, as the
+    /// chain says (or why that could not be read).
+    Verifiers { app: String, list: Result<Vec<String>> },
+}
+
+/// The verify services `app`'s plugin may name in evidence, from what one
+/// installed package says: `packages` is each installed package's owner
+/// and accounts; `owner` is the account that owns `app` (none: the app
+/// has no owner the chain names). The rule: `app` itself; and every
+/// account of a package that lists `app` AND whose owner is `app`'s owner.
+/// (The second half matters: `packages.postinstall` records what its
+/// sender says, under the sender's own name; only the app's owner speaks
+/// for the app.) The chain's key verifiers are never among them.
+pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[(String, Vec<String>)]) -> Vec<String> {
+    let mut allowed = vec![app.to_string()];
+    if let Some(owner) = owner {
+        for (package_owner, accounts) in packages {
+            if package_owner == owner && accounts.iter().any(|account| account == app) {
+                allowed.extend(accounts.iter().cloned());
+            }
+        }
+    }
+    allowed.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
+    allowed.sort();
+    allowed.dedup();
+    allowed
+}
+
+/// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
+/// (`auth-delg`'s `owner(account)`) and the installed packages
+/// (`packages`' `installed`, page by page; the table is keyed by name and
+/// owner, not by account, so the pages are read until the app is found in
+/// a package of its owner's, within a bound).
+async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
+    let ask = |service: &'static str, query: String| {
+        let node = node.clone();
+        async move {
+            let bytes = node.query(service, host::GRAPHQL, query.into_bytes()).await?;
+            let answer: serde_json::Value = serde_json::from_slice(&bytes)?;
+            if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
+                return Err(anyhow!("{service} refused the query: {errors}"));
+            }
+            Ok(answer["data"].clone())
+        }
+    };
+    let owner = ask("auth-delg", format!(r#"query {{ owner(account: "{app}") {{ owner }} }}"#)).await?;
+    let owner = owner["owner"]["owner"].as_str().map(str::to_string);
+    let mut packages: Vec<(String, Vec<String>)> = Vec::new();
+    let mut after = String::new();
+    // At most this many pages of a hundred: a chain with more installed
+    // packages than that lists an app's package among the first, or the
+    // app names no verify service but itself.
+    for _ in 0..20 {
+        let query = format!(
+            r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
+            if after.is_empty() { String::new() } else { format!(r#", after: "{after}""#) }
+        );
+        let page = ask("packages", query).await?;
+        let installed = &page["installed"];
+        for edge in installed["edges"].as_array().into_iter().flatten() {
+            let node = &edge["node"];
+            let accounts = node["accounts"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
+            packages.push((node["owner"].as_str().unwrap_or_default().to_string(), accounts));
+        }
+        let found = owner.as_deref().map_or(false, |owner| packages.iter().any(|(o, accounts)| o == owner && accounts.iter().any(|a| a == app)));
+        if found || !installed["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false) {
+            break;
+        }
+        after = installed["pageInfo"]["endCursor"].as_str().unwrap_or_default().to_string();
+        if after.is_empty() {
+            break;
+        }
+    }
+    Ok(allowed_verifiers(app, owner.as_deref(), &packages))
 }
 
 /// How long an app's next subscription is held back after `failures` of
@@ -322,7 +396,7 @@ pub struct Driver {
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
     /// Transactions that wait for the user, the passphrase or the tapos.
-    waiting: HashMap<u64, (String, Vec<psibase::Action>)>,
+    waiting: HashMap<u64, (String, Vec<psibase::Action>, Vec<Evidence>)>,
     pub questions: VecDeque<Question>,
     question_since: Option<Instant>,
     paused_ms: u64,
@@ -427,6 +501,9 @@ impl Driver {
         if !user.is_empty() {
             broker.set_fuel_app(&std::env::var("CLPSI_FUEL_APP").unwrap_or_else(|_| "vserver".to_string()));
         }
+        // Which verify services an app's plugin may name in evidence is
+        // read from the chain when a transaction first needs it.
+        broker.set_host_lists_verifiers(true);
         broker.set_now(now_ms());
         Driver {
             broker,
@@ -646,6 +723,19 @@ impl Driver {
                     self.key_replaced = true;
                 }
             }
+            Msg::Verifiers { app, list } => match list {
+                Ok(list) => {
+                    crate::dev_log(&format!("{app}: evidence may name the verify services {}", if list.is_empty() { "(none)".to_string() } else { list.join(", ") }));
+                    self.broker.set_allowed_verifiers(&app, list);
+                }
+                Err(error) => {
+                    // Not known: what waited is refused (an empty list),
+                    // and the chain is asked again the next time.
+                    crate::dev_log(&format!("{app}: which verify services are its own could not be read ({error:#}): evidence is refused"));
+                    self.broker.set_allowed_verifiers(&app, Vec::new());
+                    self.broker.forget_allowed_verifiers(&app);
+                }
+            },
             Msg::Tapos { id, result } => match result {
                 Ok(tapos) => self.push(id, tapos),
                 Err(error) => {
@@ -1020,7 +1110,17 @@ impl Driver {
             // the service of the plugin that added each.
             psibase_broker::broker::SUBMIT => {
                 let a: Submit = psio::from_pssz(&call.body).map_err(bad)?;
-                self.submit(call, a.actions)?;
+                self.submit(call, a.actions, a.evidence.unwrap_or_default())?;
+            }
+            // From the broker: which verify services may this app's plugin
+            // name in evidence? The chain says (see `verifiers_of`);
+            // nothing of the answer comes from the plugin.
+            psibase_broker::broker::VERIFIERS => {
+                let (node, tx, app) = (self.node.clone(), self.tx.clone(), call.app.clone());
+                tokio::spawn(async move {
+                    let list = verifiers_of(&node, &app).await;
+                    let _ = tx.send(Msg::Verifiers { app, list });
+                });
             }
             "ask" => {
                 let a: args::ask = psio::from_pssz(&call.body).map_err(bad)?;
@@ -1109,6 +1209,8 @@ impl Driver {
         if !self.broker.has(app) {
             return;
         }
+        // Another module: what the chain says of the app's package is read again.
+        self.broker.forget_allowed_verifiers(app);
         let started = self.apps.plugin(app).and_then(|code| code.start());
         match started {
             Ok(module) => {
@@ -1240,7 +1342,34 @@ impl Driver {
     // (with the psibase library). In the design this is the work of the
     // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
 
-    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>) -> Result<()> {
+    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>, evidence: Vec<Evidence>) -> Result<()> {
+        // The broker checked the evidence; the host checks once more what
+        // it is about to sign: the bounds, never a key verifier, and never
+        // on a transaction the user would have to be asked about.
+        if !evidence.is_empty() {
+            if let Some(why) = psibase_client_plugin::host::evidence_out_of_bounds(&evidence) {
+                return Err(anyhow!("{why}"));
+            }
+            if let Some(piece) = evidence.iter().find(|piece| psibase_client_plugin::host::KEY_VERIFIERS.contains(&piece.verify_service.as_str())) {
+                return Err(anyhow!("{} checks the signatures of accounts: no evidence names it", piece.verify_service));
+            }
+            if call.confirm {
+                return Err(anyhow!("a transaction with evidence is one app's own"));
+            }
+            let said = format!(
+                "{} carries evidence: {}",
+                call.app,
+                evidence
+                    .iter()
+                    .map(|piece| format!("a proof of {} bytes for {}", piece.proof.len(), piece.verify_service))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            crate::dev_log(&said);
+            if self.unattended.is_some() {
+                eprintln!("clpsi: {said}");
+            }
+        }
         let sender = AccountNumber::from_exact(&self.user).map_err(|_| anyhow!("not an account: {}", self.user))?;
         let mut packed = Vec::new();
         for action in actions {
@@ -1259,7 +1388,7 @@ impl Driver {
             if call.confirm { ", the user is asked" } else { "" },
             packed.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + ")
         ));
-        self.waiting.insert(id, (call.app.clone(), packed.clone()));
+        self.waiting.insert(id, (call.app.clone(), packed.clone(), evidence));
         // The signed-in user's own view asked its own app's plugin to act
         // on its own service: nothing is asked (the vault is unlocked once
         // per run). What crosses apps is asked.
@@ -1296,7 +1425,7 @@ impl Driver {
 
     /// The user said yes: the key, then the tapos, then the push.
     fn approved(&mut self, id: u64) {
-        let Some((app, _)) = self.waiting.get(&id) else { return };
+        let Some((app, _, _)) = self.waiting.get(&id) else { return };
         let app = app.clone();
         let Some(key) = self.key.clone() else {
             self.waiting.remove(&id);
@@ -1340,14 +1469,27 @@ impl Driver {
     }
 
     fn push(&mut self, id: u64, (suffix, index): (u32, u8)) {
-        let Some((_, actions)) = self.waiting.remove(&id) else { return };
+        let Some((_, actions, evidence)) = self.waiting.remove(&id) else { return };
         let signed = (|| -> Result<(Vec<u8>, String)> {
             let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(30))
                 .ok_or_else(|| anyhow!("the clock is out of range"))?;
             let transaction = Transaction {
                 tapos: Tapos { expiration, refBlockSuffix: suffix, flags: 0, refBlockIndex: index },
                 actions,
-                claims: vec![],
+                // Evidence: its claims, in the plugin's order. The key's
+                // own claim is put before them (`prepare`), and the
+                // signature before their proofs (`assemble_with`). They are
+                // the plugin's bytes: nothing here reads them, and which
+                // key signs does not depend on them.
+                claims: evidence
+                    .iter()
+                    .map(|piece| {
+                        Ok(psibase::Claim {
+                            service: AccountNumber::from_exact(&piece.verify_service).map_err(|_| anyhow!("not a service: {}", piece.verify_service))?,
+                            rawData: piece.claim.clone().into(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?,
             };
             let key = self.key.clone().unwrap_or_default();
             // The transaction with the key's claim, and its digest.
@@ -1358,7 +1500,7 @@ impl Driver {
             let call = self.broker.sign(id, digest.to_vec()).map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
             let signature = self.vault.sign_digest(&key, &call.digest)?;
             let txid: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-            Ok((VaultClient::assemble(packed, signature), txid))
+            Ok((VaultClient::assemble_with(packed, signature, evidence.into_iter().map(|piece| piece.proof).collect()), txid))
         })();
         let (signed, txid) = match signed {
             Ok(signed) => signed,
@@ -1434,5 +1576,41 @@ impl Driver {
             };
             let _ = tx.send(Msg::Done { id, result });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allowed_verifiers;
+
+    fn package(owner: &str, accounts: &[&str]) -> (String, Vec<String>) {
+        (owner.to_string(), accounts.iter().map(|a| a.to_string()).collect())
+    }
+
+    #[test]
+    fn an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it() {
+        let installed = [
+            package("root", &["tokens2", "r-tokens2"]),
+            package("bridgeco", &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"]),
+            // Anybody may record a package under their OWN name that lists
+            // somebody else's app beside a verify service of theirs.
+            package("mallory", &["ethbridge", "verify-evil"]),
+            // A package of the app's owner that does not list the app.
+            package("bridgeco", &["btcbridge", "verify-btc"]),
+            // A package that lists a key verifier with the app.
+            package("bridgeco", &["ethbridge", "verify-sig", "verify-k1"]),
+        ];
+        assert_eq!(
+            allowed_verifiers("ethbridge", Some("bridgeco"), &installed),
+            ["ethbridge", "ethrelay", "r-ethbridge", "verify-eth"],
+            "its own account and its owner's package with it: not mallory's, not another package's, never a key verifier"
+        );
+        // An app the chain names no owner for, or one no package lists: itself alone.
+        assert_eq!(allowed_verifiers("ethbridge", None, &installed), ["ethbridge"]);
+        assert_eq!(allowed_verifiers("shop", Some("bridgeco"), &installed), ["shop"]);
+        // An owner who is not the package's: nothing of that package.
+        assert_eq!(allowed_verifiers("ethbridge", Some("mallory"), &installed), ["ethbridge", "verify-evil"]);
+        // An app that IS a key verifier does not get to name itself.
+        assert_eq!(allowed_verifiers("verify-sig", Some("root"), &[]), Vec::<String>::new());
     }
 }
