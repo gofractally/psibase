@@ -52,6 +52,17 @@ const made = (user = "alice") => {
 const hex = "010203";
 
 describe("the host's record of a standing permission", () => {
+    it("is never written for an account-control service, though its own page asked: nothing is signed under one", async () => {
+        for (const service of ["auth-sig", "accounts", "transact", "setcode", "staged-tx", "packages", "auth-new"]) {
+            const h = made();
+            h.page(service, 7);
+            const id = h.call("vouch", { app: service, origin: service, root: 7 }, { service, app: "shop" });
+            const answer = await h.answerTo(id);
+            expect(answer?.method, service).toBe("error");
+            expect(answer?.json, service).toMatch(/no standing permission of .* is recorded/);
+            expect(h.vouches.all(), service).toEqual([]);
+        }
+    });
     it("is written when the granting service's plugin says so on a call from a page of that service", async () => {
         const h = made();
         h.page("tokens2", 7);

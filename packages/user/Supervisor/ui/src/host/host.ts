@@ -36,7 +36,7 @@
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { AUTO_FILL_QUERY, type ConsentStores, FUEL_APP, WALLET_APP, autoFillOf, checkSubmit } from "./consent";
+import { type ConsentStores, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
 import { type EventSocket, type EventSocketDeps, type SocketState, createEventSocket, failure } from "./events";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
@@ -477,6 +477,10 @@ export class ClientHost {
                 if (service !== call.app || !validApp(service) || !validApp(app) || !this.deps.user)
                     return call.notification || this.fail(id, failure("host", `${call.method}: not a permission of ${call.app}'s to speak of`));
                 if (call.method === "vouch") {
+                    // No record is kept for an account-control service: nothing is ever signed under one
+                    // (consent.ts, DENYLIST), so a record of one would only be something to get wrong later.
+                    if (denied(service))
+                        return call.notification || this.fail(id, failure("host", `no standing permission of ${service} is recorded: its actions are sent from its own pages only`));
                     const page = pageThatAsked(this.open, call.root, call.origin);
                     if (typeof page === "string" || page.app !== service)
                         return (
@@ -546,8 +550,8 @@ export class ClientHost {
             // started for stands (the frame said who that is), and the frame that signs reads it.
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
             vouched: (chain, user, service, app) => deps.vouches.has(chain, user, service, app),
-            autoFill: async (user) =>
-                autoFillOf(new TextDecoder().decode(await deps.query(FUEL_APP, GRAPHQL, new TextEncoder().encode(AUTO_FILL_QUERY(user))))),
+            autoFill: (user) =>
+                readAutoFill(user, async (service, query) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query)))),
         };
     }
 

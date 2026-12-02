@@ -30,24 +30,29 @@
 //   `confirm` true is refused, not resolved.
 //
 // FUEL is the one case where another service's action is signed unasked.
-// `fuel` leading actions are accepted only if BOTH hold:
-//   (1) they are BYTE-EQUAL (sender, service, method, arguments) to what
-//       the host itself obtained from the fuel app's plugin
-//       (`claims.fuelObtained`): the broker opened a transaction of its
-//       own and asked that plugin itself (`top_up`, from the host, origin
-//       the fuel app): no plugin on the asking page's chain can add to it;
-//   (2) they conform to the PINNED SHAPE, checkable from the bytes alone:
-//       exactly two actions, in this order, each sent by `u`:
-//         1. tokens2 `transfer(token_id, from, to, amount, memo, data,
-//            requireAck)` with from = { u, u, kind 0, tag "" } (the user's
-//            own balance), to = { vserver, u, kind 2, tag "" } (the user's
-//            OWN fuel escrow), 0 < amount <= the capacity of the user's own
-//            auto-fill setting on the chain, which must be ON (threshold
-//            percent not 0), token_id = the network's billing token,
-//            data empty, requireAck false, the memo at most 80 bytes;
-//         2. vserver `refresh_res()` with no arguments (the one byte 00
-//            that packing no arguments gives);
-//       and no other action of vserver later in the transaction.
+// `fuel` leading actions (the broker's count of what it obtained from the
+// fuel app's plugin) are accepted only if they conform to the PINNED
+// SHAPE, checked from the bytes alone:
+//   exactly two actions, in this order, each sent by `u`:
+//     1. tokens2 `transfer(token_id, from, to, amount, memo, data,
+//        requireAck)` with from = { u, u, kind 0, tag "" } (the user's
+//        own balance), to = { vserver, u, kind 2, tag "" } (the user's
+//        OWN fuel escrow), 0 < amount <= the capacity of the user's own
+//        auto-fill setting on the chain, which must be ON (threshold
+//        percent not 0), token_id = the network's billing token,
+//        data empty, requireAck false, the memo EXACTLY `FUEL_MEMO` (the
+//        text the resource app's plugin writes: no text a page chose);
+//     2. vserver `refresh_res()` with no arguments (the one byte 00
+//        that packing no arguments gives);
+//   and no other action of vserver later in the transaction.
+// THE SHAPE IS THE PROTECTION, and the only one. Nothing here compares the
+// prefix with a copy "the host obtained": the host that checks (a worker,
+// a frame, the key store's side) is handed the prefix inside the same
+// request it checks, so such a comparison would compare the prefix with
+// itself. That the broker obtained these actions from the fuel app's
+// plugin, and not from a plugin on the page's chain, is the BROKER's word
+// (`fuel`); the check does not rest on it: whatever is marked as fuel must
+// be these two actions with these arguments, whoever made them.
 // Why that is safe: both actions move the user's own tokens to the user's
 // own fuel and raise the user's own limits, by an amount the user's own
 // setting on the chain bounds; nobody else gains, and a user who has not
@@ -55,7 +60,10 @@
 //
 // DENYLIST (policy, by service): the account-control services. Their
 // actions are sent only from their own apps' pages (OWN): never under a
-// standing permission, and never by confirmation.
+// standing permission, and never by confirmation. (No vouch is recorded
+// for one either: host.ts, `vouch`.) WHEN CONFIRMED IS BUILT it must ask
+// `denied` of EVERY action's service, not of one name: a confirmed
+// transaction may hold actions of several services.
 //
 // NOTHING IS ADDED AFTER THE CHECK. The check answers the exact list of
 // actions it allowed (`checked.actions`); whoever signs compares the
@@ -80,20 +88,20 @@ export type Claims = {
     fuel: number;
     /** The broker's `confirm`: the user is to be asked. */
     confirm: boolean;
-    /** The fuel actions as the host obtained them from the fuel app's plugin, in order. */
-    fuelObtained: { service: string; method: string; data: Uint8Array }[];
 };
 
 /** The user's own auto-fill setting on the chain (the resource service's `userResources` and `getBillingConfig`). */
-export type AutoFill = { /** The billing token. */ token: number; /** In its smallest unit. */ capacity: bigint; thresholdPercent: number };
+export type AutoFill = { /** The billing token. */ token: number; /** In its smallest unit: an integer, never a decimal's text. */ capacity: bigint; thresholdPercent: number };
+/** The setting as read now, or the sentence that says why there is none (the network was not reached; it does not bill; ...). */
+export type AutoFillRead = { ok: true; setting: AutoFill } | { ok: false; why: string };
 
 export type ConsentStores = {
     /** Who the key store has `app` entered as, read now; undefined: nobody, or it cannot be read. */
     enteredAs(app: string): Promise<string | undefined>;
     /** Whether the host's record vouch[chain][user][service][app] exists. */
     vouched(chain: string, user: string, service: string, app: string): Promise<boolean>;
-    /** The user's auto-fill setting, read from the node now; undefined: billing is off, or it cannot be read. Asked only when there is a fuel prefix. */
-    autoFill(user: string): Promise<AutoFill | undefined>;
+    /** The user's auto-fill setting, read from the node now (`readAutoFill`), or why there is none. Asked only when there is a fuel prefix. */
+    autoFill(user: string): Promise<AutoFillRead>;
 };
 
 export type Checked = {
@@ -113,7 +121,13 @@ export const FUEL_SHAPE = [
 ] as const;
 /** tokens2's escrow type for fuel (packages/user/Tokens2/service/src/lib.rs, `Address::kind`). */
 const KIND_FUEL = 2;
-const MEMO_MOST_BYTES = 80;
+/**
+ * The memo of a refill's transfer, exactly: what the resource app's client
+ * plugin writes (packages/system/VirtualServer/client-plugin/src/lib.rs,
+ * `top_up`, which points back here). A constant, so that the one text in a
+ * fuel prefix is nothing a page or another plugin could have chosen.
+ */
+export const FUEL_MEMO = "Refilling resource buffer";
 
 /**
  * The account-control services: see DENYLIST above. `auth-` is matched at the
@@ -133,12 +147,13 @@ const no = (why: string): CheckResult => ({ ok: false, why });
 const number = (name: string) => accountNumber(name);
 
 /** The pinned shape of a fuel prefix, from the bytes alone; a sentence if it does not conform. */
-const fuelShape = (prefix: PackedAction[], user: bigint, bound: AutoFill | undefined): string | undefined => {
+const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): string | undefined => {
     if (prefix.length !== FUEL_SHAPE.length) return `a fuel prefix is exactly ${FUEL_SHAPE.length} actions`;
     for (let i = 0; i < FUEL_SHAPE.length; ++i)
         if (prefix[i].service !== number(FUEL_SHAPE[i].service) || prefix[i].method !== methodNumber(FUEL_SHAPE[i].method))
             return `fuel action ${i + 1} is not ${FUEL_SHAPE[i].service}.${FUEL_SHAPE[i].method}`;
-    if (!bound) return "the user's auto-fill setting could not be read, or the network does not bill";
+    if (!read.ok) return read.why;
+    const bound = read.setting;
     if (!(bound.thresholdPercent > 0)) return "the user has not turned auto-fill on";
     const transfer = transferOf(prefix[0].data);
     if (!transfer) return "the fuel transfer's arguments are not a transfer's";
@@ -148,7 +163,7 @@ const fuelShape = (prefix: PackedAction[], user: bigint, bound: AutoFill | undef
     if (transfer.token !== bound.token) return "the fuel transfer is not of the billing token";
     if (transfer.amount <= 0n || transfer.amount > bound.capacity) return "the fuel transfer is more than the user's auto-fill setting allows";
     if (transfer.data.length !== 0 || transfer.requireAck) return "the fuel transfer carries what a refill does not";
-    if (new TextEncoder().encode(transfer.memo).length > MEMO_MOST_BYTES) return "the fuel transfer's memo is too long";
+    if (transfer.memo !== FUEL_MEMO) return "the fuel transfer's memo is not a refill's";
     if (!same(prefix[1].data, NO_ARGUMENTS)) return "refresh_res has no arguments";
     return undefined;
 };
@@ -178,14 +193,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
 
         // FUEL: for what the actions ARE.
         if (!Number.isInteger(fuel) || fuel < 0 || fuel >= actions.length) return no("the fuel prefix is not a prefix of this transaction");
-        if (claims.fuelObtained.length !== fuel) return no("the fuel prefix is not what the host obtained from the fuel app's plugin");
         const prefix = actions.slice(0, fuel);
         const rest = actions.slice(fuel);
-        for (let i = 0; i < fuel; ++i) {
-            const got = claims.fuelObtained[i];
-            if (prefix[i].service !== number(got.service) || prefix[i].method !== methodNumber(got.method) || !same(prefix[i].data, got.data))
-                return no("the fuel prefix is not what the host obtained from the fuel app's plugin");
-        }
         if (fuel > 0) {
             const wrong = fuelShape(prefix, sender, await stores.autoFill(user));
             if (wrong) return no(`fuel: ${wrong}`);
@@ -218,6 +227,13 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
  * Whether the packed `Transaction` about to be sent has EXACTLY the
  * checked actions: as many, in order, each with the same sender, service,
  * method and bytes. Synchronous: it is called where the bytes leave.
+ *
+ * OUTSIDE THE COMPARISON: the tapos, and the pushed `SignedTransaction`'s
+ * CLAIMS and PROOFS. Today only the key store adds those (the claim of the
+ * user's key and its signature); nothing a plugin says reaches them. The
+ * coming evidence work (claims or proofs that carry more than the user's
+ * signature) MUST extend this comparison to them, or say for each why it
+ * may differ from what was checked.
  */
 export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
     let actions: PackedAction[];
@@ -235,28 +251,70 @@ export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
     );
 };
 
-/** The claims' fuel actions out of a transaction's list, as the host obtained them: its first `fuel`. */
-export const fuelOf = <A extends { service: string; method: string; data: Uint8Array }>(actions: A[], fuel: number): A[] =>
-    Number.isInteger(fuel) && fuel > 0 ? actions.slice(0, fuel) : [];
-
-/** The auto-fill setting from the resource service's answers to the two queries below (GraphQL JSON). */
+/** The resource service's part of the setting (GraphQL). The capacity comes as a DECIMAL'S TEXT: see `readAutoFill`. */
 export const AUTO_FILL_QUERY = (user: string) =>
     `query { getBillingConfig { enabled token } userResources(account: "${user}") { bufferCapacity autoFillThresholdPercent } }`;
-export const autoFillOf = (answer: string): AutoFill | undefined => {
-    try {
-        const data = JSON.parse(answer)?.data;
-        const config = data?.getBillingConfig;
-        const row = data?.userResources;
-        if (config?.enabled !== true || typeof config.token !== "number" || !row) return undefined;
-        // An amount as the service writes it ("12.3456"): its digits are the smallest unit.
-        const written = typeof row.bufferCapacity === "string" ? row.bufferCapacity : String(row.bufferCapacity?.value ?? row.bufferCapacity);
-        if (!/^[0-9]+(\.[0-9]+)?$/.test(written)) return undefined;
-        const threshold = Number(row.autoFillThresholdPercent);
-        if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) return undefined;
-        return { token: config.token, capacity: BigInt(written.replace(".", "")), thresholdPercent: threshold };
-    } catch {
-        return undefined;
-    }
+/** The billing token's precision, from the wallet's service (public). */
+export const PRECISION_QUERY = (token: number) => `query { token(tokenId: ${token}) { id precision } }`;
+
+const U64_MOST = 2n ** 64n - 1n;
+/**
+ * An amount in the token's smallest unit from the service's decimal text,
+ * EXACTLY: the text must be digits, then (if the precision is not 0) a
+ * point and as many digits as the token's precision, no more, no fewer,
+ * nothing else; then the integer is the digits without the point.
+ * undefined on any mismatch: an amount is never guessed from how a number
+ * happens to be printed.
+ */
+export const unitsOf = (written: unknown, precision: unknown): bigint | undefined => {
+    if (typeof written !== "string" || typeof precision !== "number" || !Number.isInteger(precision) || precision < 0 || precision > 18) return undefined;
+    const m = /^(0|[1-9][0-9]*)(?:\.([0-9]+))?$/.exec(written);
+    if (!m || (m[2]?.length ?? 0) !== precision) return undefined;
+    const units = BigInt(m[1] + (m[2] ?? ""));
+    return units <= U64_MOST ? units : undefined;
+};
+
+const COULD_NOT_ASK = "the network could not be asked for the user's auto-fill setting";
+/**
+ * The user's auto-fill setting, read from the node now. `ask` posts one
+ * GraphQL query to a service with the user's token and answers the body's
+ * text (rejecting, or answering undefined, when the node did not answer).
+ *
+ * The capacity bounds an amount of money, so it is an INTEGER of the
+ * token's smallest unit. The resource service's query has no such field
+ * today (`userResources.bufferCapacity` is a Decimal, written as text), so
+ * the billing token's precision is read explicitly, from the wallet's
+ * service, and the text is scaled exactly (`unitsOf`): text whose digits
+ * after the point are not exactly the precision is REFUSED. (When the
+ * service has an integer field, this reads that instead and asks one
+ * query.) A failure says what failed: a network that could not be asked is
+ * not a user who turned auto-fill off.
+ */
+export const readAutoFill = async (user: string, ask: (service: string, query: string) => Promise<string | undefined>): Promise<AutoFillRead> => {
+    const no = (why: string): AutoFillRead => ({ ok: false, why });
+    const data = async (service: string, query: string) => {
+        try {
+            const answer = await ask(service, query);
+            const read = answer === undefined ? undefined : JSON.parse(answer);
+            return read && !read.errors && read.data && typeof read.data === "object" ? (read.data as Record<string, any>) : undefined;
+        } catch {
+            return undefined;
+        }
+    };
+    if (accountNumber(user) === undefined) return no(COULD_NOT_ASK);
+    const resources = await data(FUEL_APP, AUTO_FILL_QUERY(user));
+    if (!resources) return no(COULD_NOT_ASK);
+    const config = resources.getBillingConfig;
+    if (!config || config.enabled !== true) return no("the network does not bill: there is no fuel to refill");
+    const row = resources.userResources;
+    if (!Number.isInteger(config.token) || config.token <= 0 || !row) return no(COULD_NOT_ASK);
+    const threshold = row.autoFillThresholdPercent;
+    if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) return no(COULD_NOT_ASK);
+    const token = (await data(WALLET_APP, PRECISION_QUERY(config.token)))?.token;
+    if (!token || token.id !== config.token) return no(COULD_NOT_ASK);
+    const capacity = unitsOf(row.bufferCapacity, token.precision);
+    if (capacity === undefined) return no("the user's fuel capacity is not written with the billing token's precision: it is not guessed");
+    return { ok: true, setting: { token: config.token, capacity, thresholdPercent: threshold } };
 };
 
 /**
@@ -292,7 +350,6 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             under: request.under,
             fuel: request.fuel,
             confirm: request.confirm,
-            fuelObtained: fuelOf(request.actions, request.fuel),
         },
         stores,
     );

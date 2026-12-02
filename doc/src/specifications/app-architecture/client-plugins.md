@@ -230,7 +230,8 @@ takes `vouch` only from a plugin, for another app than its own, on a chain of re
 view of the plugin's OWN app started; the browser host writes the record only if the call
 at the root of that chain is a call, still open, from a page of `s` (the page's app from its
 origin). `unvouch` is taken from `s`'s plugin on any chain or none, since it only lowers
-what is allowed; both may be said again without effect. The record is the host's, in the
+what is allowed; both may be said again without effect. No record is written for a service
+on the denylist below. The record is the host's, in the
 supervisor origin's IndexedDB, keyed by network, user, service and app; it holds nothing of
 the permission's terms (the plugin keeps those in its own table). A vouch is accepted ONLY
 at the moment of a page-rooted grant: a plugin cannot re-assert one from its table when it
@@ -238,24 +239,32 @@ starts. That is consistent because the two are emptied together: `clearHostState
 the vouches with the plugins' tables, and on a new device neither the plugin's row nor the
 host's record exists, so the user gives the permission again there.
 
-*Fuel is the one case where another service's action is signed unasked.* `fuel` leading
-actions are accepted only if BOTH hold. (1) They are byte-equal (sender, service, method,
-arguments) to what the host itself obtained from the fuel app's plugin: the broker opened a
-transaction of its own and asked that plugin itself (`top_up`, from the host, with the fuel
-app as the origin), and only that plugin and the plugins it calls for it can add to that
-transaction: nothing on the asking page's chain can. (2) They conform to a PINNED SHAPE that
-is checked from the bytes alone, so that it survives a move to an origin that cannot ask a
-plugin:
+*Fuel is the one case where another service's action is signed unasked.* The `fuel` leading
+actions are accepted only if they conform to a PINNED SHAPE, checked from the bytes alone
+(so it survives a move to an origin that cannot ask a plugin). *The shape is the protection,
+and the only one.* The broker obtains these actions in a transaction of its own from the fuel
+app's plugin (`top_up`, asked by the host, with the fuel app as the origin: nothing on the
+asking page's chain can add to it), and `fuel` is its word for how many they are; but the
+check does not compare the prefix with "what the host obtained": every place that checks is
+handed the prefix inside the request it checks, so that comparison would compare the prefix
+with itself. Whatever is marked as fuel must be exactly these two actions with these
+arguments, whoever made them:
 
 | # | service | method | arguments (pssz) | what is required |
 |---|---|---|---|---|
-| 1 | `tokens2` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, requireAck: bool`, with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 2, "" }` (the user's OWN fuel escrow); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `data` empty; `requireAck` false; the bytes are the canonical packing of those arguments |
+| 1 | `tokens2` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, requireAck: bool`, with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 2, "" }` (the user's OWN fuel escrow); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `requireAck` false; the bytes are the canonical packing of those arguments |
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
 in the transaction. The setting is read from the resource service
 (`getBillingConfig { enabled token }`, `userResources(account) { bufferCapacity
-autoFillThresholdPercent }`) only when there is a prefix. *Why this is safe:* both actions
+autoFillThresholdPercent }`) only when there is a prefix. *The bound is an integer of the
+token's smallest unit.* The resource service's query gives the capacity only as a decimal's
+text today, so the billing token's precision is read explicitly from the wallet's service
+(`token(tokenId) { precision }`) and the text is scaled exactly: text whose digits after the
+point are not exactly the precision is refused, never guessed. (An integer field in
+`userResources` would make this one query and no text.) When the network cannot be asked,
+the refusal says that, not that auto-fill is off. *Why this is safe:* both actions
 move the user's own tokens into the user's own fuel and raise the user's own limits, by an
 amount the user's own setting bounds; nobody else gains, and a user who has not turned
 auto-fill on is never refilled.
@@ -276,7 +285,11 @@ comparison). In the browser, while the legacy key store signs: the legacy `finis
 ask the legacy resource plugin to add a refill of its own; for a host transaction that call
 is answered "nothing to add" (the fuel is already the checked prefix), and the transaction
 that is pushed is unpacked and compared with the checked list before it leaves; one that
-differs is not sent.
+differs is not sent, and exactly one push must have been seen to pass that comparison: a
+legacy plugin that sent nothing, or sent by a path the comparison does not see, has not sent
+the checked transaction and the request fails. (The pushed transaction's claims and proofs
+are outside the comparison too: today only the key store adds them. Evidence that carries
+more than the user's signature must extend it.)
 
 ### The landing page is an app; signing in is the host's
 
