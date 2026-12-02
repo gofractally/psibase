@@ -12,6 +12,8 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="color-scheme" content="dark light" />
         <meta name="referrer" content="no-referrer" />
+        <!-- No icon of its own: without this a browser asks for /favicon.ico, which is not there. -->
+        <link rel="icon" href="data:," />
         <title>Sign a terminal in</title>
         <script type="module" src="/src/sign-in/cli-login.ts"></script>
     </head>

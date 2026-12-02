@@ -3,7 +3,10 @@ use crate::bindings::host::db::store::{Bucket, Database, DbMode, StorageDuration
 use crate::bindings::host::types::types::Error;
 
 
-// User logged into each app; persistent so the login survives page loads
+// User logged into each app; persistent so the login survives page loads.
+// The bucket's name, its key (the app) and its value (the account's name as UTF-8) are
+// mirrored by the read-only reader in
+// packages/user/Supervisor/ui/src/host/token-reader.ts: change both or neither.
 pub(crate) fn logged_in_user_table() -> Bucket {
     Bucket::new(
         Database {
@@ -15,6 +18,11 @@ pub(crate) fn logged_in_user_table() -> Bucket {
 }
 
 // Accounts connected to each app; persistent so connections survive sessions
+// The bucket's name, its key (the app) and its value (`psio::to_pssz` of `ConnectedAccounts`
+// below: one member, a list of names) are mirrored by the read-only reader in
+// packages/user/Supervisor/ui/src/host/session-reader.ts (the name in token-reader.ts beside
+// it), which reads the record strictly: change both or neither. A member added to
+// `ConnectedAccounts` makes that reader answer nothing until it is taught the new layout.
 pub(crate) fn connected_accounts_table() -> Bucket {
     Bucket::new(
         Database {

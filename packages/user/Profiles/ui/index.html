@@ -1,0 +1,123 @@
+<!doctype html>
+<!--
+    Profiles' own page, served at profiles.<root>: what the account says of
+    itself, which apps the user let read profiles, and the requests of apps
+    that wait for the user's decision.
+
+    It is a VIEW of the profiles service's client plugin
+    (/client-plugin.wasm, under the supervisor): it draws what the plugin
+    answers and tells it what the user did. It makes no request of its own,
+    holds no credential and names no service
+    (doc/src/specifications/app-architecture/client-plugins.md).
+
+    Everything needed for the first paint is in this file. A request of
+    another app is shown at #/request/<id>: only Profiles can explain what
+    is asked of Profiles, so this is where another app's page sends the user.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>Profile</title>
+        <style>
+            :root {
+                --bg: #f5f6f8;
+                --panel: #ffffff;
+                --ink: #151922;
+                --muted: #5b6474;
+                --line: #e2e5eb;
+                --accent: #3b5bdb;
+                --accent-ink: #ffffff;
+                --warn-bg: #fff4e5;
+                --warn-ink: #8a4b00;
+                --bad: #b42318;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #0f1115;
+                    --panel: #181b21;
+                    --ink: #eceef2;
+                    --muted: #9aa3b2;
+                    --line: #272b33;
+                    --accent: #7c93ff;
+                    --accent-ink: #0f1115;
+                    --warn-bg: #3a2a10;
+                    --warn-ink: #ffcf8a;
+                    --bad: #ff8a7a;
+                }
+            }
+            * { box-sizing: border-box; }
+            body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+            main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+            header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+            h1 { font-size: 1.5rem; margin: 0; }
+            h2 { font-size: 1.05rem; margin: 0 0 0.75rem; }
+            #who { color: var(--muted); font-size: 0.9rem; }
+            #banner { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 0.6rem 0.9rem; margin-bottom: 1rem; }
+            section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 1.1rem 1.1rem 1.2rem; margin-bottom: 1rem; }
+            label { display: block; font-size: 0.85rem; color: var(--muted); margin: 0.6rem 0 0.25rem; }
+            input, textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0.55rem 0.7rem; }
+            textarea { min-height: 5.5rem; resize: vertical; }
+            button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 9px; padding: 0.45rem 0.9rem; cursor: pointer; }
+            button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+            button:disabled { opacity: 0.55; cursor: default; }
+            .row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.5rem 0; border-top: 1px solid var(--line); }
+            .row:first-of-type { border-top: 0; }
+            .row small, .note { color: var(--muted); font-size: 0.85rem; }
+            .actions { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.9rem; }
+            .bad { color: var(--bad); }
+            .empty { color: var(--muted); }
+            #request { border-color: var(--accent); }
+            [hidden] { display: none !important; }
+        </style>
+    </head>
+    <body>
+        <main>
+            <header>
+                <h1>Profile</h1>
+                <span id="who" aria-live="polite">Connecting</span>
+            </header>
+            <div id="banner" role="status" hidden></div>
+
+            <!-- One request of another app, at #/request/<id>. -->
+            <section id="request" hidden aria-labelledby="request-title">
+                <h2 id="request-title">An app asks to read profiles</h2>
+                <p id="request-text"></p>
+                <p class="note" id="request-note"></p>
+                <div class="actions">
+                    <button class="primary" id="request-allow">Allow</button>
+                    <button id="request-decline">Don't allow</button>
+                    <span class="note" id="request-status" aria-live="polite"></span>
+                </div>
+            </section>
+
+            <section id="mine" aria-labelledby="mine-title">
+                <h2 id="mine-title">What you say of yourself</h2>
+                <form id="profile-form">
+                    <label for="display-name">Display name</label>
+                    <input id="display-name" maxlength="64" autocomplete="off" disabled />
+                    <label for="bio">A few words</label>
+                    <textarea id="bio" maxlength="255" disabled></textarea>
+                    <div class="actions">
+                        <button class="primary" id="save" disabled>Save</button>
+                        <span class="note" id="save-status" aria-live="polite"></span>
+                    </div>
+                </form>
+            </section>
+
+            <section aria-labelledby="requests-title">
+                <h2 id="requests-title">Waiting for your decision</h2>
+                <div id="requests"><p class="empty">Loading</p></div>
+            </section>
+
+            <section aria-labelledby="granted-title">
+                <h2 id="granted-title">Apps you let read profiles</h2>
+                <div id="granted"><p class="empty">Loading</p></div>
+            </section>
+        </main>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

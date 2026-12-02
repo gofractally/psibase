@@ -33,7 +33,14 @@ import path from "node:path";
 const S = "https";
 const rand = () =>
     Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-const port = process.argv[2] ?? "8443";
+// The chain under test is named by whoever runs this: there is no default
+// port, so that a script run without one never reaches a chain it was not
+// meant for.
+const port = process.argv[2];
+if (!/^\d+$/.test(port ?? "")) {
+    console.error("usage: the first argument is the port of the chain under test (there is no default)");
+    process.exit(2);
+}
 const A = process.argv[3] ?? `va${rand()}1`;
 // The network's host name: each test network has its own (PSIBASE_HOST).
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;

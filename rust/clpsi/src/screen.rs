@@ -51,6 +51,21 @@ pub struct Grid {
     pub cursor: Option<(u16, u16)>,
 }
 
+/// The whole screen as clpsi's own notice (its colour; no view's frame):
+/// something the client itself has to say before anything else goes on.
+pub fn host_notice(cols: u16, rows: u16, lines: &[String]) -> Grid {
+    let mut grid = Grid::new(cols, rows);
+    grid.fill(0, 0, cols, 1, 1, RESERVED);
+    grid.text(1, 0, cols, "clpsi", 1, RESERVED, term::style::BOLD);
+    for (n, line) in lines.iter().enumerate() {
+        let y = 2 + n as u16;
+        if y < rows {
+            grid.text(2, y, cols, line, RESERVED, 0, if n == 0 { term::style::BOLD } else { 0 });
+        }
+    }
+    grid
+}
+
 impl Grid {
     pub fn new(cols: u16, rows: u16) -> Grid {
         Grid { cols, rows, cells: vec![Cell::default(); cols as usize * rows as usize], cursor: None }
@@ -293,6 +308,7 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
     let x = grid.text(x + 1, 0, cols, &format!("│ {who} @ {}", chrome.network), BAR_FG, BAR_BG, 0);
     let (symbol, state, colour) = match chrome.connection {
         Connection::Live => ("●", "live".to_string(), 11),
+        Connection::Quiet => ("", String::new(), 12),
         Connection::Connecting => ("○", "connecting".to_string(), 12),
         Connection::Reconnecting(_) => ("◌", "reconnecting".to_string(), 12),
         Connection::NotLive(_) => ("◍", "not live".to_string(), 10),
@@ -448,6 +464,15 @@ mod tests {
         for colour in [0, 2, 4, 12, term::rgb(255, 0, 0), term::rgb(255, 255, 0), term::rgb(90, 50, 10), term::rgb(250, 235, 215)] {
             assert_eq!(allowed(colour), colour, "{colour:x}");
         }
+    }
+
+    #[test]
+    fn an_app_with_no_subscription_is_not_said_to_be_connecting() {
+        let quiet = Connection::Quiet;
+        let text = compose(80, 10, &chrome(&quiet, None), None).to_text();
+        assert!(!text.contains("connecting") && !text.contains("live"), "{text}");
+        let connecting = Connection::Connecting;
+        assert!(compose(80, 10, &chrome(&connecting, None), None).to_text().contains("connecting"));
     }
 
     #[test]

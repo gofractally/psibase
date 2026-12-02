@@ -234,6 +234,10 @@ pub struct Receipt {
     /// The `Request` this was.
     pub request: u64,
     pub transaction: String,
+    /// The block the transaction is in, where the client said (a
+    /// trailing optional, added later). What the command changed shows in
+    /// the plugin's tables when that block's events have come.
+    pub block: Option<u32>,
 }
 
 /// A payment an app took under a standing permission.
@@ -289,6 +293,14 @@ pub struct Asking {
     pub days: u32,
     /// Seconds since 1970.
     pub asked_at: u64,
+    // (The members below were added later: trailing optionals.)
+    /// The account the request was asked of.
+    pub asked_of: Option<String>,
+    /// Until when it can be decided, seconds since 1970. After that its
+    /// state is `expired`.
+    pub decide_by: Option<u64>,
+    /// For the kinds with one amount (`deposit`, `payment`): decimal text.
+    pub amount: Option<String>,
 }
 
 pub mod what {
@@ -296,13 +308,48 @@ pub mod what {
     pub const PERMISSION: &str = "permission";
     /// To read which tokens the user holds and how much of each.
     pub const BALANCES: &str = "balances";
+    /// Reserved names: a deposit into an app's custody, and one payment.
+    /// No request of these kinds is recorded today (a deposit is consented
+    /// to with the transaction it is in, a payment by its standing
+    /// permission); a view that knows them shows `amount`.
+    pub const DEPOSIT: &str = "deposit";
+    pub const PAYMENT: &str = "payment";
 }
 
 pub mod decision {
     pub const WAITING: &str = "waiting";
     pub const ALLOWED: &str = "allowed";
     pub const DECLINED: &str = "declined";
+    /// Not decided before `Asking::decide_by`: it can no longer be.
+    pub const EXPIRED: &str = "expired";
+    /// The app that asked withdrew it: it can no longer be allowed.
+    pub const OVERTAKEN: &str = "overtaken";
+    /// What `decision(id)` says of a request that was asked of another
+    /// account than the one the wallet is entered as: `asked_of` names
+    /// that account, and nothing else of the request is given.
+    pub const ASKED_OF_ANOTHER: &str = "asked-of-another";
 }
+
+/// The kinds of failure of `decide`, `decide_standing` and
+/// `cancel_request` that are theirs alone (the text after the kind is
+/// the sentence).
+pub mod decide_failure {
+    /// Decided already (or withdrawn by its asker, or never asked): a
+    /// request is decided at most once.
+    pub const DECIDED: &str = "decided";
+    /// Its time to be decided has passed.
+    pub const EXPIRED: &str = "expired";
+    /// Limits wider than the app asked for: the user may narrow what was
+    /// asked, not widen it.
+    pub const WIDER: &str = "wider-than-asked";
+    /// Asked of another account than the one the wallet is entered as.
+    pub const ANOTHER_ACCOUNT: &str = "another-account";
+    /// Only the app that asked withdraws a request.
+    pub const NOT_THE_ASKER: &str = "not-the-asker";
+}
+
+/// How long a request waits for the user's decision, in seconds.
+pub const DECIDE_WITHIN: u64 = 86_400;
 
 /// An app the user decided about reading their balances.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -342,6 +389,13 @@ pub struct UserBalance {
     pub symbol: String,
     pub precision: u8,
     pub balance: String,
+}
+
+/// One balance of the user's, as another app is told it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OneBalance {
+    pub units: u64,
+    pub text: String,
 }
 
 /// What an account says of itself, as the wallet shows it beside the
@@ -456,6 +510,12 @@ interface! {
         /// still have a next page; it never claims to be complete when it
         /// is not.
         fn sub_accounts(page: Page) -> Connection<SubAccount>;
+        /// The user's sub-accounts of ONE token: the service's own list
+        /// of exactly those (what the user holds for themself of the
+        /// token), read at the node a page at a time, forward (`first`,
+        /// `after`). Unlike `sub_accounts`, a page is as long as asked
+        /// while there are rows, and nothing else is read to make it.
+        fn sub_accounts_of(token: u32, page: Page) -> Connection<SubAccount>;
         /// Makes a sub-account of `token` called `name` and puts `amount`
         /// in it, in one transaction (the offer for its type, then the
         /// transfer). `keep_when_empty`: it stays at 0 when emptied (no
@@ -488,6 +548,17 @@ interface! {
         /// The user's decision of a request, given in the wallet's own
         /// view and nowhere else.
         fn decide(id: String, allow: bool);
+        /// Allows a request for a standing permission with limits of the
+        /// user's own: no wider than the app asked (`each` and `total` no
+        /// more; `days`, the span the total is counted over, no fewer),
+        /// and within the wallet's own limits for any permission. Wider
+        /// is the failure `wider-than-asked`. Decided at most once, as
+        /// `decide`. From the wallet's own view only.
+        fn decide_standing(id: String, each: String, total: String, days: u32);
+        /// For the app that asked: withdraws its own request that still
+        /// waits. Its state is `overtaken`; it can no longer be allowed.
+        /// Anybody else is refused (`not-the-asker`).
+        fn cancel_request(id: String);
         /// The apps the user decided about reading their balances, and
         /// forgetting one (it is asked about again).
         fn readers(page: Page) -> Connection<BalanceReader>;
@@ -500,6 +571,11 @@ interface! {
         /// the wallet's view forward and delivers the call again when the
         /// decision is made). The answer is kept on this device.
         fn balances_of_user(page: Page) -> Connection<UserBalance>;
+        /// One of the user's balances, by its token: the same permission
+        /// and the same decision as `balances_of_user` (the app that asks
+        /// is the caller). `units` is the amount in the smallest unit,
+        /// `text` the same with the token's precision.
+        fn balance_of_user(token: u32) -> OneBalance;
         /// A payment to the calling app's own account under the standing
         /// permission the user gave it. Nobody is asked: the permission is
         /// the check. `expected_user` is who the app believes is signed in.
@@ -522,6 +598,17 @@ interface! {
         /// submits nothing; the user sees the transaction before it is
         /// signed, because it crosses apps.
         fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
+        /// The mirror of `deposit_into`: adds, to a transaction the
+        /// calling app's plugin opened, a withdrawal of the user's from
+        /// what THAT app holds for them (`<caller>.<user>`, type `kind`,
+        /// no tag) to the user's own balance. The custodian is the caller
+        /// and nothing else: it is not an argument. It asks the user
+        /// nothing of its own (it only moves the user's funds toward the
+        /// user); the transaction is shown and signed as any that crosses
+        /// apps. The service's rules stand: an escrow that is whole-only
+        /// is not withdrawn from in part. `amount_units` is digits, the
+        /// smallest unit. It submits nothing.
+        fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
         /// For the network's resource app (`vserver`) only: adds, to the
         /// transaction `tx`, a deposit of the user's into their FUEL (what
         /// the resource service holds for them, type 2): at most

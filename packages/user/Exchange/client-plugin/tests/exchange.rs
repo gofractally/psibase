@@ -1,0 +1,255 @@
+//! The client plugin without a node and without a host: the broker's
+//! messages are delivered by hand (`rt::testing`), the host's answers are
+//! scripted, and what the plugin sends is read back.
+
+use exchange_client_plugin::__dispatcher as plugin;
+use exchange_client_plugin::api;
+use psibase_client_plugin::envelope::{Envelope, HOST, OK, VIEWS};
+use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::rt::testing as broker;
+use psibase_client_plugin::stamp::{Stamp, Stamped};
+use psibase_client_plugin::{Connection, Page};
+
+const VIEW: &str = "exchange/view";
+
+const MARKET: &str = r#"{"id":"7","baseLot":"10000","quoteTick":"1","x":"100000000","y":"650000000","k":"65000000000000000","lpSupply":"1000","vaultBase":"0","vaultQuote":"0","debtBase":"0","debtQuote":"0","lendingBase":"0","lendingQuote":"0","maturity":"1800000000","marginEnabled":false,"legacyUnsupported":false,"baseFunded":true,"quoteFunded":true,"baseToken":{"id":2,"precision":8,"symbol":"btc"},"quoteToken":{"id":3,"precision":4,"symbol":"usd"}}"#;
+
+fn side(levels: &[(u64, u64)], more: bool) -> String {
+    let edges: Vec<String> = levels
+        .iter()
+        .map(|(price, outgoing)| format!(r#"{{"cursor":"{price}","node":{{"price":"{price}","outgoing":"{outgoing}","active":true}}}}"#))
+        .collect();
+    format!(r#"{{"edges":[{}],"pageInfo":{{"hasNextPage":{more},"hasPreviousPage":false}}}}"#, edges.join(","))
+}
+
+/// What the plugin sent, without the runtime's own word to the host that
+/// the plugin's state changed.
+fn sent() -> Vec<Envelope> {
+    broker::sent().into_iter().filter(|e| !(e.to == HOST && e.method == "card_changed")).collect()
+}
+
+/// The one read the plugin has out: its request and its query text.
+fn the_read(sent: &[Envelope]) -> (u64, String) {
+    let read = sent.iter().find(|e| e.to == HOST && e.method == "read").unwrap_or_else(|| panic!("no read in {sent:?}"));
+    (read.request, String::from_utf8(psio::from_pssz::<args::read>(&read.body).unwrap().request.body).unwrap())
+}
+
+/// Answers a read with `data`, as of `block`.
+fn answer(request: u64, data: String, block: u32) -> Vec<Envelope> {
+    let stamped = Stamped { body: format!(r#"{{"data":{data}}}"#).into_bytes(), block: Some(Stamp { number: block, id: format!("id{block}") }) };
+    broker::reply(plugin, request, OK, psio::to_pssz(&stamped));
+    sent()
+}
+
+fn ask(request: u64, method: &str, args: Vec<u8>) -> Vec<Envelope> {
+    broker::request(plugin, VIEW, request, method, args);
+    sent()
+}
+
+fn reply_to<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(sent: &[Envelope], request: u64) -> Result<T, String> {
+    let reply = sent.iter().find(|e| e.in_reply_to == Some(request)).unwrap_or_else(|| panic!("no reply to {request} in {sent:?}"));
+    if reply.method != OK {
+        return Err(psio::from_pssz::<String>(&reply.body).unwrap());
+    }
+    Ok(psio::from_pssz::<T>(&reply.body).unwrap())
+}
+
+fn events_of(sent: &[Envelope]) -> Vec<&str> {
+    sent.iter().filter(|e| e.to == VIEWS).map(|e| e.method.as_str()).collect()
+}
+
+fn start(user: &str) {
+    broker::reset();
+    broker::login(plugin, user, "exchange", "c0ffee");
+    assert!(sent().is_empty(), "nothing is asked of anybody until a view asks");
+}
+
+/// Opens market 7 with the given sides, read at `block`.
+fn open(bids: &[(u64, u64)], asks: &[(u64, u64)], more_bids: bool, block: u32) -> api::Market {
+    let out = ask(1, "open", psio::to_pssz(&(7u64,)));
+    let (request, query) = the_read(&out);
+    assert!(query.contains(r#"market(id:7)"#) && query.contains("bids: book") && query.contains("asks: book"), "one query, one block: {query}");
+    let out = answer(request, format!(r#"{{"market":{MARKET},"bids":{},"asks":{}}}"#, side(bids, more_bids), side(asks, false)), block);
+    assert_eq!(events_of(&out), ["market_changed", "book_changed"]);
+    reply_to(&out, 1).unwrap()
+}
+
+#[test]
+fn a_market_is_opened_with_both_sides_of_its_book_at_one_block() {
+    start("");
+    let market = open(&[(64_990, 194_970), (64_900, 649_000)], &[(65_010, 25_000)], false, 40);
+    assert_eq!((market.pair.as_str(), market.price.as_str(), market.block), ("BTC/USD", "65,000", 40));
+    assert_eq!((market.spread.as_str(), market.spread_percent.as_str()), ("20", "0.0307%"));
+    // The book is answered from what is held: no read.
+    let out = ask(2, "book", psio::to_pssz(&(7u64, true, Page::first(10))));
+    assert!(out.iter().all(|e| e.to != HOST), "{out:?}");
+    let bids: Connection<api::Level> = reply_to(&out, 2).unwrap();
+    assert_eq!(bids.block, 40);
+    assert_eq!(bids.nodes().map(|l| (l.price.as_str(), l.size_text.as_str(), l.total_base_text.as_str())).collect::<Vec<_>>(), [("64,990", "0.0003", "0.0003"), ("64,900", "0.001", "0.0013")]);
+    assert!(!bids.page_info.has_next_page);
+    // A page after a row of it.
+    let out = ask(3, "book", psio::to_pssz(&(7u64, true, Page::after(10, "64990"))));
+    let rest: Connection<api::Level> = reply_to(&out, 3).unwrap();
+    assert_eq!(rest.nodes().map(|l| l.price_ticks).collect::<Vec<_>>(), [64_900]);
+    assert!(rest.page_info.has_previous_page);
+    // The summary and the card say what is held, without a read.
+    let out = ask(4, "summary", psio::to_pssz(&()));
+    let summary: api::Summary = reply_to(&out, 4).unwrap();
+    assert_eq!((summary.market, summary.block, summary.live, summary.user.as_str()), (7, 40, false, ""));
+    let out = ask(5, "card", psio::to_pssz(&()));
+    assert!(out.iter().all(|e| e.to != HOST));
+    let card: psibase_client_plugin::card::Card = reply_to(&out, 5).unwrap();
+    assert_eq!(card.lines, ["BTC/USD  65,000", "as of block 40"]);
+}
+
+#[test]
+fn a_book_is_only_of_the_market_that_is_open_and_only_forward() {
+    start("");
+    let out = ask(2, "book", psio::to_pssz(&(7u64, true, Page::first(10))));
+    assert!(reply_to::<Connection<api::Level>>(&out, 2).unwrap_err().contains("open the market first"));
+    open(&[(64_990, 194_970)], &[], false, 40);
+    let out = ask(3, "book", psio::to_pssz(&(8u64, true, Page::first(10))));
+    assert!(reply_to::<Connection<api::Level>>(&out, 3).is_err());
+    let out = ask(4, "book", psio::to_pssz(&(7u64, true, Page::last(10))));
+    assert!(reply_to::<Connection<api::Level>>(&out, 4).unwrap_err().contains("from its start"));
+    let out = ask(5, "book", psio::to_pssz(&(7u64, true, Page::after(10, "1"))));
+    assert!(reply_to::<Connection<api::Level>>(&out, 5).unwrap_err().contains("not a cursor"));
+    let out = ask(6, "refresh", psio::to_pssz(&()));
+    assert!(the_read(&out).1.contains(r#"market(id:7)"#));
+}
+
+#[test]
+fn a_page_past_what_is_held_is_one_read_and_the_totals_run_on() {
+    start("");
+    open(&[(64_990, 64_990)], &[], true, 40);
+    // Two rows are asked for and one is held, with more at the node.
+    let out = ask(2, "book", psio::to_pssz(&(7u64, true, Page::first(2))));
+    let (request, query) = the_read(&out);
+    assert!(query.contains(r#"bid:true, first:50, after:"64990""#), "{query}");
+    let out = answer(request, format!(r#"{{"book":{}}}"#, side(&[(64_900, 129_800)], false)), 41);
+    assert_eq!(events_of(&out), ["book_changed"]);
+    let bids: Connection<api::Level> = reply_to(&out, 2).unwrap();
+    assert_eq!(bids.nodes().map(|l| (l.price_ticks, l.total_base)).collect::<Vec<_>>(), [(64_990, 10_000), (64_900, 30_000)]);
+    assert!(!bids.page_info.has_next_page);
+    // Asked again: held now, no read.
+    let out = ask(3, "book", psio::to_pssz(&(7u64, true, Page::first(2))));
+    assert!(out.iter().all(|e| e.to != HOST));
+}
+
+#[test]
+fn an_answer_of_an_earlier_block_never_replaces_what_is_held() {
+    start("");
+    // Two reads are out; the later one is answered first.
+    let first = the_read(&ask(1, "open", psio::to_pssz(&(7u64,)))).0;
+    let second = the_read(&ask(3, "open", psio::to_pssz(&(7u64,)))).0;
+    let data = |bid: u64| format!(r#"{{"market":{MARKET},"bids":{},"asks":{}}}"#, side(&[(bid, bid * 2)], false), side(&[], false));
+    let out = answer(second, data(64_990), 50);
+    assert_eq!(reply_to::<api::Market>(&out, 3).unwrap().block, 50);
+    // The older answer arrives: the caller is told what is held, and the
+    // book stays the newer one's.
+    let out = answer(first, data(60_000), 49);
+    assert_eq!(reply_to::<api::Market>(&out, 1).unwrap().block, 50);
+    assert!(events_of(&out).is_empty(), "nothing changed: {out:?}");
+    let out = ask(4, "book", psio::to_pssz(&(7u64, true, Page::first(5))));
+    let bids: Connection<api::Level> = reply_to(&out, 4).unwrap();
+    assert_eq!(bids.nodes().map(|l| l.price_ticks).collect::<Vec<_>>(), [64_990]);
+}
+
+#[test]
+fn executions_and_bars_are_pages_read_from_the_node() {
+    start("");
+    open(&[], &[], false, 40);
+    let out = ask(2, "trades", psio::to_pssz(&(7u64, Page::first(2))));
+    let (request, query) = the_read(&out);
+    assert!(query.contains(r#"trades(market:7, first:2)"#), "{query}");
+    let out = answer(
+        request,
+        r#"{"trades":{"edges":[{"cursor":"9","node":{"eventId":"9","sellBase":true,"baseAmount":"50000000","quoteAmount":"325000000","time":"2026-11-21T06:00:07.000000Z","kind":"trade"}},{"cursor":"8","node":{"eventId":"8","sellBase":false,"baseAmount":"10000","quoteAmount":"65010","time":"","kind":"stop"}}],"pageInfo":{"hasNextPage":true,"hasPreviousPage":false}}}"#.to_string(),
+        44,
+    );
+    let trades: Connection<api::Trade> = reply_to(&out, 2).unwrap();
+    assert_eq!(trades.block, 44);
+    assert_eq!(trades.nodes().map(|t| (t.id, t.sell, t.price.as_str(), t.size.as_str(), t.time.as_str(), t.kind.as_str())).collect::<Vec<_>>(), [(9, true, "65,000", "0.5", "06:00:07", "trade"), (8, false, "65,010", "0.0001", "", "stop")]);
+    assert!(trades.page_info.has_next_page && trades.page_info.end_cursor == "8");
+    // Older ones: after the last cursor.
+    let out = ask(3, "trades", psio::to_pssz(&(7u64, Page::after(2, "8"))));
+    assert!(the_read(&out).1.contains(r#"first:2, after:"8""#));
+
+    // Bars: in the order of time, read from the newest.
+    let out = ask(4, "candles", psio::to_pssz(&(7u64, 60u32, Page::last(3))));
+    let (request, query) = the_read(&out);
+    assert!(query.contains(r#"candles(market:7, interval:60, first:3)"#), "{query}");
+    let bar = |cursor: &str, time: u64, complete: bool| {
+        format!(r#"{{"cursor":"{cursor}","node":{{"time":"{time}","open":"650000000000000000","high":"660000000000000000","low":"640000000000000000","close":"655000000000000000","volume":"50000000","trades":"3","complete":{complete}}}}}"#)
+    };
+    let out = answer(request, format!(r#"{{"candles":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":true,"hasPreviousPage":false}}}}}}"#, bar("open", 600, false), bar("31", 540, true), bar("30", 120, true)), 45);
+    let bars: Connection<api::Candle> = reply_to(&out, 4).unwrap();
+    assert_eq!(bars.nodes().map(|b| (b.time, b.complete, b.gap)).collect::<Vec<_>>(), [(120, true, false), (540, true, true), (600, false, false)]);
+    assert_eq!(bars.edges.iter().map(|e| e.cursor.as_str()).collect::<Vec<_>>(), ["30", "31", "open"]);
+    // Older bars exist; these are the latest.
+    assert!(bars.page_info.has_previous_page && !bars.page_info.has_next_page);
+    assert_eq!(bars.page_info.start_cursor, "30");
+    let out = ask(5, "candles", psio::to_pssz(&(7u64, 60u32, Page::before(3, "30"))));
+    assert!(the_read(&out).1.contains(r#"first:3, after:"30""#));
+    // From the oldest is not a read this list has; nor is a bar length the service does not keep.
+    let out = ask(6, "candles", psio::to_pssz(&(7u64, 60u32, Page::first(3))));
+    assert!(reply_to::<Connection<api::Candle>>(&out, 6).unwrap_err().contains("from the newest"));
+    let out = ask(7, "candles", psio::to_pssz(&(7u64, 7u32, Page::last(3))));
+    assert!(reply_to::<Connection<api::Candle>>(&out, 7).is_err());
+}
+
+#[test]
+fn what_is_the_users_own_is_for_the_signed_in_user_in_the_apps_own_view() {
+    // Nobody signed in.
+    start("");
+    let out = ask(1, "orders", psio::to_pssz(&(0u64, Page::first(10))));
+    assert!(reply_to::<Connection<api::Order>>(&out, 1).unwrap_err().starts_with("not-signed-in"));
+    // Another app's plugin.
+    start("alice");
+    broker::request(plugin, "shop", 2, "orders", psio::to_pssz(&(0u64, Page::first(10))));
+    assert!(reply_to::<Connection<api::Order>>(&sent(), 2).unwrap_err().contains("own view"));
+
+    let out = ask(3, "orders", psio::to_pssz(&(0u64, Page::first(10))));
+    let (request, query) = the_read(&out);
+    assert!(query.contains(r#"orders(user:"alice", first:10)"#), "{query}");
+    let out = answer(
+        request,
+        r#"{"orders":{"edges":[{"cursor":"7/1/64990","node":{"market":"7","bid":true,"price":"64990","remaining":"194970","remainingBase":"30000","proceeds":"10000","status":"open"}}],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}}"#.to_string(),
+        60,
+    );
+    // The row names a market the plugin does not hold: one read for it.
+    let (request, query) = the_read(&out);
+    assert!(query.contains(r#"m7: market(id:7)"#), "{query}");
+    let out = answer(request, format!(r#"{{"m7":{MARKET}}}"#), 60);
+    let orders: Connection<api::Order> = reply_to(&out, 3).unwrap();
+    assert_eq!(orders.block, 60);
+    assert_eq!(orders.nodes().map(|o| (o.pair.as_str(), o.bid, o.price.as_str(), o.remaining.as_str(), o.proceeds.as_str(), o.status.as_str())).collect::<Vec<_>>(), [("BTC/USD", true, "64,990", "0.0003 BTC", "0.0001 BTC", "open")]);
+    // The next list's rows are of a market that is held now: one read.
+    let out = ask(4, "stops", psio::to_pssz(&(Page::first(10),)));
+    let (request, query) = the_read(&out);
+    assert!(query.contains(r#"stops(user:"alice", first:10)"#), "{query}");
+    let out = answer(
+        request,
+        r#"{"stops":{"edges":[{"cursor":"12","node":{"generation":"12","market":"7","sellBase":true,"trigger":"60000","status":"armed","remaining":"10000","claimableInput":"0","claimableOutput":"0"}}],"pageInfo":{"hasNextPage":true,"hasPreviousPage":false}}}"#.to_string(),
+        61,
+    );
+    let stops: Connection<api::Stop> = reply_to(&out, 4).unwrap();
+    assert_eq!(stops.nodes().map(|s| (s.generation, s.trigger.as_str(), s.remaining.as_str(), s.status.as_str())).collect::<Vec<_>>(), [(12, "60,000", "0.0001 BTC", "armed")]);
+    assert!(stops.page_info.has_next_page);
+}
+
+#[test]
+fn the_services_refusal_is_said_in_its_words() {
+    start("");
+    let out = ask(1, "open", psio::to_pssz(&(9u64,)));
+    let (request, _) = the_read(&out);
+    let out = answer(request, r#"{"market":null,"bids":{"edges":[]},"asks":{"edges":[]}}"#.to_string(), 40);
+    assert!(reply_to::<api::Market>(&out, 1).unwrap_err().contains("there is no market 9"));
+    let out = ask(2, "open", psio::to_pssz(&(0u64,)));
+    assert!(reply_to::<api::Market>(&out, 2).is_err());
+    let out = ask(3, "markets", psio::to_pssz(&(Page::first(10),)));
+    let (request, _) = the_read(&out);
+    let refused = Stamped { body: br#"{"errors":[{"message":"give `first` or `last`, not both"}]}"#.to_vec(), block: None };
+    broker::reply(plugin, request, OK, psio::to_pssz(&refused));
+    assert!(reply_to::<Connection<api::Market>>(&sent(), 3).unwrap_err().contains("not both"));
+}

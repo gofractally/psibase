@@ -14,7 +14,7 @@ use crate::ledger::{Addr, IconType, Ledger, LedgerRead, Slice};
 use core::ops::Bound;
 use crate::model::fuzz::{likely_action, random_action, Cast, Rng, SAVINGS, TRADING};
 use crate::model::{MemLedger, NFT_SERVICE, SERVICE, SYMBOLS};
-use crate::owned::{self, moved, token_of, Entry};
+use crate::owned::{self, held, moved, token_of, Entry};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{kind, setting, token_flag, Account, Amount, Error, State, Tid};
 use std::collections::BTreeSet;
@@ -943,6 +943,92 @@ fn mine_of(emitted: &[(Audience, Event)], reader: Account) -> Vec<Event> {
     emitted.iter().filter(|(audience, _)| audience.includes(Some(reader))).map(|(_, e)| e.clone()).collect()
 }
 
+// ---- reading one escrow ----
+
+/// An escrow is found by its address wherever it is kept: in its
+/// beneficiary's record (no tag, and the beneficiary may withdraw) or in
+/// a row of its own (a tag, or one-way).
+#[test]
+fn an_escrow_is_read_by_its_address_wherever_it_is_kept() {
+    use crate::ledger::escrow_at;
+    let (mut l, t) = world();
+    // The exchange's offer: the user's own deposits land, and the user
+    // may withdraw. No tag, so it is kept in alice's record.
+    let traded = Addr::escrow(EXCHANGE, ALICE, TRADING);
+    send(&mut l, ALICE, t, own(ALICE), traded, 40).unwrap();
+    assert!(l.row(t, &traded).is_none() && l.record(ALICE, t).unwrap().inline(EXCHANGE, TRADING).is_some());
+    let found = escrow_at(&l, t, &traded).unwrap();
+    assert_eq!((found.amount, found.settings, found.memo.as_str()), (40, setting::EXCHANGE, ""));
+    // Fuel is one-way: a row of its own, with the memo it was opened with.
+    let fuel = Addr::escrow(VSERVER, BOB, kind::FUEL);
+    send(&mut l, ALICE, t, own(ALICE), fuel, 7).unwrap();
+    let found = escrow_at(&l, t, &fuel).unwrap();
+    assert_eq!((found.amount, found.settings, found.memo.as_str()), (7, setting::FUEL, "memo"));
+    // A tag: a row, whatever its settings.
+    let tagged = Addr::tagged(ALICE, BOB, 30, 5);
+    send(&mut l, ALICE, t, own(ALICE), tagged, 3).unwrap();
+    assert_eq!(escrow_at(&l, t, &tagged).unwrap().amount, 3);
+    // None there, another token, and a balance, which is no escrow.
+    assert!(escrow_at(&l, t, &Addr::escrow(EXCHANGE, CAROL, TRADING)).is_none());
+    assert!(escrow_at(&l, t, &Addr::tagged(ALICE, BOB, 30, 6)).is_none());
+    assert!(escrow_at(&l, t + 1, &traded).is_none());
+    assert!(escrow_at(&l, t, &own(ALICE)).is_none());
+    l.check(t);
+}
+
+// ---- an account's own pockets ----
+
+/// What the earlier service called sub-accounts: escrows an account
+/// holds for itself under a type of its own, told apart by a tag. With
+/// no offer for the type they open with the default settings and empty
+/// only whole; the account's own offer for the type is the settings of
+/// the pockets it opens from then on, and while that offer takes no
+/// deposits nobody else can open one or add to one.
+#[test]
+fn an_account_keeps_pockets_of_its_own_under_a_type_and_a_tag() {
+    let (mut l, t) = world();
+    const POCKET: u8 = 20;
+    let rent = Addr::tagged(ALICE, ALICE, POCKET, 1);
+    let trip = Addr::tagged(ALICE, ALICE, POCKET, 2);
+    // No offer: she alone opens one (she is its trustee), with the
+    // default settings. It counts on both sides of her totals, since she
+    // holds it and it is held for her; and it leaves only whole.
+    send(&mut l, ALICE, t, own(ALICE), rent, 300).unwrap();
+    assert_eq!(l.row(t, &rent).unwrap().settings, 0);
+    assert_eq!(totals(&l, ALICE, t), (700, 300, 300));
+    assert_eq!(send(&mut l, ALICE, t, rent, own(ALICE), 100), Err(Error::WholeOnly));
+    assert_eq!(send(&mut l, BOB, t, rent, own(BOB), 300), Err(Error::Unauthorized));
+    send(&mut l, ALICE, t, rent, own(ALICE), 300).unwrap();
+    assert!(l.row(t, &rent).is_none(), "emptied, it is gone");
+    assert_eq!(totals(&l, ALICE, t), (1000, 0, 0));
+
+    // Her own offer for the type: in part, and kept when empty.
+    let settings = setting::PARTIAL | setting::KEEP_ZERO;
+    l.push(ALICE, &Action::SetOffer { token: t, kind: POCKET, settings: Some(settings) }).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), rent, 300).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), trip, 50).unwrap();
+    assert_eq!((l.row(t, &rent).unwrap().settings, l.row(t, &trip).unwrap().settings), (settings, settings));
+    // The offer takes no deposits, so it is hers alone to use: bob, who
+    // has funds, can neither add to a pocket of hers nor have her hold
+    // one for him.
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 10).unwrap();
+    let waiting = rested(&l);
+    send(&mut l, BOB, t, waiting, own(BOB), 10).unwrap();
+    assert_eq!(send(&mut l, BOB, t, own(BOB), rent, 1), Err(Error::NoDeposits));
+    assert_eq!(send(&mut l, BOB, t, own(BOB), Addr::tagged(ALICE, BOB, POCKET, 9), 1), Err(Error::NoDeposits));
+    // From pocket to pocket, out in part, and down to nothing: the
+    // pocket stays, empty.
+    send(&mut l, ALICE, t, rent, trip, 120).unwrap();
+    send(&mut l, ALICE, t, trip, own(ALICE), 170).unwrap();
+    assert_eq!((l.row(t, &rent).unwrap().amount, l.row(t, &trip).unwrap().amount), (180, 0));
+    assert_eq!(totals(&l, ALICE, t), (810, 180, 180));
+    // Both are in her list of what is held for her: by herself.
+    let held: Vec<crate::ledger::HeldKey> =
+        l.held_for(ALICE, &Slice::first(10)).rows.into_iter().map(|(key, _)| key).collect();
+    assert_eq!(held, [(t, ALICE, POCKET, 1), (t, ALICE, POCKET, 2)]);
+    l.check(t);
+}
+
 // ---- who controls which token ----
 
 /// `account`'s list, whole: each token and whether it is only offered.
@@ -957,33 +1043,56 @@ fn a_tokens_creator_is_in_its_list_and_only_the_nft_service_moves_an_entry() {
     // controls the token at once, and this service recorded it itself.
     let t = token(&mut l, ALICE, 0);
     assert_eq!(listed(&l, ALICE), [(t, false)]);
+    // Each change of a list is said to the account whose list it is, and
+    // to nobody else: which account, and what the token is in its list now.
+    let said = |l: &mut MemLedger| -> Vec<(Account, u8)> {
+        l.take_events()
+            .into_iter()
+            .filter_map(|(audience, event)| match event {
+                Event::OwnedSet { account, token, held } => {
+                    assert_eq!((audience, token), (Audience::of(&[account]), t));
+                    Some((account, held))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(said(&mut l), [(ALICE, held::CONTROLLED)]);
     let nft = l.token(t).unwrap().nft;
     let told = |what: u8, from: Account, to: Account| Action::NftMoved { nft, what, from, to };
     // Nobody but the nft service says an NFT moved.
     assert_eq!(l.push(ALICE, &told(moved::TAKEN, ALICE, BOB)), Err(Error::Unauthorized));
     assert_eq!(listed(&l, ALICE), [(t, false)]);
+    assert!(said(&mut l).is_empty());
 
     // Alice offers it to bob: in his list as offered, and still hers.
     l.push(NFT_SERVICE, &told(moved::OFFERED, ALICE, BOB)).unwrap();
     assert_eq!((listed(&l, ALICE), listed(&l, BOB)), (vec![(t, false)], vec![(t, true)]));
+    assert_eq!(said(&mut l), [(BOB, held::OFFERED)]);
     // She takes the offer back.
     l.push(NFT_SERVICE, &told(moved::TAKEN_BACK, ALICE, BOB)).unwrap();
     assert!(listed(&l, BOB).is_empty());
-    // Taking back an offer does not take away what an account controls.
+    assert_eq!(said(&mut l), [(BOB, held::NOT)]);
+    // Taking back an offer does not take away what an account controls,
+    // and what changes no list is said to nobody.
     l.push(NFT_SERVICE, &told(moved::TAKEN_BACK, BOB, ALICE)).unwrap();
     assert_eq!(listed(&l, ALICE), [(t, false)]);
+    assert!(said(&mut l).is_empty());
     // Offered again, and bob takes it: his, no longer hers.
     l.push(NFT_SERVICE, &told(moved::OFFERED, ALICE, BOB)).unwrap();
     l.push(NFT_SERVICE, &told(moved::TAKEN, ALICE, BOB)).unwrap();
     assert_eq!((listed(&l, ALICE), listed(&l, BOB)), (vec![], vec![(t, false)]));
+    assert_eq!(said(&mut l), [(BOB, held::OFFERED), (ALICE, held::NOT), (BOB, held::CONTROLLED)]);
     // An NFT that is no token's, and a kind of movement this service does
     // not know, change nothing and are not refused.
     l.push(NFT_SERVICE, &Action::NftMoved { nft: 9_999, what: moved::TAKEN, from: BOB, to: CAROL }).unwrap();
     l.push(NFT_SERVICE, &told(64, BOB, CAROL)).unwrap();
     assert_eq!((listed(&l, BOB), listed(&l, CAROL)), (vec![(t, false)], vec![]));
+    assert!(said(&mut l).is_empty());
     // Bob destroys it: nobody's.
     l.push(NFT_SERVICE, &told(moved::BURNED, BOB, 0)).unwrap();
     assert!(listed(&l, BOB).is_empty());
+    assert_eq!(said(&mut l), [(BOB, held::NOT)]);
     assert!(l.state.owned.is_empty(), "an account with no tokens has no record");
 }
 

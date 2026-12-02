@@ -19,6 +19,8 @@ import {
 import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 
 import { AppInterface } from "./app-interface";
+import type { Checked, HostTransaction } from "./host/consent";
+import type { HttpRequest } from "./host-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
 import {
@@ -525,6 +527,29 @@ export class Supervisor implements AppInterface {
         assertTruthy(this.context, "Uninitialized call context");
 
         const { service, plugin, intf, method, params } = args;
+        // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
+        // it after the check. The legacy `finish-tx` asks the legacy
+        // resource plugin to add a refill of fuel; for these transactions
+        // the fuel was added before the check, by the host's broker (its
+        // prefix), so this is answered "nothing to add" and the plugin is
+        // not called. ONLY for these: `hostTx` is set from just before
+        // `start-tx` of a `hostSubmit` to its end and at no other time, so
+        // a legacy page's transaction is refilled exactly as before
+        // (host-submit.test.ts). (Whatever else were added is caught where the
+        // transaction leaves: `checkOutgoing`.)
+        //
+        // THE NAME. The legacy `transact` plugin imports
+        // `virtual-server:plugin/transact`; the SERVICE such a call names
+        // is what that namespace maps to on this network (the account
+        // whose site holds the plugin: `vserver`), not the namespace. The
+        // first form of this line compared with the namespace and never
+        // matched on a real chain: the refill was appended, and only the
+        // comparison where the transaction leaves stopped it (every
+        // transaction of an account with a refill due was refused). Both
+        // names are answered, and e2e/client-host.mjs holds it to a billed
+        // chain.
+        if (this.hostTx && (service === "vserver" || service === "virtual-server") && intf === "transact" && method === "auto-fill-gas-tank")
+            return undefined;
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
         this.context.stack.push(args.service, toString(args));
@@ -756,33 +781,141 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
-    // For host/frame.ts only: ONE transaction of `actions`, as `user`, signed
-    // by the key store behind `transact` exactly as a legacy plugin's
-    // actions are: by the vault (`sign`), which keeps the account's key and
-    // is asked through the frame of it this page already has
-    // (vault-client.ts). Nothing of the old key store is loaded for it.
-    // Each action is added as its own service's (the broker of
-    // client plugins has already established that the plugin of that
-    // service asked for it): `transact` reads the service from the call
+    // The client plugin's transaction being signed, if one is: what the check
+    // allowed, and how many transactions have left for it (one may).
+    // `seen`: pushes that reached the door; `passed`: those let through.
+    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number } | undefined;
+
+    // Every request a plugin makes passes here before it is sent
+    // (plugin/plugin-host.ts). While a client plugin's transaction is being
+    // signed, a transaction that is pushed must have EXACTLY the actions
+    // that were checked (consent.ts `sameActions`: as many, in order, the
+    // same sender, service, method and bytes), and one is pushed, no more.
+    // Otherwise nothing is sent and the call fails: a mismatch PREVENTS.
+    //
+    // WHERE the comparison is, and why it cannot be raced. The legacy
+    // `transact` plugin packs the transaction, has it signed and pushes it
+    // inside one call (`finish-tx`); this frame sees the packed bytes only
+    // when that call hands them to be sent. The signature is the vault's
+    // (`sign`): the vault is shown a digest, not the transaction, so the
+    // comparison cannot be made before the signature. It is made HERE,
+    // after the signature exists and BEFORE the push: the signature of a
+    // transaction that differs is in this frame's memory and is dropped
+    // with it; it is sent to nobody. (When the vault is shown the
+    // transaction and hashes it itself, `ks/sign-tx`, the same comparison
+    // is made there on the bytes before they are signed. Until then this
+    // one must stand.) Between the first check and the push nothing else
+    // runs with the plugins: `hostSubmit` is ONE entry of this
+    // supervisor's queue from its first check to its end, the wait for the
+    // vault included (`entryQueue`; the argument is written out where the
+    // vault is asked), each round of it is inside the Web Lock every
+    // transaction of this origin takes (`withTransactionLock`), and within
+    // a round, from `start-tx` to the push, it is synchronous code. What
+    // could still differ is what a plugin called DURING that code adds to
+    // the open transaction (a sender hook, a latch, the refill): that is
+    // exactly what this comparison catches (host-submit.test.ts: an action
+    // appended, prepended, missing or changed is not pushed).
+    //
+    // THIS IS ON THE PATH OF EVERY REQUEST OF EVERY LEGACY PLUGIN, of every
+    // legacy page. With no client plugin's transaction open (`hostTx`
+    // undefined: always, for a legacy page's call) it is ONE comparison
+    // and a return: it reads nothing of the request, allocates nothing,
+    // changes nothing and cannot throw. IT MUST STAY SO: anything added
+    // here goes below the first line.
+    //
+    // And it is a door a transaction must be SEEN to pass: `hostSubmit`
+    // requires afterwards that exactly one push passed here. A legacy
+    // plugin that sent nothing, or sent the transaction somewhere this
+    // does not look, has not sent the checked transaction.
+    checkOutgoing(req: HttpRequest): void {
+        const guard = this.hostTx;
+        if (!guard) return;
+        let path: string;
+        try {
+            path = new URL(req.uri, window.location.href).pathname;
+        } catch {
+            path = req.uri;
+        }
+        if (!path.endsWith("/push_transaction")) return;
+        const val = req.body?.val;
+        const body =
+            val instanceof Uint8Array ? val : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
+        if (guard.seen++ > 0) throw new Error("host: one transaction is sent for a client plugin's request, not two");
+        if (!guard.same(body)) throw new Error("host: the transaction about to be sent is not the one that was checked");
+        guard.passed++;
+    }
+
+    // THE CHECK before a client plugin's transaction is signed here: the one
+    // function of host/consent.ts (`checkSubmit` -> `checkHostTransaction`),
+    // on the transaction's packed bytes, with the page's app as THIS frame
+    // recorded it and with this origin's stores. Called by `hostSubmit`
+    // before `start-tx`. (When signing moves to the vault's origin this is
+    // what moves: the vault makes the same check on the bytes it signs.)
+    // Rejects with why it is not signed; resolves to exactly what may be.
+    private async checkHostSubmit(app: string, user: string, transaction: HostTransaction): Promise<Checked> {
+        const [{ checkSubmit, readAutoFill }, { idbVouches }, { readSession }, { browserEnv }] = await Promise.all([
+            import("./host/consent"),
+            import("./host/vouches"),
+            import("./host/session-reader"),
+            import("./host/token-reader"),
+        ]);
+        const chain = await chainIdPromise;
+        return checkSubmit(transaction, app, user, chain, {
+            enteredAs: async (other) => {
+                // The page's own app: the key store's own answer. Another app (the one that keeps a
+                // standing permission): its sealed record, read directly; unreadable is nobody.
+                if (other === app)
+                    return this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
+                const read = await readSession(other, chain, browserEnv());
+                return read.ok ? (read.session.user ?? undefined) : undefined;
+            },
+            vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
+            autoFill: (u) => {
+                const token = this.getActiveQueryToken();
+                return readAutoFill(u, async (service, query) => {
+                    const answer = await fetch(siblingUrl(null, service, "/graphql"), {
+                        method: "POST",
+                        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                        body: query,
+                    });
+                    return answer.ok ? answer.text() : undefined;
+                });
+            },
+        });
+    }
+
+    // For host/frame.ts only: ONE transaction of `transaction.actions`, as
+    // `user`, signed by the key store behind `transact` exactly as a legacy
+    // plugin's actions are: by the vault (`sign`), which keeps the account's
+    // key and is asked through the frame of it this page already has
+    // (vault-client.ts). Each action is added as its own service's (the
+    // broker of client plugins has already established that the plugin of
+    // that service asked for it): `transact` reads the service from the call
     // stack, so the service is pushed as the caller for that one call.
     //
     // WHAT IS CHECKED HERE, whatever the caller did: the page's app is read
-    // from the calling window's origin (never from a message); every
-    // action's service must be that app; the account the app is entered as
-    // in the key store must be `user`. Anything else is refused before a
-    // plugin is loaded.
+    // from the calling window's origin (never from a message; where the
+    // browser has no `location.ancestorOrigins`, as in Firefox, that origin
+    // is the `event.origin` host/frame.ts recorded for the page's window);
+    // then THE CHECK (`checkHostSubmit`) before `start-tx`; and when the
+    // transaction is pushed, that it has exactly the checked actions
+    // (`checkOutgoing`): nothing is added after the check. The legacy
+    // refill of fuel is switched off for it (see `call`).
     //
-    // THE SIGNATURE. `transact` asks for it when the transaction is
-    // complete and nothing has been sent (`sign` cuts the call off there).
-    // The vault is asked, outside the lock, and the same actions are added
-    // again with the signature there for them: the plugins' clock stands
-    // still and their queries are answered as the first time, so the
-    // transaction made again is the one that was signed (as `lockedEntry`
-    // does for a legacy plugin's call, with its rule for a transaction
-    // that has grown too old meanwhile). A vault that does not sign ends
-    // the transaction: locked, the visitor is sent to unlock it, as `sign`
-    // sends them (`needs-user`); with no key for the account in this
-    // browser, the account must log in again (`not-signed-in`).
+    // THE SIGNATURE, AND ROUNDS. `transact` asks for the signature when the
+    // transaction is complete and nothing has been sent; the vault can only
+    // be asked by message, so `sign` cuts the call off there (a round that
+    // ends in nothing sent), the vault is asked, and the transaction is
+    // made again from the same actions with the signature there for it:
+    // the plugins' clock stands still and their queries are answered as
+    // the first time, so that the transaction made again is the one that
+    // was signed (as `lockedEntry` does for a legacy plugin's call, with
+    // its rule for a transaction that has grown too old meanwhile). A
+    // vault that does not sign ends it: locked, the visitor is sent to
+    // unlock it, as `sign` sends them (`needs-user`); with no key for the
+    // account in this browser, the account must log in again
+    // (`not-signed-in`). Why the checks still hold across rounds is
+    // written where the vault is asked.
     //
     // Resolves when `finish-tx` returns (the node has the transaction in a
     // block); rejects with the plugin's or the node's reason, as text with
@@ -790,8 +923,18 @@ export class Supervisor implements AppInterface {
     hostSubmit(
         callerOrigin: string,
         user: string,
-        actions: { service: string; method: string; data: Uint8Array }[],
+        given: HostTransaction,
     ): Promise<void> {
+        // The transaction as it was handed over, and no other: every round
+        // is checked on this one object and adds from it only. It is this
+        // function's own copy (the caller keeps its bytes) and is frozen.
+        const transaction: HostTransaction = Object.freeze({
+            ...given,
+            actions: Object.freeze(
+                given.actions.map((action) => Object.freeze({ ...action, data: action.data.slice() })),
+            ) as unknown as HostTransaction["actions"],
+        });
+        const { actions } = transaction;
         const run = async () => {
             try {
                 await networkNamePromise;
@@ -806,17 +949,31 @@ export class Supervisor implements AppInterface {
                 // nothing below reads `callerOrigin` again.
                 const app = this.parentOrigination?.app;
                 assertTruthy(app, "Not an app of this network");
-                // Refused whole, before any plugin is loaded and before a
-                // transaction is started: an empty list, and any action
-                // that is not the page's own app's.
+                // Refused before any plugin is loaded: an empty list, and
+                // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
-                const foreign = actions.find((action) => action.service !== app);
-                if (foreign)
-                    throw new Error(
-                        `host: an action of ${foreign.service} is not signed for a page of ${app}`,
-                    );
+                if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
+                const [{ sameActions }, { transactionOfSigned }] = await Promise.all([import("./host/consent"), import("./host/transaction")]);
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
+                // From here until this submit is over, every round of it
+                // and the wait for the vault between them: the legacy refill
+                // is off, and what is pushed is compared with what the
+                // round that pushes it was allowed (`checked`: nothing
+                // passes before a round's check has answered). Cleared in
+                // the outer `finally` and nowhere else.
+                let checked: Checked | undefined;
+                const guard = (this.hostTx = {
+                    seen: 0,
+                    passed: 0,
+                    same: (signed) => {
+                        try {
+                            return checked !== undefined && sameActions(transactionOfSigned(signed), checked);
+                        } catch {
+                            return false;
+                        }
+                    },
+                });
                 this.vaultAnswers.clear();
                 this.keyStoreWork.clear();
                 let heldAt = Date.now();
@@ -832,6 +989,10 @@ export class Supervisor implements AppInterface {
                             );
                             if (current !== user)
                                 throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
+                            // THE CHECK, before anything is started: in
+                            // every round, on the one transaction.
+                            checked = undefined;
+                            checked = await this.checkHostSubmit(app, user, transaction);
                             const startTx = () =>
                                 this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
                             // What the plugins write to their storage in
@@ -840,6 +1001,7 @@ export class Supervisor implements AppInterface {
                             // for the signature and made again.
                             beginRoundWrites();
                             startTx();
+                            // `finished`: finish-tx was reached (it may still fail). Until then, what was added is emptied below.
                             let finished = false;
                             let asking = false;
                             try {
@@ -856,8 +1018,16 @@ export class Supervisor implements AppInterface {
                                         this.context.stack.pop();
                                     }
                                 }
+                                // (Set before the call: once finish-tx is entered the legacy plugin has taken the
+                                // actions and empties them itself, also when it fails; only an add that failed leaves
+                                // an open transaction for this to empty.)
                                 finished = true;
                                 this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
+                                // finish-tx returned as if all went well: then exactly ONE transaction passed the
+                                // door (`checkOutgoing`) in the whole submit, the checked one. None (the plugin sent
+                                // nothing, or sent it by a path the door does not see), or one that was refused there
+                                // and the refusal swallowed: this is not success, whatever the plugin answered.
+                                if (guard.seen !== 1 || guard.passed !== 1) throw new Error("host: the transaction was not sent through the checked door");
                             } catch (e) {
                                 asking = e instanceof VaultSignal;
                                 throw e;
@@ -885,6 +1055,61 @@ export class Supervisor implements AppInterface {
                         const signature =
                             e instanceof VaultSignal && (e.request as { op?: string })?.op === "ks/sign";
                         if (!signature || round >= MAX_REMADE + 1) throw e;
+                        // A round that was cut off for the signature has
+                        // sent nothing: the signature comes before the push.
+                        if (guard.seen !== 0) throw new Error("host: a transaction was sent before it was signed");
+                        // THE LOCK IS RELEASED HERE, while the vault is
+                        // asked (it answers by message; the lock cannot be
+                        // held across that wait). Head's argument that the
+                        // push cannot be raced was "check, start-tx, the
+                        // adds and finish-tx are one entry inside the lock,
+                        // synchronous to the push". With rounds it is this:
+                        //
+                        // (a) ONE STATE FOR THE WHOLE SUBMIT. `hostTx` was
+                        //     set before the first round's check and is
+                        //     cleared only in the `finally` at the end of
+                        //     this function. So while the vault is asked
+                        //     the legacy refill stays off and the door
+                        //     (`checkOutgoing`) stays armed; `seen` and
+                        //     `passed` count over all rounds. A round that
+                        //     is cut off has pushed nothing (checked just
+                        //     above), so "exactly one push, and it passed"
+                        //     is still what is required at the end.
+                        // (b) NOTHING RUNS BETWEEN ROUNDS. This whole
+                        //     function body is one entry of `entryQueue`,
+                        //     the wait below included; every way into the
+                        //     plugins is an entry of that queue (a legacy
+                        //     page's call, its preload and getJson, the
+                        //     feed's turns, the identity questions, another
+                        //     `hostSubmit`). One issued now waits for this
+                        //     submit to finish or fail; none runs between
+                        //     two of its rounds (host-submit.test.ts holds
+                        //     this). The Web Lock, which the rounds take
+                        //     and give back, is what keeps other tabs and
+                        //     frames of this origin out of a round; they
+                        //     have their own supervisor, their own
+                        //     plugins and their own `hostTx`.
+                        // (c) EVERY ROUND IS CHECKED, ON THE SAME THING.
+                        //     `checkHostSubmit` runs at the start of each
+                        //     round on `transaction`, which is this
+                        //     function's own frozen copy, and each round's
+                        //     adds come from that object and nowhere else.
+                        //     What the door compares a push with is what
+                        //     the round that pushes it was allowed.
+                        // (d) THE COMPARISON AT THE PUSH IS THE BACKSTOP,
+                        //     unchanged. The vault signs a DIGEST: the
+                        //     transaction it stands for is seen here only
+                        //     packed, when `finish-tx` hands it over to be
+                        //     sent. So anything a round added that the
+                        //     check did not see (a sender hook, a latch, a
+                        //     refill) is caught at the door, and the
+                        //     signature of a transaction that fails the
+                        //     comparison is never sent. That a signature
+                        //     for it exists at all, for a moment, in this
+                        //     frame, is what `ks/sign-tx` will end (the
+                        //     vault is shown the transaction, checks it
+                        //     and hashes it itself). Until then the
+                        //     comparison at the push must stand.
                         await Promise.all(this.keyStoreWork.values());
                         const answer = await vaultRequest(e.service, e.account, e.request);
                         if (!answer.ok) {
@@ -926,6 +1151,7 @@ export class Supervisor implements AppInterface {
                 if (err) throw new Error(`chain: ${err.message}`);
                 throw e;
             } finally {
+                this.hostTx = undefined;
                 holdPluginClock(undefined);
                 endQueryRounds();
                 this.vaultAnswers.clear();

@@ -436,7 +436,9 @@ impl View {
         let names = |a: &Addr| me != 0 && (a.trustee == me || a.beneficiary == me);
         let mut ok = true;
         match event {
-            Event::TokenCreated { .. } | Event::OfferSet { .. } => {}
+            // (An account's list of the tokens it controls is not part of
+            // this view: whoever keeps that list reads `OwnedSet` itself.)
+            Event::TokenCreated { .. } | Event::OfferSet { .. } | Event::OwnedSet { .. } => {}
             Event::TokenFlagsSet { token, flags } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.flags = *flags;

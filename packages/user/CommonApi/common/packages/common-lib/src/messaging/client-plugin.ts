@@ -27,6 +27,30 @@ export const CLIENT_PLUGIN_REQUEST = "CLIENT_PLUGIN_REQUEST" as const;
 export const CLIENT_PLUGIN_MESSAGE = "CLIENT_PLUGIN_MESSAGE" as const;
 
 /**
+ * The HOST-ONLY FRAME (`/host.html` of the supervisor's origin) to the page
+ * that embeds it, once, when it can take requests: `protocol` is the
+ * version of the messages in this file that it speaks. A page that hears
+ * another number, or nothing, uses the legacy supervisor's frame.
+ */
+export const CLIENT_HOST_READY = "CLIENT_HOST_READY" as const;
+export const CLIENT_HOST_PROTOCOL = 1 as const;
+export const CLIENT_HOST_PAGE = "/host.html" as const;
+/**
+ * What a host-only frame answers BESIDES protocol 1's `open`, `call` and
+ * `close`, said in its ready message (`answers`). The protocol grows by
+ * adding: a frame that does not name a request is not sent it (the page
+ * answers for it: "unavailable"), so a newer page works with an older
+ * frame and the other way round.
+ */
+export const CLIENT_HOST_ANSWERS = ["session", "network-name"] as const;
+export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
+
+export const isClientHostReady = (
+    data: any,
+): data is { type: typeof CLIENT_HOST_READY; protocol: number; answers?: unknown } =>
+    !!data && data.type === CLIENT_HOST_READY && typeof data.protocol === "number";
+
+/**
  * Page to supervisor. `channel` names this page's connection (one per page
  * load); it names no service: the supervisor reads the app from the
  * origin of the window that posted.
@@ -34,7 +58,13 @@ export const CLIENT_PLUGIN_MESSAGE = "CLIENT_PLUGIN_MESSAGE" as const;
  *   events from now on;
  * - `call`: `args` is the JSON text of the arguments; answered by a
  *   `reply` with the same `id`;
- * - `close`: nothing more for this channel.
+ * - `close`: nothing more for this channel;
+ * - `session`: who this app is entered as and the accounts connected to
+ *   it, read NOW from the device's key store by the frame; answered by a
+ *   `session` with the same `id`;
+ * - `network-name`: the network's name; answered by a `network-name` with
+ *   the same `id`.
+ * The last two are sent only to a frame that said it answers them.
  */
 export type ClientPluginRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
@@ -43,6 +73,8 @@ export type ClientPluginRequest = {
     | { action: "open" }
     | { action: "call"; id: number; method: string; args: string }
     | { action: "close" }
+    | { action: "session"; id: number }
+    | { action: "network-name"; id: number }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -65,7 +97,15 @@ export type ClientPluginPayload =
           request: string;
           asker: string;
           origin: string;
-      };
+      }
+    /** The answer to `session`. `unavailable`: the frame cannot say (ask the legacy supervisor). */
+    | { kind: "session"; id: number; user: string | null; accounts: string[] }
+    | { kind: "session"; id: number; unavailable: true }
+    /** What `session` answers may have changed while the user did not: ask again. */
+    | { kind: "session-changed" }
+    /** The answer to `network-name`: the name as of `block` (0: the node did not say which). */
+    | { kind: "network-name"; id: number; ok: true; name: string; block: number }
+    | { kind: "network-name"; id: number; ok: false; message: string };
 
 export interface ClientPluginMessage {
     type: typeof CLIENT_PLUGIN_MESSAGE;
@@ -79,6 +119,8 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
     typeof data.channel === "string" &&
     (data.action === "open" ||
         data.action === "close" ||
+        ((data.action === "session" || data.action === "network-name") &&
+            typeof data.id === "number") ||
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&

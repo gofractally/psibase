@@ -156,6 +156,54 @@ async fn read(account: &str) -> Result<Option<Profile>> {
     Ok(profile)
 }
 
+/// Whether the host could have a record for `app`: another app than this
+/// one, by a name an app can have. (The host refuses the rest.)
+fn vouchable(app: &str) -> bool {
+    app != host::service() && envelope::valid_app(app)
+}
+
+/// Right after a row of `Permission` was written for `app`: the host is
+/// told that the user gave it here, in this app's own view
+/// ([`host::vouch`]), and only when this is on a request that view started.
+/// A host that keeps no such record answers ok.
+///
+/// If the host refuses, the table goes back to what it was (`before`: the
+/// row that was there, or none) and the host's failure is the answer: what
+/// Profiles lists as allowed is what the host knows of.
+async fn vouch(written: &Permission, before: Option<&Permission>) -> Result<()> {
+    let app = written.app.clone();
+    if host::origin() == host::service() && vouchable(&app) {
+        if let Err(refused) = host::vouch(app.clone()).await {
+            let table = Table::<Permission>::new();
+            match before {
+                Some(row) => table.put_if(row, Some(written)).await?,
+                None => table.erase_if(&app, written).await?,
+            };
+            emit().permission_changed(app);
+            return Err(refused);
+        }
+    }
+    Ok(())
+}
+
+/// Right after the row of `Permission` for `app` was removed (the table
+/// has one row for an app, so none remains): the host forgets its record
+/// ([`host::unvouch`]). Said also when no row was there: it changes nothing.
+async fn unvouch(app: &str) -> Result<()> {
+    if vouchable(app) {
+        // The row is gone and the views were told; only the host's note is
+        // left. The failure has a kind of its own: the removal stands, and
+        // the same command again tells the host again.
+        host::unvouch(app).await.map_err(|error| {
+            Error::of(
+                kind::UNVOUCH_FAILED,
+                format!("{app}'s permission is taken back here, but the host could not be told to forget it ({}): take it back again", error.text()),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn asking(row: Asked) -> Asking {
     Asking { id: row.id, app: row.app, origin: row.origin, what: row.what, account: row.account, asked_at: row.asked_at }
 }
@@ -281,19 +329,20 @@ impl ApiHandler for Profiles {
         // Taken back on purpose: the app is asked about again, also in
         // this session.
         STATE.with(|s| s.borrow_mut().refused.remove(&app));
-        emit().permission_changed(app);
-        Ok(())
+        emit().permission_changed(app.clone());
+        // One row for an app: none remains. The host forgets its record.
+        unvouch(&app).await
     }
 
     async fn grant(&self, app: String) -> Result<()> {
         own_view_only()?;
         let app = AccountNumber::from_exact(&app).map_err(|_| Error::new(format!("{app} is not an app's name")))?.to_string();
-        Table::<Permission>::new()
-            .put(&Permission { app: app.clone(), what: api::what::PROFILES.to_string(), since: pcp::now_ms() / 1000 })
-            .await?;
+        let before = Table::<Permission>::new().get(&app).await?;
+        let written = Permission { app: app.clone(), what: api::what::PROFILES.to_string(), since: pcp::now_ms() / 1000 };
+        Table::<Permission>::new().put(&written).await?;
         STATE.with(|s| s.borrow_mut().refused.remove(&app));
-        emit().permission_changed(app);
-        Ok(())
+        emit().permission_changed(app.clone());
+        vouch(&written, before.as_ref()).await
     }
 
     async fn requests(&self, page: Page) -> Result<Connection<Asking>> {
@@ -314,15 +363,20 @@ impl ApiHandler for Profiles {
             return Err(Error::new("that request is not waiting any more"));
         };
         if allow {
-            Table::<Permission>::new()
-                .put(&Permission { app: row.app.clone(), what: row.what.clone(), since: pcp::now_ms() / 1000 })
-                .await?;
+            let before = Table::<Permission>::new().get(&row.app).await?;
+            let written = Permission { app: row.app.clone(), what: row.what.clone(), since: pcp::now_ms() / 1000 };
+            Table::<Permission>::new().put(&written).await?;
+            emit().permission_changed(row.app.clone());
+            // A host that refuses: the permission is taken out again and
+            // the request stays as it was, waiting; the failure is the
+            // host's. Nothing is half decided.
+            vouch(&written, before.as_ref()).await?;
         } else {
             // Refused: nothing is saved; not asked about again in this session.
             STATE.with(|s| s.borrow_mut().refused.insert(row.app.clone()));
+            emit().permission_changed(row.app.clone());
         }
         Table::<Asked>::new().erase(&id).await?;
-        emit().permission_changed(row.app);
         emit().requests_changed();
         // Done: the client goes back to where the user was, and the call
         // that needed this is delivered once more.

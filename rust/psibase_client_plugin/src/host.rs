@@ -95,8 +95,13 @@ crate::interface! {
         fn query(request: Query) -> Vec<u8>;
         /// The same, with the block the answer was read at (see
         /// [`crate::stamp`]). Use [`read`]. A client that has no such
-        /// service answers "the host has no service": then use `query`.
+        /// service answers "no such method" (`Error::is_unknown_method`): then use `query`.
         fn read(request: Query) -> crate::stamp::Stamped;
+        /// The same, of block `at_least` or later: an answer the node
+        /// stamps with an earlier block is asked for again by the client
+        /// (a bounded number of times; then it is given as it is, and its
+        /// stamp says so). Use [`read_at`].
+        fn read_at(request: Query, at_least: u32) -> crate::stamp::Stamped;
         /// The same query on the event socket: answered at a block, then
         /// followed by the service's events from the next block on. Use
         /// [`subscribe`].
@@ -132,6 +137,13 @@ crate::interface! {
         /// view that was in front, and the call that needed the decision is
         /// delivered to this plugin once more.
         fn dismiss(request: String);
+        /// A plugin that keeps standing permissions tells the host: "the
+        /// user, in my own app's view, gave `app` a standing permission
+        /// with me" (see [`vouch`]).
+        fn vouch(app: String);
+        /// "No standing permission of mine for `app` remains" (see
+        /// [`unvouch`]).
+        fn unvouch(app: String);
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
         fn table_apply(writes: Vec<Write>) -> bool;
@@ -159,6 +171,15 @@ pub async fn query(text: impl Into<String>) -> Result<String> {
 /// tell an answer that is older than what it holds.
 pub fn read(query: impl Into<String>) -> Call<crate::stamp::Stamped> {
     proxy().read(Query::graphql(query))
+}
+
+/// A read made BECAUSE of something of block `at_least` (an event of that
+/// block; the plugin's own transaction in it): the answer is of that
+/// block or later. Right in one round trip when the node answers a query
+/// at the block whose events it has sent, and still right when it does
+/// not: the client asks again. The stamp of what comes back tells.
+pub fn read_at(query: impl Into<String>, at_least: u32) -> Call<crate::stamp::Stamped> {
+    proxy().read_at(Query::graphql(query), at_least)
 }
 
 pub fn query_as(content_type: impl Into<String>, body: Vec<u8>) -> Call<Vec<u8>> {
@@ -216,6 +237,37 @@ pub fn present(route: impl Into<String>, request: impl Into<String>) -> Call<()>
 /// The decision of `request` is made. See [`present`].
 pub fn dismiss(request: impl Into<String>) -> Call<()> {
     proxy().dismiss(request.into())
+}
+
+/// "The user, in my own app's view, gave `app` a standing permission with
+/// me": what a plugin that keeps standing permissions (payments another
+/// app may take without a question, say) tells the host right after it
+/// wrote one down, and ONLY while it serves a request its own app's view
+/// started (`origin() == service()`): the user gives a permission in the
+/// app that keeps it, nowhere else.
+///
+/// A host that signs a transaction under a standing permission
+/// ([`Transaction::submit_under`]) without asking keeps its own record of
+/// these and signs only while the record exists: the plugin's word at the
+/// time of the transaction is not enough, the host must have seen the
+/// grant pass. The record holds nothing of the permission's terms; those
+/// stay in the plugin's table. A host that keeps no such record (it asks
+/// the user in its own way) answers ok and records nothing.
+///
+/// Refused: from a view; for the plugin's own app; for a name that is not
+/// an account's; on a chain of requests another app's view started. It
+/// may be said again: saying what is already so changes nothing. A plugin
+/// cannot say it from its table when it starts: only when the user gives.
+pub fn vouch(app: impl Into<String>) -> Call<()> {
+    proxy().vouch(app.into())
+}
+
+/// "No standing permission of mine for `app` remains": said when the last
+/// one was taken back, given up, ran out or was used up. It only lowers
+/// what is allowed, so it is taken on any chain of requests, or none, and
+/// may be said again. See [`vouch`].
+pub fn unvouch(app: impl Into<String>) -> Call<()> {
+    proxy().unvouch(app.into())
 }
 
 /// Asks the user; a person takes as long as they take.

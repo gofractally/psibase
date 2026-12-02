@@ -11,6 +11,12 @@ the integer execution lot without capturing an exclusive token-pair namespace.
 provides read-only market/catalog/snapshot endpoints. `ui/` is the browser app;
 the repository's `demo/` scripts boot and seed a local development chain.
 
+`client-plugin/` and `cli-view/` are the exchange for a client that runs
+client plugins (`clpsi`): today the reads only (markets, a book, executions,
+bars as a chart of characters, the user's positions), not live, and they
+need the query service's GraphQL, which is not on head yet. See
+[client-plugin/README.md](client-plugin/README.md).
+
 See [PAGINATION.md](PAGINATION.md) for bounded public/owner reads, exact market
 and asset lookups, snapshot coverage, and explicit receipt-scan continuations.
 

@@ -24,6 +24,13 @@ use std::cell::RefCell;
 
 pub const SERVICE: &str = "vserver";
 
+/// The memo of the transfer an automatic refill (`top_up`) adds. THIS TEXT
+/// IS PINNED where the browser host checks a refill before it is signed:
+/// `FUEL_MEMO` in packages/user/Supervisor/ui/src/host/consent.ts, which
+/// points back here, and whose test (consent.test.ts) reads this line. A
+/// refill with any other memo is refused there: the two change together.
+pub const REFILL_MEMO: &str = "Refilling resource buffer";
+
 /// The user's fuel. Amounts are in the billing token's smallest unit, as
 /// digits, and as the service writes them (`*_text`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -365,7 +372,7 @@ impl ApiHandler for Vserver {
         // The transfer is the wallet's action: its plugin adds it, at most
         // what is missing and no more than the user has.
         let wallet = tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE));
-        let added = wallet.refuel(tx, token, missing.to_string(), "Refilling resource buffer".to_string()).await?;
+        let added = wallet.refuel(tx, token, missing.to_string(), REFILL_MEMO.to_string()).await?;
         if added == "0" {
             return Ok(String::new());
         }

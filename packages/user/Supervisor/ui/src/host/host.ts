@@ -11,7 +11,12 @@
 //   subscribe        the same query on the event socket: its answer at a
 //                    block, then that service's events from the next block
 //   submit           a transaction, handed to whoever holds the user's key
-//                    (`deps.submit`): the host never sees a key
+//                    (`deps.submit`): the host never sees a key. Before
+//                    that, THE CHECK (consent.ts) on its packed bytes.
+//   vouch, unvouch   the host's record of a standing permission the user
+//                    gave in the granting app's own page (vouches.ts)
+//   load_fuel        the broker asks for the fuel app's plugin (and the
+//                    wallet's, which it calls) before a transaction
 //   table_*          the plugin's persistent tables (tables.ts)
 //   sleep, present, dismiss, ask
 //
@@ -31,8 +36,10 @@
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
 import { Broker, type HostCall, type Outcome } from "./broker";
+import { type ConsentStores, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
 import { type EventSocket, type EventSocketDeps, type SocketState, createEventSocket, failure } from "./events";
 import type { Page, TableStore, Write } from "./tables";
+import type { VouchStore } from "./vouches";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
@@ -45,7 +52,14 @@ export type Payload =
     | { kind: "reply"; id: number; ok: false; source: "plugin" | "host"; code?: HostErrorCode; message: string }
     | { kind: "event"; session: number; name: string; json: string }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
-    | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string };
+    | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
+    /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
+    | { kind: "session"; id: number; user: string | null; accounts: string[] }
+    | { kind: "session"; id: number; unavailable: true }
+    | { kind: "session-changed" }
+    /** The network's name as of `block` (0: the node did not say which). */
+    | { kind: "network-name"; id: number; ok: true; name: string; block: number }
+    | { kind: "network-name"; id: number; ok: false; message: string };
 
 /** One page (or anything that stands for one) of `app`. */
 export type Channel = { app: string; send(payload: Payload): void };
@@ -58,6 +72,10 @@ export type SubmitRequest = {
     /** The plugin that submits, and the app whose view started it (the broker's word). */
     app: string;
     origin: string;
+    /** The service whose plugin vouched with a standing permission (the broker's word); none: not under one. */
+    under: string | undefined;
+    /** How many leading actions the broker obtained from the fuel app's plugin (the broker's word). */
+    fuel: number;
     /**
      * The page whose call this transaction answers, as THE HOST knows it
      * (not the broker): the one channel of `origin`'s app with a call open.
@@ -80,16 +98,29 @@ export type HostDeps = {
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
     /** POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text. */
     query(app: string, contentType: string, body: Uint8Array): Promise<Uint8Array>;
+    /** The same, with the block the node says the answer is as of (its `Psibase-Block`; 0: it did not say). */
+    stamped(app: string, contentType: string, body: Uint8Array): Promise<{ body: Uint8Array; block: number }>;
     /** Signs and pushes; resolves when APPLIED with the transaction's id. Rejects with a failure's text. */
     submit(request: SubmitRequest): Promise<{ id: string }>;
     socket: Omit<EventSocketDeps, "token" | "setTimeout">;
     tables: TableStore;
+    /** The host's record of standing permissions it saw the user give. */
+    vouches: VouchStore;
+    /**
+     * Who the key store has `app` entered as, as far as this context can
+     * know; undefined: it cannot (a worker: only a document reads the key
+     * store, and the frame that signs checks it there).
+     */
+    enteredAs?(app: string): Promise<string | undefined>;
     now(): number;
     setTimeout(run: () => void, ms: number): unknown;
     clearTimeout(handle: unknown): void;
     log(line: string): void;
 };
 
+/** The service that keeps the network's name, and its query for it. */
+const BRANDING = "branding";
+const NETWORK_NAME_QUERY = "{ networkName }";
 const HEAD = "application/x-psibase-head";
 const GRAPHQL = "application/graphql";
 
@@ -152,6 +183,8 @@ export class ClientHost {
     private ended = false;
     /** Subscriptions that came to nothing, by app: how many, and when last. */
     private failedSubs = new Map<string, { count: number; at: number }>();
+    /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
+    private network: Promise<{ name: string; block: number }> | undefined;
     private deps: HostDeps;
 
     constructor(deps: HostDeps) {
@@ -210,6 +243,31 @@ export class ClientHost {
     }
 
     /**
+     * The network's name, for a page's own chrome. THE HOST'S OWN QUERY, not
+     * a plugin's: one stamped query of the branding service as the host's
+     * user (a guest's token is taken too), kept in memory with its block.
+     * It is asked again after the event socket is made again (the node may
+     * be another, or the name may have changed while nothing was heard); a
+     * query that failed is not kept. Nothing polls.
+     */
+    networkName(channel: Channel, id: number) {
+        const asked = (this.network ??= this.deps
+            .stamped(BRANDING, GRAPHQL, new TextEncoder().encode(NETWORK_NAME_QUERY))
+            .then(({ body, block }) => {
+                const name = JSON.parse(new TextDecoder().decode(body))?.data?.networkName;
+                if (typeof name !== "string") throw new Error("the branding service did not answer a name");
+                return { name, block };
+            }));
+        asked.then(
+            ({ name, block }) => channel.send({ kind: "network-name", id, ok: true, name, block }),
+            (e) => {
+                if (this.network === asked) this.network = undefined;
+                channel.send({ kind: "network-name", id, ok: false, message: String((e as Error)?.message ?? e) });
+            },
+        );
+    }
+
+    /**
      * The token was replaced: the socket is made again as who the new token
      * says. Every subscription ends as `lost` and its plugin asks again.
      */
@@ -233,7 +291,11 @@ export class ClientHost {
     private start(): Promise<void> {
         return (this.starting ??= Broker.start(this.deps.broker, this.deps.user, this.deps.chain, (line) =>
             this.deps.log(`[broker] ${line}`),
-        ).then((broker) => void (this.broker = broker)));
+        ).then((broker) => {
+            this.broker = broker;
+            // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
+            if (this.deps.user) broker.setFuelApp(FUEL_APP);
+        }));
     }
 
     /** Starts `app`'s client plugin once. False: the app has none. */
@@ -386,10 +448,60 @@ export class ClientHost {
                     method: a.method,
                     data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
                 }));
-                const foreign = actions.find((a) => a.service !== channel.app);
-                if (foreign && !call.confirm)
-                    return this.fail(id, failure("host", `an action of ${foreign.service} is not signed for a page of ${channel.app} unasked`));
-                return void settle(this.deps.submit({ actions, confirm: call.confirm, app: call.app, origin: call.origin, channel }));
+                const request: SubmitRequest = {
+                    actions,
+                    confirm: call.confirm,
+                    app: call.app,
+                    origin: call.origin,
+                    under: call.under ?? undefined,
+                    fuel: call.fuel ?? 0,
+                    channel,
+                };
+                // THE CHECK, on the bytes: consent.ts. It is made again by
+                // the frame that signs and by the key store's side.
+                return void settle(
+                    checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores()).then(() =>
+                        this.deps.submit(request),
+                    ),
+                );
+            }
+            case "vouch":
+            case "unvouch": {
+                // The broker has checked who says it (a plugin, of the
+                // service `args.service`) and, for `vouch`, that the chain
+                // started at a view of that service. The host checks the
+                // PAGE: a grant counts only when a call from a page of the
+                // service itself, still open, is at its root. Taking one
+                // back needs no page (it only lowers what is allowed).
+                const { service, app } = args as { service: string; app: string };
+                if (service !== call.app || !validApp(service) || !validApp(app) || !this.deps.user)
+                    return call.notification || this.fail(id, failure("host", `${call.method}: not a permission of ${call.app}'s to speak of`));
+                if (call.method === "vouch") {
+                    // No record is kept for an account-control service: nothing is ever signed under one
+                    // (consent.ts, DENYLIST), so a record of one would only be something to get wrong later.
+                    if (denied(service))
+                        return call.notification || this.fail(id, failure("host", `no standing permission of ${service} is recorded: its actions are sent from its own pages only`));
+                    const page = pageThatAsked(this.open, call.root, call.origin);
+                    if (typeof page === "string" || page.app !== service)
+                        return (
+                            call.notification ||
+                            this.fail(id, failure("host", `a standing permission of ${service} is given in a page of ${service}: ${typeof page === "string" ? page : `a page of ${page.app} asked`}`))
+                        );
+                }
+                const { chain, user, vouches } = this.deps;
+                const done = call.method === "vouch" ? vouches.put(chain, user, service, app) : vouches.remove(chain, user, service, app);
+                return void (call.notification ? done.catch((e) => this.deps.log(`${call.method}: ${e}`)) : settle(done.then(() => null)));
+            }
+            case "load_fuel": {
+                // The fuel app's plugin and the wallet's, which it calls for the transfer.
+                const add = Promise.all([FUEL_APP, WALLET_APP].map((app) => this.plugin(app))).then(
+                    (there) => there.every(Boolean),
+                    () => false,
+                );
+                return void add.then((added) => {
+                    if (!added) this.deps.log("fuel is not kept up: the resource app's client plugin could not be loaded");
+                    if (!this.ended) this.process(this.broker!.fuelLoaded(added, this.deps.now()));
+                });
             }
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
@@ -430,11 +542,26 @@ export class ClientHost {
         }
     }
 
+    /** The check's stores as this host has them. */
+    private stores(): ConsentStores {
+        const { deps } = this;
+        return {
+            // Only a document reads the key store: where this host cannot, the user it was
+            // started for stands (the frame said who that is), and the frame that signs reads it.
+            enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
+            vouched: (chain, user, service, app) => deps.vouches.has(chain, user, service, app),
+            autoFill: (user) =>
+                readAutoFill(user, async (service, query) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query)))),
+        };
+    }
+
     private events(): EventSocket {
         return (this.socket ??= createEventSocket(
             { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout },
             {
                 state: (state) => {
+                    // The socket was lost and is being made again: the name is asked again by whoever asks next.
+                    if (state.status !== "live" && this.socketState?.status === "live") this.network = undefined;
                     this.socketState = state;
                     if (state.status !== "live") this.head = 0;
                     for (const channel of this.channels)

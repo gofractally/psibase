@@ -27,21 +27,9 @@ export const wasmFromUrl = async (url: string, keep = false) => {
     return bytes;
 };
 
-export const serviceFromOrigin = (callerOrigin: string): string | undefined => {
-    const extractRootDomain = (origin: string): string => {
-        const url = new URL(origin);
-        const parts = url.hostname.split(".");
-        parts.shift();
-        return `${parts.join(".")}${url.port ? ":" + url.port : ""}`;
-    };
-
-    const callerRoot = extractRootDomain(callerOrigin);
-    const myRoot = extractRootDomain(window.origin);
-
-    return callerRoot === myRoot
-        ? new URL(callerOrigin).hostname.split(".")[0]
-        : undefined;
-};
+// One definition (host/origin.ts, which imports nothing): the scheme, the
+// rest of the host and the port must be this document's own.
+export { serviceFromOrigin } from "./host/origin";
 
 export interface OriginationData {
     app: string | undefined;

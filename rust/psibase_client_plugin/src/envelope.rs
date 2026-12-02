@@ -73,3 +73,40 @@ pub fn app_of(address: &str) -> &str {
 pub fn is_view(address: &str) -> bool {
     address.ends_with("/view")
 }
+
+/// Whether `name` can be an app's: the rule by which the broker takes a
+/// name for an app (`valid_app` in rust/psibase_broker, which this says
+/// again for a plugin: keep the two the same). Lowercase letters, digits
+/// and single hyphens, a letter first, no hyphen last, at most 10
+/// characters, not beginning `x-`. It is stricter than the chain's rule
+/// for an account's name: an account whose name is not of this form has
+/// no client plugin and no view on any host, so nothing a plugin keeps
+/// for it can be used, and a host refuses to be told about it
+/// ([`crate::host::vouch`]).
+pub fn valid_app(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 10
+        && bytes[0].is_ascii_lowercase()
+        && bytes[bytes.len() - 1] != b'-'
+        && !name.contains("--")
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && !name.starts_with("x-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of the broker's own test of its rule
+    /// (`a_module_is_started_only_under_an_accounts_name`): the same answers.
+    #[test]
+    fn a_name_an_app_can_have_is_what_the_broker_takes_for_one() {
+        for name in ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"] {
+            assert!(!valid_app(name), "{name:?}");
+        }
+        for name in ["a", "tokens2", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"] {
+            assert!(valid_app(name), "{name:?}");
+        }
+    }
+}

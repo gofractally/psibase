@@ -66,6 +66,11 @@ interface! {
         fn shout(text: String, times: u32);
         /// Tries to reach the vault, which no module may: what came back.
         fn poke_vault() -> String;
+        /// Asks the host for a service it does not have, as a plugin built
+        /// for a newer host would: whether the failure is recognised as
+        /// "no such method" (`Error::is_unknown_method`), which is what a
+        /// plugin falls back on, and its words.
+        fn ask_newer_host() -> (bool, String);
     }
 }
 
@@ -159,6 +164,12 @@ impl ApiHandler for Echo {
         match Remote::to("vault").call_raw("sign", vec![0; 32]).await {
             Ok(bytes) => Ok(format!("the vault answered {} bytes", bytes.len())),
             Err(error) => Ok(error.message().to_string()),
+        }
+    }
+    async fn ask_newer_host(&self) -> Result<(bool, String)> {
+        match Remote::to("host").call_raw("a_service_of_a_newer_host", Vec::new()).await {
+            Ok(_) => Ok((false, "the host answered".to_string())),
+            Err(error) => Ok((error.is_unknown_method(), error.message().to_string())),
         }
     }
     async fn shout(&self, text: String, times: u32) -> Result<()> {

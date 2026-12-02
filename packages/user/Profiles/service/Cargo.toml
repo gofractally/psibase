@@ -6,6 +6,12 @@ edition.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
+# The site: the page (a view of the client plugin, ../ui) and the client
+# plugin (`/client-plugin.wasm`, which the build puts in ../client-plugin/dist).
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
 server = "r-profiles"
 plugins = ["profiles-plugin"]
 

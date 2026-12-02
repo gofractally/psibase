@@ -1,8 +1,16 @@
 """wallet_test.py's phase C10: signing in through the browser, with
-cli_login_page.py playing the supervisor's page. `t` is wallet_test itself."""
+cli_login_page.py playing the supervisor's page. `t` is wallet_test itself.
+
+The page acts only after the terminal's first screen dump was written
+(`run`): the sign-in screen is captured as it waits, before anything the
+page does can change it. Two settings exist to show that this matters:
+`CLPSI_C10_DUMP_DELAY_MS` lets that long pass before the first dump, and
+`CLPSI_C10_PAGE_AT_ONCE=1` has the page act as soon as the link exists, as
+it did before. With both, the first screen is no longer the waiting one."""
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -21,7 +29,10 @@ def c10_browser_sign_in(t, alice):
     print('C10: signing in through the browser: the link, the code, the page\'s POST to 127.0.0.1; the paste only when that fails')
     # dora: an account with a secp256k1 key, as a passkey account has. The
     # key is in the "browser" (this test); her terminal's vault is empty.
-    wif, maker = t.wif_key(), User('dorakeys')
+    # (A name nobody has: a run with --from comes here more than once.)
+    tail = ''.join(chr(97 + int(c)) for c in str(int(time.time()) % 100000)) if '--from' in sys.argv else ''
+    name = 'dora' + tail
+    wif, maker = t.wif_key(), User('dorakeys' + tail)
     open(maker.home + '/dora.wif', 'w').write(wif + '\n')
     public = maker.clpsi('key', 'import', maker.home + '/dora.wif', '--name', 'dora')
     open(maker.home + '/dora.pub', 'w').write(public.strip() + '\n')
@@ -31,46 +42,73 @@ def c10_browser_sign_in(t, alice):
     open(owner_file, 'w').write(t.wif_key() + '\n')
     owner_public = maker.clpsi('key', 'import', owner_file, '--name', 'owner')
     open(maker.home + '/owner.pub', 'w').write(owner_public.strip() + '\n')
-    t.psibase('create', '-k', maker.home + '/owner.pub', 'dora')
-    t.push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'dora'}}])
+    t.psibase('create', '-k', maker.home + '/owner.pub', name)
+    t.push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': name}}])
 
     def set_active(public_pem):
-        action = [{'sender': 'dora', 'service': 'auth-sig', 'method': 'setActive',
+        action = [{'sender': name, 'service': 'auth-sig', 'method': 'setActive',
                    'data': {'active': {'key': spki_hex(public_pem), 'seq': 0, 'verifier': None}}}]
         return subprocess.run([t.PSIBASE, 'push', '-s', owner_file, '-', *t.API], input=json.dumps(action), capture_output=True, text=True)
     made = set_active(public)
     check(made.returncode == 0, 'dora: an account whose owner key stays in the browser; her active key is the one handed off ' + made.stderr.strip()[-120:])
     subprocess.run([t.CLPSI, 'vault', 'stop'], env=maker.env, capture_output=True)
-    dora = User('dora')
+    dora = User(name)
     dora.dev = dora.dev + ['--dev', 'www=' + t.APPS + '/www']
     chain = json.loads(subprocess.run(['curl', '-s', '--unix-socket', t.CHAIN + '/socket', 'http://transact.psibase.localhost/common/chainid'],
                                       capture_output=True, text=True).stdout)
     link_file = dora.home + '/link.txt'
-    to_screen = 'until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:If_it_asks_for_a_code dump '
+    delay = os.environ.get('CLPSI_C10_DUMP_DELAY_MS')
+    to_screen = ('until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:If_it_asks_for_a_code '
+                 + ('wait:%s ' % delay if delay else '') + 'dump ')
 
     def run(keys, act, **env):
-        """clpsi headless at the waiting screen; `act(link, code)` plays the page meanwhile."""
+        """clpsi headless at the waiting screen; `act(link, code)` plays the page meanwhile.
+
+        The page acts only once the terminal has written its first screen
+        dump (every script here begins with `to_screen`, which ends in one):
+        what that dump shows is the screen as it waits, whatever the page
+        does next and however long the terminal took to write it."""
         if os.path.exists(link_file):
             os.remove(link_file)
-        saved, got = dora.env, []
-        dora.env = dict(saved, CLPSI_SIGNIN_LINK_FILE=link_file, **env)
+        got, dumped = [], threading.Event()
+        if os.environ.get('CLPSI_C10_PAGE_AT_ONCE'):
+            dumped.set()
 
         def play():
             deadline = time.time() + 60
             while time.time() < deadline and not (os.path.exists(link_file) and open(link_file).read().count('\n') >= 2):
                 time.sleep(0.2)
+            if not dumped.wait(max(0.0, deadline - time.time())):
+                return
             link, code = open(link_file).read().split('\n')[:2]
             got.append(act(link, code))
         player = threading.Thread(target=play, daemon=True)
         player.start()
+        process = subprocess.Popen([t.CLPSI, *dora.node, *dora.dev, 'open', '--headless', '--size', '120x30', '--keys', to_screen + keys],
+                                   env=dict(dora.env, CLPSI_SIGNIN_LINK_FILE=link_file, **env),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        errors = []
+        reader = threading.Thread(target=lambda: errors.append(process.stderr.read()), daemon=True)
+        reader.start()
+        watchdog = threading.Timer(120, process.kill)
+        watchdog.start()
+        lines = []
         try:
-            result = dora.clpsi('open', '--headless', '--size', '120x30', '--keys', to_screen + keys, ok=False)
+            # A dump ends with a line `----`; clpsi writes its output a line at a time.
+            for line in process.stdout:
+                lines.append(line)
+                if line == '----\n':
+                    dumped.set()
+            process.wait()
         finally:
-            dora.env = saved
+            watchdog.cancel()
+            dumped.set()
+        reader.join(10)
         player.join(30)
+        result = subprocess.CompletedProcess(process.args, process.returncode, ''.join(lines), errors[0] if errors else '')
         return result, (got[0] if got else None)
 
-    def sealed_for(link, account='dora', key=None, chain_id=None, expires=300):
+    def sealed_for(link, account=name, key=None, chain_id=None, expires=300):
         public_key, port, nonce = page.parse_link(link)
         return port, nonce, page.seal_record(public_key, nonce, chain_id or chain, account, 'secp256k1', key or wif, int(time.time()) + expires)
 
@@ -98,9 +136,9 @@ def c10_browser_sign_in(t, alice):
           and 'accounts made with a passkey' in waiting and 'paste the response' not in waiting,
           'the link, the code, the countdown; the paste is not offered up front')
     check(code_ok, 'the code on the screen is the checksum the page computes from the link (key, nonce, port)')
-    check(status == 200 and 'signed in as dora on psibase.localhost. You can close this tab.' in text and '<script' not in text,
+    check(status == 200 and 'signed in as %s on psibase.localhost. You can close this tab.' % name in text and '<script' not in text,
           'the page\'s POST to 127.0.0.1 is answered: signed in as dora, named from the record that was unsealed')
-    check('signed in as dora' in result.stderr and 'dora on' in dora.clpsi('whoami') and 'dora' in dora.clpsi('key', 'list').split(),
+    check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami') and name in dora.clpsi('key', 'list').split(),
           'the terminal is signed in as dora at once, her key in its vault: no code was involved')
     check(refused(port, sealed, nonce), 'a second request after the first: nobody listens any more')
     receipt = dora.call('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'from the browser', 'require_ack': False})
@@ -116,8 +154,8 @@ def c10_browser_sign_in(t, alice):
     result, got = run('until:another_network dump', lambda link, code: post(link, code, chain_id='00' * 32))
     check('Not signed in' in got[2] and 'for another network than the one this terminal is connected to' in result.stdout,
           'a record for another network: said so')
-    result, got = run('until:is_not_dora dump', lambda link, code: post(link, code, key=t.wif_key()))
-    check('Not signed in' in got[2] and "This key is not dora's key on this network" in result.stdout,
+    result, got = run('until:is_not_' + name + ' dump', lambda link, code: post(link, code, key=t.wif_key()))
+    check('Not signed in' in got[2] and "This key is not %s's key on this network" % name in result.stdout,
           'a key that is not the account\'s: the node says so, and nothing is signed in')
     result, got = run('until:No_browser_reached dump', lambda link, code: None, CLPSI_SIGNIN_TIMEOUT_S='3')
     timed_out = result.stdout.split('----\n')[1]
@@ -131,7 +169,7 @@ def c10_browser_sign_in(t, alice):
                  CLPSI_SIGNIN_PASTE_AFTER_S='0')
     public_key = page.encode(page.mul(int('11' * 32, 16), page.G))
     while True:
-        pasted = page.seal_record(public_key, bytes(range(16)), chain, 'dora', 'secp256k1', wif, int(time.time()) + 300)
+        pasted = page.seal_record(public_key, bytes(range(16)), chain, name, 'secp256k1', wif, int(time.time()) + 300)
         if '_' not in pasted:      # the headless keys write a space as _
             break
     seen = {}
@@ -151,12 +189,12 @@ def c10_browser_sign_in(t, alice):
           and 'only a terminal you started yourself shows them.' in parts[2],
           'the paste screen says what the text is, where it belongs, and names the code the page asks for first')
     check(seen['code'] == seen['computed'], 'the code is the checksum of that link too')
-    check('signed in as dora' in result.stderr and 'dora on' in dora.clpsi('whoami'),
+    check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami'),
           'the pasted response signs the terminal in: the same record, the same checks')
     check(refused(seen['port'], pasted, bytes(range(16))), 'both: the paste came first, a POST after it reaches nobody')
 
     # 4. The key is replaced in the "browser": this terminal's no longer matches.
-    holder = User('dorakeys2')
+    holder = User('dorakeys2' + tail)
     open(holder.home + '/new.wif', 'w').write(t.wif_key() + '\n')
     new_public = holder.clpsi('key', 'import', holder.home + '/new.wif', '--name', 'new')
     open(holder.home + '/new.pub', 'w').write(new_public.strip() + '\n')
@@ -168,7 +206,7 @@ def c10_browser_sign_in(t, alice):
     check(told.returncode != 0 and "this account's key was replaced; sign in again" in told.stderr,
           'the account\'s key was replaced: the terminal says so, in those words: ' + told.stderr.strip()[:120])
     check(told.stderr.strip().startswith('clpsi: key-replaced:'), 'with a kind of its own: key-replaced')
-    again = dora.clpsi('login', 'dora', ok=False)
+    again = dora.clpsi('login', name, ok=False)
     check(again.returncode != 0 and 'the key was replaced; sign in again' in again.stderr and '400' not in again.stderr,
           'and so does signing in again with the old key, in words only: ' + again.stderr.strip()[:110])
     # Opening clpsi says so BEFORE the user acts (the key is unlocked, so
@@ -176,9 +214,9 @@ def c10_browser_sign_in(t, alice):
     # sign-in screen for the same account, with the right words.
     opened = dora.clpsi('open', '--dev', 'www=' + t.APPS + '/www', '--headless', '--size', '130x30', '--keys', 'until:key_was_replaced dump', ok=False)
     screen = opened.stdout
-    check("dora's key was replaced: sign in again" in screen.splitlines()[0] if screen else False,
+    check(name + "'s key was replaced: sign in again" in screen.splitlines()[0] if screen else False,
           'opening clpsi after the key was replaced: the frame says so at once ' + opened.stderr.strip()[-100:])
-    check("dora's key was replaced, so this terminal can no longer act as dora. Sign in again" in screen and 'Sign in with your browser' in screen
+    check("%s's key was replaced, so this terminal can no longer act as %s. Sign in again" % (name, name) in screen and 'Sign in with your browser' in screen
           and 'signing in as another account ends that session' not in screen,
           'and the sign-in screen is up, for signing in again as the same account')
     subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)

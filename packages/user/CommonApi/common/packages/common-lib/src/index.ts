@@ -17,3 +17,5 @@ export {
 
 // The view API of an app's client plugin (`/client-plugin.wasm`).
 export * from "./client-plugin";
+// The addresses of the sign-in pages, for an app's page.
+export * from "./sign-in-urls";

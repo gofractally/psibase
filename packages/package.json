@@ -21,6 +21,7 @@
             "user/FractalCore/ui",
             "user/TokenStream/ui",
             "user/Tokens2/ui",
+            "user/Profiles/ui",
             "user/Www/ui",
             "user/Vault/ui",
             "user/BtcWallet/ui",

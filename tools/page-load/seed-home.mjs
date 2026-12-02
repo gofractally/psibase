@@ -4,8 +4,8 @@
 // it. Small on purpose (the home page's card lists a few balances; the long
 // history seed-wallet.mjs makes is for the wallet's pages).
 //
-//   node seed-home.mjs [--build ~/psibase-tokens2-build] [--chain /tmp/tokens2-chain-b]
-//        [--target https://psibase.localhost:8573] [--user NAME] [--out /tmp/page-load-home-<port>]
+//   node seed-home.mjs [--build ~/psibase-tokens2-build] --chain <the node's directory>
+//        --target https://psibase.localhost:<port> [--user NAME] [--out /tmp/page-load-home-<port>]
 //
 // The account is secured by a key this script generates and keeps in
 // <out>/<user>.pem; page-load.mjs signs in as it with --account/--key-file.
@@ -24,11 +24,20 @@ const opt = (name, fallback) => {
     const i = args.indexOf("--" + name);
     return i < 0 ? fallback : args[i + 1];
 };
-const target = new URL(opt("target", "https://psibase.localhost:8573"));
+// The chain is named by whoever runs this: there is no default target.
+if (!opt("target", "")) {
+    console.error("usage: --target https://psibase.localhost:<port> is required (there is no default)");
+    process.exit(2);
+}
+const target = new URL(opt("target", ""));
 const PORT = target.port || "443";
 const HOST = target.hostname;
 const BUILD = opt("build", path.join(os.homedir(), "psibase-tokens2-build"));
-const CHAIN = opt("chain", "/tmp/tokens2-chain-b");
+const CHAIN = opt("chain", "");
+if (!CHAIN) {
+    console.error("usage: --chain <the node's directory> is required (there is no default)");
+    process.exit(2);
+}
 const OUT = opt("out", `/tmp/page-load-home-${PORT}`);
 const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 const USER = opt("user", "plh" + rand());

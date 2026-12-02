@@ -201,6 +201,9 @@ export class PluginHost implements HostInterface {
         }
     }
 
+    // Where host:db's records are (persistent: localStorage) and how a value is
+    // written (standard base64, `dbSet`) are mirrored by the read-only reader
+    // host/token-reader.ts: change both or neither.
     private getStorage(duration: number): Storage {
         return duration === storageDuration.session
             ? sessionStorage
@@ -237,6 +240,8 @@ export class PluginHost implements HostInterface {
         req: HttpRequest,
         withCredentials: boolean = false,
     ): HttpResponse {
+        // A client plugin's transaction is being signed: what leaves is what was checked, or nothing (Supervisor.hostSubmit).
+        this.supervisor.checkOutgoing(req);
         const cacheKey = queryCacheKey(req, this.rewriteUriHook(req.uri));
         if (cacheKey && thisRound) {
             // The same question at the same place in a call made again.

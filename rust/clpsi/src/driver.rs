@@ -105,6 +105,10 @@ fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// How long a re-sent transaction is waited for before the refusal that
+/// is already known is reported.
+const RESEND_WAIT: Duration = Duration::from_secs(3);
+
 /// How often a transaction the node's trial run refused is pushed again
 /// before the refusal is reported.
 ///
@@ -177,11 +181,14 @@ const ASK_AGAIN: (u32, Duration) = (34, Duration::from_millis(300));
 /// A query's answer, of block `at_least` or later where one is asked for
 /// (`--at-least-block`): an answer the node stamps with an earlier block
 /// is asked for again. An answer with no stamp is taken as it is.
-async fn read_at_least(node: &Node, service: &str, request: &host::Query, at_least: u32) -> Result<psibase_client_plugin::stamp::Stamped> {
+async fn read_at_least(node: &Node, service: &str, request: &host::Query, at_least: u32, why: &str) -> Result<psibase_client_plugin::stamp::Stamped> {
     let mut answer = node.read(service, &request.content_type, request.body.clone()).await?;
     for _ in 0..ASK_AGAIN.0 {
         match &answer.block {
             Some(block) if block.number < at_least => {
+                // (Said for whoever looks: a read made for a block was
+                // answered as of an earlier one.)
+                crate::dev_log(&format!("{service}: a read for block {at_least} ({why}) was answered as of block {}: asked again", block.number));
                 tokio::time::sleep(ASK_AGAIN.1).await;
                 answer = node.read(service, &request.content_type, request.body.clone()).await?;
             }
@@ -288,6 +295,19 @@ pub struct Driver {
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): until the terminal acts on it.
     pub key_replaced: bool,
+    /// Another interactive clpsi of this user on this home has the
+    /// user's lock: this one is a second, separate view (a broker and
+    /// plugin instances of its own), and its title bar says so.
+    pub second_view: bool,
+    /// The user's lock, held while this session lasts.
+    broker_lock: Option<std::fs::File>,
+    /// The home's session (who is signed in, with which token and key) as
+    /// it was when this session began, and when it was last looked at.
+    session_seen: Option<(Option<String>, Option<String>, Option<String>)>,
+    session_looked: Instant,
+    /// The home's session was changed by another process: what happened,
+    /// in words. This session ends; the next is what the home says.
+    pub followed: Option<String>,
     /// The block the last transaction of this session was applied in.
     pub last_applied: Option<psibase_client_plugin::stamp::Stamp>,
     /// Read no earlier than this block (`--at-least-block`): an answer of
@@ -337,6 +357,63 @@ pub struct Driver {
 }
 
 impl Driver {
+    /// For a clpsi that somebody sits at (`open`, not `call`): takes the
+    /// user's lock on this home, or learns that another has it; and notes
+    /// the home's session, to notice when another process changes it.
+    pub fn attend(&mut self) {
+        let session = crate::config::Session::load(&self.home);
+        self.session_seen = Some((session.user, session.token, session.key));
+        if self.user.is_empty() {
+            return;
+        }
+        let Some(dir) = self.home.tables(&self.chain, &self.user, "x").parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()) else { return };
+        let opened = std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("broker.lock")));
+        let Ok(mut file) = opened else { return };
+        match file.try_lock() {
+            Ok(()) => {
+                use std::io::Write;
+                // Who holds it, for whoever looks: the lock itself is the fact.
+                let _ = file.set_len(0);
+                let _ = writeln!(file, "{}", std::process::id());
+                self.broker_lock = Some(file);
+            }
+            Err(_) => {
+                self.second_view = true;
+                crate::dev_log(&format!("another clpsi of {} has this home's lock: this is a second, separate view", self.user));
+            }
+        }
+    }
+
+    /// Whether another process changed the home's session since this one
+    /// began (looked at once a second): what the home says now, and how
+    /// this terminal would go on, in words. Said once. Nothing ends here:
+    /// the terminal shows it and the user says when to go on.
+    pub fn session_moved(&mut self) -> Option<(String, String)> {
+        let seen = self.session_seen.as_ref()?;
+        if self.quit || self.session_looked.elapsed() < Duration::from_secs(1) {
+            return None;
+        }
+        self.session_looked = Instant::now();
+        let session = crate::config::Session::load(&self.home);
+        let now = (session.user, session.token, session.key);
+        if now == *seen {
+            return None;
+        }
+        let said = match (&now.0, &seen.0) {
+            (None, _) => ("this home is now signed out (changed in another terminal)".to_string(), "signed out".to_string()),
+            (Some(user), was) if Some(user) != was.as_ref() => {
+                (format!("this home is now signed in as {user} (changed in another terminal)"), format!("as {user}"))
+            }
+            (Some(user), _) if now.2 != seen.2 => {
+                (format!("{user} signed in again on this home with another key (in another terminal)"), format!("as {user}"))
+            }
+            (Some(user), _) => (format!("{user} signed in again on this home (in another terminal)"), format!("as {user}")),
+        };
+        self.session_seen = None;
+        Some(said)
+    }
+
     pub fn new(apps: Apps, node: Node, home: Home, user: &str, chain: &str, key: Option<String>) -> Driver {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
@@ -373,6 +450,11 @@ impl Driver {
             checking_modules: false,
             restarted: VecDeque::new(),
             key_replaced: false,
+            second_view: false,
+            broker_lock: None,
+            session_seen: None,
+            session_looked: Instant::now(),
+            followed: None,
             last_applied: None,
             at_least: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
@@ -380,7 +462,9 @@ impl Driver {
                 .and_then(|text| text.split_once(':').and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?))))
                 .into_iter()
                 .collect(),
-            connection: Connection::Connecting,
+            // Nothing is subscribed to yet: the event socket says
+            // `Connecting` itself when the first subscription opens it.
+            connection: Connection::Quiet,
             head: None,
             tables: HashMap::new(),
             waiting: HashMap::new(),
@@ -635,6 +719,7 @@ impl Driver {
                 }
             }
             events::Event::Answer { sub, block, status, body } => {
+                let floor = self.floor();
                 let Some(entry) = self.subs.get_mut(&sub) else { return };
                 let call = entry.call;
                 if status != 200 {
@@ -649,7 +734,7 @@ impl Driver {
                     return;
                 }
                 // Of too early a block (`--at-least-block`): asked again.
-                if block < self.at_least && entry.asked_again < ASK_AGAIN.0 {
+                if block < floor && entry.asked_again < ASK_AGAIN.0 {
                     if let Some(command) = entry.command.clone() {
                         entry.asked_again += 1;
                         if let Some(socket) = &self.socket {
@@ -804,18 +889,31 @@ impl Driver {
         match call.method.as_str() {
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.at_least);
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.floor());
                 tokio::spawn(async move {
-                    let result = read_at_least(&node, &service, &a.request, at_least).await.map(|answer| psio::to_pssz(&answer.body));
+                    let result = read_at_least(&node, &service, &a.request, at_least, "the session's own last transaction, or --at-least-block").await.map(|answer| psio::to_pssz(&answer.body));
                     let _ = tx.send(Msg::Done { id, result });
                 });
             }
             // The same with the block the answer was read at.
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.at_least);
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.floor());
                 tokio::spawn(async move {
-                    let result = read_at_least(&node, &service, &a.request, at_least).await.map(|answer| psio::to_pssz(&answer));
+                    let result = read_at_least(&node, &service, &a.request, at_least, "the session's own last transaction, or --at-least-block").await.map(|answer| psio::to_pssz(&answer));
+                    let _ = tx.send(Msg::Done { id, result });
+                });
+            }
+            // A read of a block or later: asked again while the node's
+            // answer is of an earlier one.
+            "read_at" => {
+                let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
+                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), a.at_least.max(self.floor()));
+                // Which asked for the block: the plugin (an event or a
+                // write of that block), or this session's own floor.
+                let why = if a.at_least >= self.floor() { "the plugin asked: an event or a write of that block" } else { "the session's own last transaction" };
+                tokio::spawn(async move {
+                    let result = read_at_least(&node, &service, &a.request, at_least, why).await.map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Done { id, result });
                 });
             }
@@ -985,7 +1083,10 @@ impl Driver {
                 drop(lock);
                 self.broker.host_reply(id, OK, psio::to_pssz(&applied));
             }
-            other => return Err(anyhow!("the host has no service `{other}`")),
+            // In the runtime's own form for a name nobody answers to, so
+            // that a plugin built for a newer host can tell
+            // (`Error::is_unknown_method`) and fall back.
+            other => return Err(anyhow!("{}", psibase_client_plugin::Error::unknown_method(other))),
         }
         Ok(())
     }
@@ -1025,6 +1126,15 @@ impl Driver {
             // What runs keeps running; asked again at the next check.
             Err(error) => crate::dev_log(&format!("{app}: its client plugin changed, and the new one does not start: {error:#}")),
         }
+    }
+
+    /// The block no read of this session is answered below: what was
+    /// asked for (`--at-least-block`), and the block of the session's own
+    /// last applied transaction. A client reads its own writes: an answer
+    /// the node gives as of an earlier block (which a read made right
+    /// after "applied" can be) is asked for again, whichever plugin reads.
+    fn floor(&self) -> u32 {
+        self.at_least.max(self.last_applied.as_ref().map_or(0, |block| block.number))
     }
 
     /// A subscription of `app`'s came to nothing: the next is held back.
@@ -1273,7 +1383,19 @@ impl Driver {
                 match &pushed {
                     Ok((trace, _)) if trace.error_text().map_or(false, |e| !e.is_empty()) => {
                         tokio::time::sleep(Duration::from_millis(1_100)).await;
-                        pushed = node.push(signed.clone()).await;
+                        // A re-send is given a few seconds. The node may
+                        // hold a transaction it has refused once and is
+                        // sent again until it expires, and then answer
+                        // with an error of its own ("transaction has
+                        // expired", a 500): a re-send that does not come
+                        // back with an outcome in time, or comes back as
+                        // an error of the transport, NEVER replaces the
+                        // refusal that is already known. That one is
+                        // reported, in the service's words, within seconds.
+                        match tokio::time::timeout(RESEND_WAIT, node.push(signed.clone())).await {
+                            Ok(Ok(again)) => pushed = Ok(again),
+                            Ok(Err(_)) | Err(_) => break,
+                        }
                     }
                     _ => break,
                 }

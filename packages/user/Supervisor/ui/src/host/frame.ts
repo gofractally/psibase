@@ -13,9 +13,19 @@
 //     (and so another start of every plugin, with nothing carried over).
 //
 // WHO IS SIGNED IN
-//   The account an app is entered as is public device state the sign-in
-//   pages keep (`accountFor`, sign-in/device.ts): nobody there means a
-//   guest, and no legacy plugin is loaded to learn it. The user's query
+//   The account an app is entered as is what the legacy key store says
+//   (`logged_in_user`[app], read directly: ./session-reader.ts): it is the
+//   record signing and the token go by, so the host, the page's account
+//   menu and the legacy supervisor show the same account. Where that
+//   record cannot be read (WebKit, a store of another form) it is the
+//   public device state the sign-in pages keep (`accountFor`,
+//   sign-in/device.ts), as before. Where both can be read and differ, the
+//   sealed record is the answer, the difference is logged once (the app,
+//   not the accounts) and nothing is repaired (./entered-as.ts). Neither
+//   loads a legacy plugin. The
+//   frame hears of a change by the `storage` event of either (the writers
+//   are the sign-in pages and the legacy frame, other documents than this
+//   one) and enters its page again as who it now is. The user's query
 //   token is kept by the legacy plugin `host:auth`, sealed in its store,
 //   and it is READ FROM THERE each time a host starts
 //   (`Supervisor.hostIdentity`): the host keeps no token at rest, in any
@@ -36,32 +46,62 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { loadGuestSession } from "../guest-session";
 import { accountFor } from "../sign-in/device";
-import { chainIdPromise, serviceFromOrigin } from "../utils";
-import { failure } from "./events";
-import { makeDeps } from "./deps";
+import type { ConsentStores, HostTransaction } from "./consent";
+import { enteredAs } from "./entered-as";
+import { failure } from "./failure";
+import { serviceFromOrigin } from "./origin";
+import { type SessionRead, readSession } from "./session-reader";
+import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
-import { type Channel, ClientHost, type Payload, type SubmitRequest } from "./host";
+import type { Channel, Payload, SubmitRequest } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
 import { HOST_IDENTITY_KEY } from "./storage-keys";
 
 /** What the legacy supervisor does for the host. */
 export type Legacy = {
-    /** Who `origin`'s app is entered as, and their token for it (loads host:auth). */
-    identity(origin: string): Promise<{ user: string | undefined; token: string | undefined }>;
-    /** One transaction of these actions as `user`, signed by the key store; resolves when the node has it in a block. */
-    submit(origin: string, user: string, actions: { service: string; method: string; data: Uint8Array }[]): Promise<void>;
+    /**
+     * Who `origin`'s app is entered as, and their token for it. `user` is
+     * who the host that asks was started for: an implementation that reads
+     * the store directly looks for that user's token and no other.
+     */
+    identity(origin: string, user: string): Promise<{ user: string | undefined; token: string | undefined }>;
+    /**
+     * One transaction of these actions as `user`, signed by the key store;
+     * resolves when the node has it in a block. With the broker's words on
+     * it (`under`, `fuel`, `confirm`): whoever signs makes THE CHECK
+     * (consent.ts) itself, on what it is about to sign.
+     */
+    submit(origin: string, user: string, transaction: HostTransaction): Promise<void>;
 };
 
 type Page = {
+    key: string;
     channel: Channel;
     origin: string;
     window: Window;
     host: HostLike | undefined;
     closed: boolean;
+    /**
+     * What the store said of this page's app when the frame last read it
+     * (undefined: it could not be read). Kept ONLY to tell whether a
+     * `storage` event changed anything; no answer is ever given from it.
+     */
+    seen: string | undefined;
+    /** Changes of the store are taken one at a time for a page. */
+    changing: Promise<void>;
 };
 
-/** The frame's host of client plugins: `handle` takes each CLIENT_PLUGIN_REQUEST. */
-export const createClientPluginHost = (legacy: Legacy) => {
+/** The device's record of accounts (sign-in/device.ts). */
+const DEVICE_RECORD = "psibase.accounts.v1";
+/** A sealed record's stored name: lowercase hex of an HMAC-SHA256 (token-reader.ts). */
+const SEALED_NAME = /^[0-9a-f]{64}$/;
+
+/**
+ * The frame's host of client plugins: `handle` takes each CLIENT_PLUGIN_REQUEST.
+ * `chainIdPromise` is the network's chain id, from whoever made this frame
+ * (each entry has its own way to it; this file starts no request of its own).
+ */
+export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<string>) => {
     const pages = new Map<string, Page>();
     /** One host per user ("": nobody). */
     const hosts = new Map<string, HostLike>();
@@ -80,23 +120,53 @@ export const createClientPluginHost = (legacy: Legacy) => {
         // frame, which has one page: the one at `origin`.
         if (![...pages.values()].some((p) => p.channel === request.channel && p.origin === origin))
             throw new Error(failure("host", "the page that asked for this is not this frame's"));
-        if (request.confirm)
-            // What crosses apps is confirmed by the user on the
-            // supervisor's own surface, which this host does not have
-            // yet. Unconfirmed is not sent.
-            throw new Error(failure("declined", "this needs your confirmation, which this client cannot ask for yet"));
-        // The broker wrote each action's service as the plugin's own that
-        // added it, and asks for confirmation when a transaction crosses
-        // apps. This is the same rule once more, where the key is reached:
-        // unconfirmed, a page gets its own app's actions signed and no
-        // other's.
+        // THE CHECK (consent.ts) once more, where the key is reached: on
+        // the transaction's packed bytes, with the page's app read from
+        // the origin the browser gave for the page, and this origin's own
+        // stores (the key store's record of who is entered where, the
+        // host's record of standing permissions in IndexedDB).
         const app = serviceFromOrigin(origin);
-        const foreign = request.actions.find((a) => a.service !== app);
-        if (!app || foreign)
-            throw new Error(failure("host", `a transaction of ${foreign?.service ?? "another app"} is not signed for a page of ${app ?? "this origin"} unasked`));
-        await legacy.submit(origin, user, request.actions);
+        if (!app) throw new Error(failure("host", "the page that asked is not an app's"));
+        const transaction: HostTransaction = {
+            actions: request.actions,
+            confirm: request.confirm,
+            under: request.under,
+            fuel: request.fuel,
+            opener: request.app,
+        };
+        // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
+        const { checkSubmit } = await import("./consent");
+        await checkSubmit(transaction, app, user, await chainIdPromise, await stores(origin, user));
+        await legacy.submit(origin, user, transaction);
         // The key store does not say the transaction's id.
         return { id: "" };
+    };
+
+    /** The check's stores as a document of this origin has them. */
+    const stores = async (origin: string, user: string): Promise<ConsentStores> => {
+        const [{ idbVouches }, { readAutoFill }] = await Promise.all([import("./vouches"), import("./consent")]);
+        const page = serviceFromOrigin(origin);
+        return {
+            enteredAs: async (app) => {
+                const read = await sessionOf(app);
+                if (read.ok) return read.session.user ?? undefined;
+                // Where the sealed record cannot be read (WebKit): the page's own app is asked of the
+                // legacy key store; another app's session cannot be established, and is not assumed.
+                return app === page ? (await legacy.identity(origin, user)).user : undefined;
+            },
+            vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
+            autoFill: async (u) => {
+                const { token } = await legacy.identity(origin, user);
+                return readAutoFill(u, async (service, query) => {
+                    const answer = await fetch(siblingUrl(null, service, "/graphql"), {
+                        method: "POST",
+                        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                        body: query,
+                    });
+                    return answer.ok ? answer.text() : undefined;
+                });
+            },
+        };
     };
 
     /** This frame's hello: a guest's token is at hand; a user's is read from the key store only if the host asks. */
@@ -111,13 +181,16 @@ export const createClientPluginHost = (legacy: Legacy) => {
         }) as const;
     /** The user's token from the key store, if the key store still has this page's app entered as `user`. */
     const tokenOf = (origin: string, user: string) => async () => {
-        const now = await legacy.identity(origin);
+        const now = await legacy.identity(origin, user);
         return now.user === user ? now.token : undefined;
     };
     const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
 
     /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
     const local = async (user: string, origin: string): Promise<HostLike> => {
+        // The host itself (the broker's driver, the socket's codec) is
+        // loaded only here: a frame that relays to the worker does not need it.
+        const [{ makeDeps }, { ClientHost }] = await Promise.all([import("./deps"), import("./host")]);
         const ports = memoryPorts();
         serveHost(
             async (hello, services) =>
@@ -196,14 +269,47 @@ export const createClientPluginHost = (legacy: Legacy) => {
         return host;
     };
 
-    // Who the page's app is entered as is the device's record: no plugin is
-    // loaded to learn it. The token is read only if the host asks for it.
-    const enter = async (page: Page) => {
-        const host = await hostFor(accountFor(page.channel.app) || "", page.origin);
+    /**
+     * The stored names of the two session records, by app, as the last read
+     * computed them: what a `storage` event is matched against. They are the
+     * items' own names in localStorage (no secret, they open nothing).
+     */
+    const sealedNames = new Map<string, { user: string; accounts: string }>();
+
+    /** `app`'s session as the key store has it NOW (session-reader.ts: read-only, fails closed). Never from memory. */
+    const sessionOf = async (app: string): Promise<SessionRead> => {
+        let read: SessionRead;
+        try {
+            read = await readSession(app, await chainIdPromise, browserEnv());
+        } catch (e) {
+            read = { ok: false, why: `unexpected: ${(e as Error)?.message ?? e}` };
+        }
+        if (read.ok && read.names) sealedNames.set(app, read.names);
+        return read;
+    };
+    const sight = (read: SessionRead) => (read.ok ? JSON.stringify([read.session.user, read.session.accounts]) : undefined);
+
+    /** Who the page's app is entered as: the key store's record, or the device's where that cannot be read. No plugin is loaded to learn it. */
+    const who = async (page: Page): Promise<string> => {
+        const read = await sessionOf(page.channel.app);
+        page.seen = sight(read);
+        return entered(page.channel.app, read);
+    };
+    // (The device's record is read beside a readable sealed one only to say, once, that they differ: ./entered-as.ts. Nothing is repaired.)
+    const entered = enteredAs(accountFor, (line) => console.debug(`client host: ${line}`));
+
+    // The token is read only if the host asks for it.
+    const enter = async (page: Page, user?: string) => {
+        const host = await hostFor(user ?? (await who(page)), page.origin);
         if (page.closed) return;
         page.host = host;
         host.attach(page.channel);
     };
+    const couldNotStart = (page: Page) => (e: unknown) =>
+        page.channel.send({
+            kind: "state",
+            state: { status: "stale", reason: `the host could not start: ${(e as Error)?.message ?? e}`, user: "", service: page.channel.app, session: 0 },
+        });
 
     const handle = async (event: MessageEvent<ClientPluginRequest>) => {
         const request = event.data;
@@ -216,17 +322,18 @@ export const createClientPluginHost = (legacy: Legacy) => {
             from.postMessage({ type: CLIENT_PLUGIN_MESSAGE, channel: request.channel, payload }, event.origin);
         if (request.action === "open") {
             if (pages.has(key)) return;
-            const page: Page = { channel: { app, send: post }, origin: event.origin, window: from, host: undefined, closed: false };
-            pages.set(key, page);
-            entering.set(
+            const page: Page = {
                 key,
-                enter(page).catch((e) =>
-                    post({
-                        kind: "state",
-                        state: { status: "stale", reason: `the host could not start: ${(e as Error)?.message ?? e}`, user: "", service: app, session: 0 },
-                    }),
-                ),
-            );
+                channel: { app, send: post },
+                origin: event.origin,
+                window: from,
+                host: undefined,
+                closed: false,
+                seen: undefined,
+                changing: Promise.resolve(),
+            };
+            pages.set(key, page);
+            entering.set(key, enter(page).catch(couldNotStart(page)));
             return;
         }
         const page = pages.get(key);
@@ -238,7 +345,25 @@ export const createClientPluginHost = (legacy: Legacy) => {
             page.host?.detach(page.channel);
             return;
         }
+        if (request.action === "session") {
+            // THE FRAME'S OWN ANSWER, read now: only a document of this
+            // origin can read the records, and the host (a worker) is not
+            // asked. No answer is `unavailable`: the page asks the legacy
+            // supervisor. This frame does NOT load the legacy path for it.
+            const read = await sessionOf(app);
+            if (page.closed) return;
+            if (!read.ok) {
+                console.debug(`client host: the session is not answered here (${read.why})`);
+                return post({ kind: "session", id: request.id, unavailable: true });
+            }
+            return post({ kind: "session", id: request.id, user: read.session.user, accounts: read.session.accounts });
+        }
         await entering.get(key);
+        if (request.action === "network-name") {
+            if (page.host) page.host.networkName(page.channel, request.id);
+            else post({ kind: "network-name", id: request.id, ok: false, message: "the host could not start" });
+            return;
+        }
         if (page.host) page.host.call(page.channel, request.id, request.method, request.args);
         else
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "the host could not start" });
@@ -246,21 +371,57 @@ export const createClientPluginHost = (legacy: Legacy) => {
     const entering = new Map<string, Promise<unknown>>();
 
 
-    // Another account at an app (the sign-in pages write the device's
-    // record): the pages of that app are entered again, as who it now is.
+    // THE STORE CHANGED (a `storage` event: another document of this origin
+    // wrote; the writers are the sign-in pages and the legacy frame, never
+    // this frame). The page's session is read again, fresh:
+    //   - ANOTHER USER than the host the page is attached to: the page is
+    //     detached from that host and attached to the new user's (another
+    //     shared worker, by name: one host per user stays the rule). The
+    //     page is told `starting`, then the new host's state; its
+    //     `onSession` fires.
+    //   - the same user and another list of accounts (or the store became
+    //     readable, or stopped being): `session-changed`, so that the page
+    //     asks `session` again.
+    //   - nothing of it changed (a record sealed again with the same
+    //     content): nothing is said.
+    // It acts on what it READS, never on which event came or in which
+    // order: the legacy writer changes the two records a step apart, and
+    // each event is one more fresh read.
+    const changed = async (page: Page) => {
+        // (The page is being entered: what it is entered as is compared with what is read now.)
+        await entering.get(page.key);
+        if (page.closed) return;
+        const before = page.seen;
+        const host = page.host;
+        const now = await who(page);
+        if (page.closed || page.host !== host) return;
+        if (!host || hosts.get(now) === host) {
+            if (page.seen !== before) page.channel.send({ kind: "session-changed" });
+            return;
+        }
+        host.detach(page.channel);
+        page.host = undefined;
+        page.channel.send({
+            kind: "state",
+            state: { status: "starting", reason: "", user: now, service: page.channel.app, session: 0 },
+        });
+        const entered = enter(page, now).catch(couldNotStart(page));
+        // A call made meanwhile waits for the new host.
+        entering.set(page.key, entered);
+        await entered;
+    };
     window.addEventListener("storage", (event) => {
-        if (event.key !== "psibase.accounts.v1") return;
+        if (event.storageArea !== window.localStorage) return;
         for (const page of pages.values()) {
-            const now = accountFor(page.channel.app) || "";
-            const host = page.host;
-            if (!host || hosts.get(now) === host) continue;
-            host.detach(page.channel);
-            page.host = undefined;
-            page.channel.send({
-                kind: "state",
-                state: { status: "starting", reason: "", user: now, service: page.channel.app, session: 0 },
-            });
-            void enter(page).catch(() => undefined);
+            const names = sealedNames.get(page.channel.app);
+            const mine =
+                // Everything was removed, or the device's record changed (the fallback's source).
+                event.key === null ||
+                event.key === DEVICE_RECORD ||
+                // One of this app's two records; while their names are not known (no client key yet), any sealed record.
+                (names ? event.key === names.user || event.key === names.accounts : SEALED_NAME.test(event.key));
+            if (!mine) continue;
+            page.changing = page.changing.then(() => changed(page)).catch(() => undefined);
         }
     });
 

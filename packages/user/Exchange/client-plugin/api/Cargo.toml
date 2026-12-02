@@ -1,0 +1,13 @@
+[package]
+name = "exchange-client-api"
+description = "The interface of the exchange's client plugin: markets, books, executions, bars, the user's positions"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+psio = { path = "../../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

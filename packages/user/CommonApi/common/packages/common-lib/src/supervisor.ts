@@ -157,6 +157,16 @@ export class Supervisor {
         return Supervisor.instance;
     }
 
+    /**
+     * Whether this page uses the legacy supervisor (something asked for it).
+     * `clientPlugin()` reads this to choose its frame: a page that uses both
+     * shares the legacy frame; a page that uses only the host gets the
+     * host-only one.
+     */
+    public static get inUse(): boolean {
+        return !!Supervisor.instance;
+    }
+
     private ensureIFrame() {
         if (this.iframeCreated) {
             return;
@@ -695,3 +705,5 @@ export class Supervisor {
 }
 
 export const getSupervisor = Supervisor.getInstance;
+/** See `Supervisor.inUse`. */
+export const supervisorInUse = () => Supervisor.inUse;

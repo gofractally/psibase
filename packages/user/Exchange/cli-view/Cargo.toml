@@ -1,0 +1,24 @@
+[package]
+name = "exchange-cli-view"
+description = "The exchange on a terminal (cli.view.wasm): markets, a book with its executions, bars as a chart of characters, the user's positions"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
+exchange-client-api = { path = "../client-plugin/api" }
+ratatui = { version = "0.29", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# A workspace of its own: see ../client-plugin/Cargo.toml.
+[workspace]

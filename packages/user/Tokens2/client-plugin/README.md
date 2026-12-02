@@ -85,7 +85,38 @@ the caller is answered `needs-user`, the client brings the wallet's view
 forward and the broker delivers the call again when `decide` was given; the
 view's `decisions`, `decision`, `decide`, `readers`, `forget_reader`), `pay`,
 `my_permission`, `give_up`,
-`to_units`, `to_decimal`, `deposit_into`.
+`to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `balance_of_user`.
+
+`withdraw_from` and `balance_of_user` have NATIVE TESTS ONLY (`tests/wallet.rs`): no
+second app calls them end to end yet, and they are not reachable from a browser page
+until the host's consent work lands. `withdraw_from` leaves the whole-only rule to the
+service (a part leaves an escrow only under an offer with the partial bit); the plugin
+checks only the caller, the kind (16 or more) and the amount.
+
+### Requests another app made that the user decides
+
+One persistent table (`Asked`), and what a view may show of it and nothing else:
+
+| Method | Who | What |
+|---|---|---|
+| `decisions(page)` | the wallet's own view | the requests asked of the account the wallet is entered as |
+| `decision(id)` | the wallet's own view | one; `None` for an id nothing is under; for a request asked of ANOTHER account, `status: "asked-of-another"` with `asked_of` and nothing else |
+| `decide(id, allow)` | the wallet's own view | allow as asked, or decline |
+| `decide_standing(id, each, total, days)` | the wallet's own view | allow a standing permission with limits no wider than asked (`each`, `total` no more; `days` no fewer) |
+| `cancel_request(id)` | the plugin of the app that asked | withdraws its own waiting request (`overtaken`) |
+
+An `Asking` says: `app` and `origin` (as the broker gave them when it was asked), `what`
+(`permission`, `balances`; `deposit` and `payment` are reserved names that nothing
+records today), `token_id` and `token` (its label), `each` / `total` / `days` as asked,
+`amount` (for the reserved kinds), `asked_of`, `asked_at`, `decide_by` (asked +
+`DECIDE_WITHIN`, one day) and `status`: `waiting`, `allowed`, `declined`, `expired`,
+`overtaken`. Nothing a view passes but the id is believed. A request is decided at most
+once; the failures have kinds of their own (`decide_failure`): `decided`, `expired`,
+`wider-than-asked`, `another-account`, `not-the-asker`. The event `decisions_changed`
+comes when a request appears or changes state (also when it is found expired), so a
+screen left open says "decided elsewhere". A decided `balances` request is taken off the
+record at once (the answer is in `readers`); a decided `permission` request stays until
+its asker has heard it. Each rule has a native test in `tests/wallet.rs`.
 
 What is another service's is done by that service's plugin, in ONE
 transaction this plugin opens and hands over (`host::open_transaction`):
@@ -100,6 +131,40 @@ is a row of the persistent table `Standing`, on this device and nowhere
 else. `pay` counts a payment before it is sent (conditionally on what it
 read, so two at once cannot both count from the same total) and submits it
 with `submit_under`: nobody is asked, the permission is the check.
+
+The host is told of it (`host::vouch` / `host::unvouch`): `vouch(app)` right
+after a row was written for `app` on a request the wallet's OWN view started
+(`allow`, or `decide` / `decide_standing` of a request an app made), and `unvouch(app)` when a
+row was removed (`revoke`, `give_up`) and none remains for that app, of any
+token. A host that signs under a standing permission without asking does so
+only while it has that on record; one that keeps no such record (`clpsi`)
+answers ok. A
+permission is never removed for running out: what was taken stops counting
+when its days have passed, so there is no such `unvouch`. A name no app can
+have (`envelope::valid_app`) is not told to the host. Tests: `tests/vouch.rs`.
+
+When a host that keeps such records refuses the vouch (the browser host,
+when the grant was not made on an open call from a page of the wallet): the
+command (`allow`, `decide`, `decide_standing`) fails with the host's
+sentence and the table is put back as it was: the row that was there before
+(byte for byte), or no row; the views are told `permission_changed` twice
+(written, taken back) and a request an app made is still waiting. So what
+the wallet lists is always what can pay: there is no state "recorded but
+not usable". (The row is put back only if it is still what was just
+written: a payment counted in between is not undone.) The terminal client
+keeps no such record and never refuses a vouch for an app's name. A host
+keeps the wallet's persistent tables for itself, so a permission is given
+on each device and client where it is to be used.
+
+Taking a permission back (`revoke`, `give_up`) removes the row first and
+tells the views; whether any remains for the app is one keyed read (the
+first row after the key of the app alone). If the host then cannot be told
+(`unvouch` fails) the command fails with the kind `unvouch-failed`
+(`psibase_client_plugin::kind::UNVOUCH_FAILED`): "<app>'s permission is
+taken back here, but the host could not be told to forget it (<the host's
+words>): take it back again". The removal stands; nothing can be paid under
+it. `revoke` of an (app, token) that has no row is the retry: it tells the
+host again if none remains for the app, and succeeds.
 
 `sync` is `starting`, `live`, `answered` (read at a block; the node sends
 no events now; still shown) or `stale`. A failed `Request` has its kind.
@@ -132,6 +197,7 @@ them; most are `transfer` between two addresses.
 | `transfer` out of what a custodian holds for one | `withdraw` | token details `w` | C4 |
 | `transfer` under a standing permission | `pay` (another app's plugin) | (the app's) | C4 permissions |
 | `transfer` to / from / between one's own sub-accounts | `create_sub_account`, `sub_deposit`, `sub_withdraw`, `sub_move` | Sub-accounts `n` `d` `w` `m` | C13 |
+| (read) one's sub-accounts: of all tokens, from what is held for one; of ONE token, the service's `heldForMe(user, tokenId, trustee: user)` | `sub_accounts`; `sub_accounts_of(token, page)` | Sub-accounts (all tokens) | C13 |
 | `setOffer` | `set_offer`; `create_sub_account` (with the first deposit) | `:offer`; Sub-accounts `n` | C13 |
 | `burn` | `burn` | token details `b` | C4 |
 | `setState` | `set_token_state` | token details `a` `k` `r` | M3 |

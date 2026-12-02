@@ -1,3 +1,14 @@
+pub mod gql;
+
+/// The header the node puts on a request it hands on from another app's
+/// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
+pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// Whether the request was made by another app's page, through the node.
+pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
+    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+}
+
 #[psibase::service(name = "exchange+1")]
 #[allow(non_snake_case)]
 pub mod service {
@@ -143,6 +154,20 @@ pub mod service {
         );
         let target = request.target.to_string_lossy();
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+        // GraphQL (`/graphql`, text) and pql (`/pql`): what a client plugin
+        // asks. An account's own lists are answered to that account, on
+        // this service's own host, and not to a request another app's
+        // page made through the node.
+        if path == "/graphql" || path == "/pql" {
+            let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
+            let root = root.to_string_lossy();
+            let user = (!crate::came_through_another_app(&request)
+                && request.host.eq_ignore_ascii_case(&format!("exchange.{root}")))
+            .then_some(user)
+            .flatten();
+            let root = crate::gql::Query { user };
+            return serve_pql(&request, &root).or_else(|| serve_graphql(&request, root));
+        }
         let cors = supervisor_cors(&request, socket);
         let reply = |status, body, private| {
             json_reply(status, body, private).map(|mut response| {

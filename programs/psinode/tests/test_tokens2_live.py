@@ -37,10 +37,11 @@ RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 # The numbers of the service's events (tokens2-core, events.rs): 0 token
 # created, 1 its flags set, 2 minted, 3 burned, 4 recalled, 5 transferred,
 # 6 supply, 7 icon set, 8 icon removed, 9 a trustee's offer set, 10 an
-# account's state for a token set, 11 a token's symbol set.
+# account's state for a token set, 11 a token's symbol set, 12 what a token
+# is in an account's list of the tokens it controls.
 CREATED, FLAGS, MINTED, BURNED, RECALLED, TRANSFERRED, SUPPLY = 0, 1, 2, 3, 4, 5, 6
 OFFER, STATE = 9, 10
-EVENT_COUNT = 12
+EVENT_COUNT = 13
 PUBLIC_EVENTS = {0, 1, 6, 7, 8, 9, 11}
 
 # An account's state for a token, a kind of escrow, and an escrow's settings
