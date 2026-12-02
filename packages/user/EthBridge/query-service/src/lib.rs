@@ -1,4 +1,5 @@
 //! Bounded, public explorer. No transaction construction or account impersonation.
+pub mod graphql;
 #[psibase::service(name = "ethbridge+1")]
 #[allow(non_snake_case)]
 pub mod service {
@@ -127,7 +128,13 @@ pub mod service {
                 _ => {}
             }
         }
-        serve_action_templates::<ethbridge::Wrapper>(&request)
+        // What a client plugin reads: one root for both doors (pql packed,
+        // GraphQL as text). The REST answers above stay for the legacy page.
+        let root = crate::graphql::Query;
+        None.or_else(|| serve_pql(&request, &root))
+            .or_else(|| serve_graphql(&request, root))
+            .or_else(|| serve_graphiql(&request))
+            .or_else(|| serve_action_templates::<ethbridge::Wrapper>(&request))
             .or_else(|| serve_pack_action::<ethbridge::Wrapper>(&request))
             .or_else(|| serve_action_templates::<ethrelay::Wrapper>(&request))
             .or_else(|| serve_pack_action::<ethrelay::Wrapper>(&request))
