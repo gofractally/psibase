@@ -88,18 +88,28 @@ class TestSites(unittest.TestCase):
         with a.get('/plugin.wasm', 'foo') as reply:
             reply.raise_for_status()
             self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
-            etag = reply.headers['ETag']
-        with a.get('/plugin.wasm', 'foo', headers={'If-None-Match': etag}) as reply:
-            self.assertEqual(reply.status_code, 304)
-            self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
+            quoted = reply.headers['ETag']
+            self.assertEqual(reply.headers['Vary'], 'Accept-Encoding')
+        # An entity tag is quoted; the version it names is what is inside
+        self.assertRegex(quoted, r'^"[0-9A-Fa-f]{16}"$')
+        etag = quoted[1:-1]
+        # ... and is recognised quoted, weak, bare (as older clients hold it), in a list, or as *
+        for held in [quoted, 'W/' + quoted, etag, '"other", ' + quoted, '"other" ,W/' + quoted + ' ', '*']:
+            with a.get('/plugin.wasm', 'foo', headers={'If-None-Match': held}) as reply:
+                self.assertEqual(reply.status_code, 304, held)
+                self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
+                self.assertEqual(reply.headers['ETag'], quoted)
+        for held in ['"other"', '"' + etag[:-1] + ('1' if etag[-1] == '0' else '0') + '"', '"' + etag + '0"', '', 'W/', '"']:
+            with a.get('/plugin.wasm', 'foo', headers={'If-None-Match': held}) as reply:
+                self.assertEqual(reply.status_code, 200, held)
 
         # The same file asked for by its hash can be kept
         with a.get('/plugin.wasm?v=' + etag, 'foo') as reply:
             reply.raise_for_status()
             self.assertEqual(reply.text, 'foo plugin')
             self.assertEqual(reply.headers['Cache-Control'], FOREVER)
-            self.assertEqual(reply.headers['ETag'], etag)
-        with a.get('/plugin.wasm?v=' + etag, 'foo', headers={'If-None-Match': etag}) as reply:
+            self.assertEqual(reply.headers['ETag'], quoted)
+        with a.get('/plugin.wasm?v=' + etag, 'foo', headers={'If-None-Match': quoted}) as reply:
             self.assertEqual(reply.status_code, 304)
             self.assertEqual(reply.headers['Cache-Control'], FOREVER)
 
@@ -162,7 +172,7 @@ class TestSites(unittest.TestCase):
 
     def assertDefaultPage(self, response):
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.headers.get('Vary'), 'Accept')
+        self.assertEqual(response.headers.get('Vary'), 'Accept, Accept-Encoding')
         self.assertNotIn('ETag', response.headers)
         self.assertIn(DEFAULT_PAGE_MARKER, response.text)
 
