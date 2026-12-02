@@ -935,15 +935,20 @@ tests):
   themselves. With it every write action of tokens2's service has a client method and a
   screen: the table is in `packages/user/Tokens2/client-plugin/README.md`.
 
-- The exchange's reads (`packages/user/Exchange/client-plugin`, `cli-view`; terminal only,
-  covered by `rust/clpsi/tests/exchange_test.py` against a node and by native tests): markets,
-  a market opened with both sides of its book at one block, the book's pages with running
-  totals, executions, bars drawn as characters, the user's positions; tabs, rows, levels and
-  the chart's controls as hit regions. It is NOT live and has no commands: the exchange
-  service streams no event (its events have no audience), which is a gap in the service, so
-  the plugin reads when a view opens, on a page, and when the user asks; and its reads need
-  the query service's GraphQL (`claude/exchange-query-entry`, a candidate, not on head). The
-  commands follow the service's port to `tokens2`.
+- The exchange (`packages/user/Exchange/client-plugin`, `cli-view`; terminal only, covered
+  by `rust/clpsi/tests/exchange_test.py` against a node and by native tests; a CANDIDATE
+  stack with the service's port to `tokens2`, not on head): an opened market followed by
+  the service's events (relay, book, the user's trading balances), every action a command,
+  and tickets: a command as a person fills it in, with the plugin's estimate before it is
+  sent (`estimate`, `place`). The terminal view has a ticket or a key for each, every one
+  also a hit region (a level of the book opens a limit ticket at its price), and says
+  "applied in block N" from the receipt; what changed arrives by events. The user's
+  positions are read once and then kept from `positionChanged`, `levelsChanged` and
+  `stopBatch` (an order is folded entirely by the crate the service shares,
+  `exchange_core::owner::Orders`); a new stop, a new loan and a liquidated loan are read
+  again at the event's block, because no event carries the pool's trigger or the cohort's
+  units (the plugin's README says what would). Deposits and withdrawals are one
+  transaction the wallet's plugin adds its transfer to, asked of the user by the client.
 
 - The ETH bridge (`packages/user/EthBridge/client-plugin`, `cli-view`; tested against a node by
   `rust/clpsi/tests/bridge_test.py`, not in ctest): the bridge's state, deposits, withdrawals

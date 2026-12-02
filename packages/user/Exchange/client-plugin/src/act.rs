@@ -79,7 +79,9 @@ pub async fn deposit(token: u32, amount: u64, memo: String) -> Result<Receipt> {
         tx.add("offer", psio::to_pssz(&(token,))).await?;
     }
     wallet().deposit_into(tx.handle(), token, KIND_FUNDS, amount.to_string(), memo).await?;
-    Ok(receipt(tx.submit().await?))
+    let receipt = receipt(tx.submit().await?);
+    moved(token).await;
+    Ok(receipt)
 }
 
 pub async fn withdraw(token: u32, amount: u64, memo: String) -> Result<Receipt> {
@@ -89,7 +91,19 @@ pub async fn withdraw(token: u32, amount: u64, memo: String) -> Result<Receipt> 
     }
     let tx = host::open_transaction().await?;
     wallet().withdraw_from(tx.handle(), token, KIND_FUNDS, amount.to_string(), memo).await?;
-    Ok(receipt(tx.submit().await?))
+    let receipt = receipt(tx.submit().await?);
+    moved(token).await;
+    Ok(receipt)
+}
+
+/// A deposit or a withdrawal is the user's own transfer in the token
+/// service: the exchange emits nothing for it. This plugin made it, so it
+/// reads the trading balance again, at the block the transfer is in or
+/// later (never from the reply), and tells its views.
+async fn moved(token: u32) {
+    if funds(vec![token]).await.is_ok() {
+        crate::emit().funds_changed(token);
+    }
 }
 
 pub async fn wallet_balance(token: u32) -> Result<WalletBalance> {

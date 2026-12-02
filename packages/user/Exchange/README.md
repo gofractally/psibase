@@ -14,8 +14,10 @@ the repository's `demo/` scripts boot and seed a local development chain.
 `client-plugin/` and `cli-view/` are the exchange for a client that runs
 client plugins (`clpsi`, and a page through `clientPlugin()`): an opened
 market followed live by the service's events, every action as a command, and
-deposits and withdrawals through the wallet's plugin. Commands are by
-`clpsi call`; the terminal view shows; tickets in the view come next. See
+deposits and withdrawals through the wallet's plugin. The terminal view has
+a ticket or a key for every one of them (each also a region to point at),
+shows the plugin's estimate before a ticket is sent, and keeps the user's
+positions current from the service's events. See
 [client-plugin/README.md](client-plugin/README.md). `core/` is the arithmetic
 and the events' records the service and the plugin share. The legacy browser
 plugin is gone; `ui/` still speaks to it and to the REST endpoints and does

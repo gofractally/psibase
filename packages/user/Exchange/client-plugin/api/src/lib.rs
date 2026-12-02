@@ -93,6 +93,11 @@ pub struct Market {
     pub spread_percent: String,
     /// The block this was read at.
     pub block: u32,
+    /// The cash of the two lending vaults, with tokens, and the day the
+    /// lending term ends (UTC; empty where there is none).
+    pub vault_base_text: String,
+    pub vault_quote_text: String,
+    pub maturity_text: String,
 }
 
 /// One price of one side of a book: what all its makers offer together.
@@ -273,6 +278,65 @@ pub struct WalletBalance {
     pub text: String,
 }
 
+/// A ticket as a person fills it in: amounts and prices as text. `kind`
+/// says which, and with it what the other members mean:
+///
+/// | kind | side (true) | price | amount | second |
+/// |---|---|---|---|---|
+/// | `market` | buy | | to sell (base), or to spend (quote) | slippage, percent |
+/// | `limit` | buy | the limit | the size, in base | |
+/// | `stop` | buy | the trigger | to sell (base), or to spend (quote) | |
+/// | `borrow` | long | where it is liquidated | the collateral | |
+/// | `repay` | long | the loan's (or `ticks`) | what to repay; empty: all (`owned` units) | |
+/// | `lend` | the base token's vault | | to lend | |
+/// | `unlend` | the base token's vault | | to take back; empty: all (`owned` shares) | |
+/// | `add_liquidity` | | | of the base token | |
+/// | `remove_liquidity` | | | percent of `owned` shares | |
+/// | `create_market` | | the price step | the base reserve | the quote reserve (`token`, `other`: base and quote; `lot`: the smallest order) |
+/// | `deposit`, `withdraw` | | | of `token` | |
+///
+/// An amount may be a percentage of what is available (`50%`), where the
+/// plugin holds what is available.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Draft {
+    pub kind: String,
+    pub market: u64,
+    pub side: bool,
+    pub price: String,
+    /// The price in ticks, where a row gave it; 0: `price` is read.
+    pub ticks: u64,
+    pub amount: String,
+    pub second: String,
+    /// The units or shares of the row the ticket is about.
+    pub owned: u64,
+    pub token: u32,
+    pub other: u32,
+    pub lot: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Line {
+    pub label: String,
+    pub text: String,
+}
+
+/// What a ticket would do, said before it is sent. An estimate is of what
+/// the plugin holds now; nothing here is a result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Estimate {
+    pub lines: Vec<Line>,
+    /// Why it cannot be sent as it is; empty: it can.
+    pub problem: String,
+    /// The trading balance it would spend from, with its token; empty
+    /// where the plugin does not hold it (or nobody is signed in).
+    pub available: String,
+    /// The amount as it was understood, written plainly (a percentage
+    /// resolved); empty while there is a problem with it.
+    pub amount: String,
+    /// What the ticket's button says.
+    pub action: String,
+}
+
 interface! {
     pub trait Api = "exchange" {
         fn login(user: String, service: String, chain: String);
@@ -351,6 +415,13 @@ interface! {
         fn liquidate(market: u64, max_events: u32) -> Receipt;
         fn renew(market: u64) -> Receipt;
         fn process(market: u64) -> Receipt;
+        /// What a ticket would do: its figures, or why it cannot be sent.
+        /// Nothing is sent and nothing is asked of the node that the
+        /// plugin already holds.
+        fn estimate(draft: Draft) -> Estimate;
+        /// Sends a ticket: the command its kind names, with the figures
+        /// `estimate` showed. Fails with the estimate's problem.
+        fn place(draft: Draft) -> Receipt;
         /// Claims what the user's orders, liquidated loans and triggered
         /// stops would pay, a bounded stretch a call: it looks at up to 16
         /// of the user's rows after `cursor` (empty: from the start) and
