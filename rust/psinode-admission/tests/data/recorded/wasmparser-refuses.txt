@@ -1,0 +1,7 @@
+probe/br-table-loop-parameters-differ	type mismatch: expected i32, found i64
+probe/br-table-loop-parameters-differ#8	type mismatch: expected i32, found i64
+probe/br-table-second-results-differ	type mismatch: expected f64, found i64
+probe/br-table-second-results-differ#0	type mismatch: expected f64, found i64
+probe/br-table-second-results-differ#8	type mismatch: expected f64, found i64
+probe/br-table-second-results-differ#9	type mismatch: expected f64, found i64
+probe/br-table-second-results-differ#11	type mismatch: expected f64, found i64

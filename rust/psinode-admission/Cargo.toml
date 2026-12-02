@@ -1,0 +1,21 @@
+[package]
+name = "psinode-admission"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+publish = false
+description = "The wasm admission check of a psibase node: whether a module may be installed and run"
+license.workspace = true
+
+# The decision has no dependency: it is a port of the C++ node's check
+# (psizam's parser under PsizamPolicy), and it must not change when a crate is
+# upgraded. See NOTES.md, "Why not wasmparser in the decision".
+
+[dev-dependencies]
+# The validator wasmtime uses, at the version PsizamPolicy.hpp names for the
+# node's engine (its "WP" ceilings). Only tests use it, to report where
+# psizam's parser and the WebAssembly validator differ. Pinned exactly: an
+# upgrade changes what it accepts, and the recorded differences with it.
+wasmparser = { version = "=0.263.0", default-features = false, features = ["std", "validate", "features", "simd"] }

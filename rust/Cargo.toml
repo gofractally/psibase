@@ -14,6 +14,7 @@ members = [
     "psibase_vault",
     "clpsi",
     "psibase_service",
+    "psinode-admission",
     "reserved-names",
     # must be present for `caro hakari` to find the workspace-hack
     "rust-workspace-hack",
@@ -41,6 +42,7 @@ default-members = [
     "psibase_broker",
     "psibase_vault",
     "clpsi",
+    "psinode-admission",
     "reserved-names",
 ]
 

@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Builds the C++ reference tool for psinode-admission: the node's own
+# admission (libraries/psibase/native/src/PsizamPolicy.cpp, compiled unmodified
+# from this checkout) with a small main() in front of it.
+#
+#   cpp-reference/build.sh              # writes cpp-reference/build/admission-reference
+#   SANITIZE=1 cpp-reference/build.sh   # writes cpp-reference/build-sanitize/admission-reference
+#
+# Nothing of the psibase CMake build is used or needed. The dependencies are
+# headers only (psizam, psio, ucc, psitri, simdjson, rapidjson, boost,
+# openssl); where they are is given by the variables below. The defaults are
+# what this machine has: checkouts at the commits cmake/PsibaseDependencies.cmake
+# pins (the script checks psizam's).
+#
+#   PSIZAM_DIR     psizam at the pinned commit
+#   PSIBASE_DEPS   a directory with psio/, ucc/ and psitri/ checkouts
+#                  (a psibase tree's external/ after its CMake configure)
+#   SIMDJSON_INC   simdjson's include directory
+#   BREW_INC       where boost's headers are
+#   OPENSSL_INC    where openssl's headers are
+#   CXX            the compiler (clang++)
+#
+# The defines are those of the psibase target for PsizamPolicy.cpp in a
+# PSIBASE_VM_BACKEND=WASMTIME build (the default backend), read from the
+# build.ninja of such a build; external/psizam-core.cmake sets
+# PSIZAM_SOFTFLOAT and PSIZAM_DISABLE_EH, which are the two that change what
+# the parser accepts (PSIZAM_DISABLE_EH turns exception handling off whatever
+# the options say).
+#
+# How it links without libpsibase: PsizamPolicy.cpp refers to symbols that
+# admission never calls (the bodies of the host functions, whose C++
+# signatures the import table is derived from; the AOT cache). The script
+# lists the object's undefined psibase/psitri symbols with nm and generates a
+# definition for each that aborts (build/stubs.c). The admission code itself is
+# the real object file, not a copy.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
+# SANITIZE=1 builds build-sanitize/admission-reference instead, with
+# AddressSanitizer and UndefinedBehaviorSanitizer and no recovery: the tool
+# then dies on what would otherwise be silent undefined behaviour in the C++
+# parser, and the differential test reports the module as a CRASH.
+out="$here/build"
+sanitize=()
+if [ "${SANITIZE:-0}" = 1 ]; then
+   out="$here/build-sanitize"
+   # SANITIZE_SKIP names checks to leave out (for example "enum"), to look
+   # past a finding that every other one would hide behind.
+   sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
+   if [ -n "${SANITIZE_SKIP:-}" ]; then
+      sanitize+=("-fno-sanitize=$SANITIZE_SKIP")
+   fi
+fi
+mkdir -p "$out"
+
+: "${CXX:=clang++}"
+: "${PSIZAM_DIR:=/Users/dlarimer/psizam-jit2-nan}"
+: "${PSIBASE_DEPS:=/Users/dlarimer/psibase-tokens2/external}"
+: "${SIMDJSON_INC:=/Users/dlarimer/psibase-tokens2-build/_deps/simdjson-src/include}"
+: "${BREW_INC:=/opt/homebrew/include}"
+: "${OPENSSL_INC:=/opt/homebrew/opt/openssl@3/include}"
+
+pinned="$(sed -n '/FetchContent_Declare(psizam/,/)/p' "$root/cmake/PsibaseDependencies.cmake" |
+   sed -n 's/.*GIT_TAG \([0-9a-f]*\).*/\1/p')"
+actual="$(git -C "$PSIZAM_DIR" rev-parse HEAD)"
+if [ "$pinned" != "$actual" ]; then
+   echo "psizam at $PSIZAM_DIR is $actual; psibase pins $pinned" >&2
+   exit 1
+fi
+if [ -n "$(git -C "$PSIZAM_DIR" status --porcelain --untracked-files=no -- include)" ]; then
+   echo "psizam at $PSIZAM_DIR has local changes under include/" >&2
+   exit 1
+fi
+
+includes=(
+   -I"$root/libraries/psibase/native/include"
+   -I"$root/libraries/psibase/common/include"
+   -I"$PSIBASE_DEPS/psio/cpp/include"
+   -I"$PSIBASE_DEPS/psio/cpp/external/xxhash"
+   -I"$SIMDJSON_INC"
+   -I"$root/external/rapidjson/include"
+)
+# The psibase target sees the include directory of every package.
+while IFS= read -r dir; do
+   includes+=(-I"$dir")
+done < <(find "$root/packages" -type d -name include -not -path '*/node_modules/*' -not -path '*/target/*' | sort)
+includes+=(
+   -I"$PSIZAM_DIR/include"
+   -I"$PSIZAM_DIR/external/softfloat/source/include"
+   -I"$PSIBASE_DEPS/ucc/include"
+   -I"$PSIBASE_DEPS/psitri/libraries/psitri_api/include"
+   -I"$PSIBASE_DEPS/psitri/libraries/adb/include"
+   -I"$PSIBASE_DEPS/psitri/libraries/sal/include"
+   -I"$PSIBASE_DEPS/psitri/libraries/sal_art_ref/include"
+   -I"$PSIBASE_DEPS/psitri/libraries/art/include"
+   -isystem "$BREW_INC"
+   -isystem "$OPENSSL_INC"
+)
+defines=(
+   -DBOOST_ATOMIC_NO_LIB -DBOOST_CHRONO_NO_LIB -DBOOST_CONTAINER_NO_LIB -DBOOST_DATE_TIME_NO_LIB
+   -DBOOST_FILESYSTEM_NO_LIB -DBOOST_LOG_NO_LIB -DBOOST_PROGRAM_OPTIONS_NO_LIB -DBOOST_REGEX_NO_LIB
+   -DBOOST_THREAD_NO_LIB -DINLINE_LEVEL=5 -DPSIBASE_VM_WASMTIME -DPSIO_EXCEPTIONS_ENABLED=1
+   -DPSIO_HAVE_SIMDJSON=1 -DPSIZAM_DISABLE_EH -DPSIZAM_ENABLE_WASMTIME_BACKEND -DPSIZAM_SOFTFLOAT
+   -DSIMDJSON_THREADS_ENABLED=1 -DSOFTFLOAT_FAST_DIV32TO16 -DSOFTFLOAT_FAST_DIV64TO32
+   -DSOFTFLOAT_FAST_INT64 -DSOFTFLOAT_ROUND_EVEN -DXXH_INLINE_ALL
+)
+flags=(-O2 -DNDEBUG -std=gnu++23 -fbracket-depth=1024 ${sanitize[@]+"${sanitize[@]}"})
+
+"$CXX" "${flags[@]}" "${defines[@]}" "${includes[@]}" \
+   -c "$root/libraries/psibase/native/src/PsizamPolicy.cpp" -o "$out/PsizamPolicy.o"
+"$CXX" "${flags[@]}" "${defines[@]}" "${includes[@]}" \
+   -c "$here/admission_reference.cpp" -o "$out/admission_reference.o"
+
+# Every symbol the two objects leave undefined that is not the C or C++
+# runtime's: defined here to abort, so that reaching one is loud.
+nm -g "$out/PsizamPolicy.o" "$out/admission_reference.o" | sed -n 's/^[0-9a-f]* [TSDB] //p' | sort -u >"$out/defined.txt"
+nm -u "$out/PsizamPolicy.o" "$out/admission_reference.o" | sed -n 's/^ *U //p; /^__Z/p' | grep '^__Z' | sort -u >"$out/undefined.txt"
+{
+   echo '#include <stdio.h>'
+   echo '#include <stdlib.h>'
+   n=0
+   while IFS= read -r symbol; do
+      if grep -Fxq -- "$symbol" "$out/defined.txt"; then
+         continue
+      fi
+      demangled="$(c++filt "$symbol" 2>/dev/null || echo "$symbol")"
+      case "$demangled" in
+         psibase::* | psitri::* | sal::* | "vtable for psibase::"* | "typeinfo for psibase::"*) ;;
+         *) continue ;;
+      esac
+      n=$((n + 1))
+      # On Mach-O the assembler name is the symbol as nm prints it.
+      echo "void stub_$n(void) __asm__(\"$symbol\");"
+      echo "void stub_$n(void) { fputs(\"admission-reference: reached a stub: ${demangled//\"/}\\n\", stderr); abort(); }"
+   done <"$out/undefined.txt"
+} >"$out/stubs.c"
+cc -O1 -c "$out/stubs.c" -o "$out/stubs.o"
+
+"$CXX" ${sanitize[@]+"${sanitize[@]}"} "$out/admission_reference.o" "$out/PsizamPolicy.o" "$out/stubs.o" \
+   -o "$out/admission-reference"
+echo "$out/admission-reference"
