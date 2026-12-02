@@ -125,6 +125,10 @@ pub mod service {
                 );
             }
             add_index("tokenLog", 0);
+            // To be told by `nft` of every movement of the NFTs this
+            // service issues, each of which changes somebody's list of
+            // tokens (`nftMoved`).
+            psibase::services::nft::Wrapper::call().setNotify(psibase::services::nft::notify::ALL);
         }
     }
 
@@ -297,6 +301,17 @@ pub mod service {
     #[action]
     fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
         reading().record(account.value, token_id).and_then(|r| r.offer(kind))
+    }
+
+    /// From the `nft` service and nobody else: an NFT this service
+    /// issued, which carries the control of a token, moved by somebody
+    /// else's act (`what` is one bit of `nft`'s `notify`: offered, an
+    /// offer taken back, taken, burned). Keeps each account's list of the
+    /// tokens it controls and is offered, which `ownedTokens` reads. It
+    /// refuses no movement.
+    #[action]
+    fn nftMoved(nft_id: u32, what: u8, from: AccountNumber, to: AccountNumber) {
+        run(Action::NftMoved { nft: nft_id, what, from: from.value, to: to.value });
     }
 
     // The stored history, until the node's own history index is fed from

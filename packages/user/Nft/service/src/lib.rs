@@ -18,6 +18,50 @@ pub mod tables {
     pub const DEBITED: u8 = 3;
     pub const UNCREDITED: u8 = 4;
 
+    pub use psibase::services::nft::notify;
+
+    /// The movements of its NFTs an issuer asked to be told of. No row:
+    /// none.
+    #[table(name = "IssuerNotifyTable", index = 6)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct IssuerNotify {
+        #[primary_key]
+        pub issuer: AccountNumber,
+        /// `notify` bits.
+        pub mask: u8,
+    }
+
+    impl IssuerNotify {
+        pub fn mask(issuer: AccountNumber) -> u8 {
+            IssuerNotifyTable::read().get_index_pk().get(&issuer).map_or(0, |row| row.mask)
+        }
+
+        pub fn set(issuer: AccountNumber, mask: u8) {
+            let table = IssuerNotifyTable::read_write();
+            if mask == 0 {
+                table.erase(&issuer);
+            } else {
+                table.put(&Self { issuer, mask }).unwrap();
+            }
+        }
+    }
+
+    /// Tells the issuer of `nft` that it moved, inline, if the issuer
+    /// asked to be told of this kind of movement. Called after the
+    /// movement is made, so the issuer sees it done if it looks; the call
+    /// failing fails the movement (an issuer may refuse one).
+    ///
+    /// An issuer is not told of what it does itself (the sender of this
+    /// action is the issuer): it knows, it is in the middle of doing it,
+    /// and a service is not entered again while it runs. This is the
+    /// rule for a policy asked about its own act: skip.
+    fn tell(nft: &Nft, what: u8, from: AccountNumber, to: AccountNumber) {
+        if get_sender() == nft.issuer || IssuerNotify::mask(nft.issuer) & what == 0 {
+            return;
+        }
+        psibase::services::nft::issuer::Wrapper::call_to(nft.issuer).nftMoved(nft.id, what, from, to);
+    }
+
     #[table(name = "ConfigTable", index = 0)]
     #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct ConfigRow {
@@ -175,6 +219,7 @@ pub mod tables {
             crate::events::emit(&crate::events::Event::Burned { nft: self.id, owner: self.owner.value });
             Burned::add(self.id);
             self.erase();
+            tell(self, notify::BURNED, self.owner, AccountNumber::new(0));
         }
 
         pub fn set_owner(&mut self, owner: AccountNumber) {
@@ -268,12 +313,14 @@ pub mod tables {
             );
 
             UserPending::add(creditor, debitor, nft_id);
+            tell(&Nft::get_assert(nft_id), notify::OFFERED, creditor, debitor);
 
             new_instance
         }
 
         pub fn debit(&self, memo: Memo) {
-            Nft::get_assert(self.nftId).set_owner(self.debitor);
+            let mut nft = Nft::get_assert(self.nftId);
+            nft.set_owner(self.debitor);
 
             crate::events::emit(&crate::events::Event::Accepted {
                 nft: self.nftId,
@@ -291,6 +338,7 @@ pub mod tables {
 
             UserPending::remove(self.creditor, self.debitor, self.nftId);
             self.erase();
+            tell(&nft, notify::TAKEN, self.creditor, self.debitor);
         }
 
         pub fn uncredit(&self, memo: Memo) {
@@ -315,6 +363,7 @@ pub mod tables {
 
             UserPending::remove(self.creditor, self.debitor, self.nftId);
             self.erase();
+            tell(&Nft::get_assert(self.nftId), notify::TAKEN_BACK, self.creditor, self.debitor);
         }
 
         fn save(&self) {
@@ -556,6 +605,33 @@ pub mod service {
     #[action]
     pub fn exists(nftId: NID) -> bool {
         Nft::get(nftId).is_some()
+    }
+
+    /// The sender, as an issuer, says which movements of the NFTs it
+    /// issued it is told of: a mask of `notify` bits (offered, an offer
+    /// taken back, taken, burned); 0 for none, which is also what an
+    /// issuer that never called this has. It can be changed at any time.
+    ///
+    /// For each kind whose bit is set, `nft` calls `nftMoved(nft, what,
+    /// from, to)` on the issuer's account inside the action that made the
+    /// movement, and that action fails if the call does: an issuer may
+    /// refuse a movement. So only an account with a service that has that
+    /// action should set a bit; one without would stop its NFTs moving.
+    /// A kind whose bit is not set costs its movements nothing. Minting
+    /// has no bit: only the issuer mints, as itself, and an issuer is not
+    /// told of what it does itself.
+    #[action]
+    pub fn setNotify(mask: u8) {
+        if mask & !notify::ALL != 0 {
+            psibase::abort_message("no such kind of movement");
+        }
+        IssuerNotify::set(get_sender(), mask);
+    }
+
+    /// The mask `issuer` set with `setNotify`; 0 for none.
+    #[action]
+    pub fn getNotify(issuer: AccountNumber) -> u8 {
+        IssuerNotify::mask(issuer)
     }
 
     #[event(history)]

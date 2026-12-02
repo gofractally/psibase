@@ -160,4 +160,27 @@ pub mod tables {
             (self.trustee, self.token, self.beneficiary, self.tag_hi, self.tag_lo)
         }
     }
+
+    /// A stretch of an account's list of the tokens it controls and is
+    /// offered: at most 128 entries in the order of the tokens' numbers,
+    /// from `start` up. An entry is twice the token's number, plus one if
+    /// control of it was offered to the account and not taken yet
+    /// (`tokens2_core::owned`). The account's first record has `start` 0,
+    /// and for most accounts it is the only one. Kept by this service as the
+    /// `nft` service tells it of each NFT's movement, so that listing an
+    /// account's tokens reads that account's records and searches
+    /// nothing. Read by the account only.
+    #[table(name = "OwnedTable", index = 6)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct OwnedRow {
+        pub account: AccountNumber,
+        pub start: u32,
+        pub entries: Vec<u32>,
+    }
+    impl OwnedRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.start)
+        }
+    }
 }

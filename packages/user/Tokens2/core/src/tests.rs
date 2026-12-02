@@ -10,9 +10,11 @@
 
 use crate::actions::Action;
 use crate::events::{self, Audience, Event, Kind};
-use crate::ledger::{Addr, IconType, Ledger};
+use crate::ledger::{Addr, IconType, Ledger, LedgerRead, Slice};
+use core::ops::Bound;
 use crate::model::fuzz::{likely_action, random_action, Cast, Rng, SAVINGS, TRADING};
-use crate::model::{MemLedger, SERVICE, SYMBOLS};
+use crate::model::{MemLedger, NFT_SERVICE, SERVICE, SYMBOLS};
+use crate::owned::{self, moved, token_of, Entry};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{kind, setting, token_flag, Account, Amount, Error, State, Tid};
 use std::collections::BTreeSet;
@@ -939,6 +941,117 @@ fn an_escrow_in_a_row_because_its_record_was_full_is_held_by_the_list_of_rows() 
 
 fn mine_of(emitted: &[(Audience, Event)], reader: Account) -> Vec<Event> {
     emitted.iter().filter(|(audience, _)| audience.includes(Some(reader))).map(|(_, e)| e.clone()).collect()
+}
+
+// ---- who controls which token ----
+
+/// `account`'s list, whole: each token and whether it is only offered.
+fn listed(l: &MemLedger, account: Account) -> Vec<(Tid, bool)> {
+    l.owned_of(account, &Slice::first(usize::MAX)).rows
+}
+
+#[test]
+fn a_tokens_creator_is_in_its_list_and_only_the_nft_service_moves_an_entry() {
+    let mut l = ledger();
+    // In the model an account takes an NFT as it comes: the creator
+    // controls the token at once, and this service recorded it itself.
+    let t = token(&mut l, ALICE, 0);
+    assert_eq!(listed(&l, ALICE), [(t, false)]);
+    let nft = l.token(t).unwrap().nft;
+    let told = |what: u8, from: Account, to: Account| Action::NftMoved { nft, what, from, to };
+    // Nobody but the nft service says an NFT moved.
+    assert_eq!(l.push(ALICE, &told(moved::TAKEN, ALICE, BOB)), Err(Error::Unauthorized));
+    assert_eq!(listed(&l, ALICE), [(t, false)]);
+
+    // Alice offers it to bob: in his list as offered, and still hers.
+    l.push(NFT_SERVICE, &told(moved::OFFERED, ALICE, BOB)).unwrap();
+    assert_eq!((listed(&l, ALICE), listed(&l, BOB)), (vec![(t, false)], vec![(t, true)]));
+    // She takes the offer back.
+    l.push(NFT_SERVICE, &told(moved::TAKEN_BACK, ALICE, BOB)).unwrap();
+    assert!(listed(&l, BOB).is_empty());
+    // Taking back an offer does not take away what an account controls.
+    l.push(NFT_SERVICE, &told(moved::TAKEN_BACK, BOB, ALICE)).unwrap();
+    assert_eq!(listed(&l, ALICE), [(t, false)]);
+    // Offered again, and bob takes it: his, no longer hers.
+    l.push(NFT_SERVICE, &told(moved::OFFERED, ALICE, BOB)).unwrap();
+    l.push(NFT_SERVICE, &told(moved::TAKEN, ALICE, BOB)).unwrap();
+    assert_eq!((listed(&l, ALICE), listed(&l, BOB)), (vec![], vec![(t, false)]));
+    // An NFT that is no token's, and a kind of movement this service does
+    // not know, change nothing and are not refused.
+    l.push(NFT_SERVICE, &Action::NftMoved { nft: 9_999, what: moved::TAKEN, from: BOB, to: CAROL }).unwrap();
+    l.push(NFT_SERVICE, &told(64, BOB, CAROL)).unwrap();
+    assert_eq!((listed(&l, BOB), listed(&l, CAROL)), (vec![(t, false)], vec![]));
+    // Bob destroys it: nobody's.
+    l.push(NFT_SERVICE, &told(moved::BURNED, BOB, 0)).unwrap();
+    assert!(listed(&l, BOB).is_empty());
+    assert!(l.state.owned.is_empty(), "an account with no tokens has no record");
+}
+
+#[test]
+fn a_long_list_is_cut_into_records_and_stays_in_order() {
+    let mut l = ledger();
+    // Twelve entries put in no order, with records of at most four.
+    let tokens: Vec<Tid> = vec![50, 10, 30, 70, 20, 60, 40, 90, 80, 100, 5, 55];
+    for (i, t) in tokens.iter().enumerate() {
+        owned::put_within(&mut l, ALICE, *t, i % 3 == 0, 4);
+    }
+    let numbers = |l: &MemLedger| listed(l, ALICE).iter().map(|(t, _)| *t).collect::<Vec<_>>();
+    let mut sorted = tokens.clone();
+    sorted.sort_unstable();
+    assert_eq!(numbers(&l), sorted);
+    assert_eq!(listed(&l, ALICE).iter().filter(|(_, offered)| *offered).map(|(t, _)| *t).collect::<Vec<_>>(), [40, 50, 70, 100]);
+    // No record holds more than four or is empty; the first is from 0;
+    // each holds only numbers from its own lowest up to below the next's.
+    let check = |l: &MemLedger| {
+        let records: Vec<(Tid, &Vec<Entry>)> =
+            l.state.owned.range((ALICE, 0)..=(ALICE, Tid::MAX)).map(|(key, entries)| (key.1, entries)).collect();
+        for (i, (start, entries)) in records.iter().enumerate() {
+            assert!(!entries.is_empty() && entries.len() <= 4, "{records:?}");
+            assert!(*start <= token_of(entries[0]), "{records:?}");
+            assert!(entries.windows(2).all(|pair| token_of(pair[0]) < token_of(pair[1])), "{records:?}");
+            if let Some((next, _)) = records.get(i + 1) {
+                assert!(token_of(*entries.last().unwrap()) < *next, "{records:?}");
+            }
+        }
+        records.len()
+    };
+    assert!(check(&l) >= 3);
+    assert!(l.state.owned.contains_key(&(ALICE, 0)));
+
+    // A page is a slice of the one list, whichever records its rows are in.
+    let page = l.owned_of(ALICE, &Slice::after(30, 3));
+    assert_eq!((page.rows.iter().map(|row| row.0).collect::<Vec<_>>(), page.more), (vec![40, 50, 55], true));
+    let back = l.owned_of(ALICE, &Slice { from: Bound::Unbounded, to: Bound::Excluded(20), limit: 5, from_end: true });
+    assert_eq!((back.rows.iter().map(|row| row.0).collect::<Vec<_>>(), back.more), (vec![5, 10], false));
+    let last = l.owned_of(ALICE, &Slice { from: Bound::Unbounded, to: Bound::Unbounded, limit: 2, from_end: true });
+    assert_eq!((last.rows.iter().map(|row| row.0).collect::<Vec<_>>(), last.more), (vec![90, 100], true));
+
+    // Entries taken out leave the rest in order; one put back goes where
+    // it belongs; taking out "if only offered" leaves one that is controlled.
+    for t in [50, 55, 60, 70, 5, 12345] {
+        owned::remove(&mut l, ALICE, t, false);
+    }
+    assert_eq!(numbers(&l), [10, 20, 30, 40, 80, 90, 100]);
+    check(&l);
+    owned::put_within(&mut l, ALICE, 5, false, 4);
+    owned::put_within(&mut l, ALICE, 65, true, 4);
+    owned::remove(&mut l, ALICE, 10, true);
+    owned::remove(&mut l, ALICE, 40, true);
+    assert_eq!(numbers(&l), [5, 10, 20, 30, 65, 80, 90, 100]);
+    check(&l);
+    // A token an account controls is not made an offer by a later offer.
+    owned::put_within(&mut l, ALICE, 10, true, 4);
+    assert_eq!(listed(&l, ALICE)[1], (10, false));
+    // Another account's list is its own.
+    assert!(listed(&l, BOB).is_empty());
+    // And with the real limit: 300 tokens that came in rising order are
+    // four records (a record cut in two leaves both half full).
+    for t in 1..=300 {
+        owned::put(&mut l, BOB, t, false);
+    }
+    assert_eq!(listed(&l, BOB).len(), 300);
+    assert_eq!(l.state.owned.range((BOB, 0)..=(BOB, Tid::MAX)).count(), 4);
+    assert!(l.state.owned.range((BOB, 0)..=(BOB, Tid::MAX)).all(|(_, entries)| entries.len() <= owned::MAX_OWNED));
 }
 
 // ---- the invariant ----

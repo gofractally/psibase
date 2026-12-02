@@ -19,9 +19,6 @@ mod types;
 
 /// The most ids one query takes, and the most rows one list returns.
 pub const MAX_IDS: usize = 100;
-/// How many tokens, newest first, a search for what an account owns
-/// looks at.
-pub const OWNER_SCAN: usize = 500;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
 
@@ -58,8 +55,7 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
 mod service {
     use crate::pages::{self, connection, cursor};
     use crate::types::{Activity, Escrow, Holding, OwnedToken, Token};
-    use crate::{page_size, DEFAULT_PAGE, MAX_IDS, OWNER_SCAN};
-    use core::ops::RangeBounds;
+    use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
     use async_graphql::connection::Connection;
     use async_graphql::*;
     use core::ops::Bound;
@@ -68,7 +64,7 @@ mod service {
     use tokens2::chain::Chain;
     use tokens2::tables::tables::TokenTable;
     use tokens2_core::kind;
-    use tokens2_core::ledger::{take_rows, Addr, Ledger, LedgerRead};
+    use tokens2_core::ledger::{Addr, Ledger, LedgerRead};
     use tokens2_core::view;
 
     fn ledger() -> Chain {
@@ -278,20 +274,16 @@ mod service {
             Ok(ids.into_iter().map(|id| read_token(&chain, id)).collect())
         }
 
-        /// The tokens `user` owns, and those whose ownership has been
-        /// sent to `user` and waits to be accepted (`ownershipPending`):
+        /// The tokens `user` controls, and those whose control has been
+        /// offered to `user` and waits to be taken (`ownershipPending`):
         /// a token `user` has just created, or one its owner is handing
         /// over. A connection, by the token's number; a cursor is that
-        /// number. The user only: what an account owns is listed for
+        /// number. The user only: what an account controls is listed for
         /// that account and nobody else.
         ///
-        /// Whoever holds a token's NFT owns it, and that is the `nft`
-        /// service's state, which only that service reads: it is asked
-        /// about each token's NFT in turn. So only the newest 500 tokens
-        /// are looked at, and the pages are of what is found among
-        /// those. (This is the one list here that is still found by
-        /// looking through rows; it waits for the owner's word on how
-        /// this service is to learn who owns what.)
+        /// Read from the account's own records, which this service keeps
+        /// as the `nft` service tells it of each movement of a token's
+        /// NFT: nothing is searched and `nft` is not asked.
         async fn ownedTokens(
             &self,
             user: AccountNumber,
@@ -305,29 +297,17 @@ mod service {
                 (cursor(&after, pages::token_from_cursor)?, cursor(&before, pages::token_from_cursor)?);
             let slice = pages::slice(first, last, after, before, (Bound::Unbounded, Bound::Unbounded))?;
             let chain = ledger();
-            let nfts = nft::Wrapper::call();
-            let mut found: Vec<(u32, OwnedToken)> = TokenTable::with_service(tokens2::SERVICE)
-                .get_index_pk()
-                .iter()
-                .rev()
-                .take(OWNER_SCAN)
-                .filter_map(|row| {
-                    let owner = nfts.getNft(row.nft)?.owner;
-                    let ownership_pending = if owner == user {
-                        false
-                    } else if nfts.getCredRecord(row.nft)?.debitor == user {
-                        true
-                    } else {
-                        return None;
-                    };
-                    let token = read_token(&chain, row.id)?;
-                    Some((row.id, OwnedToken { token, ownership_pending }))
-                })
-                .collect();
-            found.reverse();
-            let stretch = found.into_iter().filter(|(id, _)| (slice.from, slice.to).contains(id));
-            let rows = take_rows(stretch, slice.limit, slice.from_end);
-            Ok(connection(rows, slice.from_end, after.is_some(), before.is_some(), pages::token_cursor, |_, owned| owned))
+            let rows = chain.owned_of(user.value, &slice);
+            // A token in the list that is no longer a token (none is ever
+            // removed today) would be left out of the page, not fail it.
+            let (previous, next) =
+                if slice.from_end { (rows.more, before.is_some()) } else { (after.is_some(), rows.more) };
+            let mut answer = Connection::new(previous, next);
+            answer.edges.extend(rows.rows.into_iter().filter_map(|(id, ownership_pending)| {
+                let token = read_token(&chain, id)?;
+                Some(async_graphql::connection::Edge::new(pages::token_cursor(&id), OwnedToken { token, ownership_pending }))
+            }));
+            Ok(answer)
         }
 
         /// The block this answer was read at: the head block. `history`

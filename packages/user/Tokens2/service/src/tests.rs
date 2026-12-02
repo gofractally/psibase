@@ -82,6 +82,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         Action::SetSymbol { token, symbol } => {
             done(w.setSymbol(token, (symbol != 0).then(|| AccountNumber::new(symbol))))
         }
+        Action::NftMoved { nft, what, from, to } => done(w.nftMoved(nft, what, n(from), n(to))),
     }
 }
 
@@ -189,6 +190,17 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     }
     // The second index has the same rows.
     assert_eq!(chain.open::<_, PendingTable>().get_index_by_trustee().iter().count(), pending.len());
+
+    // Who controls which token: the same records, the same entries.
+    let owned: Vec<_> = chain.open::<_, OwnedTable>().get_index_pk().iter().collect();
+    assert_eq!(owned.len(), s.owned.len(), "records of who controls what at {at}");
+    for row in owned {
+        let want = s
+            .owned
+            .get(&(row.account.value, row.start))
+            .unwrap_or_else(|| panic!("the chain has a record of {}'s tokens from {} at {at}", row.account, row.start));
+        assert_eq!(&row.entries, want, "{}'s tokens from {} at {at}", row.account, row.start);
+    }
 
     let settings = chain.open::<_, SettingsTable>().get_index_pk().get(&()).unwrap();
     assert_eq!(settings.last_token, s.config.last_token);
@@ -1031,11 +1043,24 @@ mod footprint {
     /// become 0: then the module cannot grow, by construction.
     pub const GROW_SITES: usize = 1;
     /// Bytes of code, of data (which is copied into memory at every
-    /// start), and of the whole module. Measured 208,169, 22,513 and
-    /// 231,672, with a little room for a different compiler release.
-    pub const CODE: usize = 210_000;
+    /// start), and of the whole module, with a little room for a
+    /// different compiler release.
+    ///
+    /// - When the limits were set: 208,167, 22,513 and 231,672 built on
+    ///   arm64; 208,139, 22,635 and 231,766 built on x86 (the two
+    ///   differ by about a hundred bytes each way, so a limit has to
+    ///   hold the larger).
+    /// - Raised for each account's list of the tokens it controls (a
+    ///   seventh table, the `nftMoved` action `nft` calls, the list's
+    ///   rules in `core/src/owned.rs`, telling `nft` at install to
+    ///   call): 218,562, 22,655 and 242,266 on arm64. That is 10.4 KB
+    ///   of code and 0.1 KB of data, which the data limit still holds. It is what lets `ownedTokens` read an
+    ///   account's own records where it searched every token before;
+    ///   the memory an action uses for it is one buffer of at most 129
+    ///   entries of four bytes.
+    pub const CODE: usize = 220_000;
     pub const DATA: usize = 23_000;
-    pub const MODULE: usize = 234_000;
+    pub const MODULE: usize = 244_000;
 }
 
 /// The wasm of this service as it is installed on the chain: the bytes that
@@ -1118,5 +1143,112 @@ fn the_action_service_is_no_larger_than_it_was(chain: psibase::Chain) -> Result<
     assert!(code <= footprint::CODE, "the service's code is {code} bytes; the limit is {}", footprint::CODE);
     assert!(data <= footprint::DATA, "the service's data is {data} bytes; the limit is {}", footprint::DATA);
     assert!(wasm.len() <= footprint::MODULE, "the service is {} bytes; the limit is {}", wasm.len(), footprint::MODULE);
+    Ok(())
+}
+
+/// Who controls a token is whoever holds its NFT, and this service keeps
+/// each account's list of them: `nft` tells it, the issuer, of every
+/// movement somebody makes (the mask it set at install), and the one
+/// movement it makes itself, sending a new token's NFT to its creator, it
+/// records as it makes it. `ownedTokens` reads that list and asks `nft`
+/// nothing.
+#[psibase::test_case(packages("Tokens2"))]
+fn an_accounts_tokens_follow_the_nft_as_it_moves(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::services::nft::notify;
+    use tokens2_core::owned::moved;
+    // One vocabulary on both sides.
+    assert_eq!(
+        (moved::OFFERED, moved::TAKEN_BACK, moved::TAKEN, moved::BURNED, moved::ALL),
+        (notify::OFFERED, notify::TAKEN_BACK, notify::TAKEN, notify::BURNED, notify::ALL)
+    );
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let carol = account!("carol");
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let nfts = |sender: AccountNumber| nft::Wrapper::push_from(&chain, sender);
+    // This service asked, at its install, to be told of all four.
+    assert_eq!(nft::Wrapper::push(&chain).getNotify(Wrapper::SERVICE).get()?, notify::ALL);
+
+    // What an account's list says, as its own query answers.
+    let listed = |user: AccountNumber| -> Vec<(u64, bool)> {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        let reply: serde_json::Value = chain
+            .graphql_auth(
+                Wrapper::SERVICE,
+                &format!("query {{ ownedTokens(user: \"{user}\") {{ edges {{ node {{ token {{ id }} ownershipPending }} }} pageInfo {{ hasNextPage }} }} }}"),
+                &login,
+            )
+            .unwrap();
+        assert!(reply.get("errors").is_none(), "{user}: {reply}");
+        reply["data"]["ownedTokens"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| (edge["node"]["token"]["id"].as_u64().unwrap(), edge["node"]["ownershipPending"].as_bool().unwrap()))
+            .collect()
+    };
+
+    // Alice makes two tokens. A person takes an NFT as it comes, so she
+    // controls both at once: recorded by this service as it sent them.
+    let a = Wrapper::push_from(&chain, alice);
+    let first = a.create(Precision::new(2).unwrap(), 1_000.into()).get()?;
+    let second = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_of = |token: u32| Wrapper::push(&chain).getToken(token).get().unwrap().unwrap().nft;
+    assert_eq!(listed(alice), [(first as u64, false), (second as u64, false)]);
+    assert!(listed(bob).is_empty());
+    a.mint(first, 10.into(), "".into()).get()?;
+
+    // Bob asks to take NFTs by hand, and alice offers him the first
+    // token: it is in his list as offered, and still hers.
+    nfts(bob).setAutoDebit(Some(false)).get()?;
+    nfts(alice).credit(nft_of(first), bob, "yours if you want it".into()).get()?;
+    assert_eq!(listed(bob), [(first as u64, true)]);
+    assert_eq!(listed(alice), [(first as u64, false), (second as u64, false)]);
+    // She takes the offer back.
+    nfts(alice).uncredit(nft_of(first), "on second thought".into()).get()?;
+    assert!(listed(bob).is_empty());
+    // She offers it again and he takes it: his, and no longer hers. He
+    // can mint; she cannot.
+    nfts(alice).credit(nft_of(first), bob, "".into()).get()?;
+    nfts(bob).debit(nft_of(first), "".into()).get()?;
+    assert_eq!(listed(bob), [(first as u64, false)]);
+    assert_eq!(listed(alice), [(second as u64, false)]);
+    Wrapper::push_from(&chain, bob).mint(first, 5.into(), "".into()).get()?;
+    assert!(a.mint(first, 5.into(), "".into()).trace.error_text().is_some());
+    // Carol takes NFTs as they come: sent to her, the second is hers at
+    // once, with no step in between.
+    nfts(alice).transfer(nft_of(second), carol, "".into()).get()?;
+    assert_eq!(listed(carol), [(second as u64, false)]);
+    assert!(listed(alice).is_empty());
+    // She destroys it: nobody controls that token any more.
+    nfts(carol).burn(nft_of(second)).get()?;
+    assert!(listed(carol).is_empty());
+    assert_eq!(chain.open::<_, OwnedTable>().get_index_pk().iter().count(), 1, "only bob has a record");
+
+    // Nobody but `nft` may say an NFT moved.
+    let forged = Wrapper::push_from(&chain, carol).nftMoved(nft_of(first), notify::TAKEN, bob, carol);
+    assert!(forged.trace.error_text().is_some(), "anybody can move a token into their own list");
+    assert_eq!(listed(bob), [(first as u64, false)]);
+
+    // An NFT that is nobody's token moves as it always did: its issuer
+    // asked for nothing and is told nothing. And a mask names only kinds
+    // of movement there are.
+    let plain = nfts(alice).mint(None).get()?;
+    nfts(alice).transfer(plain, carol, "".into()).get()?;
+    assert_eq!(nfts(alice).getNft(plain).get()?.unwrap().owner, carol);
+    assert!(nfts(alice).setNotify(16).trace.error_text().is_some());
+    // An issuer with no service that asks to be told stops its own NFTs
+    // from being moved by others: the call it asked for cannot be made.
+    // (What it does itself it is not told of, so that still works.)
+    nfts(alice).setNotify(notify::TAKEN).get()?;
+    let hers = nfts(alice).mint(None).get()?;
+    nfts(alice).transfer(hers, carol, "".into()).get()?;
+    nfts(carol).credit(hers, bob, "".into()).get()?;
+    assert!(nfts(bob).debit(hers, "".into()).trace.error_text().is_some());
+    nfts(alice).setNotify(0).get()?;
+    nfts(bob).debit(hers, "".into()).get()?;
+    assert_eq!(nfts(alice).getNft(hers).get()?.unwrap().owner, bob);
     Ok(())
 }

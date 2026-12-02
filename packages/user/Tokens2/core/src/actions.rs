@@ -12,8 +12,9 @@
 
 use crate::events::{Audience, Event};
 use crate::ledger::{claimable, is_inline, Addr, IconType, Inline, Ledger, Offer, Record, Row, Token};
+use crate::owned::{self, moved};
 use crate::{
-    kind, setting, token_flag, Account, Amount, Error, Hash, Result, State, Tid, MAX_DATA,
+    kind, setting, token_flag, Account, Amount, Error, Hash, Nid, Result, State, Tid, MAX_DATA,
     MAX_ICON_SIZE, MAX_INLINE, MAX_MEMO, MAX_PRECISION,
 };
 
@@ -39,6 +40,10 @@ pub enum Action {
         data: Vec<u8>,
         require_ack: bool,
     },
+    /// From the `nft` service and nobody else: an NFT this service issued
+    /// moved, by somebody else's act. `what` is one of `owned::moved`.
+    /// Keeps the lists of who controls which token.
+    NftMoved { nft: Nid, what: u8, from: Account, to: Account },
     /// What the sender does with deposits of this token to its balance
     /// from now on. What it holds and what already waits are untouched.
     SetState { token: Tid, state: State },
@@ -77,6 +82,7 @@ pub fn execute<L: Ledger>(
         Action::Transfer { token, from, to, amount, memo, data, require_ack } => {
             transfer(l, sender, *token, from, to, *amount, memo, data, *require_ack)
         }
+        Action::NftMoved { nft, what, from, to } => nft_moved(l, sender, *nft, *what, *from, *to),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
         Action::SetOffer { token, kind, settings } => {
             set_offer(l, sender, *token, *kind, *settings)
@@ -324,7 +330,8 @@ fn create<L: Ledger>(
     require(precision <= MAX_PRECISION, Error::BadPrecision)?;
     require(max_issued > 0, Error::ZeroAmount)?;
     let mut config = l.config();
-    let id = config.last_token.checked_add(1).ok_or(Error::TooManyTokens)?;
+    // (An account's list of its tokens holds a number in 31 bits.)
+    let id = config.last_token.checked_add(1).filter(|id| *id <= owned::MAX_TOKEN).ok_or(Error::TooManyTokens)?;
     config.last_token = id;
     l.set_config(&config);
     let nft = l.nft_mint();
@@ -334,9 +341,39 @@ fn create<L: Ledger>(
     // an act of the creator's). The service itself holds what it mints.
     if sender != service {
         l.nft_credit(nft, sender, id);
+        // This service is not told of what it does itself: it records it.
+        // The creator has the NFT already if it takes NFTs as they come,
+        // and has been offered it otherwise.
+        let taken = l.nft_owner(nft) == Some(sender);
+        owned::put(l, sender, id, !taken);
+    } else {
+        owned::put(l, service, id, false);
     }
     l.emit(Audience::Public, Event::TokenCreated { token: id, precision, max_issued, nft });
     Ok(id)
+}
+
+/// An NFT of this service's moved, as `nft` tells it. Nothing here can
+/// refuse: an account's list has no limit, taking out what is not there
+/// is nothing, and an NFT that is no token's is not this function's
+/// business. (The issuer of an NFT may refuse a movement by failing this
+/// call; this issuer never does.)
+fn nft_moved<L: Ledger>(l: &mut L, sender: Account, nft: Nid, what: u8, from: Account, to: Account) -> Result<Option<Tid>> {
+    require(sender == l.nft_service(), Error::Unauthorized)?;
+    let Some(token) = l.token_of_nft(nft) else {
+        return Ok(None);
+    };
+    match what {
+        moved::OFFERED => owned::put(l, to, token, true),
+        moved::TAKEN_BACK => owned::remove(l, to, token, true),
+        moved::TAKEN => {
+            owned::remove(l, from, token, false);
+            owned::put(l, to, token, false);
+        }
+        moved::BURNED => owned::remove(l, from, token, false),
+        _ => {}
+    }
+    Ok(None)
 }
 
 fn mint<L: Ledger>(l: &mut L, sender: Account, token: Tid, amount: Amount, memo: &str) -> Result<Option<Tid>> {
