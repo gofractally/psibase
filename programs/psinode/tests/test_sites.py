@@ -109,6 +109,11 @@ class TestSites(unittest.TestCase):
             self.assertEqual(reply.text, 'foo plugin')
             self.assertEqual(reply.headers['Cache-Control'], FOREVER)
             self.assertEqual(reply.headers['ETag'], quoted)
+        # A version is hex: its case does not matter
+        for v in [etag.lower(), etag.upper()]:
+            with a.get('/plugin.wasm?v=' + v, 'foo') as reply:
+                reply.raise_for_status()
+                self.assertEqual(reply.headers['Cache-Control'], FOREVER, v)
         with a.get('/plugin.wasm?v=' + etag, 'foo', headers={'If-None-Match': quoted}) as reply:
             self.assertEqual(reply.status_code, 304)
             self.assertEqual(reply.headers['Cache-Control'], FOREVER)

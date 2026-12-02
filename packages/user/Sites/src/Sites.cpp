@@ -11,6 +11,9 @@
 #include <psibase/servePackAction.hpp>
 #include <psibase/serveSimpleUI.hpp>
 #include <psio/to_hex.hpp>
+
+#include <algorithm>
+#include <cctype>
 #include <regex>
 #include <services/system/Accounts.hpp>
 #include <services/system/HttpServer.hpp>
@@ -365,9 +368,16 @@ namespace SystemService
                         const SitesContentRow& content,
                         const std::string&     etag)
       {
-         if (request.target.find('?') != std::string::npos &&
-             request.query<VersionQuery>().v == etag)
-            return true;
+         // A version is hex, and is read without regard to case: the ETag
+         // spells it in capitals, /plugin-hashes does not.
+         if (request.target.find('?') != std::string::npos)
+         {
+            auto v = request.query<VersionQuery>().v;
+            if (v.size() == etag.size() &&
+                std::ranges::equal(v, etag, [](unsigned char a, unsigned char b)
+                                   { return std::toupper(a) == std::toupper(b); }))
+               return true;
+         }
          return content.path == path && hasHashedName(path);
       }
 
