@@ -115,6 +115,14 @@ pub struct UserResources {
     /// The capacity of the user's resource buffer
     buffer_capacity: Decimal,
 
+    /// `balance` as a whole number of the billing token's smallest unit, in
+    /// decimal digits: for a reader that compares amounts and must not
+    /// depend on how a decimal is written.
+    balance_units: String,
+
+    /// `buffer_capacity` in the same unit and form.
+    buffer_capacity_units: String,
+
     /// The percentage at which client-side tooling should attempt to refill the user's
     /// resource buffer. A value of 0 means that the client should not auto refill.
     auto_fill_threshold_percent: u8,
@@ -256,9 +264,13 @@ impl Query {
 
         let settings = UserSettings::get(account);
 
+        let balance = UserSettings::get_resource_balance(account, None);
+
         Ok(UserResources {
-            balance: Decimal::new(UserSettings::get_resource_balance(account, None), p),
+            balance: Decimal::new(balance, p),
             buffer_capacity: Decimal::new(Quantity::from(settings.buffer_capacity), p),
+            balance_units: balance.value.to_string(),
+            buffer_capacity_units: settings.buffer_capacity.to_string(),
             auto_fill_threshold_percent: settings.auto_fill_threshold_percent,
         })
     }

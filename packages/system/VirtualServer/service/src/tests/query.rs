@@ -38,6 +38,8 @@ pub(super) struct BillingConfig {
 pub(super) struct UserResources {
     pub balance: Decimal,
     pub bufferCapacity: Decimal,
+    pub balanceUnits: String,
+    pub bufferCapacityUnits: String,
 }
 
 #[derive(Deserialize)]
@@ -65,13 +67,26 @@ pub(super) fn get_user_resources(
     account: AccountNumber,
     auth_token: &str,
 ) -> Result<UserResources, psibase::Error> {
-    query_auth(
+    let resources: UserResources = query_auth(
         chain,
         Wrapper::SERVICE,
         "userResources",
-        &format!(r#"query {{ userResources(account: "{account}") {{ balance bufferCapacity }} }}"#),
+        &format!(
+            r#"query {{ userResources(account: "{account}") {{ balance bufferCapacity balanceUnits bufferCapacityUnits }} }}"#
+        ),
         auth_token,
-    )
+    )?;
+    // The whole-number forms are the same amounts, with no point and no
+    // dependence on the precision.
+    assert_eq!(
+        resources.balanceUnits,
+        resources.balance.quantity.value.to_string()
+    );
+    assert_eq!(
+        resources.bufferCapacityUnits,
+        resources.bufferCapacity.quantity.value.to_string()
+    );
+    Ok(resources)
 }
 
 pub(super) fn get_server_specs(chain: &psibase::Chain) -> ServerSpecs {
