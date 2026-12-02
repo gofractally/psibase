@@ -14,7 +14,21 @@ verifyViteCache(appDirectory);
 // https://vitejs.dev/config/
 export default defineConfig((config) => ({
     plugins: [
-        createSharedViteConfig(),
+        createSharedViteConfig({
+            additionalManualChunks: {
+                // The host-only frame's whole script in ONE file. As eleven
+                // chunks it took three round trips, not one: the node speaks
+                // HTTP/1.1, where a browser asks an origin for six files at a
+                // time, and host.html already asks for the chain id and
+                // common-lib beside them (gofractally/psibase#2315).
+                "client-host": [
+                    "src/host/frame.ts",
+                    "src/host/origin.ts",
+                    "src/host/token-reader.ts",
+                    "src/host/session-reader.ts",
+                ].map((file) => path.resolve(appDirectory, file)),
+            },
+        }),
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
         {
@@ -23,13 +37,29 @@ export default defineConfig((config) => ({
             name: "host-frame-without-stylesheet",
             transformIndexHtml: {
                 order: "post",
-                handler: (html: string, ctx: { path: string }) =>
-                    ctx.path.endsWith("host.html")
-                        ? html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "")
-                        : html,
+                handler: (html: string, ctx: { path: string; bundle?: Record<string, object> }) => {
+                    if (!ctx.path.endsWith("host.html")) return html;
+                    // The shared worker's script is asked for WITH the frame's
+                    // script, not after the frame has run: the file is named
+                    // by its content (kept without asking again), so the
+                    // worker's own request for it is then answered from what
+                    // this one brought.
+                    const worker = Object.values(ctx.bundle ?? {})
+                        .map((chunk) => /\/assets\/worker-[\w-]{8}\.js/.exec("code" in chunk && typeof chunk.code === "string" ? chunk.code : "")?.[0])
+                        .find((name) => name);
+                    return html
+                        .replace(/\s*<link rel="stylesheet"[^>]*>/g, "")
+                        .replace("</head>", worker ? `  <link rel="preload" as="script" href="${worker}" />\n    </head>` : "</head>");
+                },
             },
         },
     ],
+    worker: {
+        // The worker's script under assets/, named by its content like every
+        // other built file: Sites answers such a name to be kept without
+        // asking again. At the site's root it was asked about at every load.
+        rollupOptions: { output: { entryFileNames: "assets/[name]-[hash].js", chunkFileNames: "assets/[name]-[hash].js" } },
+    },
     build: {
         target: "esnext",
         minify: true,
