@@ -446,6 +446,24 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(total('account:alice')['trxPushed'], 2)
 
     @testutil.psinode_test
+    def test_run_origin_writer(self, cluster):
+        # Which account a run is posted for is said by x-run alone. Another
+        # local service, privileged like it and able to write the node's
+        # session rows (the test's x-socklist), is refused by the node: its
+        # request aborts with the node's words.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        XAdmin(a).install(os.path.join(testutil.test_packages(), "XSocketList.psi"))
+        time.sleep(0.5)
+        # The service is there and can read the node's session rows
+        sockets = a.graphql(service='x-socklist', query='query { sockets { edges { node { fd } } } }')
+        self.assertGreater(len(sockets['sockets']['edges']), 0)
+        with a.get('/run-origin', service='x-socklist') as reply:
+            self.assertEqual(reply.status_code, 500, reply.text)
+            self.assertIn('Only x-run may say which account a run is posted for', reply.text)
+            self.assertNotIn('written', reply.text)
+        self.assertIsNone(identity(a, 'account:alice'))
+
+    @testutil.psinode_test
     def test_signature_and_compile(self, cluster):
         # A signed transaction costs a signature check, and a transaction
         # that needs code this node has not compiled costs a compile. Both
