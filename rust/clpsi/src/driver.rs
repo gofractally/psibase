@@ -1102,12 +1102,27 @@ impl Driver {
             Err(error) => return self.broker.host_fail(id, &format!("{error:#}")),
         };
         let (node, tx) = (self.node.clone(), self.tx.clone());
+        // What `transact` says when the sender's auth service refuses the claim.
+        let refused_key = format!("Authorization for {} -> ", self.user);
         tokio::spawn(async move {
             let result = match node.push(signed).await {
                 // Sent, and no word of what became of it: it may still be applied.
+                // Refused before anything was applied, because the
+                // account's auth service did not take this terminal's key:
+                // the key was replaced since this terminal signed in (that
+                // is how its access is taken back, from the browser).
+                Err(error) if format!("{error:#}").contains(&refused_key) => {
+                    Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "this account's key was replaced; sign in again")))
+                }
                 Err(error) => Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))),
                 Ok(trace) => match trace.error_text().filter(|e| !e.is_empty()) {
                     // The service's own sentence.
+                    // The account's auth service did not take this terminal's
+                    // key: the key was replaced since this terminal signed in
+                    // (that is how its access is taken back, from the browser).
+                    Some(error) if error.contains(&refused_key) => {
+                        Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "this account's key was replaced; sign in again")))
+                    }
                     Some(error) => Err(anyhow!("{}", failure(kind::CHAIN, error))),
                     None => Ok(psio::to_pssz(&host::Applied { id: txid })),
                 },

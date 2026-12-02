@@ -280,8 +280,8 @@ only the key, the port and the nonce.
    act as `<account>` until you replace the key*, and has the user approve with the passkey.
    (Two kinds of account cannot be handed off, and the page says so: one signed in to this
    browser from an imported key file, and one whose passkey does not hold its owner key.)
-2. It derives the account's active key (secp256k1 for a passkey account) and seals the record
-   below to `K`.
+2. It derives the account's ACTIVE key (secp256k1 for a passkey account; the owner key stays
+   with the passkey and is never handed off) and seals the record below to `K`.
 3. It delivers by a form POST in a NEW TAB (a top-level navigation: the one thing every
    browser lets through from an https page to loopback) to exactly
    `http://127.0.0.1:<port>/cli-login`, port a number from 1024 to 65535, the address built by
@@ -337,8 +337,11 @@ POST or the paste, is the one; the other then reaches nobody.
 replacing the account's active key in the browser; the terminal then says "this account's key
 was replaced; sign in again".
 
-**Test vector** (`rust/clpsi/tests/cli-login-vector.txt`; made by the Python stand-in, and
-clpsi's Rust must produce the same bytes: a test holds it to that):
+**Test vector** (`rust/clpsi/tests/cli-login-vector.txt`). RFC 9180 prints no vector for this
+exact suite (its P-256 vectors use AES-128-GCM or HKDF-SHA512), so the check is two
+implementations written apart from the RFC's text that must agree byte for byte: the Python
+stand-in (standard library only; its AES-GCM passes the GCM specification's AES-256 test
+cases 13 and 14) made the vector, and a test holds clpsi's Rust to the same bytes:
 
 ```
 recipient (one-time) private key  1111111111111111111111111111111111111111111111111111111111111111
