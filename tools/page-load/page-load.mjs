@@ -227,6 +227,19 @@ const PAGES = [
         what: "the apps the user let read profiles (or the empty state), from the client plugin",
     },
     {
+        id: "ethbridge",
+        title: "ETH bridge",
+        signedIn: true,
+        app: "ethbridge",
+        path: () => "/",
+        // The notice is written from the bridge's state: by the legacy page
+        // from its query service's /snapshot after the wallet answered who
+        // is signed in, by the page that is a view from its client plugin's
+        // summary (EthBridge ui/app.js).
+        marker: { selector: "#notice", text: "Ethereum chain \\d+" },
+        what: "the bridge's state (the Ethereum chain, the finalized slot)",
+    },
+    {
         id: "tokens2-history",
         title: "Tokens2 history (first page of 25)",
         signedIn: true,

@@ -81,20 +81,53 @@ const until = (selector, wanted, timeout = 30000) =>
 const push = (signer, actions) =>
     execFileSync(psibase, ["push", "--sign", `${chain}-work/keys/${signer}.pem`, "-", "-a", "http://psibase.localhost/", "--proxy", `unix:${chain}/socket`], { input: JSON.stringify(actions) });
 
-await step(`${A}: an account made in the browser with a passkey`, async () => {
-    await page.goto(`https://tokens2.${root}/`);
-    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
-    await page.fill("#start-name", A);
-    await page.click("#btn-create");
-    await page.waitForSelector("#acct-providers button", { timeout: 60000 });
-    await page.click("#acct-providers button >> nth=0");
-    const provider = await page.waitForSelector("#login", { timeout: 4000 }).catch(() => null);
-    if (provider) {
-        await page.fill("#login", A);
-        await page.click("#approve");
+/**
+ * Goes to `url` and answers whatever the sign-in page asks until the
+ * browser is on `url`'s host: creating the account `name` if it does not
+ * exist on this device, choosing it if it does. (As
+ * Supervisor/ui/e2e/live-apps.mjs does.)
+ */
+const enter = async (url, name, host = new URL(url).host) => {
+    await page.goto(url);
+    const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
+    const end = Date.now() + 120000;
+    const did = new Set();
+    const once = async (what, run) => {
+        if (did.has(what)) return false;
+        did.add(what);
+        await run();
+        return true;
+    };
+    for (;;) {
+        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${[...did].join(", ")}`);
+        const at = new URL(page.url());
+        if (at.host === host && !(await visible("#signin"))) {
+            await page.waitForTimeout(500);
+            if (new URL(page.url()).host === host) return;
+        }
+        if (await visible(`#acct-list button:has-text("${name}")`)) {
+            await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
+        } else if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.has("start")) {
+            await once("start", async () => {
+                await page.fill("#start-name", name);
+                await page.click("#btn-create");
+            });
+        } else if (await visible("#acct-providers button")) {
+            await once("provider", () => page.click("#acct-providers button >> nth=0"));
+        } else if (await visible("#login")) {
+            await once("login", async () => {
+                await page.fill("#login", name);
+                await page.click("#approve");
+            });
+        } else if (await visible("#acct-create:not([disabled])")) {
+            await once("create", () => page.click("#acct-create"));
+        }
+        await page.waitForTimeout(300);
     }
-    await page.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/", { timeout: 60000 });
-    await page.waitForTimeout(1500);
+};
+
+await step(`${A}: an account made in the browser with a passkey, entering the bridge's page`, async () => {
+    await enter(`https://ethbridge.${root}/`, A);
 });
 
 await step("the page is a view: the bridge's state from its client plugin, through the HOST-ONLY frame, with no fetch of its own and none of the legacy supervisor", async () => {

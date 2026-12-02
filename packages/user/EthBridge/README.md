@@ -149,7 +149,6 @@ cargo run --manifest-path packages/user/Cargo.toml \
   --target aarch64-apple-darwin -p ethrelay-core --features bls --example make_fixture
 cargo test --manifest-path packages/user/Cargo.toml \
   --target aarch64-apple-darwin -p ethrelay-core -p ethbridge-core --features ethrelay-core/bls
-node demo/ethbridge/test-ui.mjs
 cmake --build build --target psitest -j 2
 CC_wasm32_wasip1=/Users/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk/bin/clang \
 AR_wasm32_wasip1=/Users/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk/bin/llvm-ar \
@@ -205,6 +204,16 @@ signatures. Local verification happens before the transaction's TAPOS window.
 Auth key files must be private regular files (0600). This is a developer/client
 transport, not a server-side account impersonation endpoint.
 
+The relayer pushes for `applied` (a transaction that cannot be applied is
+answered at once, not held until it expires) and says the block the
+transaction is in (`ethbridge-relayer: applied in block N`, for a reader in
+another process: `clpsi call --at-least-block N`). A node trial-runs every
+transaction against its last head, by design and in parallel, so a
+transaction pushed right after one it depends on (an update, then the deposit
+that needs its header) can be refused as of the block before: the relayer
+re-sends a refused transaction, twice at most, a block apart. Any client that
+pushes dependent transactions back to back needs the same rule.
+
 `demo/ethbridge/receipt-proof.mjs` constructs a receipt witness from an untrusted
 execution RPC and recomputes the block's receipt trie. The objective relay still
 must authenticate that block's receipts root. RPC assertions alone never credit
@@ -214,6 +223,10 @@ objects into SSZ witness fields; a persistent public keeper/endpoint policy is
 not deployed by this change.
 
 ## Browser and remaining deployment work
+
+(This section describes the LEGACY page and wallet plugin, which are gone: see
+"The client plugin, the terminal view and the page" at the end. What it says
+of proofs still holds: they are published with the relayer.)
 
 The app connects through native Supervisor/Accounts/AuthSig. Its wallet plugin
 allows only this bridge's token transfers, withdrawals, queued cancellation,

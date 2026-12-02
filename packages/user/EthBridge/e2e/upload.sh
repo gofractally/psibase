@@ -15,9 +15,9 @@ P upload -r -S supervisor "$DIST" / > /dev/null
 P upload -S common-api -t text/javascript "$LIB" /common/common-lib.js > /dev/null
 P upload -S ethbridge -t application/wasm "$PLUGIN" /client-plugin.wasm > /dev/null
 P upload -S tokens2 -t application/wasm "$WALLET" /client-plugin.wasm > /dev/null
-P upload -S ethbridge -t text/html "$HERE/../index.html" /index.html > /dev/null
-P upload -S ethbridge -t text/javascript "$HERE/../app.js" /app.js > /dev/null
-P upload -S ethbridge -t text/css "$HERE/../style.css" /style.css > /dev/null
+P upload -S ethbridge -t text/html "$HERE/../ui/index.html" /index.html > /dev/null
+P upload -S ethbridge -t text/javascript "$HERE/../ui/app.js" /app.js > /dev/null
+P upload -S ethbridge -t text/css "$HERE/../ui/style.css" /style.css > /dev/null
 # The content policy of the host-only frame, from the tree.
 python3 -c "
 import json,sys
