@@ -15,6 +15,10 @@
 //   - `HOST_VOUCHES_DB` (IndexedDB): which service's plugin the host saw
 //     vouch for which app, by [chain id, user, service, app] (vouches.ts):
 //     the host's side of a standing permission. No credential.
+//   - `HOST_HABITS_DB` (IndexedDB): for [chain id, app], that the app's
+//     client plugin subscribed the last time it ran here (subscribed.ts):
+//     the host opens the event socket's connection ahead only then. A
+//     fact about an app's code: no credential, no user, no data.
 //   - Nothing else. No token is kept at rest in any form: the host reads
 //     it from the legacy store each time it starts and holds it in memory.
 //     `HOST_IDENTITY_KEY` names a localStorage item an earlier form of the
@@ -26,6 +30,8 @@ export const HOST_IDENTITY_KEY = "psibase.client-host.identity.v1";
 export const HOST_TABLES_DB = "psibase-client-plugin-tables";
 export const HOST_VOUCHES_DB = "psibase-client-host-vouches";
 export const HOST_VOUCHES_STORE = "vouches";
+export const HOST_HABITS_DB = "psibase-client-host-habits";
+export const HOST_HABITS_STORE = "subscribed";
 
 const ROWS = "rows";
 /** How long the removal of the database is waited for after its rows are gone. */
@@ -151,6 +157,42 @@ const removeVouches = (idb: IDBFactory, app?: string) =>
  * Resolves when that is done; never rejects (what cannot be removed is
  * reported to the console).
  */
+/** Forgets which apps' plugins subscribed (subscribed.ts): one app's on every network, or all. Never rejects. */
+const removeHabits = (idb: IDBFactory, app?: string) =>
+    new Promise<void>((resolve) => {
+        const failed = (e: unknown) => {
+            console.error("client host: the record of which plugins subscribe could not be emptied:", e);
+            resolve();
+        };
+        try {
+            const open = idb.open(HOST_HABITS_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore(HOST_HABITS_STORE);
+            open.onerror = () => failed(open.error);
+            open.onblocked = () => failed("blocked");
+            open.onsuccess = () => {
+                const db = open.result;
+                db.onversionchange = () => db.close();
+                const tx = db.transaction(HOST_HABITS_STORE, "readwrite");
+                const store = tx.objectStore(HOST_HABITS_STORE);
+                if (app === undefined) store.clear();
+                else {
+                    const cursor = store.openKeyCursor();
+                    cursor.onsuccess = () => {
+                        const at = cursor.result;
+                        if (!at) return;
+                        // [chain id, app]
+                        if (Array.isArray(at.key) && at.key[1] === app) store.delete(at.key);
+                        at.continue();
+                    };
+                }
+                tx.oncomplete = () => (db.close(), resolve());
+                tx.onerror = tx.onabort = () => (db.close(), failed(tx.error));
+            };
+        } catch (e) {
+            failed(e);
+        }
+    });
+
 export const clearHostState = async (app?: string): Promise<void> => {
     try {
         globalThis.localStorage?.removeItem(HOST_IDENTITY_KEY);
@@ -162,6 +204,7 @@ export const clearHostState = async (app?: string): Promise<void> => {
     await removeRows(idb, app);
     // The host's record of standing permissions goes with the rows that hold their terms.
     await removeVouches(idb, app);
+    await removeHabits(idb, app);
     if (app !== undefined) return;
     await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {

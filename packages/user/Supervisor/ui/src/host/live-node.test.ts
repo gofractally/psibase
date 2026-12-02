@@ -11,6 +11,7 @@ import { accountNumber } from "../sign-in/account-keys";
 import { socketCodec } from "./codec";
 import { ClientHost, type Payload } from "./host";
 import { createTableStore, memoryBackend } from "./tables";
+import { memorySubscribed } from "./subscribed";
 import { memoryVouches } from "./vouches";
 
 const env = process.env;
@@ -70,6 +71,7 @@ describe.skipIf(!live)("the host against a node", () => {
                 connect: () => new WebSocket(sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
             },
             vouches: memoryVouches(),
+            subscribed: memorySubscribed(),
             tables: createTableStore(user, memoryBackend()),
             now: Date.now,
             setTimeout: (run, ms) => setTimeout(run, ms),
