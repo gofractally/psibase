@@ -265,7 +265,13 @@ async fn open_market(id: u64) -> Result<Market> {
         return Err(Error::new("a market is its number"));
     }
     let (data, block) = read(query::open(id, BOOK_ROWS)).await?;
-    let (market, taken) = take_open(id, &data, &block).await?;
+    opened(id, &data, &block).await
+}
+
+/// `open`'s answer (the market and both sides of its book, of one block)
+/// taken and, from here on, followed.
+async fn opened(id: u64, data: &Value, block: &Option<stamp::Stamp>) -> Result<Market> {
+    let (market, taken) = take_open(id, data, block).await?;
     if !taken {
         return Ok(market);
     }
@@ -273,7 +279,7 @@ async fn open_market(id: u64) -> Result<Market> {
         let mut s = s.borrow_mut();
         let another = s.market != id || !s.live;
         s.market = id;
-        s.block = number(&block);
+        s.block = number(block);
         if another {
             s.epoch += 1;
             s.live = false;
@@ -550,6 +556,27 @@ impl ApiHandler for Exchange {
         }
         let mut found = found.into_iter();
         Ok(connection_of(&data["markets"], number(&block), after.is_some(), |_| found.next()))
+    }
+
+    async fn enter(&self, market: u64, page: Page) -> Result<api::Entered> {
+        let (first, after) = reach(&page)?;
+        if after.is_some() {
+            return Err(Error::new("a view enters at the list's start: give `first` only"));
+        }
+        // Markets are numbered from 1 as they are made, and listed by
+        // number: where there is any market, the first is 1.
+        let wanted = if market == 0 { 1 } else { market };
+        let (data, block) = read(query::enter(wanted, BOOK_ROWS, first)).await?;
+        let mut found = Vec::new();
+        for (_, node) in query::rows(&data["markets"]).rows {
+            if let Some(market) = query::market_of(node, number(&block)) {
+                found.push(keep(market, &block).await?);
+            }
+        }
+        let mut found = found.into_iter();
+        let markets = connection_of(&data["markets"], number(&block), false, |_| found.next());
+        let opened = if data["market"].is_object() { Some(opened(wanted, &data, &block).await?) } else { None };
+        Ok(api::Entered { markets, opened })
     }
 
     async fn open(&self, market: u64) -> Result<Market> {

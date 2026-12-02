@@ -50,6 +50,12 @@ Plain JavaScript modules, no dependencies, no build step but a copy
   (`amounts.js`, `charts.js`, `links.js`); a fourth costs every visitor a
   round trip (`test/links.test.mjs` holds the list to the files and to six).
 
+- **One read before the first price.** The page starts with the plugin's
+  `enter(market, page)`: the list of markets and the market to show (the one
+  the address or a kept draft names, else the first there is) in one query
+  at one block, where it used to ask `markets` and then `open`, one answer
+  after the other.
+
 ## What the page computes
 
 The SVG charts (price candles with volume, and the depth curve from the

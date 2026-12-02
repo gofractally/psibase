@@ -77,6 +77,39 @@ fn open(bids: &[(u64, u64)], asks: &[(u64, u64)], more_bids: bool, block: u32) -
 }
 
 #[test]
+fn a_view_enters_with_one_read_the_list_and_the_open_market() {
+    start("alice");
+    // No market named: the first there is, which is number 1.
+    let out = ask(1, "enter", psio::to_pssz(&(0u64, Page::first(100))));
+    let (request, query) = the_read(&out);
+    assert!(query.contains("markets(first:100)") && query.contains("market(id:1)") && query.contains("bids: book(market:1") && query.contains("asks: book(market:1"), "one query: {query}");
+    assert_eq!(out.iter().filter(|e| e.to == HOST && e.method == "read").count(), 1);
+    // No market yet: the (empty) list, nothing opened, nothing said.
+    let none = r#"{"edges":[],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}"#;
+    let out = answer(request, format!(r#"{{"markets":{none},"market":null,"bids":{none},"asks":{none}}}"#), 39);
+    let entered: api::Entered = reply_to(&out, 1).unwrap();
+    assert!(entered.markets.edges.is_empty() && entered.opened.is_none() && events_of(&out).is_empty());
+    // A market named: the list and that market, opened as `open` opens it.
+    let out = ask(2, "enter", psio::to_pssz(&(7u64, Page::first(100))));
+    let (request, query) = the_read(&out);
+    assert!(query.contains("market(id:7)") && query.contains("bids: book(market:7"), "{query}");
+    let list = format!(r#"{{"edges":[{{"cursor":"7","node":{MARKET}}}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false}}}}"#);
+    let out = answer(request, format!(r#"{{"markets":{list},"market":{MARKET},"bids":{},"asks":{}}}"#, side(&[(64_990, 194_970)], false), side(&[(65_010, 25_000)], false)), 40);
+    assert_eq!(events_of(&out), ["market_changed", "book_changed"]);
+    let entered: api::Entered = reply_to(&out, 2).unwrap();
+    assert_eq!(entered.markets.nodes().map(|m| m.id).collect::<Vec<_>>(), [7]);
+    let market = entered.opened.expect("the market is open");
+    assert_eq!((market.id, market.block, market.spread.is_empty()), (7, 40, false));
+    // Its book is held: a side is answered without another read.
+    let out = ask(3, "book", psio::to_pssz(&(7u64, true, Page::first(10))));
+    assert!(!out.iter().any(|e| e.to == HOST && e.method == "read"));
+    assert_eq!(reply_to::<Connection<api::Level>>(&out, 3).unwrap().edges.len(), 1);
+    // Only from the list's start.
+    let out = ask(4, "enter", psio::to_pssz(&(7u64, Page::after(100, "7".to_string()))));
+    assert!(reply_to::<api::Entered>(&out, 4).unwrap_err().contains("list's start"));
+}
+
+#[test]
 fn a_market_is_opened_with_both_sides_of_its_book_at_one_block() {
     start("");
     let market = open(&[(64_990, 194_970), (64_900, 649_000)], &[(65_010, 25_000)], false, 40);

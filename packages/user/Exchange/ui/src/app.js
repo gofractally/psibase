@@ -110,9 +110,12 @@ const act = (label, method, args) => run(label, () => exchange.call(method, args
 async function loadMarkets(more = false) {
   const got = await exchange.attempt('markets', { page: first(100, more ? state.catalogMore : null) });
   if (!got.ok) { refused(got.error); return; }
+  takeMarkets(got.value, more);
+}
+function takeMarkets(found, more = false) {
   const rows = more ? state.catalog : [];
-  for (const { node } of got.value.edges) { rememberTokens(node); if (!rows.some(m => key(m.id) === key(node.id))) rows.push(node); }
-  state.catalog = rows; state.catalogMore = got.value.pageInfo.hasNextPage ? got.value.pageInfo.endCursor : null; state.catalogRead = true;
+  for (const { node } of found.edges) { rememberTokens(node); if (!rows.some(m => key(m.id) === key(node.id))) rows.push(node); }
+  state.catalog = rows; state.catalogMore = found.pageInfo.hasNextPage ? found.pageInfo.endCursor : null; state.catalogRead = true;
   renderMarketSelect(); renderMarketList();
 }
 // A read the node refused because nobody is signed in: the exchange's host
@@ -128,14 +131,18 @@ async function openMarket(id) {
   const got = await exchange.attempt('open', { market: u64(id) });
   if (epoch !== state.epoch) return false;
   if (!got.ok) { if (!state.user && got.error.source === 'host') refused(got.error); else toast(got.error.message, 'error'); return false; }
-  state.market = key(id); state.m = got.value; rememberTokens(got.value);
+  await showOpened(got.value);
+  return true;
+}
+// A market the plugin opened (and now follows) becomes the one on screen.
+async function showOpened(market) {
+  state.market = key(market.id); state.m = market; rememberTokens(market);
   state.book = { true: side(), false: side() }; state.trades = []; state.tradesFor = null; state.own = ownLists(); state.reserved = new Map(); state.collect = null;
   previousDepth = new Map(); previousChartSignature = ''; previousTapeSignature = '';
   $('#ticket-content').dataset.ready = '';
   render();
   await Promise.all([readBook(), readOwn(), readFunds()]);
   if (!$('#trade-view').hidden) { if (state.bookView === 'trades') readTrades(); if (state.chart === 'price') readCandles(); }
-  return true;
 }
 async function readMarket() {
   if (!state.market) return;
@@ -750,9 +757,18 @@ async function readEverything() {
   await readSession();
   state.funds = new Map(); state.own = ownLists(); state.reserved = new Map(); walletBalances.clear(); state.collect = null; renderCollect();
   Object.assign(state.positions, { rows: [], more: null, read: false });
-  await loadMarkets();
-  const wanted = initialMarket(location.search, storedDraft()) || (state.catalog[0] ? key(state.catalog[0].id) : null);
-  if (wanted && !await openMarket(wanted) && state.catalog[0] && key(state.catalog[0].id) !== wanted) await openMarket(key(state.catalog[0].id));
+  // The list of markets and the market to show, in ONE read (`enter`): the
+  // one the address or a kept draft names, else the first there is.
+  const named = initialMarket(location.search, storedDraft()), epoch = ++state.epoch;
+  const got = await exchange.attempt('enter', { market: u64(named || 0), page: first(100) });
+  if (epoch !== state.epoch) return;
+  if (!got.ok) refused(got.error);
+  else {
+    takeMarkets(got.value.markets);
+    if (got.value.opened) await showOpened(got.value.opened);
+    // (The named market does not exist: the first of the list instead.)
+    else if (state.catalog[0]) await openMarket(key(state.catalog[0].id));
+  }
   if (!state.market) render();
   $('#ticket-content').dataset.ready = ''; renderTicket();
   restoreDraft();
