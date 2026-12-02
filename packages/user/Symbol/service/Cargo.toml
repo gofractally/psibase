@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
+# The site: the client plugin (`/client-plugin.wasm`, which the build puts in
+# ../client-plugin/dist).
+data = [{ src = "../client-plugin/dist", dst = "/" }]
 server = "r-symbol"
 plugins = ["symbol-plugin"]
 postinstall = [{ sender = "symbol", service = "symbol", method = "init" }]
