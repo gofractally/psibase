@@ -827,6 +827,40 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(pushed).toHaveLength(1);
     });
 
+    it("THE RECEIPT IS THE LAST ROUND'S: what was read of a push's reply is reset where a round begins, so a transaction made again carries no block or floor from the round before", async () => {
+        const { supervisor } = signingSupervisor("alice");
+        const answer = deferred<typeof SIGNED>();
+        vault.request.mockReturnValue(answer.promise);
+        node.headers = [{ key: "Psibase-In-Block", value: "77" }, { key: "psibase-block", value: "70" }];
+        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
+        const state = (supervisor as unknown as { hostTx: { block: number; floor: number; seen: number } }).hostTx;
+        // The first round was cut off before any push: nothing was read.
+        expect(state).toMatchObject({ block: 0, floor: 0, seen: 0 });
+        // As if a round before had left something behind.
+        state.block = 99;
+        state.floor = 99;
+        // And the node now names no block for the push that is made: the receipt must say so, not 99.
+        node.headers = [{ key: "psibase-block", value: "81" }];
+        answer.resolve(SIGNED);
+        expect(await submit).toEqual({ block: 0, floor: 81 });
+        // With a block named, it is that round's.
+        node.headers = [{ key: "Psibase-In-Block", value: "90" }];
+        vault.request.mockResolvedValue(SIGNED);
+        expect(await signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).toEqual({ block: 90, floor: 90 });
+        node.headers = [];
+    });
+
+    it("ONE PUSH, AND ITS ADDRESS: across rounds exactly one push leaves, in the last round, asking for application", async () => {
+        const { supervisor, pushed } = signingSupervisor("alice");
+        vault.request.mockResolvedValue(SIGNED);
+        node.sentTo.length = 0;
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        expect(pushed).toHaveLength(1);
+        expect(node.sentTo).toHaveLength(1);
+        expect(new URL(node.sentTo[0]).searchParams.get("wait_for")).toBe("applied");
+    });
+
     it("A SIGNATURE IS FOR ONE DIGEST: a round whose transaction differs asks the vault again, and the first answer is not used", async () => {
         const digests = [new Uint8Array(32).fill(1), new Uint8Array(32).fill(2), new Uint8Array(32).fill(2)];
         const signatures: string[] = [];
@@ -864,6 +898,7 @@ describe("what is left when a call is over", () => {
 
     const left = (supervisor: Supervisor) => {
         const s = supervisor as unknown as { hostTx?: unknown; vaultAnswers: Map<string, unknown>; transientKeys: Map<string, unknown> };
+        // (`hostTx` holds what was read of the push's reply too, `block` and `floor`: gone with it.)
         return { clock: heldPluginClock(), hostTx: s.hostTx, answers: s.vaultAnswers.size, transient: s.transientKeys.size, rounds: queryRoundsOpen() };
     };
     const NOTHING = { clock: undefined, hostTx: undefined, answers: 0, transient: 0, rounds: false };
