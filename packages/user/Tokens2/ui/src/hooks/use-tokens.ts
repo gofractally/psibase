@@ -66,11 +66,13 @@ export const nameTokens = async (tokenIds: readonly number[]) => {
 
 /**
  * The tokens the signed-in user owns (may mint, recall, configure), and
- * those whose ownership waits for the user to accept it.
+ * those whose ownership waits for the user to accept it. `enabled` false
+ * holds the question back (see `Issued` in the layout for why one would).
  */
-export const useOwnedTokens = (user: string) =>
+export const useOwnedTokens = (user: string, enabled = true) =>
     useQuery({
         queryKey: QueryKey.ownedTokens(user),
+        enabled,
         queryFn: async () => {
             const owned = zOwnedTokens.parse(
                 await callPluginFunction(tokens2.queries.ownedTokens, []),
