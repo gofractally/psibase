@@ -6,4 +6,4 @@
 	url = https://github.com/catchorg/Catch2.git
 [submodule "eos-vm"]
 	path = external/eos-vm
-	url = https://github.com/gofractally/eos-vm.git
+	url = https://github.com/avelsi-io/eos-vm.git

@@ -177,4 +177,4 @@ An serialized object of type `T` may be deserialized as type `U` if any of the f
 
 # Reference implementation
 
-A reference implementation can be found [here](https://github.com/gofractally/psibase/blob/main/libraries/psio/include/psio/fracpack.hpp).
+A reference implementation can be found [here](https://github.com/avelsi-io/psibase/blob/main/libraries/psio/include/psio/fracpack.hpp).

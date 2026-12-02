@@ -8,4 +8,4 @@ Blockchains coordinate shared state between different nodes. But within a single
 
 ## Design
 
-> The database design specification has not yet been documented. Currently, to learn more, see the reference implementation found [here](https://github.com/gofractally/psibase/tree/main/libraries/triedent).
+> The database design specification has not yet been documented. Currently, to learn more, see the reference implementation found [here](https://github.com/avelsi-io/psibase/tree/main/libraries/triedent).

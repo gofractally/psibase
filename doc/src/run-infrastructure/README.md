@@ -13,13 +13,13 @@ Once you have completed either of these two methods, you should be able to run p
 
 ### Native binaries
 
-Check the psibase reference implementation [releases](https://github.com/gofractally/psibase/releases) page and download the `psidk-*.tar.gz` artifact onto your server.
+Check the psibase reference implementation [releases](https://github.com/avelsi-io/psibase/releases) page and download the `psidk-*.tar.gz` artifact onto your server.
 
 The `psidk` package contains the necessary CLI binaries (`psinode` and `psibase`) to launch and manage an instance of a psibase node.
 
 ### Docker images
 
-Follow the official instructions for installing the Docker engine on your server. Then pull the latest psinode image from the [github container registry](https://github.com/orgs/gofractally/packages).
+Follow the official instructions for installing the Docker engine on your server. Then pull the latest psinode image from the [github container registry](https://github.com/orgs/avelsi-io/packages).
 
-For more information about using the psibase/psinode docker images, see the [image-builders](https://github.com/gofractally/image-builders) repository.
+For more information about using the psibase/psinode docker images, see the [image-builders](https://github.com/avelsi-io/image-builders) repository.
 

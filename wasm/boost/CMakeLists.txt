@@ -1,4 +1,4 @@
-set(BOOST_URL https://github.com/gofractally/psibase/releases/download/deps/boost_1_81_0.tar.bz2)
+set(BOOST_URL https://github.com/avelsi-io/psibase/releases/download/deps/boost_1_81_0.tar.bz2)
 set(BOOST_ARCHIVE ${CMAKE_CURRENT_BINARY_DIR}/boost_1_81_0.tar.bz2)
 set(BOOST_EXTRACTED ${CMAKE_CURRENT_BINARY_DIR}/boost_1_81_0)
 set(BOOST_SHA256 71feeed900fbccca04a3b4f2f84a7c217186f28a940ed8b7ed4725986baf99fa)
