@@ -278,4 +278,13 @@ pub mod tables {
             (self.market, self.interval)
         }
     }
+    /// A token the exchange has offered its two escrow types for in the
+    /// token ledger (`offer`): written once, so that offering it again
+    /// asks the ledger nothing.
+    #[table(name = "OfferedTable", index = 16)]
+    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Offered {
+        #[primary_key]
+        pub token: u32,
+    }
 }
