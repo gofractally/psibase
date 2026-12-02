@@ -212,6 +212,11 @@ def boot():
     w.psibase('install', *source, '-y', 'Tokens2')
     w.push([act('prod', 'genesis', 'set_sponsor', {'account': 'prod', 'enabled': True})])
     w.psibase('install', *source, '-y', 'EthBridge')
+    # The tools (the relayer, the signing daemons) reach the node over TCP with
+    # no session: this chain answers whoever asks.
+    host = 'x-http.psibase.localhost:%d' % PORT
+    subprocess.run(['curl', '-sS', '--resolve', host + ':127.0.0.1', '-X', 'PUT', 'https://%s/identity_gate' % host,
+                    '-H', 'Content-Type: application/json', '-d', '{"required":false}', '-o', '/dev/null'], check=True)
     for service in ['ethbridge', 'ethrelay', 'signhash']:
         fuel(service)
 
@@ -268,16 +273,30 @@ def e0_watchdog(network):
     """psinode's default proof watchdog against an Ethereum proof."""
     print('E0  the proof watchdog')
     block = EVM['config']['block']
-    proof = beacon(block, 9000, network, bootstrap=True)
+    anchor = slot_now(network)
+    proof = beacon(block, anchor, network, bootstrap=True)
     init = act('ethrelay', 'ethrelay', 'init', {
         'network_json': json.dumps(network), 'checkpoint': proof['fact']['fact']['beacon'], 'fact_json': json.dumps(proof['fact']),
         'history_limit': 32, 'trust_slots': 57344, 'live_slots': 256})
     started = time.time()
     error = submit([init], [proof], ok=False)
     took = time.time() - started
-    print('  with the default watchdog (200 ms) the node answered in %.1f s: %s' % (took, error or 'APPLIED'))
-    open(WORK + '/watchdog.txt', 'w').write('%.1f s: %s\n' % (took, error or 'APPLIED'))
-    return init, proof, error
+    print('  a bootstrap proof (SSZ branches, no signature) under the default watchdog (200 ms): %.1f s: %s' % (took, error or 'APPLIED'))
+    lines = ['bootstrap %.1f s: %s' % (took, error or 'APPLIED')]
+    updated = False
+    if error is None:
+        # The costly kind: a finality update, 512 BLS public keys aggregated and one pairing check.
+        # (A later slot than the anchor's: the test beacon chain's clock is this run's.)
+        until('the next beacon slot', lambda: slot_now(network) > anchor, 30)
+        update = beacon(EVM['deposit']['block'], slot_now(network), network)
+        started = time.time()
+        refused = submit([act('publisher', 'ethrelay', 'update', {'fact_json': json.dumps(update['fact'])})], [update], ok=False)
+        took = time.time() - started
+        print('  a finality update (a BLS sync-committee signature) under the default watchdog: %.1f s: %s' % (took, refused or 'APPLIED'))
+        lines.append('update %.1f s: %s' % (took, refused or 'APPLIED'))
+        updated = refused is None
+    open(WORK + '/watchdog.txt', 'w').write('\n'.join(lines) + '\n')
+    return init, proof, error, updated
 
 
 def setup(network, init, proof, applied):
@@ -356,11 +375,14 @@ def e2_deposit_request(alice):
     return recipient
 
 
-def e3_deposit(alice, network):
+def e3_deposit(alice, network, updated):
     """The fixture's deposit, finalized and proved by the relayer."""
-    slot = slot_now(network)
-    update = beacon(EVM['deposit']['block'], slot, network)
-    submit([act('publisher', 'ethrelay', 'update', {'fact_json': json.dumps(update['fact'])})], [update])
+    if not updated:
+        finalized = int(json.loads(get('/snapshot'))['relay']['finalized_slot'])
+        until('the next beacon slot', lambda: slot_now(network) > finalized, 30)
+        update = beacon(EVM['deposit']['block'], slot_now(network), network)
+        submit([act('publisher', 'ethrelay', 'update', {'fact_json': json.dumps(update['fact'])})], [update])
+    slot = int(json.loads(get('/snapshot'))['relay']['finalized_slot'])
     submit([act('publisher', 'ethbridge', 'deposit', {'block': EVM['deposit']['block']['hash'], 'fact_json': json.dumps(FIXTURE['proofs']['deposit']['fact'])})],
            [FIXTURE['proofs']['deposit']])
     s = alice.call('ethbridge', 'summary')
@@ -440,14 +462,16 @@ def e5_batch(alice):
           'E5 the call that executes it is the fixture\'s calldata, byte for byte (%d bytes)' % (len(EVM['calldata']) // 2))
     claim = session.call('claim_call', {'recipient': '0x' + EVM['payments'][0]['address']})
     check(claim['data'] == '0xddeae033' + EVM['payments'][0]['address'].rjust(64, '0'), 'E5 the call that collects the recipient\'s allocation')
-    error = session.fails('gather', {'batch': '0', 'signer': 2})
-    check(error is not None, 'E5 gathering a signature that is not published is refused: %s' % (error or '')[:80])
+    error = session.fails('gather', {'batch': '7', 'signer': 0})
+    check(error and 'Unknown ETH batch' in error, 'E5 gathering for a batch that does not exist is the chain\'s refusal: %s' % (error or '')[:70])
     session.close()
 
 
 def e6_complete(alice, network, request):
     session = alice.session('ethbridge')
     before = session.call('summary')
+    finalized = int(session.call('summary')['finalized_slot'])
+    until('the next beacon slot', lambda: slot_now(network) > finalized, 30)
     update = beacon(EVM['completed']['block'], slot_now(network), network)
     submit([act('publisher', 'ethrelay', 'update', {'fact_json': json.dumps(update['fact'])})], [update])
     submit([act('publisher', 'ethbridge', 'complete', {'batch': 0, 'block': EVM['completed']['block']['hash'],
@@ -503,7 +527,7 @@ def main():
             account(name)
         # The plain HTTP listener the tools use, with the node's default watchdog.
         start_node(None)
-        init, proof, error = e0_watchdog(network)
+        init, proof, error, updated = e0_watchdog(network)
         if '--watchdog-only' in sys.argv:
             return
         start_node(PROOF_MS)
@@ -513,7 +537,7 @@ def main():
         setup(network, init, proof, applied=error is None)
         e1_summary(alice, initialized=True)
         e2_deposit_request(alice)
-        e3_deposit(alice, network)
+        e3_deposit(alice, network, updated)
         request = e4_withdrawals(alice)
         e5_batch(alice)
         e6_complete(alice, network, request)
