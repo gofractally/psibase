@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { SAFARI, stores, subtle, text, writer } from "./reader-test-stores";
 import fixture from "./session-reader.fixture.json";
 import { connectedAccountsOf, readSession } from "./session-reader";
+import { openStore } from "./token-reader";
 
 const CHAIN = "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E";
 const KEY = Buffer.alloc(32, 7).toString("base64url");
@@ -273,5 +274,82 @@ describe("the session reader fails closed", () => {
         const { env } = stores({ local: (await made()).local, clientKey: KEY });
         const throwing = { ...env, local: { getItem: () => { throw new Error("storage refused"); } } };
         expect(await why(readSession("tokens2", CHAIN, throwing))).toMatch(/unexpected: storage refused/);
+    });
+});
+
+describe("leftover sealed records in localStorage with NO client key", () => {
+    // Records sealed under a key this device no longer has (the key store was
+    // cleared, or was never made, and the items stayed): nothing here can
+    // have been sealed under a key that exists, so the answer is "nobody",
+    // and the leftovers are not this file's to remove.
+    const leftover = async (options: { noDatabase?: boolean }) => {
+        const { local } = await made();
+        const before = JSON.stringify(local);
+        const names = Object.keys(local);
+        const { env, trace } = stores({ local, clientKey: undefined, ...options });
+        expect(await readSession("tokens2", CHAIN, env)).toEqual({ ok: true, session: { user: null, accounts: [] }, names: undefined });
+        // Byte for byte: the same items, in the same order, with the same text.
+        expect(JSON.stringify(local)).toBe(before);
+        expect(Object.keys(local)).toEqual(names);
+        // Not even read (there is no key to name them by), and nothing made.
+        expect(trace.some((t) => t.startsWith("local."))).toBe(false);
+        expect(trace.some((t) => /createObjectStore|database-made|readwrite|put|delete/.test(t))).toBe(false);
+    };
+    it("a key store with no client key in it: { user: null, accounts: [] }, and the records are left byte for byte", async () => {
+        await leftover({});
+    });
+    it("no key store at all: { user: null, accounts: [] }, the records are left byte for byte and no store is made", async () => {
+        await leftover({ noDatabase: true });
+    });
+});
+
+describe("`neverWritten` arises only from exactly \"no key store\" and \"a store of the expected form with no client key\"", () => {
+    const opened = async (options: Parameters<typeof stores>[0]) => {
+        // (A store of another form is thrown by `openStore`; its callers answer a throw as no answer. Both are "unavailable" here.)
+        let o: Awaited<ReturnType<typeof openStore>>;
+        try {
+            o = await openStore(stores(options).env);
+        } catch (e) {
+            return `unavailable: ${(e as Error).message}`;
+        }
+        // And the session reader says the same of it: only `neverWritten` is answered as "nobody".
+        const session = await readSession("tokens2", CHAIN, stores(options).env);
+        expect(session.ok).toBe(o.ok || o.neverWritten === true);
+        return o.ok ? "opened" : o.neverWritten ? "neverWritten" : `unavailable: ${o.why}`;
+    };
+    it("no key store: neverWritten", async () => {
+        expect(await opened({ local: {}, clientKey: undefined, noDatabase: true })).toBe("neverWritten");
+    });
+    it("a store of the expected form (version, layout) with no client key: neverWritten", async () => {
+        expect(await opened({ local: {}, clientKey: undefined })).toBe("neverWritten");
+    });
+    it("a store of another version stays unavailable, with or without a key in it", async () => {
+        expect(await opened({ local: {}, clientKey: undefined, version: 2 })).toMatch(/^unavailable: .*another version/);
+        expect(await opened({ local: {}, clientKey: KEY, version: 2 })).toMatch(/^unavailable: .*another version/);
+        expect(await opened({ local: {}, clientKey: undefined, version: 0 })).toMatch(/^unavailable: .*another version/);
+    });
+    it("a store of another layout stays unavailable, with or without a key in it", async () => {
+        expect(await opened({ local: {}, clientKey: undefined, store: "something-else" })).toMatch(/^unavailable: .*no such store/);
+        expect(await opened({ local: {}, clientKey: KEY, store: "something-else" })).toMatch(/^unavailable: .*no such store/);
+    });
+    it("a client key of the wrong length or form stays unavailable (null, a number, an empty text, 31 and 33 bytes are not \"no key\")", async () => {
+        for (const clientKey of [null, 0, 7, "", Buffer.alloc(31, 7).toString("base64url"), Buffer.alloc(33, 7).toString("base64url"), {}])
+            expect(await opened({ local: {}, clientKey })).toMatch(/^unavailable: .*not 32 bytes/);
+    });
+    it("WebKit and no lock manager stay unavailable, also with no key store", async () => {
+        expect(await opened({ local: {}, clientKey: undefined, noDatabase: true, userAgent: SAFARI })).toMatch(/^unavailable: /);
+        expect(await opened({ local: {}, clientKey: undefined, noDatabase: true, locks: false })).toMatch(/^unavailable: /);
+    });
+    it("a record that exists and does not open stays unavailable: the session is not \"nobody\"", async () => {
+        // Sealed under another client key than the device's: found under no name of this key's is "no record";
+        // put under this key's name it is a record that does not open.
+        const m = await made();
+        const other = await writer(Buffer.alloc(32, 8).toString("base64url"));
+        const [, sealedByOther] = await other.seal(`${CHAIN}:non-trx:host:logged_in_user:tokens2`, text.encode("alice"));
+        const local = { ...m.local, [m.un]: sealedByOther };
+        const read = await readSession("tokens2", CHAIN, stores({ local, clientKey: KEY }).env);
+        expect(read).toEqual({ ok: false, why: "the record of who the app is entered as does not open" });
+        const list = await readSession("tokens2", CHAIN, stores({ local: { ...m.local, [m.an]: "AAAA" }, clientKey: KEY }).env);
+        expect(list).toEqual({ ok: false, why: "the record of the connected accounts does not open" });
     });
 });
