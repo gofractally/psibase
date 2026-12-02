@@ -1004,3 +1004,119 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     assert!(text(bob, history).get("errors").is_none());
     Ok(())
 }
+
+/// What this service's wasm may be at most: the numbers it had when the
+/// limit was set (2026-12-02, the build of that day's head).
+///
+/// The owner's rule for this service: "the tokens goal of staying under 64k
+/// with no growth... the core contract needs limits so we can enforce
+/// strict 16 bit address space in the future. That means minimizing dynamic
+/// memory allocs whenever possible. If something risks breaking that
+/// guarantee then we need to carefully justify it."
+///
+/// The service does not meet that yet: it declares 17 pages, a megabyte of
+/// them the linker's default stack, and its allocator can grow the memory.
+/// These limits do not say it is right; they are here so that it cannot get
+/// worse unnoticed while it is being made right. **A limit is only ever
+/// lowered. To raise one, say in the commit what the bytes are for and why
+/// the core contract needs them.** (The psio pin of 2026-12-01 added 75 KB
+/// to this service for one check, and nothing said so.)
+mod footprint {
+    /// Pages of memory the module declares to start with. To become 1.
+    pub const PAGES: u64 = 17;
+    /// Whether the module may declare no maximum. To become false, with
+    /// the maximum equal to the pages it starts with.
+    pub const MAY_BE_UNBOUNDED: bool = true;
+    /// Places in the code that can grow the memory (`memory.grow`). To
+    /// become 0: then the module cannot grow, by construction.
+    pub const GROW_SITES: usize = 1;
+    /// Bytes of code, of data (which is copied into memory at every
+    /// start), and of the whole module. Measured 208,169, 22,513 and
+    /// 231,672, with a little room for a different compiler release.
+    pub const CODE: usize = 210_000;
+    pub const DATA: usize = 23_000;
+    pub const MODULE: usize = 234_000;
+}
+
+/// The wasm of this service as it is installed on the chain: the bytes that
+/// run.
+fn installed_wasm(chain: &Chain) -> Vec<u8> {
+    let row: CodeRow = chain
+        .kv_get(DbId::Native, &(CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, Wrapper::SERVICE))
+        .unwrap()
+        .expect("the service has code");
+    let code: CodeByHashRow = chain
+        .kv_get(DbId::Native, &(CODE_BY_HASH_TABLE, NATIVE_TABLE_PRIMARY_INDEX, row.codeHash, row.vmType, row.vmVersion))
+        .unwrap()
+        .expect("the code is stored");
+    code.code
+}
+
+#[psibase::test_case(packages("Tokens2"))]
+fn the_action_service_is_no_larger_than_it_was(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use wasmparser::{Operator, Parser, Payload};
+    let wasm = installed_wasm(&chain);
+    let (mut pages, mut maximum, mut memories) = (0u64, None, 0);
+    let (mut code, mut data, mut functions, mut grow_sites) = (0usize, 0usize, 0usize, 0usize);
+    for payload in Parser::new(0).parse_all(&wasm) {
+        match payload.expect("the installed module parses") {
+            Payload::MemorySection(reader) => {
+                for memory in reader {
+                    let memory = memory.unwrap();
+                    memories += 1;
+                    pages = memory.initial;
+                    maximum = memory.maximum;
+                }
+            }
+            Payload::CodeSectionStart { size, .. } => code = size as usize,
+            Payload::DataSection(reader) => data = reader.range().len(),
+            Payload::CodeSectionEntry(body) => {
+                functions += 1;
+                let mut reader = body.get_operators_reader().unwrap().get_binary_reader();
+                while !reader.eof() {
+                    let mut ahead = reader.clone();
+                    match ahead.read_operator() {
+                        Ok(operator) => {
+                            if matches!(operator, Operator::MemoryGrow { .. }) {
+                                grow_sites += 1;
+                            }
+                            reader = ahead;
+                        }
+                        // The four wide-arithmetic instructions (0xfc 0x13
+                        // to 0x16: 128-bit add and subtract, wide multiply),
+                        // which services are built with and this parser's
+                        // release does not know. No operands: two bytes.
+                        Err(_) => {
+                            let (prefix, which) = (reader.read_u8().unwrap(), reader.read_var_u32().unwrap());
+                            assert!(
+                                prefix == 0xfc && (0x13..=0x16).contains(&which),
+                                "an instruction this test cannot read: {prefix:#x} {which:#x}"
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    println!(
+        "tokens2 action service: {} bytes; code {code}, data {data}, {functions} functions; \
+         memory {pages} pages to start, maximum {maximum:?}; {grow_sites} place(s) that can grow it",
+        wasm.len()
+    );
+    assert_eq!(memories, 1);
+    assert!(pages <= footprint::PAGES, "the service declares {pages} pages of memory; it declared {}", footprint::PAGES);
+    assert!(
+        footprint::MAY_BE_UNBOUNDED || maximum == Some(pages),
+        "the service's memory may grow past what it starts with: maximum {maximum:?}"
+    );
+    assert!(
+        grow_sites <= footprint::GROW_SITES,
+        "{grow_sites} places in the service can grow its memory; there were {}",
+        footprint::GROW_SITES
+    );
+    assert!(code <= footprint::CODE, "the service's code is {code} bytes; the limit is {}", footprint::CODE);
+    assert!(data <= footprint::DATA, "the service's data is {data} bytes; the limit is {}", footprint::DATA);
+    assert!(wasm.len() <= footprint::MODULE, "the service is {} bytes; the limit is {}", wasm.len(), footprint::MODULE);
+    Ok(())
+}
