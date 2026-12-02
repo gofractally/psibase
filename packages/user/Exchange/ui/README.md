@@ -31,9 +31,11 @@ Plain JavaScript modules, no dependencies, no build step but a copy
 - **For a signed-in user.** The exchange's host is not public: the node sends
   a signed-out visitor to the sign-in page before the page loads (where the
   node's identity gate is on). Where the page does load with nobody signed
-  in, a read is refused; the page then goes to the sign-in page once, and if
-  it comes back signed out it shows its layout with "Sign in to use the
-  exchange" and a Sign in button in the ticket, the banner and the top bar.
+  in, it shows what the node answers a guest (on the test chain, with the
+  gate off: the market, its book and chart) with "Sign in" in the top bar and
+  the ticket and nothing of any account; where the node refuses a guest's
+  read, the page goes to the sign-in page once, and if it comes back signed
+  out it says "Sign in to use the exchange" with a Sign in button.
 
 | File | What |
 |---|---|
@@ -100,6 +102,10 @@ in the wallet's balance by itself.
   while there are more): nothing is claimed before another action by itself.
 
 ## Gaps of the browser host today, as they show on this page
+
+(The first two are of the Supervisor on head at 806d30335. With the browser
+track's candidate `claude/host-read-at` at 15fa9c59f the same test showed
+every receipt naming its block, "read at block N", and the tape not trailing.)
 
 - **No block in a receipt or a read.** The browser host does not yet hand on
   the node's block stamps: a receipt then reads "applied (the host did not
