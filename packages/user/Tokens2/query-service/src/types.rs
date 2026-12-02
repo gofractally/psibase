@@ -134,8 +134,10 @@ impl WalletSnapshot {
 /// is the number of the event in `tokens2_core::events`. `a` and `b` are
 /// the trustee and beneficiary of the address the funds left, `c` and `d`
 /// of the address they are at, with the two addresses' types; an address
-/// that does not apply is empty accounts. `tag` names a transfer that
-/// waited, in the entry that made it and the one that ended it.
+/// that does not apply is empty accounts. `from_tag` and `to_tag` are
+/// the two addresses' tags (empty for none): a transfer that waited is
+/// named by `to_tag` in the entry that made it and by `from_tag` in the
+/// one that ended it.
 #[derive(Deserialize, SimpleObject)]
 pub struct Activity {
     #[serde(deserialize_with = "deserialize_number_from_string")]
@@ -150,7 +152,8 @@ pub struct Activity {
     pub from_kind: u8,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     pub to_kind: u8,
-    pub tag: String,
+    pub from_tag: String,
+    pub to_tag: String,
     /// The stored integer, as digits.
     #[serde(deserialize_with = "deserialize_string_from_number")]
     pub amount: String,

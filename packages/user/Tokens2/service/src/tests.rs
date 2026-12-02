@@ -520,3 +520,67 @@ fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(chain: psi
     assert_eq!(waiting(), [40, 50]);
     Ok(())
 }
+
+/// The stored history records each address whole, its tag too: a transfer
+/// that waited is named by its own tag in the entry that ends it, wherever
+/// it goes next. (One tag column held the destination's when it had one:
+/// passed on to somebody it waits for again, the transfer was recorded
+/// under the new tag and could not be linked to the entry that made it.)
+#[psibase::test_case(packages("Tokens2"))]
+fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let carol = account!("carol");
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 100.into(), "".into()).get()?;
+
+    // To bob, who has never seen the token: it waits under a tag.
+    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), Memo::new("first".into()).unwrap(), vec![], false).get()?;
+    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    assert_eq!(waiting.len(), 1);
+    let first_tag = crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo));
+    // Bob passes it on to carol without taking it: it waits again, for
+    // her, under a tag of its own.
+    let from = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: first_tag.clone() };
+    Wrapper::push_from(&chain, bob)
+        .transfer(token, from, Address::own(carol), 30.into(), Memo::new("on".into()).unwrap(), vec![], false)
+        .get()?;
+    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    assert_eq!(waiting.len(), 1);
+    let second_tag = crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo));
+    assert_ne!(first_tag, second_tag);
+    chain.finish_block();
+
+    let login = chain.login(bob, Wrapper::SERVICE)?;
+    let reply: serde_json::Value = chain.graphql_auth(
+        Wrapper::SERVICE,
+        r#"query { history(user: "bob", last: 25) { edges { node { memo fromTag toTag } } } }"#,
+        &login,
+    )?;
+    assert!(reply.get("errors").is_none(), "{reply}");
+    let rows: Vec<(String, String, String)> = reply["data"]["history"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            let text = |field: &str| edge["node"][field].as_str().unwrap().to_string();
+            (text("memo"), text("fromTag"), text("toTag"))
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            // Made: from a balance, which has no tag, into the waiting transfer.
+            ("first".to_string(), String::new(), first_tag.clone()),
+            // Ended by being passed on: out of it, under its own tag, into the next.
+            ("on".to_string(), first_tag, second_tag),
+        ]
+    );
+    Ok(())
+}

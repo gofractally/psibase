@@ -242,7 +242,7 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
     // `headBlock` beside it: the block both were read at.
     Ok(format!(
         "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         tokenId kind a b c d fromKind toKind tag amount memo }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+         tokenId kind a b c d fromKind toKind fromTag toTag amount memo }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
     ))
 }
 

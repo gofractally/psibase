@@ -389,9 +389,9 @@ fn history_names_each_movement_by_where_it_went() {
 
     let json = r#"{"data":{"history":{"edges":[
         {"cursor":"7","node":{"block":{"blockTime":"2026-11-30T01:00:00Z"},"tokenId":1,"kind":5,
-          "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"tag":"ab","amount":"2550","memo":"rent"}},
+          "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"fromTag":"","toTag":"ab","amount":"2550","memo":"rent"}},
         {"cursor":9,"node":{"block":null,"tokenId":1,"kind":5,
-          "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"tag":"ab","amount":"2550","memo":""}}
+          "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"fromTag":"ab","toTag":"","amount":"2550","memo":""}}
       ],"pageInfo":{"hasPreviousPage":true}},"headBlock":412}}"#;
     let raw = history_from_json(json).unwrap();
     assert_eq!(raw.token_ids(), vec![1]);

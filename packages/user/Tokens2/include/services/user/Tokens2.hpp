@@ -163,7 +163,8 @@ namespace UserService
             void activity(std::uint32_t token_id, std::uint8_t kind,
                           Account a, Account b, Account c, Account d,
                           std::uint8_t from_kind, std::uint8_t to_kind,
-                          std::string tag, std::uint64_t amount, std::string memo) {}
+                          std::string from_tag, std::string to_tag,
+                          std::uint64_t amount, std::string memo) {}
             void tokenLog(std::uint32_t token_id, std::uint8_t kind,
                           std::uint64_t value, Account account) {}
          };
@@ -191,7 +192,7 @@ namespace UserService
       method(getOffer, token_id, account, kind),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Tokens2,
-      method(activity, token_id, kind, a, b, c, d, from_kind, to_kind, attr(tag, utf8), amount, attr(memo, utf8)),
+      method(activity, token_id, kind, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, attr(memo, utf8)),
       method(tokenLog, token_id, kind, value, account),
    );
    // clang-format on
