@@ -14,11 +14,14 @@ resting orders on both sides, a few trades, a stop), and checks, through
       for again, because the service streams no event: nothing is live)
   X3  the signed-in user's own lists (orders, stops, lending, liquidity),
       and that nobody else is answered them
+  X5  a request with no session: refused by the node (the host is not
+      public); on a host THE TEST made public, the public fields answer and
+      an account's own lists do not
   X4  the terminal view: the markets, a market's book with its executions,
       the chart of characters, the user's positions; keys and pointing
 
 Usage:
-  exchange_test.py [--keep] [--from x4]
+  exchange_test.py [--keep] [--from x5|x4]   (--from: on the chain a run with --keep left)
 
 Environment (defaults in brackets):
   CLPSI          the clpsi binary   [~/psibase-exchange-clp-target/rust/release/clpsi]
@@ -321,6 +324,45 @@ def x3_own(alice, bob, market, base, quote):
     check('permission denied' in reply and '"edges"' not in reply, 'the query service itself answers alice\'s orders to alice only: bob is refused')
 
 
+def anonymous(query):
+    """A query with no session at all: the status and the body."""
+    reply = subprocess.run(['curl', '-sS', '--unix-socket', wt.CHAIN + '/socket', 'http://exchange.psibase.localhost/graphql',
+                            '-H', 'Content-Type: application/graphql', '-d', query, '-w', '\n%{http_code}'],
+                           capture_output=True, text=True).stdout
+    body, _, status = reply.rpartition('\n')
+    return int(status), body
+
+
+def x5_no_session(market):
+    print('X5  a request with no session')
+    public = 'query{market(id:%d){id baseFunded} markets(first:2){edges{node{id baseFunded}}} book(market:%d,bid:true,first:1){edges{node{price}}} trades(market:%d,first:1){edges{node{eventId}}} candles(market:%d,interval:60,first:1){edges{node{time}}} token(id:1){id}}' % ((market,) * 4)
+    status, body = anonymous(public)
+    check(status == 401 and '"data"' not in body,
+          'the exchange\'s host is not public: a request with no session is refused before the service runs (401)')
+    # THE TEST makes the host public here, to check what the query service
+    # then answers nobody. It is not the package's default: whether the
+    # exchange serves visitors who are not signed in is its owner's to decide.
+    # (The exchange's account pays for that action: it is given fuel first.)
+    push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'exchange'}}])
+    push([{'sender': 'exchange', 'service': 'http', 'method': 'setPublic', 'data': {'isPublic': True}}])
+    time.sleep(1.5)
+    status, body = anonymous(public)
+    data = json.loads(body).get('data') or {}
+    check(status == 200 and data.get('market', {}).get('id') == str(market) and data['book']['edges'] and data['trades']['edges']
+          and data['candles']['edges'] and data['token']['id'] == 1,
+          'on a host its app made public (by this test), the public fields answer nobody: market, markets, book, trades, candles, token')
+    check(data['market']['baseFunded'] is True and data['markets']['edges'][0]['node']['baseFunded'] is None,
+          'a book\'s backing is answered by market(id) and is null in the list')
+    for field in ('orders(user:"alice", first:1){edges{cursor}}', 'loans(user:"alice", first:1){edges{cursor}}',
+                  'lenders(user:"alice", first:1){edges{cursor}}', 'liquidity(user:"alice", first:1){edges{cursor}}',
+                  'stops(user:"alice", first:1){edges{cursor}}', 'order(user:"alice", market:%d, bid:true, price:64000){price}' % market,
+                  'loan(user:"alice", market:%d, long:true, price:1){price}' % market, 'stop(user:"alice", generation:1){status}'):
+        status, body = anonymous('query{%s}' % field)
+        check('permission denied' in body and '"edges"' not in body and '"price"' not in body and '"status"' not in body,
+              'nobody is answered an account\'s own: %s' % field.split('(')[0])
+    push([{'sender': 'exchange', 'service': 'http', 'method': 'setPublic', 'data': {'isPublic': False}}])
+
+
 def x4_view(alice, market, base, quote):
     print('X4  the terminal view')
     pair = '#%d/#%d' % (base, quote)
@@ -373,6 +415,8 @@ def main():
         else:
             kept = json.load(open(state))
             base, quote, market = kept['base'], kept['quote'], kept['market']
+        if resume != 'x4':
+            x5_no_session(market)
         x4_view(alice, market, base, quote)
         print('\n%d checks passed' % wt.checks)
     finally:
