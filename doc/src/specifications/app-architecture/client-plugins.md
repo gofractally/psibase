@@ -117,15 +117,31 @@ is no "all of them" and there are no counts (a count reads every row: a view say
 *Why:* the node's rule is that linear scans are never an option and that lookups are open
 while enumeration needs permission; the client must not reintroduce what the node refuses. A
 plugin's working set is the pages its views have open, kept current by events.
+(The node's own queries are still catching up with this rule: see "What is built".)
 
 ### Where a plugin's state comes from
 
 `host.subscribe(query)`: the query goes over the one WebSocket to the node's `x-events`
-service, is answered as of a block, and is followed by exactly that service's events from the
-next block on. The plugin folds each event into its tables and tells its views; nothing polls.
-A reset or a gap means "query again". Reads it does not keep (a page of history) are
-`host.query`, whose answer carries the block it was read at. A transaction is one push; its
-effect arrives as events. See [Events](events.md) and gofractally/psibase#2311.
+service and is answered as of a block. Then one of three things is true, and a plugin and its
+host must tell them apart:
+
+- **Followed.** The node says it is subscribed and sends exactly that service's events from
+  the next block on. The plugin folds each event into its tables and tells its views; nothing
+  polls.
+- **Answered, not followed.** The node is at its limit of subscribers: the answer is good and
+  is shown, but no events come, and the node closes the socket with code 1013 shortly after.
+  This is not a dropped connection. The *host* waits 30 to 60 seconds before asking again, for
+  every plugin; a host that reconnects at once is the storm that close code exists to stop.
+- **Broken.** A reset or a gap (the chain switched forks, or the node no longer has the blocks
+  since the answer) means "query again"; a socket closed as too slow (1008) or lost is
+  reopened on the ordinary schedule.
+
+Reads a plugin does not keep (a page of history) are `host.query`, which returns the answer's
+text. The plugin must know what block such an answer was read at, to tell whether it is behind
+what its tables have reached: a service's query says so itself (tokens2 answers a root field
+`headBlock` beside `history`, and the plugin reads the page again while that is behind). A
+transaction is one push; its effect arrives as events. See [Events](events.md) and
+gofractally/psibase#2311.
 
 ### One transaction across plugins
 
@@ -203,10 +219,21 @@ On `bytemaster/head` as of 1 December 2026:
   paged lists, history, sending and settling transfers, tested against a node by
   `rust/clpsi/tests/wallet_test.py` (not in ctest).
 
-In progress, not on head: the broker as its own crate and `supervisor.wasm`; one transaction
-across plugins; client plugins for symbol, nft, sites and profiles; the complete terminal
-wallet; `clpsi` as a shell over several apps; the vault as a separate process; the redirect
-for another app's data.
+- `rust/psibase_broker`: the broker's policy as its own crate, linked by `clpsi` and built
+  as `supervisor.wasm` (which nothing instantiates yet); one transaction across plugins; no
+  question per transaction for the user's own app.
+
+In progress, not on head:
+
+- client plugins for symbol, nft, sites and profiles; the complete terminal wallet; `clpsi`
+  as a shell over several apps; the vault as a separate process running `vault.wasm`; the
+  redirect to the owning app's view for another app's data.
+- tokens2's node queries as connections: `holdings`, `heldForMe`, `waitingForMe`,
+  `waitingFromMe`, `ownedTokens`, with stored keys token-first and a view that knows how far
+  each list reaches (written; in its browser round). Until it lands, tokens2's `wallet` query
+  answers everything an account has and `ownedTokens` scans and answers anybody. After it
+  lands one bounded scan remains (`ownedTokens` finds its rows by asking nft), waiting for the
+  decision on how tokens2 learns who owns a token.
 
 Not started: the browser host; moving the web wallet onto the client plugin; serving the
 modules from packages; the passkey hand-off; `gupsi`.
