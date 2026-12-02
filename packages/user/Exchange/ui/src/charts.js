@@ -1,3 +1,5 @@
+// The two charts' geometry: the price chart's bars and window, and the depth
+// chart's window. Nothing here is a figure of a transaction.
 export const CANDLE_INTERVALS = [5, 15, 60, 3600, 86400];
 // The plugin's bars (`candles`: in the order of time, the four prices exact
 // integers as digits with the market's `price_precision` places) as the
@@ -26,4 +28,10 @@ export function chartWindow(candles, count, interval) {
   const shown = candles.slice(-count);
   return shown.map((candle, index) => ({candle, slot: count - shown.length + index,
     gap: index > 0 && candle.time - shown[index - 1].time > interval * 1000}));
+}
+// The depth chart's window: geometry only.
+export function depthBounds(currentPrice, percent) {
+  percent=Number(percent);
+  if(!Number.isFinite(percent)||percent<.05||percent>25)throw new Error('Choose a depth range from 0.05% to 25%.');
+  return {low:currentPrice*(1-percent/100),high:currentPrice*(1+percent/100)};
 }

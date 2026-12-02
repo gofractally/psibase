@@ -42,25 +42,13 @@ Plain JavaScript modules, no dependencies, no build step but a copy
   the host runs as.
 - **The document names its modules.** `index.html` has a `modulepreload`
   for common-lib and for each module under `src/`, so all of them are asked
-  for with the stylesheet, in the wave after the document, and not one wave
-  later when `app.js` has been read (`test/page-view.test.mjs` holds the
-  list to the files).
-- **For a signed-in user.** The exchange's host is not public: the node sends
-  a signed-out visitor to the sign-in page before the page loads (where the
-  node's identity gate is on). Where the page does load with nobody signed
-  in, it shows what the node answers a guest (on the test chain, with the
-  gate off: the market, its book and chart) with "Sign in" in the top bar and
-  the ticket and nothing of any account; where the node refuses a guest's
-  read, the page goes to the sign-in page once, and if it comes back signed
-  out it says "Sign in to use the exchange" with a Sign in button.
-
-| File | What |
-|---|---|
-| `src/app.js` | the page: reads, events, tickets, dialogs, the two charts' drawing |
-| `src/wallet-link.js` | THE ONE PLACE that decides how funds move between wallet and exchange (below) |
-| `src/amounts.js` | writing integers the plugin gave as decimals (axes, tooltips, a ticket's defaults) |
-| `src/candle-history.js`, `src/market-chart.js` | the charts' window and bars: geometry |
-| `src/page-view.js` | the deep link `?market=<number>` |
+  for with the stylesheet, in the one wave after the document, and not a
+  wave later when `app.js` has been read. They are six requests with the
+  stylesheet: as many as a browser makes to one host at a time over
+  HTTP/1.1 (a seventh waits for a wave of its own: measured, with eight the
+  last two came 155 ms later). So the page's helpers are three modules
+  (`amounts.js`, `charts.js`, `links.js`); a fourth costs every visitor a
+  round trip (`test/links.test.mjs` holds the list to the files and to six).
 
 ## What the page computes
 

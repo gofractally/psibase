@@ -16,10 +16,8 @@
 // bars and change flashes, and the defaults a ticket opens with.
 import * as lib from '/common/common-lib.js';
 import { decimal, timesStep, u64, safeText as esc } from './amounts.js';
-import { depthBounds } from './market-chart.js';
-import { bars, candleTimeLabel, chartWindow, CANDLE_INTERVALS, CANDLE_ZOOMS } from './candle-history.js';
-import { initialMarket, marketUrl } from './page-view.js';
-import { moveFunds, walletPage } from './wallet-link.js';
+import { bars, candleTimeLabel, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
+import { initialMarket, marketUrl, moveFunds, walletPage } from './links.js';
 
 const exchange = lib.clientPlugin();
 const $ = selector => document.querySelector(selector);
@@ -461,7 +459,7 @@ async function updateLiquidityPreview() {
   showEstimate($('#liquidity-preview'), got, { quiet: !amount });
 }
 // Deposit and withdraw: the estimate is the plugin's; the transfer is made
-// in the wallet (see wallet-link.js).
+// in the wallet (see links.js).
 function renderFunds() {
   const deposit = state.ticket === 'deposit', tokens = knownTokens();
   if (!tokens.some(t => key(t.id) === key(state.fundsToken))) state.fundsToken = key(live()?.quote.id ?? tokens[0]?.id ?? '');

@@ -225,7 +225,7 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
     const legacy = requests.filter((u) => /\/assets\/(main|supervisor|legacy-start)-/.test(u) || (/\/plugin\.wasm/.test(u) && !/client-plugin/.test(u)));
     expect(legacy.length === 0, `the legacy supervisor or a legacy plugin was loaded: ${legacy.slice(0, 3).join(" ")}`);
     const own = requests.filter((u) => new URL(u).host === `exchange.${root}`).map((u) => new URL(u).pathname);
-    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/amounts.js", "/src/market-chart.js", "/src/candle-history.js", "/src/page-view.js", "/src/wallet-link.js"];
+    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/amounts.js", "/src/charts.js", "/src/links.js"];
     const asked = own.filter((p) => !files.includes(p));
     expect(asked.length === 0, `the page itself asked its service for ${asked.join(" ")}`);
     expect((await page.evaluate(() => document.querySelector('meta[name="psibase-plugins"]')?.content)) === "host-only", "index.html does not say host-only");
