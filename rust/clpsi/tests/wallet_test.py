@@ -136,6 +136,14 @@ def stop():
 USERS = []
 
 
+def applied_block(stderr):
+    """The block `clpsi call` says its transaction was applied in: the
+    node's own word. 0 where clpsi named none ("applied (the node did not
+    say in which block ...)"): a block is never made from anything else."""
+    said = [line for line in stderr.splitlines() if line.startswith('clpsi: applied in block ')]
+    return int(said[-1].split()[4]) if said else 0
+
+
 class User:
     """An account whose key is in a vault of its own (a CLPSI_HOME)."""
 
@@ -177,13 +185,13 @@ class User:
     def call_applied(self, service, method, args=None, yes=False):
         """A call that sends a transaction: its result, and the number of
         the block the transaction was applied in (clpsi says it on its
-        error stream), for `at_least` of a later call."""
+        error stream, where the node named it: else 0), for `at_least`
+        of a later call."""
         result = subprocess.run([CLPSI, *self.node, *self.dev, 'call', service, method, json.dumps(args or {}), *(['--yes'] if yes else [])],
                                 env=self.env, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             raise AssertionError('clpsi call %s %s: %s' % (service, method, result.stderr.strip()))
-        said = [line for line in result.stderr.splitlines() if line.startswith('clpsi: applied in block ')]
-        return json.loads(result.stdout), (int(said[-1].split()[4]) if said else 0)
+        return json.loads(result.stdout), applied_block(result.stderr)
 
     def create(self):
         """A key made in the vault, an account made with it, funded."""
@@ -1735,8 +1743,14 @@ def served(alice):
     summary = alice.call('tokens2', 'summary')
     check(summary['user'] == 'alice' and summary['status'] == 'live',
           'the client plugin is fetched from tokens2\'s site (signed in: the identity gate lets it through)')
+    # (Kept under the hash of its bytes. It need not be the only module
+    # kept: on a network whose packages ship client plugins, the plugin of
+    # an app this run gives no --dev for, the fuel app's, came from its
+    # site too.)
+    import hashlib
     cached = [name for name in os.listdir(alice.home + '/cache') if name.endswith('.wasm')]
-    check(len(cached) == 1, 'and kept by its hash: ' + cached[0][:16] + '…')
+    mine = hashlib.sha256(open(DEV + '/client-plugin.wasm', 'rb').read()).hexdigest() + '.wasm'
+    check(mine in cached, 'and kept by its hash: %s… (%d module%s from the chain kept)' % (mine[:16], len(cached), '' if len(cached) == 1 else 's'))
     check('PSI' in alice.headless('until:PSI'), 'the view too')
     nobody = User('nobody')
     nobody.env = dict(nobody.env, CLPSI_HOME=tempfile.mkdtemp(prefix='clpsi-nobody-'))

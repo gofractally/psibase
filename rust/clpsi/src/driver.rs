@@ -155,8 +155,8 @@ pub enum Msg {
     Subscribe(events::Command),
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
-    /// A transaction was applied in this block.
-    AppliedAt(psibase_client_plugin::stamp::Stamp),
+    /// A transaction of this session was applied: what its reply said.
+    AppliedAt(LastApplied),
     /// Whether the node still takes this client's key for the signed-in
     /// account (asked once, when a session with an unlocked key starts).
     KeyChecked(bool),
@@ -286,6 +286,41 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
         }
     }
     Ok(allowed_verifiers(app, owner.as_deref(), &packages, &owners))
+}
+
+/// What a session knows of where its own last applied transaction is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastApplied {
+    /// The block the transaction is in: the node's own word, or not said.
+    pub block: Option<u32>,
+    /// The block no read of this session is answered below because of it:
+    /// the transaction's block where the node named it, else the block the
+    /// reply was of (the write is in the state as of that block).
+    pub floor: Option<u32>,
+}
+
+/// What the reply that says "applied" tells of blocks.
+///
+/// THE RULE. A receipt's block is the node's own word (`Psibase-In-Block`,
+/// given on a reply sent from inside the block the transaction executes
+/// in) or it is not said: it is never made from the reply's stamp. And it
+/// is the word of the reply that FIRST said the transaction was applied:
+/// a node answers a push of a transaction that is already applied later,
+/// as of a later head, and may name a later block (gofractally/psibase#2368,
+/// item 2). This host sends a refused transaction again (`PUSH_AGAIN`), so
+/// it says which reply it is reading: `first` (the reply to the first
+/// push), and `already_applied` (an earlier reply for these same bytes
+/// said "applied": whatever a later one names is not the transaction's
+/// block). A re-send after refusals only, answered with the node's own
+/// word, does name the block: that reply is the first to say "applied".
+///
+/// What it cannot tell: the same bytes pushed by ANOTHER process (two
+/// identical calls within one second are one transaction id). The reply to
+/// the second is then a first push's to this host; that it names the block
+/// of the first is the node's to get right (#2368).
+fn applied_at(in_block: Option<u32>, stamp: Option<u32>, first: bool, already_applied: bool) -> LastApplied {
+    let block = in_block.filter(|_| first || !already_applied);
+    LastApplied { block, floor: block.or(stamp) }
 }
 
 /// How long an app's next subscription is held back after `failures` of
@@ -434,8 +469,9 @@ pub struct Driver {
     /// The home's session was changed by another process: what happened,
     /// in words. This session ends; the next is what the home says.
     pub followed: Option<String>,
-    /// The block the last transaction of this session was applied in.
-    pub last_applied: Option<psibase_client_plugin::stamp::Stamp>,
+    /// The last transaction of this session that was applied: its block
+    /// where the node named it, and what this session reads from since.
+    pub last_applied: Option<LastApplied>,
     /// Read no earlier than this block (`--at-least-block`): an answer of
     /// an earlier block is asked for again, a bounded number of times.
     /// The client asks again; the node holds nothing.
@@ -769,7 +805,7 @@ impl Driver {
                     self.broker.host_fail(id, &text)
                 }
             },
-            Msg::AppliedAt(block) => self.last_applied = Some(block),
+            Msg::AppliedAt(applied) => self.last_applied = Some(applied),
             Msg::KeyChecked(still_this_accounts) => {
                 if !still_this_accounts {
                     self.key_replaced = true;
@@ -1284,11 +1320,12 @@ impl Driver {
 
     /// The block no read of this session is answered below: what was
     /// asked for (`--at-least-block`), and the block of the session's own
-    /// last applied transaction. A client reads its own writes: an answer
+    /// last applied transaction (where the node named none: the block its
+    /// reply was of). A client reads its own writes: an answer
     /// the node gives as of an earlier block (which a read made right
     /// after "applied" can be) is asked for again, whichever plugin reads.
     fn floor(&self) -> u32 {
-        self.at_least.max(self.last_applied.as_ref().map_or(0, |block| block.number))
+        self.at_least.max(self.last_applied.and_then(|applied| applied.floor).unwrap_or(0))
     }
 
     /// A subscription of `app`'s came to nothing: the next is held back.
@@ -1573,9 +1610,15 @@ impl Driver {
             // a block apart, before it is believed: a real one is told
             // within a few seconds, not when the transaction expires.
             let mut pushed = node.push(signed.clone()).await;
+            // Which reply `pushed` is: the first push's, or a re-send's;
+            // and whether any reply before it said "applied" (never, as
+            // this loop is written: only a refusal is sent again. Said to
+            // `applied_at` all the same, so that the rule holds for
+            // whoever changes the loop).
+            let (mut first, already_applied) = (true, false);
             for _ in 0..PUSH_AGAIN {
                 match &pushed {
-                    Ok((trace, _)) if trace.error_text().map_or(false, |e| !e.is_empty()) => {
+                    Ok(reply) if reply.trace.error_text().map_or(false, |e| !e.is_empty()) => {
                         tokio::time::sleep(Duration::from_millis(1_100)).await;
                         // A re-send is given a few seconds. The node may
                         // hold a transaction it has refused once and is
@@ -1587,7 +1630,10 @@ impl Driver {
                         // refusal that is already known. That one is
                         // reported, in the service's words, within seconds.
                         match tokio::time::timeout(RESEND_WAIT, node.push(signed.clone())).await {
-                            Ok(Ok(again)) => pushed = Ok(again),
+                            Ok(Ok(again)) => {
+                                pushed = Ok(again);
+                                first = false;
+                            }
                             Ok(Err(_)) | Err(_) => break,
                         }
                     }
@@ -1606,7 +1652,7 @@ impl Driver {
                 // Refused before anything was applied: the payer has no fuel.
                 Err(error) if format!("{error:#}").contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&format!("{error:#}"))))),
                 Err(error) => Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))),
-                Ok((trace, block)) => match trace.error_text().filter(|e| !e.is_empty()) {
+                Ok(reply) => match reply.trace.error_text().filter(|e| !e.is_empty()) {
                     // The service's own sentence.
                     // The account's auth service did not take this terminal's
                     // key: the key was replaced since this terminal signed in
@@ -1617,11 +1663,12 @@ impl Driver {
                     Some(error) if error.contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&error)))),
                     Some(error) => Err(anyhow!("{}", failure(kind::CHAIN, error))),
                     None => {
-                        // (`block` is the block the transaction is IN, as
-                        // `Node::push` reads it: not the reply's own stamp.)
-                        if let Some(block) = &block {
-                            let _ = tx.send(Msg::AppliedAt(block.clone()));
-                        }
+                        // The receipt's block is the node's own word or
+                        // is not said (see `applied_at`); the block is
+                        // not finished, so it has no id yet.
+                        let applied = applied_at(reply.in_block, reply.stamp.as_ref().map(|stamp| stamp.number), first, already_applied);
+                        let _ = tx.send(Msg::AppliedAt(applied));
+                        let block = applied.block.map(|number| psibase_client_plugin::stamp::Stamp { number, id: String::new() });
                         Ok(psio::to_pssz(&host::Applied { id: txid, block }))
                     }
                 },
@@ -1633,7 +1680,7 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_verifiers, package_accounts, MAX_PACKAGE_ACCOUNTS};
+    use super::*;
 
     fn package(owner: &str, accounts: &[&str]) -> (String, Vec<String>) {
         (owner.to_string(), accounts.iter().map(|a| a.to_string()).collect())
@@ -1734,5 +1781,28 @@ mod tests {
         }
         // (`verify-sig` stays in the list though no such service is installed on head today.)
         assert!(psibase_client_plugin::host::KEY_VERIFIERS.contains(&"verify-sig"));
+    }
+
+    #[test]
+    fn a_receipts_block_is_the_nodes_own_word_on_the_first_reply_that_says_applied_or_is_not_said() {
+        // The first push, answered at application: the node names the block.
+        assert_eq!(applied_at(Some(58), Some(57), true, false), LastApplied { block: Some(58), floor: Some(58) });
+        // The first push, and the reply names no block (the transaction was
+        // already applied when it came; an older node): NO block, not the
+        // stamp + 1. The session reads from the reply's stamp.
+        assert_eq!(applied_at(None, Some(60), true, false), LastApplied { block: None, floor: Some(60) });
+        // No header at all: nothing is known, and nothing is made up.
+        assert_eq!(applied_at(None, None, true, false), LastApplied { block: None, floor: None });
+        // A re-send after refusals, answered with the node's own word: this
+        // reply is the first to say "applied", and the block is that one.
+        assert_eq!(applied_at(Some(61), Some(60), false, false), LastApplied { block: Some(61), floor: Some(61) });
+        // A re-send with no block named: none, as for a first push.
+        assert_eq!(applied_at(None, Some(62), false, false), LastApplied { block: None, floor: Some(62) });
+        // A re-send of what an earlier reply already said was applied: the
+        // block a later reply names is not the transaction's
+        // (gofractally/psibase#2368), so it is not the receipt's. The write
+        // is in the state as of the reply's stamp.
+        assert_eq!(applied_at(Some(254), Some(253), false, true), LastApplied { block: None, floor: Some(253) });
+        assert_eq!(applied_at(Some(254), None, false, true), LastApplied { block: None, floor: None });
     }
 }

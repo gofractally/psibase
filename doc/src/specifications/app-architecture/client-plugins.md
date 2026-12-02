@@ -416,9 +416,15 @@ transpiling in a browser. The typed interface is the psio schema.
 - **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
   head the answer was read at. A write's block is the block the transaction is IN:
   `Psibase-In-Block` (a number only: the block is not finished and has no id yet), which a
-  node adds to the reply that says a transaction was applied (on head since 56a65f1fc); from
-  a node older than that, the reply's `Psibase-Block` + 1 (the "applied" reply is sent from inside that
-  block, whose parent is the head the reply is stamped with). A row a plugin changed by its
+  node adds to the reply that says a transaction was applied (on head since 56a65f1fc). It
+  is the node's own word or it is not said, on every host: a reply without it gives a
+  receipt that names no block (never the reply's `Psibase-Block` + 1, which holds only for a
+  reply sent from inside the transaction's block: a transaction already applied that is
+  pushed again is answered later, as of a later head), and the session then reads from that
+  reply's stamp. The terminal client re-sends a refused transaction (below), so it takes the
+  block from the reply that FIRST says "applied" and from no later one; `clpsi call` then
+  prints "applied in block N", or "applied" with no block and the block to read from. A row
+  a plugin changed by its
   own transaction is tagged (inBlock, no id): a read stamped BELOW inBlock is older and is
   dropped; one stamped at inBlock or above replaces it and supplies the id.
 - **"In block N" is provisional** (gofractally/psibase#2357, "A write's block"): block N is

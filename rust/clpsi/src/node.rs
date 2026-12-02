@@ -44,6 +44,25 @@ pub struct Node {
     pub token: Option<String>,
 }
 
+/// A push's reply: the trace, and the two things its headers can say of
+/// blocks. They are different things and neither is made from the other.
+pub struct Pushed {
+    pub trace: TransactionTrace,
+    /// The block the transaction is IN: `Psibase-In-Block`, the node's own
+    /// word, which it gives on a reply sent from inside the block the
+    /// transaction executes in (the block is not finished, so it has no id
+    /// yet). A reply without it names no block, and none is guessed: "the
+    /// reply's stamp + 1" holds only for a reply sent at application and is
+    /// wrong for every other (a transaction already applied that is pushed
+    /// again is answered later, as of a later head, with no such header).
+    pub in_block: Option<u32>,
+    /// The block the reply itself is of (`Psibase-Block`): the head of the
+    /// run that answered. Where the transaction is applied, its write is in
+    /// the state as of that block at the latest by the reply that names no
+    /// block; it is never the transaction's block.
+    pub stamp: Option<psibase_client_plugin::stamp::Stamp>,
+}
+
 #[derive(Deserialize)]
 struct LoginReply {
     access_token: String,
@@ -251,8 +270,9 @@ impl Node {
         Ok(reply.json::<LoginReply>().await?.access_token)
     }
 
-    /// Pushes a signed transaction and returns its trace once it is applied.
-    pub async fn push(&self, signed: Vec<u8>) -> Result<(TransactionTrace, Option<psibase_client_plugin::stamp::Stamp>)> {
+    /// Pushes a signed transaction and returns its trace once it is applied,
+    /// with what the reply's headers say of blocks (see `Pushed`).
+    pub async fn push(&self, signed: Vec<u8>) -> Result<Pushed> {
         let request = self
             .client
             // `wait_for=applied`: answered at once, with the failure of the
@@ -270,26 +290,13 @@ impl Node {
             bail!("the node refused the transaction ({status}): {}", reply.text().await.unwrap_or_default());
         }
         let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
-        // The block the transaction is IN: `Psibase-In-Block` where the
-        // node says it (a reply sent by a run that executes inside a
-        // block names that block's number; the block is not finished, so
-        // it has no id yet). A node that does not: the reply's stamp is
-        // the head of the run that answered, which is the parent of the
-        // block the transaction executes in (Transact answers "applied"
-        // from inside that block), so the transaction's block is that
-        // number + 1, by construction.
-        let in_block = reply.headers().get("Psibase-In-Block").and_then(|n| n.to_str().ok()).and_then(|n| n.trim().parse::<u32>().ok());
-        let block = match (in_block, stamp_of(reply.headers())) {
-            (Some(number), _) => Some(psibase_client_plugin::stamp::Stamp { number, id: String::new() }),
-            (None, Some(head)) => Some(psibase_client_plugin::stamp::Stamp { number: head.number + 1, id: String::new() }),
-            (None, None) => None,
-        };
+        let (in_block, stamp) = (in_block_of(reply.headers()), stamp_of(reply.headers()));
         let body = reply.bytes().await?;
         let trace = match json {
             true => serde_json::from_slice(&body)?,
             false => psio::from_pssz::<TransactionTrace>(&body).map_err(|e| anyhow!("the transaction's trace: {e}"))?,
         };
-        Ok((trace, block))
+        Ok(Pushed { trace, in_block, stamp })
     }
 
     /// Opens the event socket (service `x-events`, path `/subscribe`).
@@ -350,9 +357,39 @@ fn hex_bytes(text: &str) -> Vec<u8> {
     (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0)).collect()
 }
 
+/// The block a push's reply says the transaction is in (`Psibase-In-Block`).
+fn in_block_of(headers: &reqwest::header::HeaderMap) -> Option<u32> {
+    headers.get("Psibase-In-Block")?.to_str().ok()?.trim().parse().ok()
+}
+
 /// The block a reply says it is of (`Psibase-Block`, `Psibase-Block-Id`).
 fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugin::stamp::Stamp> {
     let number = headers.get("Psibase-Block")?.to_str().ok()?.trim().parse().ok()?;
     let id = headers.get("Psibase-Block-Id").and_then(|id| id.to_str().ok()).unwrap_or_default().trim().to_string();
     Some(psibase_client_plugin::stamp::Stamp { number, id })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        pairs.iter().map(|(name, value)| (HeaderName::from_static(name), HeaderValue::from_static(value))).collect()
+    }
+
+    #[test]
+    fn a_pushs_reply_names_the_transactions_block_only_in_its_own_header() {
+        let both = headers(&[("psibase-in-block", "58"), ("psibase-block", "60"), ("psibase-block-id", "ab")]);
+        assert_eq!(in_block_of(&both), Some(58));
+        assert_eq!(stamp_of(&both).map(|s| (s.number, s.id)), Some((60, "ab".to_string())));
+        // The stamp alone: no block of the transaction, and none is made of it.
+        let stamp = headers(&[("psibase-block", "60")]);
+        assert_eq!(in_block_of(&stamp), None);
+        assert_eq!(stamp_of(&stamp).map(|s| s.number), Some(60));
+        // Nothing, or what is no number: nothing.
+        assert_eq!(in_block_of(&headers(&[])), None);
+        assert_eq!(in_block_of(&headers(&[("psibase-in-block", "soon")])), None);
+        assert!(stamp_of(&headers(&[])).is_none());
+    }
 }

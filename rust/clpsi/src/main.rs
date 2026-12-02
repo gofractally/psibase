@@ -71,8 +71,9 @@ struct NodeOptions {
     /// Read no earlier than this block: an answer the node gives as of an
     /// earlier one is asked for again (for a moment) until it is of this
     /// block or later. What `clpsi call` prints as "applied in block N"
-    /// for a transaction is what the next call passes here to read its
-    /// own write: the client asks again; the node holds nothing.
+    /// for a transaction (where the node named no block: "as of block N")
+    /// is what the next call passes here to read its own write: the
+    /// client asks again; the node holds nothing.
     #[arg(long, global = true)]
     at_least_block: Option<u32>,
     /// An operator's allowance: say `x-psibase-local` to a node on this machine
@@ -390,8 +391,8 @@ async fn run(cli: Cli) -> Result<()> {
             // A transaction of this call was applied: in which block (on
             // the error stream, so that the result alone is on the output).
             // A later call reads its write with `--at-least-block <number>`.
-            if let Some(block) = &driver.last_applied {
-                eprintln!("clpsi: applied in block {} {}", block.number, block.id);
+            if let Some(applied) = &driver.last_applied {
+                eprintln!("{}", applied_line(applied));
             }
             println!("{result}");
             Ok(())
@@ -612,6 +613,33 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
     // The tab is answered before the listener goes.
     std::thread::sleep(std::time::Duration::from_millis(300));
     Ok(())
+}
+
+/// What `clpsi call` says of a transaction it sent, on the error stream.
+/// The block is the node's own word for the block the transaction is in;
+/// where the node named none, none is said, and the line says the block to
+/// read from instead (the write is in the state as of it).
+fn applied_line(applied: &driver::LastApplied) -> String {
+    match (applied.block, applied.floor) {
+        (Some(block), _) => format!("clpsi: applied in block {block}"),
+        (None, Some(floor)) => format!("clpsi: applied (the node did not say in which block; its state as of block {floor} has it)"),
+        (None, None) => "clpsi: applied (the node did not say in which block)".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_names_the_block_of_its_transaction_only_where_the_node_did() {
+        let line = |block, floor| applied_line(&driver::LastApplied { block, floor });
+        assert_eq!(line(Some(58), Some(58)), "clpsi: applied in block 58");
+        let unnamed = line(None, Some(60));
+        assert!(!unnamed.starts_with("clpsi: applied in block"), "{unnamed}");
+        assert!(unnamed.contains("as of block 60"), "{unnamed}");
+        assert_eq!(line(None, None), "clpsi: applied (the node did not say in which block)");
+    }
 }
 
 fn main() {
