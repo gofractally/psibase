@@ -64,6 +64,19 @@ export type Payload =
 /** One page (or anything that stands for one) of `app`. */
 export type Channel = { app: string; send(payload: Payload): void };
 
+/** An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known). */
+export type Stamped = { body: Uint8Array; block: number; id?: string };
+/**
+ * What became of a transaction that was applied: its id (the key store does
+ * not say it: "") and the block it is IN (0: the node did not say):
+ * `Psibase-In-Block` of the push's reply, else that reply's stamp + 1 (the
+ * reply is sent from inside the block the transaction executes in, whose
+ * parent is the head the reply is stamped with): as rust/clpsi/src/node.rs.
+ */
+export type Submitted = { id: string; block?: number };
+/** How often an answer of too early a block is asked for again, and how long apart: about 10 s in all (clpsi's `ASK_AGAIN`). Then it is given as it is. */
+export const ASK_AGAIN = { times: 34, ms: 300 };
+
 export type TxAction = { service: string; method: string; /** packed arguments */ data: Uint8Array };
 export type SubmitRequest = {
     actions: TxAction[];
@@ -98,10 +111,17 @@ export type HostDeps = {
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
     /** POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text. */
     query(app: string, contentType: string, body: Uint8Array): Promise<Uint8Array>;
-    /** The same, with the block the node says the answer is as of (its `Psibase-Block`; 0: it did not say). */
-    stamped(app: string, contentType: string, body: Uint8Array): Promise<{ body: Uint8Array; block: number }>;
-    /** Signs and pushes; resolves when APPLIED with the transaction's id. Rejects with a failure's text. */
-    submit(request: SubmitRequest): Promise<{ id: string }>;
+    /**
+     * The same as the user, with the block the node says the answer is as
+     * of (`Psibase-Block`, `Psibase-Block-Id`): what a plugin's `read` and
+     * `read_at` are answered from. A refusal of the sign-in is told as for
+     * `query`.
+     */
+    read(app: string, contentType: string, body: Uint8Array): Promise<Stamped>;
+    /** The host's OWN question, stamped the same way; a refusal of it does not put the user's sign-in in doubt. */
+    stamped(app: string, contentType: string, body: Uint8Array): Promise<Stamped>;
+    /** Signs and pushes; resolves when APPLIED, with the block it was applied in where the node said. Rejects with a failure's text. */
+    submit(request: SubmitRequest): Promise<Submitted>;
     socket: Omit<EventSocketDeps, "token" | "setTimeout">;
     tables: TableStore;
     /** The host's record of standing permissions it saw the user give. */
@@ -122,6 +142,10 @@ export type HostDeps = {
 const BRANDING = "branding";
 const NETWORK_NAME_QUERY = "{ networkName }";
 const HEAD = "application/x-psibase-head";
+/** How a module says it has no such method (rust/psibase_client_plugin/src/lib.rs `UNKNOWN_METHOD`). */
+export const UNKNOWN_METHOD = "no such method: ";
+/** `psibase_client_plugin::stamp::Stamped` as the broker reads it: the bytes in hex, the block if the node said one. */
+const stampedJson = (answer: Stamped) => ({ body: toHex(answer.body), block: answer.block > 0 ? { number: answer.block, id: answer.id ?? "" } : null });
 const GRAPHQL = "application/graphql";
 
 export const toHex = (bytes: Uint8Array) => {
@@ -420,10 +444,16 @@ export class ClientHost {
                 (e) => this.fail(id, String((e as Error)?.message ?? e)),
             );
         switch (call.method) {
+            // A plugin's reads of its own service. EVERY ONE is of the block of
+            // this session's own last applied transaction or later (the
+            // floor: a client reads its own writes), and says its block.
             case "query":
-                return void settle(
-                    this.deps.query(call.app, args.request.content_type, fromHex(args.request.body)).then(toHex),
-                );
+                return void settle(this.readAtLeast(call.app, args.request, this.floor).then((answer) => toHex(answer.body)));
+            case "read":
+                return void settle(this.readAtLeast(call.app, args.request, this.floor).then(stampedJson));
+            case "read_at":
+                // Of block `at_least` or later: an event of that block, or the plugin's own write in it.
+                return void settle(this.readAtLeast(call.app, args.request, Math.max(Number(args.at_least) || 0, this.floor)).then(stampedJson));
             case "subscribe":
                 return this.subscribe(call, args.request);
             case "cancelled": {
@@ -460,9 +490,15 @@ export class ClientHost {
                 // THE CHECK, on the bytes: consent.ts. It is made again by
                 // the frame that signs and by the key store's side.
                 return void settle(
-                    checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores()).then(() =>
-                        this.deps.submit(request),
-                    ),
+                    checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores())
+                        .then(() => this.deps.submit(request))
+                        .then(({ id, block }) => {
+                            // The session's floor: nothing is read below the block of its own last applied transaction.
+                            const number = Number.isSafeInteger(block) && (block as number) > 0 ? (block as number) : 0;
+                            if (number > this.floor) this.floor = number;
+                            // `Applied { id, block }`: the block has no id yet (it is not finished when the node answers).
+                            return { id, block: number ? { number, id: "" } : null };
+                        }),
                 );
             }
             case "vouch":
@@ -538,8 +574,31 @@ export class ClientHost {
                 // a page. Unanswered is declined.
                 return this.fail(id, failure("declined", "this client cannot ask that question yet"));
             default:
-                return call.notification || this.fail(id, failure("host", `the host has no service \`${call.method}\``));
+                // A service this host does not have: said in the ONE form a plugin recognises
+                // (`psibase_client_plugin::Error::is_unknown_method`), with no kind before it, so
+                // that a plugin written for a newer host falls back instead of failing.
+                return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
         }
+    }
+
+    /** The block of this session's own last applied transaction; 0: none yet. */
+    private floor = 0;
+
+    /**
+     * A query's answer of block `atLeast` or later: an answer the node stamps
+     * with an earlier block is asked for again, a bounded number of times
+     * (`ASK_AGAIN`); then it is given as it is, and its stamp says so. An
+     * answer with no stamp is taken as it is. (clpsi's `read_at_least`.)
+     */
+    private async readAtLeast(app: string, request: { content_type: string; body: string }, atLeast: number): Promise<Stamped> {
+        const body = fromHex(request.body);
+        let answer = await this.deps.read(app, request.content_type, body);
+        for (let asked = 0; asked < ASK_AGAIN.times && !this.ended && answer.block > 0 && answer.block < atLeast; ++asked) {
+            this.deps.log(`${app}: a read for block ${atLeast} was answered as of block ${answer.block}: asked again`);
+            await new Promise<void>((resolve) => this.deps.setTimeout(resolve, ASK_AGAIN.ms));
+            answer = await this.deps.read(app, request.content_type, body);
+        }
+        return answer;
     }
 
     /** The check's stores as this host has them. */

@@ -77,8 +77,11 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
     /** What the real path does at the end: the signed transaction is POSTed through the supervisor's request hook. */
     const push = (actions: Added[]) => {
         const body = signedTransaction(actions);
-        supervisor.checkOutgoing({ uri: "https://transact.psibase.localhost/push_transaction", method: "POST", headers: [], body: { tag: "bytes", val: body } });
+        const request = { uri: "https://transact.psibase.localhost/push_transaction", method: "POST", headers: [], body: { tag: "bytes", val: body } };
+        supervisor.checkOutgoing(request);
         pushed.push(body);
+        // The node's answer, as plugin/plugin-host.ts hands it on.
+        supervisor.pushAnswered(request, { status: node.status, headers: node.headers, body: null });
     };
     const all = [
         plugin("host", "accounts", () => user),
@@ -117,6 +120,8 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
     });
     return { supervisor, calls, pushed };
 };
+/** What the node answers a push in these tests: its status and headers. */
+const node = { status: 200, headers: [] as { key: string; value: string }[] };
 
 const action = (service: string, method = "transfer") => ({ service, method, data: new Uint8Array([1, 2, 3]) });
 const txCalls = (calls: Call[]) => calls.filter((c) => c.plugin.startsWith("transact")).map((c) => c.method);
@@ -151,6 +156,8 @@ const refill = [
 
 describe("Supervisor.hostSubmit", () => {
     beforeEach(() => {
+        node.status = 200;
+        node.headers = [];
         vi.clearAllMocks();
         vouches.rows.clear();
         sealed.users = {};
@@ -413,6 +420,26 @@ describe("Supervisor.hostSubmit", () => {
         await sent;
         expect(finished).toEqual([["tokens2.a1"], ["tokens2.b1", "tokens2.b2"]]);
         expect(mixed.pushed.map((p) => actionsOf(transactionOfSigned(p)).map((a) => a.data.length))).toEqual([[3, 3]]);
+    });
+
+    it("THE BLOCK the transaction is in is said: `Psibase-In-Block` of the push's answer; else that answer's stamp + 1; else nothing", async () => {
+        const sent = async () => (await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).block;
+        node.headers = [{ key: "Psibase-In-Block", value: "61" }, { key: "psibase-block", value: "55" }];
+        expect(await sent()).toBe(61);
+        // A node that does not say it: the reply is sent from inside the block whose parent it is stamped with.
+        node.headers = [{ key: "psibase-block", value: "60" }, { key: "Psibase-Block-Id", value: "ab".repeat(32) }];
+        expect(await sent()).toBe(61);
+        node.headers = [];
+        expect(await sent()).toBe(0);
+        // What is not a block's number is not one.
+        for (const value of ["", "abc", "-1", "1.5", "0", "99999999999"]) {
+            node.headers = [{ key: "psibase-in-block", value }];
+            expect(await sent(), value).toBe(0);
+        }
+        // With no host transaction open the answer is not read at all.
+        const { supervisor } = supervisorWith("alice");
+        const untouchable = new Proxy({}, { get: () => { throw new Error("read"); } });
+        expect(() => supervisor.pushAnswered(untouchable as never, untouchable as never)).not.toThrow();
     });
 
     it("refuses when the app is entered as another account, or as nobody", async () => {
