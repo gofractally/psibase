@@ -1083,7 +1083,10 @@ impl Driver {
                 drop(lock);
                 self.broker.host_reply(id, OK, psio::to_pssz(&applied));
             }
-            other => return Err(anyhow!("the host has no service `{other}`")),
+            // In the runtime's own form for a name nobody answers to, so
+            // that a plugin built for a newer host can tell
+            // (`Error::is_unknown_method`) and fall back.
+            other => return Err(anyhow!("{}", psibase_client_plugin::Error::unknown_method(other))),
         }
         Ok(())
     }

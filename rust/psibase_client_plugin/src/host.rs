@@ -95,7 +95,7 @@ crate::interface! {
         fn query(request: Query) -> Vec<u8>;
         /// The same, with the block the answer was read at (see
         /// [`crate::stamp`]). Use [`read`]. A client that has no such
-        /// service answers "the host has no service": then use `query`.
+        /// service answers "no such method" (`Error::is_unknown_method`): then use `query`.
         fn read(request: Query) -> crate::stamp::Stamped;
         /// The same, of block `at_least` or later: an answer the node
         /// stamps with an earlier block is asked for again by the client

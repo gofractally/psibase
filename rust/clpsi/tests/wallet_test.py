@@ -333,6 +333,9 @@ def vault_process(alice):
     check('BEGIN PRIVATE KEY' in alice.clpsi('key', 'export', 'alice'), 'and comes out with its passphrase')
     said = alice.call('echo', 'poke_vault')
     check('only the broker talks to it' in said, 'a plugin that addresses the vault is refused by the broker: ' + said[:60])
+    newer = json.dumps(alice.call('echo', 'ask_newer_host'))
+    check('true' in newer and 'no such method: a_service_of_a_newer_host' in newer,
+          'a plugin that asks a host service this client lacks is told so in the form it can tell (is_unknown_method): ' + newer[:90])
 
     send = 'until:PSI s text:bob Tab text:0.01 Tab Tab Enter '
     # Locked: asked once; the process keeps the key unlocked for the next clpsi.
