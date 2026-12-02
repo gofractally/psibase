@@ -2282,6 +2282,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/profiles-ui@workspace:user/Profiles/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/profiles-ui@workspace:user/Profiles/ui"
+  dependencies:
+    "@types/node": "npm:^22.15.0"
+    eslint: "npm:^9.15.0"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/supervisor-ui@workspace:user/Supervisor/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/supervisor-ui@workspace:user/Supervisor/ui"

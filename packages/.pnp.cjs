@@ -71,6 +71,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:user/Permissions/ui"\
     },\
     {\
+      "name": "@psibase/profiles-ui",\
+      "reference": "workspace:user/Profiles/ui"\
+    },\
+    {\
       "name": "@psibase/supervisor-ui",\
       "reference": "workspace:user/Supervisor/ui"\
     },\
@@ -106,6 +110,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/identity-ui", ["workspace:user/Identity/ui"]],\
     ["@psibase/permissions-ui", ["workspace:user/Permissions/ui"]],\
     ["@psibase/plugin-tester-ui", ["workspace:user/CommonApi/common/packages/plugin-tester/ui"]],\
+    ["@psibase/profiles-ui", ["workspace:user/Profiles/ui"]],\
     ["@psibase/supervisor-ui", ["workspace:user/Supervisor/ui"]],\
     ["@psibase/tokens2-ui", ["workspace:user/Tokens2/ui"]],\
     ["@psibase/workshop-ui", ["workspace:user/Workshop/ui"]],\
@@ -3264,6 +3269,19 @@ const RAW_RUNTIME_STATE =
           ["eslint-plugin-react-refresh", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:0.4.26"],\
           ["react", "npm:18.3.1"],\
           ["react-dom", "virtual:e5065c764f3bb291d130a5719b8608d34ee8c4c41c501e0098c1a66e36d62401f1b12bf7a4e9be09a5a00fad04f56732086efb903a6f1495b620396de4dbeb75#npm:18.3.1"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/profiles-ui", [\
+      ["workspace:user/Profiles/ui", {\
+        "packageLocation": "./user/Profiles/ui/",\
+        "packageDependencies": [\
+          ["@psibase/profiles-ui", "workspace:user/Profiles/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"]\
         ],\
