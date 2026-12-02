@@ -28,6 +28,23 @@ Plain JavaScript modules, no dependencies, no build step but a copy
   another and logging out are visits to the network's sign-in page
   (`signInUrls`), and a ticket's draft is kept across the visit
   (`sessionStorage`, shown only to the account that wrote it).
+  The account menu is the page's own, from those same two sources. It is
+  NOT shared-ui's host-only account menu (`packages/shared-ui`,
+  `hooks/use-switch-account.ts`, `lib/host-session.ts`): that one is a set of
+  React hooks and components (react-query, shadcn) for pages built with
+  Vite, and this page has no framework and no build; taking it would add a
+  bundler and React to a page of 96 KB of plain modules for a menu whose every
+  answer the page already takes from the same calls (`session()`,
+  `onSession`, `onSessionChanged`, `onState`, `networkName()`,
+  `signInUrls`). The one difference in behaviour: where the host cannot say
+  who is signed in (WebKit), shared-ui's menu asks the legacy supervisor
+  for the list of accounts; this page never does and shows the one account
+  the host runs as.
+- **The document names its modules.** `index.html` has a `modulepreload`
+  for common-lib and for each module under `src/`, so all of them are asked
+  for with the stylesheet, in the wave after the document, and not one wave
+  later when `app.js` has been read (`test/page-view.test.mjs` holds the
+  list to the files).
 - **For a signed-in user.** The exchange's host is not public: the node sends
   a signed-out visitor to the sign-in page before the page loads (where the
   node's identity gate is on). Where the page does load with nobody signed
@@ -66,14 +83,18 @@ token and amount, and says so:
 
 Before sending a user to deposit a token the exchange has not offered, the
 page has the exchange make its offer (`offered` / `offer` of the plugin: the
-wallet's page refuses otherwise). Back from the wallet, its `status` is not
-shown as a result: the trading balances are read again. **The wallet's web
-page does not have these two routes yet** (a candidate of the wallet's
-session): until it lands, the link leads to a wallet page that does not know
-them, and the page says that the terminal client deposits and withdraws
-(`clpsi`, Funds, `d` / `w`). The choice is one function,
-`moveFunds(kind, token, amount, back)`: when the browser can ask the user
-about a transaction of two apps it becomes `place({kind: "deposit", ...})`.
+wallet's page refuses otherwise). The wallet's page (`/deposit`, `/withdraw`:
+Tokens2 `ui/src/pages/custody.tsx`) reads those five parts and nothing else,
+says from the chain who will hold the funds and on what terms, and moves
+nothing until the user presses its own button; what was sent to the user and
+still waits to be accepted is not in their balance, and the wallet's page
+says so and links to the token's screen to accept it. Afterwards the wallet
+offers the way back (`return` with `status=deposited`, `withdrawn` or
+`cancelled`). Back from the wallet, its `status` is not shown as a result
+and is taken out of the address: the trading balances are read again. The
+choice is one function, `moveFunds(kind, token, amount, back)`: when the
+browser can ask the user about a transaction of two apps it becomes
+`place({kind: "deposit", ...})`.
 
 What the page lost with this, meanwhile: "deposit and place" in one step, and
 the percent-of-wallet buttons of the Deposit ticket (Withdraw keeps its
@@ -103,21 +124,26 @@ in the wallet's balance by itself.
 
 ## Gaps of the browser host today, as they show on this page
 
-(Head since 85b1026f0 has the first two: a receipt names its block when the
-node does, `Psibase-In-Block`, and a read after an event is of that block or
-later. They remain here for a chain whose Supervisor or node is older.)
+(Head has the first three since 85b1026f0 and dc943f605. They remain here
+for a chain whose Supervisor or node is older.)
 
-- **An action sent right after the receipt of the one it depends on can be
-  refused.** Since the browser host answers when a transaction is applied
-  (not when it is final), a row can be on screen, by its event, while the
-  node's trial run of the next transaction is still of the block before:
-  cancelling a limit order within about a second of placing it is refused
-  with the service's "no order at this price" (measured: a cancel 86 ms
-  after the receipt). The same click a second later succeeds. `clpsi`'s
-  host asks a refusal again, twice, a block apart, before it believes it
-  (`rust/clpsi/src/driver.rs`, `push`); the browser host does not yet.
-  The page does not hide this: it shows the refusal. `e2e/page.mjs`'s
-  limit step fails on it.
+- **Back-to-back actions are a block apart.** Head's browser host does not
+  send a transaction while the node's head is below the block of the
+  session's last applied one (a56680876, dc943f605), so an action never
+  meets a trial run of a state older than the receipt it follows. What it
+  costs, measured by `e2e/page.mjs` (it prints every command's time): a
+  command clicked within a quarter of a second of the receipt before it
+  takes 0.66 to 1.0 s to its own receipt; one clicked a second later takes
+  0.05 to 0.2 s; either way consecutive receipts name consecutive blocks,
+  0.83 to 1.09 s apart. The page does nothing about it (no queue, no
+  optimistic row): it shows "sending…" until the receipt.
+  With a Supervisor BEFORE that (85b1026f0 itself), an action sent right
+  after the receipt of the one it depends on can be refused: the host
+  answered at application while the node's trial run of the next
+  transaction was still of the block before (a cancel 86 ms after its limit
+  order's receipt: "no order at this price"; `e2e/page.mjs`'s limit step
+  fails there). `clpsi`'s host asks a refusal again, twice, a block apart
+  (`rust/clpsi/src/driver.rs`, `push`).
 - **No block in a receipt or a read**, with a Supervisor before 85b1026f0
   or a node that does not name the block: a receipt then reads "applied
   (the host did not say in which block)" and the status line "read at block
@@ -146,5 +172,12 @@ later. They remain here for a chain whose Supervisor or node is older.)
 bundle or plugin, no request of the page to its own service but its files,
 no repeating timer), sign-in through the sign-in page with a virtual passkey,
 each ticket family (the estimate shown, placed, the row appearing by its
-event), live updates when another account trades, the wallet links' exact
-shape, and a signed-in flow without a 401.
+event), live updates when another account trades, a deposit of each token
+and a withdrawal made THROUGH THE WALLET'S OWN PAGES (the ticket's link, the
+wallet's `/deposit` page saying what waits to be accepted, the token's screen
+to accept it, the wallet's button, the wallet's way back), and a signed-in
+flow without a 401. What a visitor with no session gets is asserted as two
+separate facts: the app's own choice on chain (`http.isPublic(exchange)` is
+false: the exchange does not make itself public), and the node's identity
+gate, whose 401 is asserted only where the node has the gate on. Each
+command's time from the click to its receipt is printed at the end.

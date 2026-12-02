@@ -101,10 +101,29 @@ const until = (selector, wanted, timeout = 30000) =>
 const untilNot = (selector, unwanted, timeout = 30000) =>
     page.waitForFunction(([s, w]) => !(document.querySelector(s)?.textContent ?? "").includes(w), [selector, unwanted], { timeout });
 const push = (actions) => execFileSync(psibase, ["push", "-", "-a", "http://psibase.localhost/", "--proxy", `unix:${chain}/socket`], { input: JSON.stringify(actions), stdio: ["pipe", "pipe", "pipe"] });
+/** What an action of a service answers, read from the trace of a transaction that calls it (the answer of a read-only action). */
+const chainSays = (sender, service, method, data) => {
+    const out = execFileSync(psibase, ["push", "-", "-a", "http://psibase.localhost/", "--proxy", `unix:${chain}/socket`, "--trace", "json"], { input: JSON.stringify([{ sender, service, method, data }]), stdio: ["pipe", "pipe", "pipe"], maxBuffer: 64 << 20 }).toString();
+    const find = (trace) => {
+        if (trace.action?.service === service && trace.action?.method === method) return trace;
+        for (const inner of trace.innerTraces ?? []) {
+            const found = inner.inner?.ActionTrace && find(inner.inner.ActionTrace);
+            if (found) return found;
+        }
+    };
+    const found = JSON.parse(out.slice(out.indexOf("{"))).actionTraces.map(find).find(Boolean);
+    if (!found) throw new Error(`the trace has no ${service}.${method}`);
+    return found.retval;
+};
+const curl = (...args) => execFileSync("curl", ["-sS", "--cacert", path.join(os.homedir(), ".psibase-dev-ca/ca.pem"), "--resolve", `x-http.${root}:127.0.0.1`, "--resolve", `exchange.${root}:127.0.0.1`, ...args], { stdio: ["pipe", "pipe", "pipe"] }).toString();
+/** Whether the NODE refuses every request with no session (its identity gate): a setting of the node, not of any app. */
+const gateRequired = () => JSON.parse(curl(`https://x-http.${root}/identity_gate`)).required === true;
+const gateAtStart = gateRequired();
 const plugin = (method, args) => page.evaluate(async ([m, a]) => (await import("/common/common-lib.js")).clientPlugin().call(m, a), [method, args ?? {}]);
 const exchange = (sender, method, data) => ({ sender, service: "exchange", method, data });
 /** A command's toast: it must name the block the transaction was applied in. */
 const applied = async (label) => {
+    const sent = Date.now();
     await page.waitForFunction((l) => { const t = document.querySelector("#toast"); return t && !t.hidden && (t.className === "error" || (t.className !== "pending" && t.textContent.startsWith(l))); }, label, { timeout: 60000 });
     const said = await text("#toast");
     if (await page.evaluate(() => document.querySelector("#toast").className === "error")) throw new Error(`refused: "${said}"`);
@@ -114,9 +133,15 @@ const applied = async (label) => {
     if (/applied in block [1-9]\d*/.test(said)) receipts.withBlock += 1;
     else if (said.endsWith("applied (the host did not say in which block)")) receipts.without += 1;
     else throw new Error(`the receipt reads "${said}"`);
+    // From the click (this is called right after it) to the receipt on the page, and how long after the receipt before it.
+    const now = Date.now();
+    times.push({ label, took: now - sent, afterLast: lastReceipt ? sent - lastReceipt : null, block: Number(/block (\d+)/.exec(said)?.[1] ?? 0) });
+    lastReceipt = now;
     return said;
 };
 const receipts = { withBlock: 0, without: 0 };
+const times = [];
+let lastReceipt = null;
 const estimateHas = (selector, label) => page.waitForFunction(([s, l]) => [...document.querySelectorAll(`${s} .estimate-line span`)].some((e) => e.textContent === l), [selector, label], { timeout: 20000 });
 const estimateOf = (selector) => page.evaluate((s) => [...document.querySelectorAll(`${s} .estimate-line`)].map((e) => `${e.children[0].textContent}: ${e.children[1].textContent}`).join("; "), selector);
 
@@ -163,12 +188,24 @@ const ready = async () => {
     await until("#account-name", "@" + A);
 };
 
-await step("a signed-out visitor is sent to the network's sign-in page (the exchange's host is not public), naming the exchange and where to come back to", async () => {
+// What a visitor with no session gets is two facts, asserted apart:
+//  - the APP's own choice, on chain: `http.isPublic(exchange)`. The exchange does not make itself public.
+//  - the NODE's identity gate: where it is on, a request with no session is refused with 401 whatever the app chose
+//    (and a navigation is sent to the sign-in page). Where it is off, no 401 is expected and none is asserted.
+await step("the exchange has not made itself public (http.isPublic(exchange) on chain); where the node's identity gate is on, a request with no session gets 401 and a signed-out visitor is sent to the network's sign-in page, naming the exchange and where to come back to", async () => {
+    const isPublic = chainSays("maker", "http", "isPublic", { app: "exchange" });
+    expect(isPublic === false, `http.isPublic(exchange) is ${JSON.stringify(isPublic)}`);
+    const status = curl(`https://exchange.${root}/graphql`, "-H", "Content-Type: application/graphql", "-d", "query{markets(first:1){edges{node{id}}}}", "-o", "/dev/null", "-w", "%{http_code}");
     await page.goto(home + `?market=${market}`);
+    if (!gateAtStart) {
+        // No gate on this node: the page loads for a guest and offers to sign in; the visitor goes there by its button.
+        await page.waitForSelector("#ticket-content [data-connect], #connection-banner [data-connect]", { timeout: 60000 });
+        await page.click("#ticket-content [data-connect], #connection-banner [data-connect]");
+    } else expect(status === "401", `with the gate on, a request with no session got ${status}`);
     await page.waitForFunction(() => location.pathname === "/sign-in.html", null, { timeout: 30000 });
     const at = new URL(page.url());
     expect(at.host === `supervisor.${root}` && at.searchParams.get("app") === "exchange", `the visitor is at ${page.url()}`);
-    return `${at.host}${at.pathname}?app=${at.searchParams.get("app")}`;
+    return `isPublic(exchange) = false; the node's identity gate is ${gateAtStart ? "ON" : "OFF"}; a request with no session got ${status}${gateAtStart ? "" : " (not asserted: no gate)"}; ${at.host}${at.pathname}?app=${at.searchParams.get("app")}`;
 });
 
 await step(`${A}: an account made in the browser with a passkey, entering the exchange's page`, async () => {
@@ -219,37 +256,91 @@ const amountText = (units, precision) => {
     return precision ? `${digits.slice(0, -precision)}.${digits.slice(-precision)}`.replace(/\.?0+$/, "") : digits;
 };
 
-await step("FUNDING, as a user does it today: paid by another account into the wallet balance, then deposited IN THE WALLET's own page (its legacy plugin: the wallet's page, not the exchange's); back on the exchange's page the trading balance is seen when the user asks again", async () => {
+/**
+ * One visit to the wallet by the ticket's link and back by the wallet's own:
+ * the Deposit or Withdraw ticket of the exchange's page, its link, the
+ * wallet's /deposit or /withdraw page, the wallet's button, "Back to
+ * exchange". `accept`: what was sent to this account waits to be accepted;
+ * the wallet's page says so and links to the token's screen, and the user
+ * follows that and comes back, as the page tells them to.
+ */
+const throughWallet = async (way, token, amount, { accept = false } = {}) => {
+    const wallet = (name) => page.locator(`[data-testid="custody-${name}"]`);
+    await page.click(`[data-ticket="${way}"]`);
+    await page.selectOption("#funds-token", String(token));
+    await page.fill('#funds-form [name="amount"]', amount);
+    const back = `${home}?market=${market}`;
+    const want = `https://tokens2.${root}/${way}?custodian=exchange&kind=16&token=${token}&amount=${amount}&return=${encodeURIComponent(back)}`;
+    await page.waitForFunction((w) => document.querySelector("#funds-link")?.href === w, want, { timeout: 20000 }).catch(() => {});
+    const link = await page.evaluate(() => document.querySelector("#funds-link").href);
+    expect(link === want, `the ${way} link is ${link}, wanted ${want}`);
+    expect(!link.includes("/send"), "a link to /send");
+    await page.click("#funds-link");
+    // The wallet is another app: the first visit passes the sign-in page, which brings the visitor back to the address asked for.
+    await answerSignIn(A, `tokens2.${root}`);
+    const at = new URL(page.url());
+    expect(at.pathname === `/${way}` && at.search === new URL(want).search, `the wallet was entered at ${page.url()}, not at the address of the link`);
+    // What the wallet's page read from the address: who holds it, how much was suggested, where it will lead back to.
+    await wallet("custodian").getByText("exchange", { exact: true }).waitFor({ timeout: 60000 });
+    await wallet("return").getByText(`exchange.${root}`).waitFor({ timeout: 30000 });
+    let accepted = "";
+    if (accept) {
+        const waits = wallet("waiting");
+        await waits.waitFor({ timeout: 30000 });
+        const said = (await waits.innerText()).replace(/\s+/g, " ");
+        expect((await page.locator('button[type="submit"]').filter({ hasText: /^Deposit/ }).count()) === 0, "a deposit is offered while the balance is empty");
+        await waits.getByRole("link").click();
+        await page.locator('[data-testid="waiting-for-you"]').getByRole("button", { name: /^(Agree and accept|Accept)$/ }).click();
+        await page.locator("[data-sonner-toast]").filter({ hasText: "Accepted" }).first().waitFor({ timeout: 60000 });
+        await page.goBack();
+        await waits.waitFor({ state: "detached", timeout: 30000 });
+        accepted = `the wallet said "${said.slice(0, 90)}…", accepted on the token's screen; `;
+    }
+    const field = page.locator("#custody-amount");
+    await field.waitFor({ timeout: 30000 });
+    expect((await field.inputValue()) === amount, `the wallet's amount field holds "${await field.inputValue()}", the link said ${amount}`);
+    const button = page.locator('button[type="submit"]:not([disabled])').filter({ hasText: way === "deposit" ? /^Deposit .* with exchange$/ : /^Withdraw .* from exchange$/ });
+    await button.waitFor({ timeout: 30000 });
+    const label = (await button.innerText()).replace(/\s+/g, " ").trim();
+    await button.click();
+    await wallet("done").waitFor({ timeout: 60000 });
+    const done = (await wallet("done").locator("p").first().innerText()).replace(/\s+/g, " ").trim();
+    const href = await wallet("back").getAttribute("href");
+    expect(href === `${back}&status=${way === "deposit" ? "deposited" : "withdrawn"}`, `the wallet's way back is ${href}`);
+    await wallet("back").click();
+    await page.waitForFunction((h) => location.host === h, `exchange.${root}`, { timeout: 30000 });
+    await ready();
+    // The status in the address proves nothing: the page takes it out of the address and reads the trading balance again.
+    await until("#toast", "Back from your wallet");
+    expect(!new URL(page.url()).searchParams.has("status"), `the address still says ${page.url()}`);
+    return `${accepted}"${label}" -> "${done}"`;
+};
+/** A token's trading balance, as the account dialog of the exchange's page shows it (digits only). */
+const tradingBalance = async (symbol, changedFrom) => {
+    if (!(await page.evaluate(() => document.querySelector("#account-dialog").open))) await page.click("#account-button");
+    await page.waitForFunction(([s, was]) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /\d/.test(r.children[2].textContent) && r.children[2].textContent.trim() !== was), [symbol, changedFrom ?? ""], { timeout: 30000 });
+    const shown = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[2].textContent.trim(), symbol);
+    await page.click("[data-account-close]");
+    return shown;
+};
+
+await step("FUNDING, as a user does it: paid by another account, which WAITS in the wallet until accepted; then the Deposit ticket's link to the wallet's own /deposit page, where the wallet says what waits and where to accept it, the user accepts, comes back, deposits with the wallet's button and returns by the wallet's link; the trading balance is then read again, for both tokens", async () => {
     await page.click("#account-button");
     await until("#balances", details.quote.symbol);
     const before = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => r.children[2].textContent).join(" "));
     expect(!/[1-9]/.test(before), `a new account already has a trading balance: ${before}`);
     const link = await page.evaluate(() => document.querySelector("#balances a")?.href ?? "");
     expect(link.startsWith(`https://tokens2.${root}/token/`), `the wallet cell links to ${link}`);
-    // The wallet's page. (No web page of the wallet has a deposit form for an
-    // exchange yet: the test calls the wallet's plugin there, as that form will.)
-    await page.goto(`https://tokens2.${root}/`);
-    await answerSignIn(A, `tokens2.${root}`);
-    // The account takes the two tokens into its balance (a new account lets a transfer wait), and is paid.
-    await page.evaluate(async ([tokens]) => {
-        const { getSupervisor } = await import("/common/common-lib.js");
-        for (const [token] of tokens) await getSupervisor().functionCall({ service: "tokens2", intf: "settings", method: "setTokenState", params: [token, "accept"] });
-    }, [[[base()], [quote()]]]);
+    await page.click("[data-account-close]");
+    expect((await plugin("offered", { token: base() })) === true && (await plugin("offered", { token: quote() })) === true, "the exchange has not offered the market's tokens");
+    // Paid by another account, outside the browser. A new account lets what it is sent wait.
     push([transfer("maker", base(), own("maker"), own(A), 2 * 10 ** 8), transfer("maker", quote(), own("maker"), own(A), 3 * 10 ** 9)]);
-    const deposited = await page.evaluate(async ([tokens]) => {
-        const { getSupervisor } = await import("/common/common-lib.js");
-        const done = [];
-        for (const [token, amount] of tokens) {
-            await getSupervisor().functionCall({ service: "tokens2", intf: "transfer", method: "deposit", params: [token, "exchange", 16, amount, "page test"] });
-            done.push(`${amount} of #${token}`);
-        }
-        return done;
-    }, [[[base(), amountText(2 * 10 ** 8, details.base.precision)], [quote(), amountText(3 * 10 ** 9, details.quote.precision)]]]);
-    await page.goto(home + `?market=${market}`);
-    await ready();
+    const first = await throughWallet("deposit", base(), amountText(2 * 10 ** 8, details.base.precision), { accept: true });
+    const second = await throughWallet("deposit", quote(), amountText(3 * 10 ** 9, details.quote.precision), { accept: true });
     await page.click("#account-button");
     await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent)), details.quote.symbol, { timeout: 30000 });
     const rows = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => [...r.children].slice(0, 4).map((c) => c.textContent.trim()).join(" | ")));
+    expect(rows.every((r) => /[1-9]/.test(r.split(" | ")[2])), `a trading balance is still empty: ${rows.join(" ;; ")}`);
     // (Nobody else can put funds there: a transfer by another account into what the exchange holds for this one is refused by the token service.)
     let refusedThirdParty = "";
     try {
@@ -259,7 +350,7 @@ await step("FUNDING, as a user does it today: paid by another account into the w
     }
     expect(refusedThirdParty === "refused", "another account's transfer into this account's trading balance was not refused");
     await page.click("[data-account-close]");
-    return `deposited in the wallet: ${deposited.join(", ")}; then ${rows.join(" ;; ")}; another account's transfer into it: refused by the token service`;
+    return `${first} ;; ${second} ;; then ${rows.join(" ;; ")}; another account's transfer into it: refused by the token service`;
 });
 
 await step("SPOT, market: the estimate is the plugin's (receive and minimum), placed, a receipt names its block, and the trading balance moves by its event", async () => {
@@ -440,29 +531,25 @@ await step("THE CHART: price candles drawn from the plugin's bars (and again at 
     return `${candles} candles at 5 s; depth drawn with ${paths} paths`;
 });
 
-await step("DEPOSIT and WITHDRAW are links to the wallet, in the address shape the wallet fixed, and the page says so plainly", async () => {
-    await page.click('[data-ticket="deposit"]');
-    await page.selectOption("#funds-token", String(quote()));
-    await page.fill('#funds-form [name="amount"]', "12.5");
-    const back = encodeURIComponent(`${home}?market=${market}`);
-    const want = `https://tokens2.${root}/deposit?custodian=exchange&kind=16&token=${quote()}&amount=12.5&return=${back}`;
-    await page.waitForFunction((w) => document.querySelector("#funds-link")?.href === w, want, { timeout: 20000 }).catch(() => {});
-    const deposit = await page.evaluate(() => document.querySelector("#funds-link").href);
-    expect(deposit === want, `the deposit link is ${deposit}, wanted ${want}`);
-    const said = await text("#funds-how");
-    expect(said.includes("made in your wallet") && said.includes("does not have that page yet"), `the page says: ${said}`);
-    expect((await plugin("offered", { token: quote() })) === true, "the exchange has not offered the market's quote token");
+await step("WITHDRAW through the wallet's own /withdraw page: the ticket's percent button is the plugin's (of the trading balance) and its link has the wallet's shape; then 12.5 is taken back with the wallet's button, the wallet leads back, and the trading balance is lower by what the chain says", async () => {
     await page.click('[data-ticket="withdraw"]');
     await page.selectOption("#funds-token", String(quote()));
     await page.click('[data-funds-percent="50"]');
     await page.waitForFunction(() => /\d/.test(document.querySelector('#funds-form [name="amount"]')?.value ?? ""), null, { timeout: 20000 });
-    const amount = await page.inputValue('#funds-form [name="amount"]');
-    const wantOut = `https://tokens2.${root}/withdraw?custodian=exchange&kind=16&token=${quote()}&amount=${amount}&return=${back}`;
+    const half = await page.inputValue('#funds-form [name="amount"]');
+    const wantOut = `https://tokens2.${root}/withdraw?custodian=exchange&kind=16&token=${quote()}&amount=${half}&return=${encodeURIComponent(`${home}?market=${market}`)}`;
     await page.waitForFunction((w) => document.querySelector("#funds-link")?.href === w, wantOut, { timeout: 20000 }).catch(() => {});
     const withdraw = await page.evaluate(() => document.querySelector("#funds-link").href);
     expect(withdraw === wantOut, `the withdraw link is ${withdraw}, wanted ${wantOut}`);
-    expect(!deposit.includes("/send") && !withdraw.includes("/send"), "a link to /send");
-    return `${deposit} ;; 50% of ${await text("#funds-available")} = ${amount}`;
+    const of = await text("#funds-available");
+    const said = await text("#funds-how");
+    expect(said.includes("made in your wallet") && said.includes("your wallet’s withdraw page") && !said.includes("does not have that page"), `the page says: ${said}`);
+    const was = await tradingBalance(details.quote.symbol);
+    const visit = await throughWallet("withdraw", quote(), "12.5");
+    const now = await tradingBalance(details.quote.symbol, was);
+    const number = (shown) => Number(shown.replace(/[^\d.]/g, ""));
+    expect(Math.abs(number(was) - number(now) - 12.5) < 1e-9, `the trading balance went from ${was} to ${now}`);
+    return `50% of ${of} = ${half} in the link; ${visit}; trading balance ${was} -> ${now}`;
 });
 
 await step("MARKETS: the list is the plugin's connection; a new market is made from its ticket and opened; a deep link opens a market by its number", async () => {
@@ -538,12 +625,13 @@ await step("the signed-in flow had no 401, no page error, and the page set no re
     expect(errors.length === 0, errors.slice(0, 3).join(" "));
     expect(refusals.length === 0, `401 from ${[...new Set(refusals)].slice(0, 5).join(" ")}`);
     expect((await page.evaluate(() => window.repeatingTimers.length)) === 0, "a repeating timer was set");
-    return `0 responses with status 401 while the exchange's page was open; receipts naming their block: ${receipts.withBlock}, receipts for which the host did not say the block: ${receipts.without}`;
+    // Every command, in order: ms from the click to the receipt on the page, and (in brackets) how long after the receipt before it the click came.
+    const timed = times.map((t) => `${t.label} ${t.took}${t.afterLast != null && t.afterLast < 3000 ? ` [${t.afterLast} after]` : ""} b${t.block}`).join("; ");
+    return `0 responses with status 401 while the exchange's page was open; receipts naming their block: ${receipts.withBlock}, receipts for which the host did not say the block: ${receipts.without}; click to receipt, ms: ${timed}`;
 });
 
-// The node's identity gate, off and on again: the test chain's own setting (on since the chain's boot: tools/page-load/boot-chain.sh).
-const gate = (required) =>
-    execFileSync("curl", ["-sS", "--cacert", path.join(os.homedir(), ".psibase-dev-ca/ca.pem"), "--resolve", `x-http.${root}:127.0.0.1`, "-X", "PUT", `https://x-http.${root}/identity_gate`, "-H", "Content-Type: application/json", "-d", JSON.stringify({ required }), "-o", "/dev/null"], { stdio: ["pipe", "pipe", "pipe"] });
+// The node's identity gate, off and back to what it was: the test chain's own setting (on since the chain's boot: tools/page-load/boot-chain.sh).
+const gate = (required) => curl("-X", "PUT", `https://x-http.${root}/identity_gate`, "-H", "Content-Type: application/json", "-d", JSON.stringify({ required }), "-o", "/dev/null");
 
 await step("WITHOUT the node's gate, a signed-out visitor on a new device: the page loads, says Sign in (top bar and ticket), shows no account's data, and one click goes to the sign-in page", async () => {
     gate(false);
@@ -565,7 +653,7 @@ await step("WITHOUT the node's gate, a signed-out visitor on a new device: the p
         return `shown to a guest: price ${price}, "Sign in"; the click goes to ${at.host}${at.pathname}?app=exchange`;
     } finally {
         await fresh.close();
-        gate(true);
+        gate(gateAtStart);
     }
 });
 
