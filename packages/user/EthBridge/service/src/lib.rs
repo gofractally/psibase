@@ -159,7 +159,9 @@ fn save(c: &Config) {
     audit(c);
     ConfigTable::read_write().put(c).unwrap();
     // Every action that changes the bridge's totals ends here.
-    Wrapper::emit().history().stateChanged(c.reserve, c.escrow, c.active, c.paused);
+    Wrapper::emit()
+        .history()
+        .stateChanged(Audience::public(), c.reserve, c.escrow, c.active, c.paused);
 }
 /// To the account a row is of, and nobody else.
 fn to(owner: AccountNumber) -> Audience {
@@ -167,6 +169,7 @@ fn to(owner: AccountNumber) -> Audience {
 }
 fn batch_changed(b: &Batch) {
     Wrapper::emit().history().batchChanged(
+        Audience::public(),
         b.nonce,
         b.status,
         b.signatures.iter().filter(|s| !s.is_empty()).count() as u8,
@@ -651,8 +654,9 @@ pub mod service {
             .value
     }
 
-    // What a client that shows the bridge follows. Each is small and of
-    // fixed size (an event carries at most 2,048 bytes; a record of
+    // What a client that shows the bridge follows. An event is STREAMED to
+    // the audience that is its first argument (`public` below is who may
+    // query the stored event, another thing). Each is small and of fixed size (an event carries at most 2,048 bytes; a record of
     // bounded size cannot later be given a member of unbounded size).
 
     /// A deposit was credited: to its owner, into what the bridge holds
@@ -674,10 +678,17 @@ pub mod service {
     /// everybody. `signatures`: how many of the three are gathered;
     /// `ready`: its call can be executed on Ethereum.
     #[event(history, public)]
-    pub fn batchChanged(nonce: u64, status: u8, signatures: u8, ready: bool) {}
+    pub fn batchChanged(who: Audience, nonce: u64, status: u8, signatures: u8, ready: bool) {}
     /// The bridge's totals changed: to everybody.
     #[event(history, public)]
-    pub fn stateChanged(reserve: u64, escrow: u64, active: Option<u64>, paused: bool) {}
+    pub fn stateChanged(
+        who: Audience,
+        reserve: u64,
+        escrow: u64,
+        active: Option<u64>,
+        paused: bool,
+    ) {
+    }
 }
 #[cfg(all(test, target_family = "wasm"))]
 mod tests;
