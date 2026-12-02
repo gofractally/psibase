@@ -195,7 +195,7 @@ async fn command(what: String, action: psibase::Action) -> Result<Receipt> {
     let outcome = transaction.submit().await;
     state::request_done(request.clone(), &outcome).await?;
     let applied = outcome?;
-    Ok(Receipt { request: request.id, transaction: applied.id })
+    Ok(Receipt { request: request.id, block: applied.block.as_ref().map(|b| b.number), transaction: applied.id })
 }
 
 /// One command that other apps' plugins add to: recorded as a request; one
@@ -214,7 +214,7 @@ where
     .await;
     state::request_done(request.clone(), &outcome).await?;
     let applied = outcome?;
-    Ok(Receipt { request: request.id, transaction: applied.id })
+    Ok(Receipt { request: request.id, block: applied.block.as_ref().map(|b| b.number), transaction: applied.id })
 }
 
 async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()> {
@@ -893,7 +893,7 @@ impl ApiHandler for Tokens2 {
         state::request_done(request.clone(), &outcome).await?;
         let applied = outcome?;
         Table::<SubName>::new().put(&SubName { tag, name, kind }).await?;
-        Ok(Receipt { request: request.id, transaction: applied.id })
+        Ok(Receipt { request: request.id, block: applied.block.as_ref().map(|b| b.number), transaction: applied.id })
     }
 
     async fn sub_deposit(&self, token: u32, name: String, amount: String) -> Result<Receipt> {
@@ -1277,7 +1277,8 @@ impl ApiHandler for Tokens2 {
         // Nobody is asked: what the user allowed this app is the check.
         let outcome = transaction.submit_under(what).await;
         state::request_done(request.clone(), &outcome).await?;
-        Ok(Receipt { request: request.id, transaction: outcome?.id })
+        let applied = outcome?;
+        Ok(Receipt { request: request.id, block: applied.block.as_ref().map(|b| b.number), transaction: applied.id })
     }
 
     async fn my_permission(&self, token: u32) -> Result<Option<api::StandingPermission>> {

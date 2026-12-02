@@ -234,6 +234,10 @@ pub struct Receipt {
     /// The `Request` this was.
     pub request: u64,
     pub transaction: String,
+    /// The block the transaction is in, where the client said (a
+    /// trailing optional, added later). What the command changed shows in
+    /// the plugin's tables when that block's events have come.
+    pub block: Option<u32>,
 }
 
 /// A payment an app took under a standing permission.
