@@ -61,6 +61,10 @@ if(DEFINED IS_WASM)
     # Their own chain tests, which were run by hand only.
     add_usr_cargo_psibase_test(Nft)
     add_usr_cargo_psibase_test(Symbol)
+    # The exchange holds users' funds: its chain tests (custody against the
+    # token ledger, the matcher, margin, stops, the seeded sequence that sums
+    # its accounts after every action, the first review's cases) run here.
+    add_usr_cargo_psibase_test(Exchange)
 endif()
 
 if(DEFINED IS_WASM)
