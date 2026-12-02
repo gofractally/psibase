@@ -6,7 +6,13 @@ edition.workspace = true
 publish.workspace = true
 [package.metadata.psibase]
 server = "r-exchange"
-data = [{ src = "../ui/dist", dst = "/" }]
+# The exchange's site: its page (../ui/dist), and its client plugin and
+# terminal view (`/client-plugin.wasm`, `/cli.view.wasm`, which the build puts
+# in ../client-plugin/dist).
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
 postinstall = [
     { sender = "exchange", service = "exchange", method = "init", data = {} },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "traded", column = 1 } },
