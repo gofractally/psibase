@@ -1,0 +1,187 @@
+// A psibase transaction as its PACKED BYTES (pssz), for the one check made
+// before a client plugin's transaction is signed (./consent.ts): what is
+// checked is what is signed, read from the bytes, not a description of it.
+//
+// These mirror rust/psibase/src/block.rs (`Tapos`, `Action`, `Claim`,
+// `Transaction`, `SignedTransaction`) and the two actions that keep a
+// payer's fuel up (see FUEL in ./consent.ts). They are verified against
+// bytes the Rust types packed (transaction.test.ts). Reading is STRICT:
+// bytes that are not exactly one such record are an error, never a part.
+import * as psio from "../../../../../../external/psio/js/src/index";
+
+const { record, field, list, optional, nested } = psio;
+const { bytes, utf8, bool, u8, u16, u32, u64, i64 } = psio;
+
+/** An AccountNumber and a MethodNumber are their u64. */
+const account = u64;
+const method = u64;
+
+const Tapos = record("Tapos", { expiration: i64, refBlockSuffix: u32, flags: u16, refBlockIndex: u8 }, { fixed: true });
+const Action = record("Action", { sender: account, service: account, method, rawData: bytes });
+const Claim = record("Claim", { service: account, rawData: bytes });
+const Transaction = record("Transaction", { tapos: Tapos, actions: list(Action), claims: list(Claim) });
+const SignedTransaction = record("SignedTransaction", {
+    transaction: nested(Transaction, { deferred: true }),
+    proofs: list(bytes),
+    subjectiveData: optional(list(bytes)),
+});
+
+/** One action as the chain reads it: the sender, the service and the method by their NUMBERS (compare with `accountNumber`, `methodNumber`). */
+export type PackedAction = { sender: bigint; service: bigint; method: bigint; data: Uint8Array };
+export type Tapos = { /** Seconds since the epoch. */ expiration: bigint; refBlockSuffix: number; flags: number; refBlockIndex: number };
+
+// An account's name as psibase::AccountNumber (rust/psibase_names:
+// NameEncoder<10> over 36 regular characters): the same arithmetic as
+// sign-in/account-keys.ts `accountNumber`, kept here so that this file
+// stands alone (it is to move with the check). Verified against numbers
+// the Rust type gave (transaction.fixture.json).
+const MAX_LEN = 10;
+const REGULAR = 36n;
+const tail = (() => {
+    const t = [{ withSep: 1n, withoutSep: 0n }];
+    for (let i = 1; i < MAX_LEN; ++i) {
+        const withoutSep = REGULAR * t[i - 1].withSep;
+        t.push({ withoutSep, withSep: t[i - 1].withoutSep + withoutSep + 1n });
+    }
+    return t;
+})();
+const charIndex = (ch: string): bigint => {
+    if (ch === "-") return 0n;
+    if (ch >= "0" && ch <= "9") return BigInt(ch.charCodeAt(0) - 48 + 1);
+    if (ch >= "a" && ch <= "z") return BigInt(ch.charCodeAt(0) - 97 + 11);
+    return -1n;
+};
+/** An account's name as its number; undefined: not an account's name (lowercase letters, digits, single hyphens inside, 10 at most). */
+export const accountNumber = (name: string): bigint | undefined => {
+    if (typeof name !== "string" || name.length === 0 || name.length > MAX_LEN) return undefined;
+    let result = 0n;
+    let maxlen = MAX_LEN;
+    let allowsSep = false;
+    let allowsEnd = true;
+    for (const ch of name) {
+        const idx = charIndex(ch);
+        if (maxlen === 0 || idx < 0n || (idx === 0n && !allowsSep)) return undefined;
+        if (allowsEnd) result += 1n;
+        if (idx !== 0n) {
+            result += (idx - 1n) * tail[maxlen - 1].withSep;
+            if (allowsSep) result += tail[maxlen - 1].withoutSep;
+        }
+        allowsEnd = allowsSep = idx !== 0n;
+        --maxlen;
+    }
+    if (!allowsEnd) return undefined;
+    return result << 8n;
+};
+/** A method's name as its number (the chain's MethodNumber). */
+export const methodNumber = (name: string): bigint => psio.methodToNumber(name);
+
+/**
+ * The packed `Transaction` of these actions. `tapos` and the claims are
+ * the signer's to fill (the key store's, later the vault's); a check made
+ * before they are known packs none, and the check reads neither.
+ */
+export const packTransaction = (
+    actions: { sender: string | bigint; service: string | bigint; method: string | bigint; data: Uint8Array }[],
+    tapos: Tapos = { expiration: 0n, refBlockSuffix: 0, flags: 0, refBlockIndex: 0 },
+): Uint8Array => {
+    const number = (account: string | bigint) => {
+        const n = typeof account === "bigint" ? account : accountNumber(account);
+        if (n === undefined) throw new Error(`not an account: ${account}`);
+        return n;
+    };
+    return Transaction.encodeChecked({
+        tapos,
+        actions: actions.map((a) => ({
+            sender: number(a.sender),
+            service: number(a.service),
+            method: typeof a.method === "bigint" ? a.method : methodNumber(a.method),
+            rawData: a.data,
+        })),
+        claims: [],
+    });
+};
+
+/** The actions of a packed `Transaction`, in order. Throws on bytes that are not exactly one. */
+export const actionsOf = (packed: Uint8Array): PackedAction[] => {
+    if (!Transaction.validate(packed).ok) throw new Error("not a packed transaction");
+    const tx = Transaction.decode(packed);
+    // Canonical only: bytes that read as a transaction but are not what packing it gives are refused.
+    const again = Transaction.encodeChecked(tx);
+    if (again.length !== packed.length || again.some((b: number, i: number) => b !== packed[i])) throw new Error("not a packed transaction in its one form");
+    return tx.actions.map((a: { sender: bigint; service: bigint; method: bigint; rawData: Uint8Array }) => ({
+        sender: a.sender,
+        service: a.service,
+        method: a.method,
+        data: a.rawData,
+    }));
+};
+
+/** The packed `Transaction` inside a packed `SignedTransaction` (what was hashed and signed). Throws on bytes that are not one. */
+export const transactionOfSigned = (packed: Uint8Array): Uint8Array => {
+    if (!SignedTransaction.validate(packed).ok) throw new Error("not a packed signed transaction");
+    return SignedTransaction.decode(packed).transaction as Uint8Array;
+};
+
+/** A packed `SignedTransaction` of a packed `Transaction` and its proofs. */
+export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Array[]): Uint8Array =>
+    SignedTransaction.encodeChecked({ transaction, proofs, subjectiveData: null });
+
+// ---- the arguments of the two fuel actions ----
+
+const Address = record("Address", { trustee: account, beneficiary: account, kind: u8, tag: utf8 });
+const Quantity = record("Quantity", { value: u64 });
+/** tokens2 `transfer(token_id, from, to, amount, memo, data, requireAck)` (packages/user/Tokens2/service/src/lib.rs). */
+const TransferArgs = record("transfer", {
+    token_id: u32,
+    from: Address,
+    to: Address,
+    amount: Quantity,
+    memo: field(utf8, { max: 80 }),
+    data: bytes,
+    requireAck: bool,
+});
+
+export type Transfer = {
+    token: number;
+    from: { trustee: bigint; beneficiary: bigint; kind: number; tag: string };
+    to: { trustee: bigint; beneficiary: bigint; kind: number; tag: string };
+    amount: bigint;
+    memo: string;
+    data: Uint8Array;
+    requireAck: boolean;
+};
+
+/** tokens2's `transfer` arguments from their bytes; undefined: not exactly those. */
+export const transferOf = (data: Uint8Array): Transfer | undefined => {
+    try {
+        if (!TransferArgs.validate(data).ok) return undefined;
+        const a = TransferArgs.decode(data);
+        // Canonical only: bytes that read as these arguments but are not what packing them gives are refused.
+        const again = TransferArgs.encodeChecked(a);
+        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
+        const address = (x: { trustee: bigint; beneficiary: bigint; kind: number; tag: string }) => ({
+            trustee: x.trustee,
+            beneficiary: x.beneficiary,
+            kind: x.kind,
+            tag: x.tag,
+        });
+        return { token: a.token_id, from: address(a.from), to: address(a.to), amount: a.amount.value, memo: a.memo, data: a.data, requireAck: a.requireAck };
+    } catch {
+        return undefined;
+    }
+};
+
+/** The arguments of an action that has none, as `psio::to_pssz(&())` packs them: one zero byte. */
+export const NO_ARGUMENTS = Uint8Array.of(0);
+
+/** tokens2's `transfer` arguments packed (what `transferOf` reads). */
+export const packTransfer = (t: Transfer): Uint8Array =>
+    TransferArgs.encodeChecked({
+        token_id: t.token,
+        from: t.from,
+        to: t.to,
+        amount: { value: t.amount },
+        memo: t.memo,
+        data: t.data,
+        requireAck: t.requireAck,
+    });
