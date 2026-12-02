@@ -22,6 +22,8 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
     const waits: number[] = [];
     const replies: { id: number; method: string; json: string }[] = [];
     let next = 0;
+    /** The node's head as `headStamp` answers it, turn by turn (the last one again), and what was asked and sent. */
+    const extra = { heads: [0] as number[], stamps: 0, submits: 0 };
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
@@ -34,7 +36,8 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
         query: async () => {
             throw new Error("a plugin's read is not made unstamped");
         },
-        submit: async (_request: SubmitRequest) => submitted,
+        submit: async (_request: SubmitRequest) => (++extra.submits, submitted),
+        headStamp: async () => (++extra.stamps, extra.heads[Math.min(extra.stamps - 1, extra.heads.length - 1)] ?? 0),
         enteredAs: async () => "alice",
         now: () => 0,
         // (No time passes in the test: what is waited is counted.)
@@ -60,7 +63,7 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
         return { method: found.method, value: JSON.parse(found.json) };
     };
     const page = (app: string, root: number) => inner.open.set(root, { channel: { app, send: () => undefined }, id: 1 });
-    return { call, answerTo, reads, waits, page };
+    return { call, answerTo, reads, waits, page, extra };
 };
 const request = { content_type: "application/graphql", body: toHex(text("{ balances }")) };
 const waitsToAskAgain = (waits: number[]) => waits.filter((ms) => ms === ASK_AGAIN.ms).length;
@@ -198,5 +201,66 @@ describe("a service the host does not have", () => {
         const got = await h.answerTo(h.call("read_through_time", { request }));
         expect(got).toEqual({ method: "error", value: "no such method: read_through_time" });
         expect(UNKNOWN_METHOD).toBe("no such method: ");
+    });
+});
+
+describe("the floor holds for a WRITE: a transaction is not sent while the node's head is below the block of the one before", () => {
+    const send = (h: ReturnType<typeof made>) => {
+        h.page("tokens2", 7);
+        return h.call("submit", { actions: [{ service: "tokens2", method: "transfer", data: "010203" }] });
+    };
+    it("the first transaction of a session asks nothing", async () => {
+        const h = made([], { id: "", block: 60 });
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 1 });
+    });
+    it("the next one right after the receipt: the head is asked for until it is at that block, and only then is it sent", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [59, 59, 60];
+        await h.answerTo(send(h));
+        const second = send(h);
+        // (While the head is asked for, nothing more has been sent.)
+        expect(h.extra.submits).toBe(1);
+        expect((await h.answerTo(second)).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
+        expect(waitsToAskAgain(h.waits)).toBe(2);
+    });
+    it("normally one request: the head is already there when it is asked", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [60];
+        await h.answerTo(send(h));
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 1, submits: 2 });
+        expect(waitsToAskAgain(h.waits)).toBe(0);
+    });
+    it("NO request when a stamp at or above the floor was already seen (a read after the receipt)", async () => {
+        const h = made([{ body: text("after"), block: 61, id: ID }], { id: "", block: 60 });
+        await h.answerTo(send(h));
+        await h.answerTo(h.call("read", { request }));
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 2 });
+    });
+    it("a receipt that named no block gave the reply's own stamp: the head was there, nothing is asked", async () => {
+        const h = made([], { id: "", block: 0, floor: 60 });
+        await h.answerTo(send(h));
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 0, submits: 2 });
+    });
+    it("at the bound it FAILS as the host's (the node has not reached the block), it was not sent, and nothing is re-sent", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [59];
+        await h.answerTo(send(h));
+        const got = await h.answerTo(send(h));
+        expect(got.method).toBe("error");
+        expect(String(got.value)).toMatch(/^host: the node has not reached block 60.*last seen at block 59.*not sent/);
+        expect(h.extra.submits).toBe(1);
+        expect(h.extra.stamps).toBe(ASK_AGAIN.times);
+    });
+    it("a head that cannot be learned is not taken for reached", async () => {
+        const h = made([], { id: "", block: 60 });
+        h.extra.heads = [0, 0, 60];
+        await h.answerTo(send(h));
+        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
     });
 });

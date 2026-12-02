@@ -130,6 +130,8 @@ export type HostDeps = {
     read(app: string, contentType: string, body: Uint8Array): Promise<Stamped>;
     /** The host's OWN question, stamped the same way; a refusal of it does not put the user's sign-in in doubt. */
     stamped(app: string, contentType: string, body: Uint8Array): Promise<Stamped>;
+    /** The block the node's head is at now: the stamp of the cheapest answer there is. 0: it could not be learned. */
+    headStamp(): Promise<number>;
     /** Signs and pushes; resolves when APPLIED, with the block it was applied in where the node said. Rejects with a failure's text. */
     submit(request: SubmitRequest): Promise<Submitted>;
     socket: Omit<EventSocketDeps, "token" | "setTimeout">;
@@ -521,7 +523,9 @@ export class ClientHost {
                 // THE CHECK, on the bytes: consent.ts. It is made again by
                 // the frame that signs and by the key store's side.
                 return void settle(
-                    checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores())
+                    // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
+                    this.reachedFloor()
+                        .then(() => checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores()))
                         .then(() => this.deps.submit(request))
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
@@ -529,6 +533,8 @@ export class ClientHost {
                             const number = whole(block);
                             const from = number || whole(floor);
                             if (from > this.floor) this.floor = from;
+                            // (A reply that names no block gave its own stamp: the node's head was there.)
+                            if (!number) this.saw(from);
                             // `Applied { id, block }`: the block has no id yet (it is not finished when the node answers).
                             return { id, block: number ? { number, id: "" } : null };
                         }),
@@ -623,6 +629,43 @@ export class ClientHost {
      * (`ASK_AGAIN`); then it is given as it is, and its stamp says so. An
      * answer with no stamp is taken as it is. (clpsi's `read_at_least`.)
      */
+    /** The highest block the node has been SEEN at: a read's stamp, a subscription's answer, the head on the event socket. */
+    private seen = 0;
+    private saw(block: number) {
+        if (Number.isSafeInteger(block) && block > this.seen) this.seen = block;
+    }
+
+    /**
+     * Resolves when the node's head has been seen at or above the session's
+     * floor, the block of its own last applied transaction. A receipt
+     * names the block its transaction is IN while that block is still being
+     * produced, and the node tries the next transaction against its last
+     * HEAD: sent at once, a transaction that depends on the one before is
+     * refused for a state that does not have it yet. So it is not sent
+     * until the head is there. Nothing is asked when a stamp at or above the
+     * floor has been seen already (a read, an event). Otherwise the head is
+     * awaited as `read_at` awaits a block (`ASK_AGAIN`): while the event
+     * socket is live its block events say it, with no request; without one
+     * (and when the socket has said nothing for four turns) the node is
+     * asked for a stamp (`deps.headStamp`: one small request of the
+     * supervisor's own origin). At the bound it REJECTS, with the kind
+     * `host`: the transaction was not tried, and nothing is re-sent blind.
+     */
+    private async reachedFloor(): Promise<void> {
+        for (let asked = 0; this.floor > this.seen; ++asked) {
+            if (this.ended) throw new Error(failure("host", "the session ended"));
+            if (asked >= ASK_AGAIN.times)
+                throw new Error(
+                    failure(
+                        "host",
+                        `the node has not reached block ${this.floor}, in which this session's last transaction was applied (it was last seen at block ${this.seen}): this transaction was not sent`,
+                    ),
+                );
+            if (this.head === 0 || asked >= 4) this.saw(await this.deps.headStamp().catch(() => 0));
+            if (this.floor > this.seen) await new Promise<void>((resolve) => this.deps.setTimeout(resolve, ASK_AGAIN.ms));
+        }
+    }
+
     private async readAtLeast(app: string, request: { content_type: string; body: string }, atLeast: number): Promise<Stamped> {
         const body = fromHex(request.body);
         let answer = await this.deps.read(app, request.content_type, body);
@@ -631,6 +674,7 @@ export class ClientHost {
             await new Promise<void>((resolve) => this.deps.setTimeout(resolve, ASK_AGAIN.ms));
             answer = await this.deps.read(app, request.content_type, body);
         }
+        this.saw(answer.block);
         return answer;
     }
 
@@ -662,6 +706,7 @@ export class ClientHost {
                 },
                 head: (block) => {
                     this.head = block;
+                    this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const sub of [...this.subs.values()])
                         if (sub.answered !== undefined && block > sub.answered)
@@ -678,6 +723,7 @@ export class ClientHost {
                         return this.fail(sub.call, failure("refused", `the node refused the query (${status}): ${text}`));
                     }
                     sub.answered = block;
+                    this.saw(block);
                     this.failedSubs.delete(sub.app);
                     this.reply(sub.call, "next", { block, answer: toHex(body), events: [] });
                 },

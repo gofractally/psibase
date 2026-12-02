@@ -362,6 +362,30 @@ await step("that first transaction, and only it, loaded the legacy path into the
     return `${files} supervisor and plugin files so far; the next transaction fetched none`;
 });
 
+await step("two transactions back to back, the second depending on the first: a sub-account is made with an amount, and that amount is withdrawn from it as soon as the first receipt is in (the host waits for the node's head to reach the first's block: not refused, not re-sent)", async () => {
+    // A receipt names the block its transaction is IN while that block is still being produced, and the
+    // node tries the next transaction against its last head: sent at once, the withdrawal would be tried
+    // on a state that has no such sub-account. (The Exchange page's "limit order, then cancel" is this.)
+    const name = `e2e${Date.now() % 100000}`;
+    const from = pushes.length;
+    const result = await page.evaluate(async (name) => {
+        const began = performance.now();
+        const first = await window.plugin.attempt("create_sub_account", { token: 1, name, amount: "0.2500", keep_when_empty: true });
+        const between = performance.now();
+        const second = first.ok ? await window.plugin.attempt("sub_withdraw", { token: 1, name, amount: "0.2500" }) : undefined;
+        return { first, second, firstMs: Math.round(between - began), secondMs: Math.round(performance.now() - between) };
+    }, name);
+    console.log(`TIMING two dependent transactions back to back: the first ${result.firstMs} ms, the second (given at once, sent when the head reached the first's block) ${result.secondMs} ms`);
+    expect(result.first.ok, `the first failed: ${JSON.stringify(result.first.error)}`);
+    expect(result.second.ok, `the second, given right after the first's receipt, failed: ${JSON.stringify(result.second.error)}`);
+    const [a, b] = [result.first.value, result.second.value];
+    expect(Number.isInteger(a.block) && Number.isInteger(b.block) && b.block > a.block, `the receipts' blocks are ${a.block} and ${b.block}`);
+    // Exactly two were pushed: nothing was refused and sent again.
+    const sent = pushes.slice(from);
+    expect(sent.length === 2, `${sent.length} transactions were pushed for the two commands`);
+    return `blocks ${a.block} then ${b.block}; the second took ${result.secondMs} ms from its call to its receipt`;
+});
+
 await step("a send the chain refuses rejects with the reason, and nothing changes", async () => {
     const r = await page.evaluate(async () => {
         const a = await window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false });

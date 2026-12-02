@@ -95,6 +95,13 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         // The host's own question (the network's name): a refusal of it fails that question and
         // does not put the user's sign-in in doubt (a guest without a token is refused it).
         stamped: (app, contentType, body) => post(app, contentType, body, false),
+        // The node stamps every answer with its head (`Psibase-Block`): the chain id at the supervisor's
+        // own origin is the smallest there is, needs nobody's token and, from here, no preflight.
+        headStamp: async () => {
+            const res = await fetch(env.sibling("supervisor", "/common/chainid"), { cache: "no-store" });
+            const block = Number(res.headers.get("Psibase-Block") ?? 0);
+            return res.ok && Number.isSafeInteger(block) && block > 0 ? block : 0;
+        },
         submit: env.submit,
         socket: {
             codec: socketCodec,

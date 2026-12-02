@@ -952,7 +952,15 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   and `Psibase-Block-Id`; `host.read_at(query, block)` asks again while the node answers below
   that block (34 times, 300 ms apart, about 10 s; then the answer is given as it is and its
   stamp says so); `query`, `read` and `read_at` are never answered below the block of the
-  session's own last applied transaction. *A host transaction waits for application, not
+  session's own last applied transaction. *That floor holds for a write too:* a receipt
+  names the block its transaction is in while that block is still being produced, and the
+  node tries the next transaction against its last head, so a transaction that depends on
+  the one before would be refused for a state that does not have it yet; the host does not
+  send one until it has seen the node's head at or above the floor (nothing is asked when a
+  read or an event already showed it; otherwise the event socket's blocks say it, or one
+  small stamped request of the supervisor's own origin, asked again as `read_at` asks, and
+  at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
+  blind from the browser. *A host transaction waits for application, not
   for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
   the transaction is in a block; finality is a later status), and that is the reply on
   which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read
