@@ -274,9 +274,9 @@ is that commit). Fall-back point: `415446fab`.
 |---|---|---|
 | H1 | `git merge rust-node-http`; `psinode-http` depends on `psinode-options`; both workspaces build; offline tests of every side | done (merge commit): 3 list conflicts; node workspace offline: psinode 22, psinode-http 21, psinode-native 52 (12 unit + 12 sockets/watchdog new), replay 5, vm 37 |
 | H2 | HTTP server in the run loop: `Executor` on the node thread, local services installed, listeners from the real options | code done in the merge commit (`psinode/src/http.rs`; `psinode_http::start_on`, `Node::turn`, `HttpConfig::extra_get`); smoke test on an empty database: local services installed, `/native/admin/status` answered through x-admin, SIGTERM 0.15 s. Live acceptance pending |
-| H3 | watchdog and sockets live in the syncing node | by construction (`psinode_http::node::Node::new` puts them into the fork database's `SystemContext`); live runs pending |
-| H4 | acceptance: offline, `http_diff.py` (stopped state, then while following), `sync_live.py` five phases with HTTP, SIGTERM with open connections | not started |
-| H5 | NOTES.md: the merged state, the next tasks (T23, T20, T26) | not started |
+| H3 | watchdog and sockets live in the syncing node | done: `psinode_http::node::Node::new` puts them into the fork database's `SystemContext`; every live phase ran with them |
+| H4 | acceptance: offline, `http_diff.py` (stopped state, then while following), `sync_live.py` five phases with HTTP, SIGTERM with open connections | done: see "HTTP merge, runs" below |
+| H5 | NOTES.md: the merged state, the next tasks (T23, T20, T26) | done: "The HTTP server in the node", "Results of the HTTP merge", "What the next tasks need"; `doc/rust-node-review-notes.md` |
 
 Judgment calls of the HTTP merge:
 
@@ -322,3 +322,55 @@ HTTP merge, runs:
   equal (4.0 s). Log: `/tmp/psinode-rs-integ-build/http-diff-2.log`.
 * next: `sync_live.py --phase http` (the corpus while both follow a live
   producer), then single, bad, cluster, through, kill with HTTP listening.
+* `sync_live.py --phase http` (unified binary, the corpus twice, while a
+  C++ follower and the Rust node follow a producer from block 21 to 135):
+  PASSED, 4 checks. 716 of 726 answers alike; 614 name a block, 92
+  different blocks named; 31 requests sent again (heads differed); the 10
+  that differ: 6 = the 3 PSSZ wordings twice, 4 = `GET /peers` twice in two
+  forms (the Rust node's x-peers lists no peer). SIGTERM with 5 open
+  connections (one half a request) and requests in flight: status 0 in
+  0.15 s (first run).
+* running: single, bad, cluster, through, kill with HTTP listening
+  (`/tmp/psinode-rs-integ-build/live2-*.log`, `all2.log`).
+* single with HTTP listening and local services installed: PASSED, 32 of
+  32. State still byte-identical: 395 ids, 1,500 rows (1,005 + 495) for
+  rs1 and rs2, also read by the C++ psitest; `create-snapshot` identical
+  (39,454,555 bytes). Catch-up 189 blocks in 28.9 s; lag 0; 4 stops, the
+  longest 0.26 s.
+* bad with HTTP: PASSED, 34 of 34; 5 stops, the longest 0.14 s.
+* cluster with HTTP: PASSED, 17 of 17: 89 ids, the same 56 commits, 1,041 rows byte-identical; 2 stops, the longest 0.20 s.
+* through with HTTP: PASSED, 7 of 7: 220 blocks, 1,267 rows byte-identical; slowest of 407 writes 0.13 s; SIGTERM 0.13 s.
+* kill with HTTP (seed 20261204): PASSED, 22 of 22: 20 SIGKILLs (one during the installation of the local services, before the node answered), 20 recoveries, never behind; 278 ids, 1,345 rows byte-identical for both modes, also read by the C++ psitest.
+* `http_diff.py`, stopped state, unified binary, no peer on either side
+  while comparing (the Rust node syncs from the C++ follower, then is
+  started again without the peer):
+  - on the kept capture of the first run: 445 of 449; the 3 PSSZ wordings
+    and `GET /common/common-lib.js` on x-admin (224,625 bytes on the C++
+    node, 227,698 on the Rust node). Cause: another session rebuilt
+    `XAdmin.psi`, `XCommonApi.psi`, `CommonApi.psi` in the build tree at
+    07:47, between the C++ node's installation of its local services
+    (07:29) and the Rust node's (07:56). Not the node's.
+  - on a fresh capture (`/tmp/psinode-rs-integ-http2`): **446 of 449**, the
+    3 known PSSZ wordings. `/tmp/psinode-rs-integ-build/http-diff-4.log`.
+* next: offline tests of every side with the final code, clippy, notes,
+  review notes, commit.
+* offline, final code: `rust/` 159 passed (12 ignored); node workspace:
+  psinode 22, psinode-http 21, psinode-native 53, psinode-replay 5,
+  psinode-vm 37 (1 ignored); capture replays 7 of 7 (228 s); clippy clean
+  (psinode, psinode-http, psinode-native, psinode-options, psinode-config,
+  psinode-storage).
+* `psinode-http/tests/data/recorded-unbooted.json` recorded again
+  (`http_diff.py --record-unbooted`): the test reads the node-local
+  services from the build tree, where another session rebuilt `XAdmin.psi`
+  and `XCommonApi.psi` at 07:47; 1 exchange of 413 changed (`GET
+  /common/common-lib.js` on x-admin). It passed before that rebuild with
+  the old record and passes after it with the new one.
+
+**State: the HTTP merge is complete and committed.** The binary that ran
+every live phase above was built at 07:30 from the sources of commit
+`8b73ac3e3`; nothing under `src/` changed after it. Open, in the order
+they matter: `GET /peers` is empty on the Rust node (T20); queries on the
+execution thread; a configuration change through x-admin is not applied;
+subjective state not compared with a C++ node's. `NOTES.md`, "What the
+next tasks need", has T23, T20 and T26 (what the merge of
+`rust-node-snapshot` will touch).

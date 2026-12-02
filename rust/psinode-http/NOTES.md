@@ -56,14 +56,24 @@ already except what `rust/psinode` brings (below): `tokio` 1.54.1 (`rt`,
 `psinode-net`), `futures-util`, `serde_json`, `zip` 9.8.1 (`deflate`, as
 `rust/psibase`); dev: `tempfile`, `sha2`.
 
-`psinode-http` depends on `rust/psinode` (a member of `rust/`) for one
-thing: the test binary reads the C++ command line with it and builds the
-`HostConfigRow` document a C++ node started the same way publishes. That
-added 18 packages to `rust/psinode-vm/Cargo.lock` (`psinode`,
-`psinode-config`, `psinode-prover`, `psinode-http` and `psinode-prover`'s
-pinned crypto crates: `k256`, `aes-gcm`, `scrypt`, ...), resolved offline;
-no existing entry changed. The library itself takes the row from its
-caller (`Options::host_config`), so the node binary decides.
+`psinode-http` depends on `rust/psinode-options` (a member of `rust/`) for
+one thing: the test binary reads the C++ command line with it and builds
+the `HostConfigRow` document a C++ node started the same way publishes.
+(Until the merge into the node it named `rust/psinode`, which was that
+crate then; `rust/psinode` is the node now and depends on this crate.) The
+library itself takes the row from its caller (`Options::host_config`), so
+the node binary decides.
+
+**In the node** (`rust/psinode/src/http.rs`; `rust/psinode/NOTES.md`, "The
+HTTP server in the node"): the node's run loop is the execution thread, so
+it does not call `start` and `Node::run`. Three things were added for it:
+`start_on` (`x-http::startSession` and the listeners, with the caller's
+`Executor`), `Node::turn` (what `Node::run` does between two jobs, for a
+caller with a loop of its own), and `HttpConfig::extra_get` (targets under
+`/native/` that the C++ does not have, looked at after every C++ target:
+the node's status report). `psinode-http-serve` stays as the test binary of
+this crate's own tests; `live/http_diff.py` takes the node's binary with
+`PSINODE_HTTP_RS=<psinode-rs>`.
 
 ### Why not hyper
 

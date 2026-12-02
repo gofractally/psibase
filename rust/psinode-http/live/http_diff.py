@@ -389,11 +389,12 @@ class RustNode:
             args = [self.unified, self.dir, '-l', self.sock]
             for host in hosts:
                 args += ['--host', host]
-            args += list(extra) + ['--peer', peer, '--artifacts', artifacts, '--reconnect-seconds', '2']
+            args += list(extra) + ['--artifacts', artifacts, '--reconnect-seconds', '2']
             self.head = head
             self.logfile = open(log, 'w')
-            self.child = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                          stderr=self.logfile)
+            self.args, self.env, self.peer = args, env, peer
+            self.child = subprocess.Popen(args + ['--peer', peer], env=env, stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=self.logfile)
             return
         binary = os.environ.get('PSINODE_HTTP_SERVE',
                                 os.path.join(REPO, 'rust', 'psinode-vm', 'target', 'debug', 'psinode-http-serve'))
@@ -440,6 +441,22 @@ class RustNode:
                     try:
                         resp = exchange(self.sock, request('GET', '/native/admin/rs/status', 'x-admin.' + ROOT), 20)
                         last = json.loads(bytes.fromhex(resp['body']))['head']['blockNum']
+                        if last >= self.head and self.peer and os.environ.get('PSINODE_HTTP_RS_KEEP_PEER'):
+                            return
+                        if last >= self.head and self.peer:
+                            # It has the chain. Started again without the
+                            # peer, so that neither node has a peer while
+                            # they are compared (x-peers on the Rust node
+                            # does not know the node's own connections, and
+                            # the C++ node would list the Rust node).
+                            self.child.terminate()
+                            self.child.wait(timeout=20)
+                            os.remove(self.sock) if os.path.exists(self.sock) else None
+                            self.peer = None
+                            self.child = subprocess.Popen(self.args, env=self.env, stdin=subprocess.DEVNULL,
+                                                          stdout=subprocess.DEVNULL, stderr=self.logfile)
+                            time.sleep(1.0)
+                            continue
                         if last >= self.head:
                             return
                     except Exception:
