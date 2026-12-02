@@ -19,7 +19,7 @@
 //     live", and the next attempt waits 30 to 60 s;
 //   - the chain switched forks (`EventsReset`), or the node no longer keeps
 //     the blocks since the answer (`EventsGap`): the socket stays.
-import { BLOCK_EVENT_BIT, type Codec, KIND_UI } from "../live/psio";
+import { BLOCK_EVENT_BIT, type Codec, KIND_UI } from "./codec";
 
 export type SocketState =
     | { status: "connecting" }

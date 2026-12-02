@@ -195,6 +195,54 @@ await step("loaded again, the page is live as the user and answered (the token i
     return `${requests.length} requests in all, ${legacyPluginRequests().length} of them legacy plugin files`;
 });
 
+await step("a second tab of the same user is served by the SAME host: one session, and an event of the plugin reaches both", async () => {
+    const other = await context.newPage();
+    watch(other);
+    await harness("tokens2", other);
+    const [mine, theirs] = [await page.evaluate(() => window.live()), await other.evaluate(() => window.live())];
+    expect(theirs.status === "live" && theirs.user === A, `the second tab's state is ${JSON.stringify(theirs)}`);
+    expect(mine.session === theirs.session, `two hosts: sessions ${mine.session} and ${theirs.session}`);
+    await other.evaluate(() => (window.events.length = 0));
+    await page.evaluate(() =>
+        window.plugin.call("send", { token: 1, to: "prod", amount: "0.5000", memo: "seen in both tabs", require_ack: false }),
+    );
+    await other.waitForFunction(
+        () => window.events.some((e) => e.name === "balance_changed" && e.args.balance.amount === "98.0000"),
+        null,
+        { timeout: 20000 },
+    );
+    await other.close();
+    // The first tab goes on when the second is gone.
+    const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
+    expect(got.edges.find((e) => e.node.token.id === 1)?.node.amount === "98.0000", "the first tab's balance is not 98.0000");
+    return `session ${mine.session}`;
+});
+
+await step("the host's tables can be deleted while a tab's host holds them open: the deletion completes at once, and the host goes on", async () => {
+    // What `clearHostState()` does last (src/host/storage-keys.ts), from a
+    // second tab's supervisor frame, while this tab's host has the database
+    // open. A host that did not close its connection when told would block it.
+    const other = await context.newPage();
+    await other.goto(`https://supervisor.${root}/password-field-test.html`);
+    const took = await other.evaluate(
+        () =>
+            new Promise((resolve) => {
+                const began = performance.now();
+                const request = indexedDB.deleteDatabase("psibase-client-plugin-tables");
+                request.onsuccess = () => resolve(Math.round(performance.now() - began));
+                request.onerror = () => resolve(-1);
+                setTimeout(() => resolve(-2), 5000);
+            }),
+    );
+    await other.close();
+    expect(took >= 0, took === -2 ? "the deletion was still blocked after 5 s" : "the deletion failed");
+    // The plugin's persistent tables are read and written again afterwards.
+    await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
+    const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
+    expect(got.edges.length > 0, "the plugin no longer answers");
+    return `deleted in ${took} ms`;
+});
+
 await step("a page of another app reaches that app's plugin, not tokens2's", async () => {
     await harness("symbol");
     const state = await page.evaluate(() => window.live());
@@ -220,7 +268,7 @@ await step("an app with no client plugin: the state says so and a call is `unava
 
 await step("the wallet's own page (the legacy path) still shows the balance", async () => {
     await page.goto(`https://tokens2.${root}/`);
-    await page.waitForFunction(() => document.body.innerText.includes("98.5"), null, { timeout: 60000 });
+    await page.waitForFunction(() => /98\.[05]/.test(document.body.innerText), null, { timeout: 60000 });
 });
 
 console.log(failed ? `${failed} FAILED` : "all passed");

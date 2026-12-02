@@ -170,8 +170,25 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
         (opened ??= new Promise<IDBDatabase>((resolve, reject) => {
             const request = idb.open(HOST_TABLES_DB, 1);
             request.onupgradeneeded = () => request.result.createObjectStore(ROWS);
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const made = request.result;
+                // Somebody is deleting the database (`clearHostState`: the
+                // browser is being signed out) or changing it: this
+                // connection is closed AT ONCE, so that they are not held
+                // up, and the next call opens what is there then. What the
+                // tables held is gone; a plugin reads them again when it
+                // next asks.
+                made.onversionchange = () => {
+                    made.close();
+                    opened = undefined;
+                };
+                made.onclose = () => (opened = undefined);
+                resolve(made);
+            };
+            request.onerror = () => {
+                opened = undefined;
+                reject(request.error);
+            };
         }));
     const done = <T>(request: IDBRequest<T>) =>
         new Promise<T>((resolve, reject) => {

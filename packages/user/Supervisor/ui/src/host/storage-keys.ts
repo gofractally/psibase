@@ -22,36 +22,14 @@ export const HOST_IDENTITY_KEY = "psibase.client-host.identity.v1";
 export const HOST_TABLES_DB = "psibase-client-plugin-tables";
 
 const ROWS = "rows";
+/** How long the removal of the database is waited for after its rows are gone. */
+const DELETE_WAIT_MS = 2000;
 
-/**
- * With no argument: removes everything the host keeps for this browser
- * (sign-out of the browser; a change of the network's chain id).
- * With an app: removes only what is kept for that app, its tables' rows of
- * every user and network (sign-out of one account in one app).
- * Resolves when it is gone; never rejects (what cannot be removed is
- * reported to the console).
- */
-export const clearHostState = async (app?: string): Promise<void> => {
-    try {
-        globalThis.localStorage?.removeItem(HOST_IDENTITY_KEY);
-    } catch (e) {
-        console.error("client host: an old record could not be removed:", e);
-    }
-    const idb = globalThis.indexedDB;
-    if (!idb) return;
-    if (app === undefined)
-        return new Promise<void>((resolve) => {
-            try {
-                const request = idb.deleteDatabase(HOST_TABLES_DB);
-                request.onsuccess = request.onerror = request.onblocked = () => resolve();
-            } catch (e) {
-                console.error("client host: the plugins' tables could not be removed:", e);
-                resolve();
-            }
-        });
-    return new Promise<void>((resolve) => {
+/** The store's rows, all or one app's, removed in one transaction. Never rejects. */
+const removeRows = (idb: IDBFactory, app?: string) =>
+    new Promise<void>((resolve) => {
         const failed = (e: unknown) => {
-            console.error(`client host: ${app}'s tables could not be removed:`, e);
+            console.error("client host: the plugins' tables could not be emptied:", e);
             resolve();
         };
         try {
@@ -59,17 +37,24 @@ export const clearHostState = async (app?: string): Promise<void> => {
             // Never made: there is nothing to remove, and it is made as the host makes it.
             open.onupgradeneeded = () => open.result.createObjectStore(ROWS);
             open.onerror = () => failed(open.error);
+            open.onblocked = () => failed("blocked");
             open.onsuccess = () => {
                 const db = open.result;
+                // This connection must not hold up the deletion that follows.
+                db.onversionchange = () => db.close();
                 const tx = db.transaction(ROWS, "readwrite");
-                const cursor = tx.objectStore(ROWS).openKeyCursor();
-                cursor.onsuccess = () => {
-                    const at = cursor.result;
-                    if (!at) return;
-                    // [chain id, user, app, table, key]
-                    if (Array.isArray(at.key) && at.key[2] === app) tx.objectStore(ROWS).delete(at.key);
-                    at.continue();
-                };
+                const store = tx.objectStore(ROWS);
+                if (app === undefined) store.clear();
+                else {
+                    const cursor = store.openKeyCursor();
+                    cursor.onsuccess = () => {
+                        const at = cursor.result;
+                        if (!at) return;
+                        // [chain id, user, app, table, key]
+                        if (Array.isArray(at.key) && at.key[2] === app) store.delete(at.key);
+                        at.continue();
+                    };
+                }
                 tx.oncomplete = () => {
                     db.close();
                     resolve();
@@ -81,6 +66,53 @@ export const clearHostState = async (app?: string): Promise<void> => {
             };
         } catch (e) {
             failed(e);
+        }
+    });
+
+/**
+ * With no argument: removes everything the host keeps for this browser
+ * (sign-out of the browser; a change of the network's chain id). First the
+ * rows, in one transaction, so that nothing readable remains whatever else
+ * happens; then the database itself. Every host closes its connection when
+ * it is told of the deletion (tables.ts), so the deletion completes at
+ * once; it is waited for, for at most two seconds (a connection that does
+ * not close, in a tab of an older version, cannot keep the sign-out
+ * waiting: its rows are already gone).
+ * With an app: removes only that app's rows, of every user and network.
+ * Resolves when that is done; never rejects (what cannot be removed is
+ * reported to the console).
+ */
+export const clearHostState = async (app?: string): Promise<void> => {
+    try {
+        globalThis.localStorage?.removeItem(HOST_IDENTITY_KEY);
+    } catch (e) {
+        console.error("client host: an old record could not be removed:", e);
+    }
+    const idb = globalThis.indexedDB;
+    if (!idb) return;
+    await removeRows(idb, app);
+    if (app !== undefined) return;
+    await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+            console.warn("client host: the plugins' tables were emptied; the database itself is still held open elsewhere");
+            resolve();
+        }, DELETE_WAIT_MS);
+        const done = () => {
+            clearTimeout(timer);
+            resolve();
+        };
+        try {
+            const request = idb.deleteDatabase(HOST_TABLES_DB);
+            request.onsuccess = done;
+            request.onerror = () => {
+                console.error("client host: the plugins' tables could not be removed:", request.error);
+                done();
+            };
+            // `onblocked` is not the end: the deletion goes on when the
+            // other connections close, which they do at once.
+        } catch (e) {
+            console.error("client host: the plugins' tables could not be removed:", e);
+            done();
         }
     });
 };

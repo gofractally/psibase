@@ -39,6 +39,7 @@ import { accountFor } from "../sign-in/device";
 import { chainIdPromise, serviceFromOrigin } from "../utils";
 import { failure } from "./events";
 import { makeDeps } from "./deps";
+import workerUrl from "./worker.ts?worker&url";
 import { type Channel, ClientHost, type Payload, type SubmitRequest } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, remoteHost } from "./remote";
 import { HOST_IDENTITY_KEY } from "./storage-keys";
@@ -120,10 +121,9 @@ export const createClientPluginHost = (legacy: Legacy) => {
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
     const shared = async (identity: Identity, origin: string): Promise<HostLike> => {
         const chain = await chainIdPromise;
-        const worker = new SharedWorker(new URL("./worker.ts", import.meta.url), {
-            type: "module",
-            name: `psibase-client-host:${chain}:${identity.user}`,
-        });
+        // The worker's script, built as a chunk of its own; its name is
+        // what makes it one per user and chain.
+        const worker = new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${identity.user}` });
         // Held for as long as this frame lives: the host learns that it is gone.
         const lock = `psibase-client-host-frame:${crypto.randomUUID()}`;
         void navigator.locks.request(lock, () => new Promise<void>(() => undefined));

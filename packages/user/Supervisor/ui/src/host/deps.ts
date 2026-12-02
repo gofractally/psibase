@@ -3,8 +3,8 @@
 // `window`, a document or localStorage, so the same function serves a host
 // in the supervisor's frame and a host in a worker. What only a document
 // has (who is signed in, the key store) is passed in.
-import { liveCodec } from "../live/psio";
 import { accountNumber } from "../sign-in/account-keys";
+import { socketCodec } from "./codec";
 import { failure } from "./events";
 import type { HostDeps, SubmitRequest } from "./host";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
@@ -29,10 +29,7 @@ let broker: Promise<WebAssembly.Module> | undefined;
 
 export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const { user, token, chain } = env;
-    const [codec, module] = await Promise.all([
-        liveCodec(),
-        (broker ??= compileResponse(fetch(env.sibling("supervisor", "/supervisor.wasm")))),
-    ]);
+    const module = await (broker ??= compileResponse(fetch(env.sibling("supervisor", "/supervisor.wasm"))));
     // A load that failed is tried again by the next host.
     broker.catch(() => (broker = undefined));
     let tables;
@@ -70,7 +67,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         },
         submit: env.submit,
         socket: {
-            codec,
+            codec: socketCodec,
             accountNumber,
             connect: () => new WebSocket(env.sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
         },

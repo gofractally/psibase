@@ -7,8 +7,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import { liveCodec } from "../live/psio";
 import { accountNumber } from "../sign-in/account-keys";
+import { socketCodec } from "./codec";
 import { ClientHost, type Payload } from "./host";
 import { createTableStore, memoryBackend } from "./tables";
 
@@ -52,7 +52,7 @@ describe.skipIf(!live)("the host against a node", () => {
                 throw new Error("host: this test signs nothing");
             },
             socket: {
-                codec: await liveCodec(),
+                codec: socketCodec,
                 accountNumber,
                 connect: () => new WebSocket(sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
             },
