@@ -1,7 +1,7 @@
 # Exchange
 
-A Psibase service using native objective `Table` records, the native Tokens
-service and immutable Symbol mappings. Anyone can create a book for a
+A Psibase service using native objective `Table` records and the token ledger
+`tokens2` (packages/user/Tokens2). Anyone can create a book for a
 token pair by funding both sides of its relay. Multiple independently funded
 books can use the same pair, with distinct market IDs and isolated collateral,
 relay reserves and lending vaults. A creator chooses base/quote orientation and
@@ -22,32 +22,47 @@ and asset lookups, snapshot coverage, and explicit receipt-scan continuations.
 
 ## Token ownership and settlement
 
-Deposits are native `tokens.credit(token, exchange, amount)` calls. Uncommitted
-deposits remain user→exchange shared balances, with the user as creditor. Users
-can uncredit them directly; the exchange therefore never caches an IOU for a
-deposit. Settlement proceeds are native exchange→user shared credits, unless
-the recipient enabled native auto-debit, in which case they reach the user's
-primary wallet immediately.
+Funds are `tokens2` funds, and the exchange holds them in two kinds of escrow
+of which it is the trustee (`service/src/custody.rs`):
 
-Each commitment reads live native balances. It first uncredits the sender's
-exchange→user proceeds, then debits any required user→exchange deposit. Orders,
-armed stops, collateral, lender cash and relay reserves become committed escrow in
-the native Tokens subaccount `market-{id}`. Each book has a separate native
-subaccount, including books that use the same pair. An
-aggressive limit order keeps its already-funded remainder inside the same
-transaction while posting it; it does not refund and debit that remainder a
-second time. This works with either recipient auto-debit preference.
+| Address | What it is | Settings |
+|---|---|---|
+| `exchange.<user>.16` | The user's **trading balance**: what the exchange holds for the user and may commit on the user's own actions | deposits land, kept at zero, leaves in part (26). Not one-way: the user withdraws |
+| `exchange.exchange.17.<market>` | What one **book** has committed: relay reserves, resting orders, armed stops, collateral, lender cash and unclaimed proceeds. One per market and token; the tag is the market's number as 32 hex digits | only the exchange moves it, kept at zero, leaves in part (25) |
 
-Withdrawals use native Tokens uncredit/debit. The frontend can atomically
-settle a user's maker proceeds, closed-loan surplus and funded stop claims before their next action,
-without a separate claim screen. The service never accepts an arbitrary owner
-parameter for spending, cancellation, repayment, LP withdrawal or claiming.
+- **A deposit is the user's own transfer**, `tokens2.transfer(token,
+  <user>.<user>, exchange.<user>.16, amount, …)`, and a withdrawal is the
+  reverse. Neither is an action of the exchange, and the exchange keeps no
+  record of either: the trading balance is the ledger's row, not an IOU.
+- **Every action of the exchange spends from the trading balance and pays into
+  it.** A commitment is one transfer, trading balance to the book's escrow; a
+  payout (a fill's output, a refund, proceeds, a claim) is one transfer back.
+  Nothing the exchange pays goes to an account's own balance: proceeds are not
+  in the user's wallet balance until the user withdraws them. The wallet shows
+  them as held for the user by the exchange.
+- **The exchange accepts a token once it has offered it.** A user can open a
+  trading balance only in a token for which the exchange offers its escrow
+  types in the ledger. `offer(token)` makes the two offers (16 and 17); anybody
+  may call it, for any token that exists, and `create` calls it for its two
+  tokens. That anybody can make the exchange accept deposits of any token is
+  harmless: what is deposited stays the depositor's and can be withdrawn, and
+  no market exists until somebody funds one. It costs the caller's own
+  transaction and writes the two offers in the exchange's one ledger record for
+  that token and nothing else: one record a token, nothing per caller, and the
+  second call changes nothing. A deposit of a token not yet offered is refused
+  by the ledger ("no such escrow, and the trustee does not offer one").
+- An aggressive limit order keeps its already-committed remainder inside the
+  same transaction while posting it; it is not returned and committed a second
+  time.
+- The service never accepts an arbitrary owner parameter for spending,
+  cancellation, repayment, LP withdrawal or claiming.
 
-Only the Tokens service writes its tables. Exchange query code reads them
-through native table indexes. A new `(creditor,debitor,token)` secondary index
-avoids a pending-holder scan, and the token getter's allocation is lazy. That
-index requires backfill for an existing chain; this demo creates its traded
-tokens on the new schema and is not an unattended migration tool.
+Nothing in this package reads the ledger's stored rows. The service calls its
+declared actions (`transfer`, `getEscrow`, `getToken`, `setOffer`); the query
+service learns what an escrow holds through two read actions of the exchange
+that only it may call (`heldFor(account, token)`, `bookFunds(market, token)`),
+each a `tokens2.getEscrow` made by the exchange as the escrow's trustee, and a
+token's details from `tokens2.getToken`.
 
 ## Order allocation and routing
 
@@ -149,23 +164,29 @@ repaid units release collateral. Full price cohorts, never individual borrowers,
 are liquidated. The lender receives actual repayment immediately; only the
 borrower's funded surplus distribution is lazy.
 
-Both tokens must be unrecallable, currently transferable, and have burned token
-administration NFTs before lending/margin is enabled. Otherwise an issuer could
-recall collateral or freeze future liquidation transfers. Symbol mapping and
-intended token issuance happen before the admin NFT is burned. Spot books are
-generic over transferable token IDs; immutable Symbol mapping supplies display
-names and never substitutes for a token's numeric identity.
+Both tokens must be unrecallable and have no controller (the NFT that carries
+a token's control is burned) before lending/margin is enabled. Otherwise an
+issuer could recall collateral. `tokens2` has no frozen or untransferable
+token today (that will be a policy a token names); when policies exist, margin
+eligibility must also require that a token has none. Intended issuance happens
+before the NFT is burned. Spot books are generic over token numbers; a symbol
+is a display name and never substitutes for a token's number.
 
 Margin eligibility is recorded at market creation, rather than reclassified
 later. A mutable-token spot book stays ineligible even if its issuer later
 burns administration. Otherwise an issuer could first recall its reserves,
 then make the token immutable and reuse phantom old claims against newly
-deposited guaranteed funds. A new immutable book receives its own funded
-subaccount. A cached native-escrow total per book/token is compared with the
-actual subaccount before every input/output transfer; external balance changes
-pause that asset's commitments and withdrawals instead of recapitalizing stale
-claims with unsuspecting new deposits. Legacy books without this isolation
-marker are disabled pending explicit migration.
+deposited guaranteed funds. Every book has its own escrow in each of its
+tokens. A cached total per book and token is compared with what the ledger
+holds in that escrow, PER TOKEN: committing new funds to a book needs both of
+its tokens intact; paying out needs only the token paid to be intact (so the
+side of a book an issuer did not recall from can still be cancelled and
+withdrawn); liquidation and the stop auction need the whole book. In a book
+that never had margin, with exactly one token short, a liquidity provider can
+burn shares and take its part of the intact token alone (the spot exit). An
+external change thus pauses that asset's commitments and withdrawals instead
+of recapitalizing stale claims with unsuspecting new deposits. Legacy books
+without this isolation marker are disabled pending explicit migration.
 
 Lending LP NAV in its repayment token is `free_cash + active_face`. A redemption
 can spend only free cash. An active loan cannot be extended by changing its
@@ -199,14 +220,14 @@ the prior prototype can replace this bounded scan without changing the proof.
 The cash invariant is separate from the face-value accounting:
 
 ```
-native balance in this book's subaccount, by token
+what the ledger holds in this book's escrow, by token
  = relay reserves + free lending cash + active pledged collateral
  + maker outgoing/incoming escrow + closed-loan surplus escrow
  + armed stop input + closed batch remaining refunds/output.
 ```
 
-User→exchange deposits and exchange→user settled credits are outside that
-subaccount identity. They are actual native shared balances, never another
+Users' trading balances are outside that identity: they are the ledger's own
+escrows, one per user and token, never another
 exchange receivable. Loan face and LP shares are not physical cash. Retired
 maker cash and residual batch dust still count; scaled dust metadata and closed
 stop shares must not be added as duplicate cash.

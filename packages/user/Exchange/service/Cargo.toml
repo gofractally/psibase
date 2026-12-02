@@ -26,7 +26,8 @@ psibase_service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-graphql.workspace = true
-tokens = { path = "../../Tokens/service" }
-symbol = { path = "../../Symbol/service" }
 [dev-dependencies]
 exchange-pkg = { path = ".." }
+# The chain tests compare the token ledger's rows before and after a refused
+# action (never interpreting them). Nothing but the tests reads them.
+tokens2 = { path = "../../Tokens2/service" }
