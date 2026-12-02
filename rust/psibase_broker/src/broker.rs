@@ -60,6 +60,15 @@ pub const REQUEST_TIMEOUT_MS: u64 = 120_000;
 /// The most actions of one transaction.
 pub const MAX_ACTIONS: usize = 64;
 
+/// How long the fuel app's plugin has to say what it adds to a transaction
+/// before the transaction goes on without it.
+pub const FUEL_TIMEOUT_MS: u64 = 8_000;
+
+/// What the broker asks the fuel app's plugin before a transaction is
+/// handed out to be signed: `top_up(tx: u64)`, `tx` a transaction's handle
+/// it (and the plugins it calls for it) may add to.
+pub const TOP_UP: &str = "top_up";
+
 /// The host service the broker hands the driver for a transaction: its
 /// body is a packed [`Submit`].
 pub const SUBMIT: &str = "submit";
@@ -123,6 +132,15 @@ struct Tx {
     /// transaction ends with it. None: opened by a task of the plugin's own.
     request: Option<u64>,
     actions: Vec<TxAction>,
+}
+
+/// A transaction that waits for the fuel app's plugin: what it was, and
+/// the handle the plugin adds to.
+struct FuelWait {
+    call: HostCall,
+    actions: Vec<TxAction>,
+    confirm: bool,
+    handle: u64,
 }
 
 /// A loaded module: one envelope in, the envelopes it sent out.
@@ -234,6 +252,12 @@ pub struct Broker {
     outside: Vec<Outside>,
     /// Apps for which events to views also go outside (`clpsi call` is the view).
     listening: Vec<String>,
+    /// The app whose plugin is asked, before a transaction is signed,
+    /// whether it adds anything to keep the payer's fuel up. A host
+    /// setting ([`Broker::set_fuel_app`]); none: nobody is asked.
+    fuel_app: Option<String>,
+    /// Transactions that wait for its answer, by the request to it.
+    fuel_waits: HashMap<u64, FuelWait>,
     /// The sign-in's signature was asked for ([`Broker::sign_in`]).
     signed_in: bool,
     loader: Option<Loader>,
@@ -259,6 +283,8 @@ impl Broker {
             host_calls: Vec::new(),
             outside: Vec::new(),
             listening: Vec::new(),
+            fuel_app: None,
+            fuel_waits: HashMap::new(),
             signed_in: false,
             loader: None,
             counters: Counters::default(),
@@ -273,6 +299,26 @@ impl Broker {
 
     pub fn set_loader(&mut self, loader: Loader) {
         self.loader = Some(loader);
+    }
+
+    /// Names the app that keeps a payer's fuel up (the network's resource
+    /// service: `vserver`). Before a transaction is handed out to be
+    /// signed, that app's client plugin is asked `top_up(tx)`: it, and the
+    /// plugins it calls for it (the wallet's, for the transfer), may add
+    /// actions of their own services to the handle `tx`; they go FIRST in
+    /// the transaction. What they add is not what the user is asked about:
+    /// the user's own setting on the chain (auto-fill, kept by the resource
+    /// service) is their word for it, and the plugin acts only on that.
+    /// The plugin has [`FUEL_TIMEOUT_MS`]; if it fails, is late or cannot
+    /// be loaded, the transaction goes on as it was. Not asked for the
+    /// fuel app's own transactions, nor for one that already has an action
+    /// of its service.
+    pub fn set_fuel_app(&mut self, app: &str) {
+        self.fuel_app = Some(app.to_string()).filter(|app| !app.is_empty());
+    }
+
+    pub fn fuel_app(&self) -> Option<&str> {
+        self.fuel_app.as_deref()
     }
 
     pub fn set_now(&mut self, now_ms: u64) {
@@ -419,6 +465,13 @@ impl Broker {
         if pending.callee != from {
             // Not the one that was asked.
             self.counters.refused += 1;
+            return;
+        }
+        // The broker's own question to the fuel app.
+        if self.fuel_waits.contains_key(&id) {
+            if method != NEXT {
+                self.fuel_answered(id, method == OK);
+            }
             return;
         }
         // "The user has to decide first, in my app's view": if that view
@@ -839,7 +892,8 @@ impl Broker {
         let (pending, members) = (&self.pending, &self.members);
         self.txs.retain(|_, tx| {
             tx.request.map_or(true, |r| pending.contains_key(&r))
-                && members.get(&tx.opener).map_or(false, |m| !m.dead && m.instance == tx.opener_instance)
+                // (The broker's own, held for the fuel app: it ends with its request.)
+                && (tx.opener == HOST || members.get(&tx.opener).map_or(false, |m| !m.dead && m.instance == tx.opener_instance))
         });
     }
 
@@ -944,12 +998,113 @@ impl Broker {
         if actions.len() > MAX_ACTIONS {
             return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
         }
-        call.confirm = !approved_before && must_confirm(&call.origin, &call.app, &actions);
+        // Whether the user is asked is decided by what was asked for,
+        // before anything is added for fuel.
+        let confirm = !approved_before && must_confirm(&call.origin, &call.app, &actions);
+        if let Some(wait) = self.ask_for_fuel(call, actions, confirm) {
+            self.hand_out(wait.call, wait.actions, wait.confirm);
+        }
+        Ok(None)
+    }
+
+    /// The transaction, to the driver: signed (after the user's word, if
+    /// `confirm`) and pushed.
+    fn hand_out(&mut self, mut call: HostCall, actions: Vec<TxAction>, confirm: bool) {
+        call.confirm = confirm;
         call.method = SUBMIT.to_string();
         call.body = psio::to_pssz(&Submit { actions });
         self.submits.insert(call.id, false);
         self.host_calls.push(call);
-        Ok(None)
+    }
+
+    /// Asks the fuel app's plugin what it adds to this transaction. `None`:
+    /// it was asked, and the transaction waits for its answer
+    /// ([`Broker::fuel_answered`]). Otherwise nobody is asked and the
+    /// transaction is given back as it was.
+    fn ask_for_fuel(&mut self, call: HostCall, actions: Vec<TxAction>, confirm: bool) -> Option<FuelWait> {
+        let wait = FuelWait { call, actions, confirm, handle: 0 };
+        let Some(fuel) = self.fuel_app.clone() else { return Some(wait) };
+        if wait.call.app == fuel || wait.actions.iter().any(|a| a.service == fuel) || wait.actions.len() + 2 > MAX_ACTIONS {
+            return Some(wait);
+        }
+        if !self.has(&fuel) {
+            let loaded = match self.loader.as_mut() {
+                Some(loader) => loader(&fuel),
+                None => Err(anyhow::anyhow!("no client plugin {fuel}")),
+            };
+            match loaded {
+                Ok(module) => self.add_plugin(&fuel, module),
+                Err(error) => {
+                    // Said once; nobody is asked again in this session.
+                    self.log.push(format!("fuel is not kept up: the fuel app {fuel} has no client plugin here ({error:#})"));
+                    self.fuel_app = None;
+                    return Some(wait);
+                }
+            }
+        }
+        let Some(instance) = self.instance_of(&fuel).filter(|_| self.has(&fuel)) else { return Some(wait) };
+        self.next_id += 2;
+        let (handle, id) = (self.next_id - 1, self.next_id);
+        // The broker's own transaction, open while the plugin is asked:
+        // whoever serves that request, or one made for it, may add.
+        self.txs.insert(handle, Tx { opener: HOST.to_string(), opener_instance: 0, request: Some(id), actions: Vec::new() });
+        self.pending.insert(
+            id,
+            Pending {
+                requester: HOST.to_string(),
+                requester_instance: 0,
+                local: 0,
+                callee: fuel.clone(),
+                origin: fuel.clone(),
+                deadline: self.now + FUEL_TIMEOUT_MS,
+                parent: Some(wait.call.id),
+                call: None,
+                parked: None,
+                held: false,
+                redelivered: false,
+            },
+        );
+        self.fuel_waits.insert(id, FuelWait { handle, ..wait });
+        let envelope = Envelope {
+            instance,
+            request: id,
+            in_reply_to: None,
+            from: HOST.to_string(),
+            to: fuel.clone(),
+            method: TOP_UP.to_string(),
+            body: psio::to_pssz(&(handle,)),
+            on_behalf_of: None,
+            origin: Some(fuel.clone()),
+        };
+        self.hand(&fuel, envelope);
+        None
+    }
+
+    /// The fuel app's plugin answered (or failed, or was late): the
+    /// transaction goes to the driver, with what was added for fuel first.
+    /// A failure adds nothing: keeping fuel up never fails the transaction
+    /// it travels with.
+    fn fuel_answered(&mut self, id: u64, ok: bool) {
+        let Some(wait) = self.fuel_waits.remove(&id) else { return };
+        self.pending.remove(&id);
+        let added = self.txs.remove(&wait.handle).map(|tx| tx.actions).unwrap_or_default();
+        let mut actions = wait.actions;
+        if ok && !added.is_empty() && added.len() + actions.len() <= MAX_ACTIONS {
+            self.log.push(format!(
+                "fuel: {} added before {}'s transaction",
+                added.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + "),
+                wait.call.app
+            ));
+            let mut all = added;
+            all.append(&mut actions);
+            actions = all;
+        } else if !ok {
+            self.log.push(format!("fuel: nothing added to {}'s transaction (the fuel app did not answer)", wait.call.app));
+        }
+        // Still wanted? (Its asker may have ended while the plugin was asked.)
+        if self.pending.contains_key(&wait.call.id) {
+            self.hand_out(wait.call, actions, wait.confirm);
+        }
     }
 
     /// The host asks for the signature of the transaction it was handed as
@@ -1665,6 +1820,148 @@ mod tests {
         assert_eq!((call.user.as_str(), call.digest.len()), ("alice", 32));
         assert!(broker.sign_in(vec![1; 32]).unwrap_err().contains("once"));
         assert!(Broker::new("", "c").sign_in(vec![1; 32]).is_err(), "nobody to sign in");
+    }
+
+    // ---- fuel ----
+
+    /// alice's wallet view asks the wallet to send; the wallet submits one
+    /// action. Returns what came out of the pump, and the wallet's request.
+    fn a_send(broker: &mut Broker) -> (Fake, Fake, Vec<HostCall>) {
+        let (view, tokens) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        view.send_next(request("tokens2", "send", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        tokens.send_next(host_request("submit", 4, psio::to_pssz(&(action("transfer"),)), tokens.last().request));
+        let calls = poke(broker, "tokens2");
+        (view, tokens, calls)
+    }
+
+    fn submitted(call: &HostCall) -> Vec<String> {
+        assert_eq!(call.method, SUBMIT);
+        psio::from_pssz::<Submit>(&call.body).unwrap().actions.iter().map(|a| format!("{}.{}", a.service, a.method)).collect()
+    }
+
+    #[test]
+    fn the_fuel_app_is_asked_before_a_transaction_is_signed_and_what_it_adds_goes_first_unasked() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        // Nothing is handed out yet: the fuel app's plugin is asked first,
+        // by the broker, with a handle to add to.
+        assert!(calls.is_empty());
+        let asked = vserver.last();
+        assert_eq!((asked.from.as_str(), asked.method.as_str()), ("host", TOP_UP));
+        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        // It asks the wallet's plugin for the transfer (the wallet adds its
+        // own service's action), and adds its own.
+        vserver.send_next(Envelope { on_behalf_of: Some(asked.request), ..request("tokens2", "refuel", 7) });
+        poke(&mut broker, "vserver");
+        let at_tokens = tokens.last();
+        assert_eq!((at_tokens.from.as_str(), at_tokens.method.as_str(), at_tokens.origin.as_deref()), ("vserver", "refuel", Some("vserver")));
+        tokens.send_next(host_request("tx_add", 5, psio::to_pssz(&(handle, action("transfer"))), at_tokens.request));
+        poke(&mut broker, "tokens2");
+        assert_eq!(answer_to(&tokens, 5).method, "ok");
+        vserver.send_next(host_request("tx_add", 8, psio::to_pssz(&(handle, action("refresh_res"))), asked.request));
+        // A plugin that was not asked for this transaction adds nothing.
+        let other = Fake::default();
+        broker.add_plugin("symbol", Box::new(other.clone()));
+        other.send_next(Envelope { to: "host".into(), method: "tx_add".into(), request: 2, body: psio::to_pssz(&(handle, action("grab"))), ..Envelope::default() });
+        poke(&mut broker, "symbol");
+        assert_eq!(answer_to(&other, 2).method, "error");
+        vserver.send_next(Envelope { in_reply_to: Some(asked.request), method: "ok".into(), ..Envelope::default() });
+        let calls = poke(&mut broker, "vserver");
+        assert_eq!(answer_to(&vserver, 8).method, "ok");
+        // Handed out: the fuel actions first, then what was asked for; and
+        // the user is not asked (their own view, their own service: what
+        // was added for fuel does not count).
+        assert_eq!(calls.len(), 1);
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer", "vserver.refresh_res", "tokens2.transfer"]);
+        assert!(!calls[0].confirm);
+        assert_eq!(broker.open_transactions(), 0);
+        // The transaction is the wallet's: its answer goes to the wallet.
+        broker.host_reply(calls[0].id, "ok", vec![9]);
+        assert_eq!(answer_to(&tokens, 4).body, [9]);
+    }
+
+    #[test]
+    fn a_fuel_app_that_fails_or_is_late_adds_nothing_and_the_transaction_goes_on() {
+        // It answers with a failure: what it had added is dropped.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert!(calls.is_empty());
+        let asked = vserver.last();
+        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        vserver.send_next(host_request("tx_add", 8, psio::to_pssz(&(handle, action("refresh_res"))), asked.request));
+        vserver.send_next(Envelope { in_reply_to: Some(asked.request), method: "error".into(), body: psio::to_pssz(&"the node did not answer".to_string()), ..Envelope::default() });
+        let calls = poke(&mut broker, "vserver");
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+
+        // It does not answer: after a few seconds the transaction goes on.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert!(calls.is_empty());
+        broker.expire(FUEL_TIMEOUT_MS - 1, 0);
+        assert!(broker.pump().is_empty());
+        broker.expire(FUEL_TIMEOUT_MS + 1, 0);
+        let calls = broker.pump();
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        // Its late answer is nobody's.
+        vserver.send_next(Envelope { in_reply_to: Some(vserver.last().request), method: "ok".into(), ..Envelope::default() });
+        assert!(poke(&mut broker, "vserver").is_empty());
+
+        // It traps when asked.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        vserver.0.borrow_mut().trap = true;
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+    }
+
+    #[test]
+    fn the_fuel_app_is_not_asked_about_its_own_transactions_nor_when_it_has_no_plugin() {
+        // Its own transaction: no question (it would be asking itself).
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        vserver.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 4, body: psio::to_pssz(&(action("conf_buffer"),)), ..Envelope::default() });
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let calls = broker.pump();
+        assert_eq!(submitted(&calls[0]), ["vserver.conf_buffer"]);
+        assert!(vserver.seen().iter().all(|e| e.method != TOP_UP));
+
+        // No plugin to load: said once, and nobody is asked again.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let loads = Rc::new(RefCell::new(0));
+        let count = loads.clone();
+        broker.set_loader(Box::new(move |service| {
+            *count.borrow_mut() += 1;
+            anyhow::bail!("{service} has no client plugin")
+        }));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        assert_eq!(broker.fuel_app(), None);
+        assert_eq!(broker.log.iter().filter(|line| line.contains("fuel is not kept up")).count(), 1);
+        tokens.send_next(host_request("submit", 6, psio::to_pssz(&(action("transfer"),)), 0));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(*loads.borrow(), 1);
+
+        // No fuel app named: as before.
+        let mut broker = Broker::new("alice", "c");
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
     }
 
     // ---- a decision in another app's own view ----
