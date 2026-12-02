@@ -563,7 +563,15 @@ impl Node {
             }
         }
         if trx.is_none() {
-            trx = self.chain.next_transaction()?;
+            trx = match self.chain.next_transaction() {
+                Ok(trx) => trx,
+                Err(e) => {
+                    // (C++: the exception leaves the posted handler and the
+                    // loop is not posted again.)
+                    self.production.trx_loop_running = false;
+                    return Err(production_error(e));
+                }
+            };
             if let Some(t) = &trx {
                 if self.production.deferred_ids.contains(&transaction_id(t)) {
                     // Already waiting here; see _deferred_ids.
@@ -581,9 +589,16 @@ impl Node {
             }
             Some(trx) => {
                 self.production.transactions_pushed += 1;
-                if let Some(deferred) = self.chain.push_transaction(trx)? {
-                    self.production.deferred_ids.insert(transaction_id(&deferred));
-                    self.production.deferred_transactions.push(deferred);
+                match self.chain.push_transaction(trx) {
+                    Ok(Some(deferred)) => {
+                        self.production.deferred_ids.insert(transaction_id(&deferred));
+                        self.production.deferred_transactions.push(deferred);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.production.trx_loop_running = false;
+                        return Err(production_error(e));
+                    }
                 }
             }
         }

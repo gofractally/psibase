@@ -1415,6 +1415,8 @@ impl Node {
             };
             let result = (|| -> ForkResult<()> {
                 let message = self.sign_message(&prepare).map_err(ForkError::Other)?;
+                // (Rust only: the record the live test reads.)
+                log::debug!(target: "consensus", "Signed prepare: term={} id={}", state.info.header.term, crate::node::hex(&id));
                 self.on_prepare(state, self.self_, &key, &message)?;
                 self.multicast_producers_after_block(&id, &Message::Prepare(message))
             })();
@@ -1441,6 +1443,7 @@ impl Node {
             };
             let result = (|| -> ForkResult<()> {
                 let message = self.sign_message(&commit).map_err(ForkError::Other)?;
+                log::debug!(target: "consensus", "Signed commit: term={} id={}", state.info.header.term, crate::node::hex(&id));
                 self.on_commit(state, self.self_, &key, &message)?;
                 self.multicast_producers_after_block(&id, &Message::Commit(message))
             })();
