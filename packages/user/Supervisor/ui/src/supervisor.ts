@@ -135,12 +135,18 @@ class VaultSignal extends Error {
 const MAX_VAULT_ROUNDS = 16;
 
 /**
- * A signature that took the vault longer than this is not used: the
- * transaction it is for was given its expiration before the wait (a login
- * lives three seconds), so the transaction is made again and signed again,
- * which is quick once the vault's frame is there.
+ * A signature for a transaction older than this is not used. A transaction
+ * is given its expiration when it is made (three seconds from then), and
+ * by the time its signature is there the call has asked the network its
+ * questions and may have waited for the vault's frame to load: what is
+ * left of the three seconds may not be enough to send it. So it is made
+ * again with the time as it is then and signed again. Both are quick the
+ * second time: the queries are answered from the first run and the frame
+ * is there.
  */
 const STALE_SIGNATURE_MS = 700;
+/** How many times one call's transaction is made again for its age. */
+const MAX_REMADE = 2;
 
 // The supervisor facilitates all communication
 export class Supervisor implements AppInterface {
@@ -875,7 +881,9 @@ export class Supervisor implements AppInterface {
             const began = performance.now();
             let asked = 0;
             let waited = 0;
-            holdPluginClock(Date.now());
+            let heldAt = Date.now();
+            let remade = 0;
+            holdPluginClock(heldAt);
             let result: any;
             let lastRound = began;
             for (let round = 0; ; ++round) {
@@ -925,12 +933,21 @@ export class Supervisor implements AppInterface {
                     asked += 1;
                     waited += took;
                     const signature = (e.request as { op?: string })?.op === "ks/sign";
-                    if (signature && answer.ok && took > STALE_SIGNATURE_MS) {
-                        // The vault was slow (its frame was not loaded
-                        // yet): a transaction made a while ago may run out
-                        // before it arrives. It is made anew, from now.
-                        holdPluginClock(Date.now());
-                        beginQueryRound(false);
+                    if (
+                        signature &&
+                        answer.ok &&
+                        remade < MAX_REMADE &&
+                        Date.now() - heldAt > STALE_SIGNATURE_MS
+                    ) {
+                        // The transaction is too old to be sure of being
+                        // sent in time (see STALE_SIGNATURE_MS): it is made
+                        // anew with the time as it is now, and signed
+                        // again. Its queries are not asked again: the
+                        // answers of the first run stand (the block it
+                        // refers to is a second or two old).
+                        remade += 1;
+                        heldAt = Date.now();
+                        holdPluginClock(heldAt);
                     } else {
                         this.vaultAnswers.set(e.key, answer);
                     }

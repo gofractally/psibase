@@ -26,6 +26,40 @@ const ANSWER_MS = 30_000;
 
 const origin = () => siblingUrl(null, "vault", null);
 
+/**
+ * Starts loading the vault's frame now, for a page that knows it is about
+ * to need it (the sign-in page, once a log-in is under way). Never called
+ * for a page that may not need a key.
+ */
+export const warmVault = (): void => {
+    if (!sharedByParent()) void open().catch(() => undefined);
+};
+
+/** This window may ask the vault through the page above it, as the page itself does (see `vaultRequest`). */
+export const shareVaultFrame = (): void => {
+    (window as unknown as SharesVault).psibaseVaultRequest = vaultRequest;
+};
+
+interface SharesVault {
+    psibaseVaultRequest?: typeof vaultRequest;
+}
+
+/**
+ * The supervisor inside one of Supervisor's own pages (the sign-in page)
+ * uses that page's frame of the vault instead of loading a second one: the
+ * page is this origin's, offers it (`shareVaultFrame`), and the vault's
+ * frame answers this origin whichever of its windows asks.
+ */
+const sharedByParent = (): typeof vaultRequest | undefined => {
+    try {
+        if (window.parent === window || window.parent.location.origin !== window.location.origin) return undefined;
+        return (window.parent as unknown as SharesVault).psibaseVaultRequest;
+    } catch {
+        // The page above is another origin's (an app's): its frame is not ours to use.
+        return undefined;
+    }
+};
+
 /** Whether the vault's frame is loaded already. */
 export const vaultIsOpen = () => frame !== undefined;
 
@@ -83,6 +117,8 @@ export const vaultRequest = async (
     /** How long to wait: longer for what a person has to answer. */
     answerMs = ANSWER_MS,
 ): Promise<VaultAnswer> => {
+    const above = sharedByParent();
+    if (above) return above(service, account, request, answerMs);
     let target: Window;
     try {
         target = await open();

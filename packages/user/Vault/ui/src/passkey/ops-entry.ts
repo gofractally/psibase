@@ -1,0 +1,13 @@
+// What the vault's frame loads when Supervisor's sign-in page asks about a
+// passkey (frame.ts). The frame, which every app's first signature loads,
+// is one small script with nothing else to wait for; this is loaded by its
+// address when it is needed, and leaves what the frame calls where the
+// frame finds it (the bundler renames what a file exports).
+import { PasskeyError, passkeyOp } from "./ops";
+
+export interface PasskeyOps {
+    PasskeyError: typeof PasskeyError;
+    passkeyOp: typeof passkeyOp;
+}
+
+(globalThis as unknown as { vaultPasskeyOps?: PasskeyOps }).vaultPasskeyOps = { PasskeyError, passkeyOp };

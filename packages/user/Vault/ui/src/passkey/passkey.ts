@@ -7,12 +7,12 @@
 // says, under a key the browser will not export.
 import {
     guestSecret,
-    hexToBytes,
     prfInput,
     publicKeyHex,
     rootFrom,
 } from "./account-keys";
 
+import { chainId } from "../session";
 import type { Assertion, NoPrfEvidence } from "./fallback";
 import {
     type PasskeyLabel,
@@ -348,10 +348,11 @@ export const canLookUpSilently = async (): Promise<boolean> => {
     }
 };
 
+/** The chain's id: asked of this host once for the page (session.ts). */
 export const fetchChainId = async (): Promise<Uint8Array> => {
-    const res = await fetch("/common/chainid");
-    if (!res.ok) throw new Error("Could not reach the network.");
-    const id = hexToBytes((await res.json()) as string);
+    const id = await chainId().catch(() => {
+        throw new Error("Could not reach the network.");
+    });
     if (id.length !== 32) throw new Error("Unexpected network id.");
     return id;
 };

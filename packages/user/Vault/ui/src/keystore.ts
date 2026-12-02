@@ -26,13 +26,15 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { VaultError } from "./core";
 import { keystoreKey } from "./derive";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
-import { chainId, idOf } from "./session";
+import { chainId } from "./session";
 import * as store from "./store";
 
 interface Kept {
     id: string;
     /** Set for an account's active key: whose vault it is kept under. */
     account?: string;
+    /** And on which chain (hex id): the vault is that account's on that chain. */
+    chain?: string;
     iv: Uint8Array;
     data: Uint8Array;
 }
@@ -73,10 +75,10 @@ const originKey = async (): Promise<CryptoKey> => {
 };
 
 /** The key an account's active key is kept under: from its vault secret, so only while the vault is unlocked. */
-const accountKey = async (account: string): Promise<CryptoKey | undefined> => {
-    const v = await store.recall(await idOf(account));
+const accountKey = async (account: string, chain: string): Promise<CryptoKey | undefined> => {
+    const v = await store.recall(store.vaultId(chain, account));
     if (!v) return undefined;
-    const raw = keystoreKey(v, { chainId: await chainId(), account });
+    const raw = keystoreKey(v, { chainId: hexToBytes(chain), account });
     v.fill(0);
     try {
         return await crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);
@@ -98,8 +100,9 @@ export const keepAccountKey = async (account: string, secret: PrivateKey): Promi
     for (const other of await store.idsWith("key:")) {
         if (other !== id && (await store.getRecord<Kept>(other))?.account === account) await store.deleteRecord(other);
     }
-    const under = await accountKey(account);
-    if (under) await store.putRecord({ id, account, ...(await seal(under, id, secret)) } satisfies Kept);
+    const chain = bytesToHex(await chainId());
+    const under = await accountKey(account, chain);
+    if (under) await store.putRecord({ id, account, chain, ...(await seal(under, id, secret)) } satisfies Kept);
     else await store.putRecord({ id, ...(await seal(await originKey(), id, secret)) } satisfies Kept);
 };
 
@@ -137,7 +140,8 @@ export const signWithKept = async (publicKeyDer: Uint8Array, digest: Uint8Array,
         } else {
             const kept = await store.getRecord<Kept>(recordId(publicId));
             if (!kept) throw new VaultError("no-key", `no key is kept for the public key ${publicId}`, { publicKey: publicId });
-            const under = kept.account ? await accountKey(kept.account) : await originKey();
+            // (The record says which vault: nothing is asked of the network to sign.)
+            const under = kept.account && kept.chain ? await accountKey(kept.account, kept.chain) : await originKey();
             if (!under)
                 throw new VaultError("locked", `${kept.account}'s vault is locked. Its passkey unlocks it.`, { account: kept.account });
             secret = await unseal(under, kept);

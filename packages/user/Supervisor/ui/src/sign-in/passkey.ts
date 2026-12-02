@@ -36,7 +36,7 @@ import {
     PASSKEY_PAGE,
     type PasskeyOp,
 } from "../../../../Vault/ui/src/passkey/wire";
-import { vaultRequest } from "../vault-client";
+import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
 import { bytesToHex, hexToBytes } from "./key-format";
 
 export {
@@ -47,6 +47,39 @@ export {
     noteFor,
     notesOnChain,
     toB64Url,
+};
+
+// The supervisor this page frames (for the plugins it calls) asks the vault
+// through this page's frame of it: one frame for the page, not two.
+shareVaultFrame();
+
+/**
+ * A log-in is under way on this page (the visitor is back from the vault's
+ * page with a passkey used): the vault's frame, which it is certain to
+ * need for what the passkey unlocked and for the login's signature, is
+ * started now, alongside the rest, instead of when it is first asked for.
+ */
+export const warmForLogIn = (): void => warmVault();
+
+/**
+ * A new account exists and the passkey's session is the browser's: the
+ * account is about to be logged in through the plugins, and the supervisor
+ * and the plugins it will call are started alongside what comes before
+ * that. Only there. The supervisor asks the network as whoever is signed
+ * in, and sends the visitor to sign in when nobody is: at a log-in the
+ * session is not kept until the passkey is known to be the account's, so
+ * nothing is started before that.
+ */
+export const warmSupervisor = (): void => {
+    void import("@psibase/common-lib").then(({ getSupervisor }) =>
+        getSupervisor()
+            .preLoadPlugins([
+                { service: "host", plugin: "accounts" },
+                { service: "auth-sig", plugin: "plugin" },
+                { service: "transact", plugin: "plugin" },
+            ])
+            .catch(() => undefined),
+    );
 };
 
 export class Unsupported extends Error {}

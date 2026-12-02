@@ -72,6 +72,8 @@ import {
     fromB64Url,
     makePasskey,
     takeReturn,
+    warmForLogIn,
+    warmSupervisor,
     readPasskey,
 } from "./passkey";
 
@@ -347,6 +349,7 @@ const signupEnv = (): SignupEnv => ({
     passkeySession: async (unlocked) => {
         const session = await guestLogin(unlocked);
         saveGuestSession(session);
+        warmSupervisor();
         await nameForPlugins(session);
         window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
         return session;
@@ -1434,8 +1437,12 @@ const start = async () => {
             }
         }
     }
-    // Back from the vault's page, where a passkey was made or used.
-    const back = await takeReturn();
+    // Back from the vault's page, where a passkey was made or used: the
+    // log-in goes on from here, and what it needs is started at once.
+    if (query.has("pk_state") && query.has("pk")) warmForLogIn();
+    // (What the passkey unlocked is asked of the vault's frame while the
+    // rest of this page's start goes on; it is waited for where it is used.)
+    const returning = takeReturn();
     await forgetOtherNetwork();
     // The manage step has more to show than a sign-in card holds.
     if (step === "manage") document.body.dataset.layout = "wide";
@@ -1496,6 +1503,7 @@ const start = async () => {
             session = undefined;
         }
     }
+    const back = await returning;
     // A sign-up under way (signup.ts): back from the provider, choosing
     // the username, back from the vault's page with the passkey that was
     // made for it, or come back to after the page was left. It has a

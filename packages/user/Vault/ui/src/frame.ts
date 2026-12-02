@@ -17,6 +17,17 @@
 /** Supervisor's origin: this page's host with its first label replaced. */
 const supervisor = `${location.protocol}//supervisor.${location.host.slice(location.host.indexOf(".") + 1)}`;
 
+import type { PasskeyOps } from "./passkey/ops-entry";
+
+const PASSKEY_OPS = "/passkey-ops.js";
+
+/** Loaded by its address, not through the bundler: see passkey/ops-entry.ts. */
+const passkeyOps = async (): Promise<PasskeyOps> => {
+    const there = () => (globalThis as unknown as { vaultPasskeyOps?: PasskeyOps }).vaultPasskeyOps;
+    if (!there()) await import(/* @vite-ignore */ PASSKEY_OPS);
+    return there()!;
+};
+
 const core = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
 
 core.onmessage = (event: MessageEvent<{ id: string }>) =>
@@ -37,7 +48,8 @@ window.addEventListener("message", (event: MessageEvent) => {
             reply({ ok: false, code: "invalid-input", message: "not a request an app can make" });
             return;
         }
-        void import("./passkey/ops").then(({ PasskeyError, passkeyOp }) =>
+        // (Loaded by its address, not through the bundler: see passkey/ops-entry.ts.)
+        void passkeyOps().then(({ PasskeyError, passkeyOp }) =>
             passkeyOp(message.request).then(
                 (value) => reply({ ok: true, value }),
                 (e) =>
