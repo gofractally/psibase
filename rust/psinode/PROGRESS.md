@@ -552,3 +552,11 @@ Not touched: `rust/psinode-http/src`, `rust/psinode-net`,
 In `NOTES.md`, "Production", "Not verified", and "What the next tasks
 need", 1. No unresolved failure: no C++ node rejected a block a Rust node
 produced, in any run.
+
+**State (2026-12-02): A, B and C are done and committed on
+`rust-node-produce` (not pushed).** No process is left running. Scratch:
+only `/tmp/psinode-rs-prod-build/` remains: the harness output of every
+run (`live-*.log`; the final ones are `live-fin-<phase>.log`), the node
+logs and reports of the final runs (`keep/<phase>/`), the scripts used
+along the way (`scripts/`), the compiled artifacts and the cargo target
+directory (4.7 GB; delete at will).
