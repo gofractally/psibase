@@ -12,6 +12,9 @@
 //     profile, tokens the user watches, requests waiting for a decision).
 //     No credential, no token and no key is in them: a plugin is never
 //     given one.
+//   - `HOST_VOUCHES_DB` (IndexedDB): which service's plugin the host saw
+//     vouch for which app, by [chain id, user, service, app] (vouches.ts):
+//     the host's side of a standing permission. No credential.
 //   - Nothing else. No token is kept at rest in any form: the host reads
 //     it from the legacy store each time it starts and holds it in memory.
 //     `HOST_IDENTITY_KEY` names a localStorage item an earlier form of the
@@ -21,6 +24,8 @@
 
 export const HOST_IDENTITY_KEY = "psibase.client-host.identity.v1";
 export const HOST_TABLES_DB = "psibase-client-plugin-tables";
+export const HOST_VOUCHES_DB = "psibase-client-host-vouches";
+export const HOST_VOUCHES_STORE = "vouches";
 
 const ROWS = "rows";
 /** How long the removal of the database is waited for after its rows are gone. */
@@ -71,6 +76,52 @@ const removeRows = (idb: IDBFactory, app?: string) =>
     });
 
 /**
+ * The host's record of standing permissions, all of it or what involves one
+ * app (as the service that vouched, or as the app vouched for), removed in
+ * one transaction. Never rejects.
+ */
+const removeVouches = (idb: IDBFactory, app?: string) =>
+    new Promise<void>((resolve) => {
+        const failed = (e: unknown) => {
+            console.error("client host: the record of standing permissions could not be emptied:", e);
+            resolve();
+        };
+        try {
+            const open = idb.open(HOST_VOUCHES_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore(HOST_VOUCHES_STORE);
+            open.onerror = () => failed(open.error);
+            open.onblocked = () => failed("blocked");
+            open.onsuccess = () => {
+                const db = open.result;
+                db.onversionchange = () => db.close();
+                const tx = db.transaction(HOST_VOUCHES_STORE, "readwrite");
+                const store = tx.objectStore(HOST_VOUCHES_STORE);
+                if (app === undefined) store.clear();
+                else {
+                    const cursor = store.openKeyCursor();
+                    cursor.onsuccess = () => {
+                        const at = cursor.result;
+                        if (!at) return;
+                        // [chain id, user, service, app]
+                        if (Array.isArray(at.key) && (at.key[2] === app || at.key[3] === app)) store.delete(at.key);
+                        at.continue();
+                    };
+                }
+                tx.oncomplete = () => {
+                    db.close();
+                    resolve();
+                };
+                tx.onerror = tx.onabort = () => {
+                    db.close();
+                    failed(tx.error);
+                };
+            };
+        } catch (e) {
+            failed(e);
+        }
+    });
+
+/**
  * With no argument: removes everything the host keeps for this browser
  * (sign-out of the browser; a change of the network's chain id). First the
  * rows, in one transaction, so that nothing readable remains whatever else
@@ -86,15 +137,16 @@ const removeRows = (idb: IDBFactory, app?: string) =>
  * signing back in). Some of what is kept are GRANTS another app relies on
  * (tokens2's standing permissions, profiles' Permission table). That is safe
  * only because a grant is honoured only while the user is signed in to the
- * app that keeps it: the host does not deliver another app's request to the
- * plugin of an app the user is logged out of in this browser, and that
- * plugin does not act. TODAY nothing can exercise a kept grant across apps
- * in the browser host (a transaction that crosses apps is refused; a plugin
- * no page opened is not loaded), so the rule is not yet enforced by code;
- * it MUST be enforced by the host (a check of the granting app's session
- * before any cross-app delivery, with a test) in the same change that
- * builds cross-app requests. If that check is ever not possible, the
- * one-app logout must call `clearHostState(app)` instead.
+ * app that keeps it. FOR A TRANSACTION that is enforced where it is signed:
+ * the check (consent.ts, STANDING) requires the key store to have the
+ * granting app entered as the same user, beside the host's own record of
+ * the grant (vouches.ts), and both are tested. For a READ under a kept
+ * grant (profiles' Permission) it is NOT yet enforced by the host: a
+ * plugin no page opened is not loaded in the browser host, so nothing can
+ * exercise one today; it MUST be enforced (a check of the granting app's
+ * session before any cross-app delivery, with a test) in the same change
+ * that builds loading such a plugin. If that check is ever not possible,
+ * the one-app logout must call `clearHostState(app)` instead.
  *
  * Resolves when that is done; never rejects (what cannot be removed is
  * reported to the console).
@@ -108,6 +160,8 @@ export const clearHostState = async (app?: string): Promise<void> => {
     const idb = globalThis.indexedDB;
     if (!idb) return;
     await removeRows(idb, app);
+    // The host's record of standing permissions goes with the rows that hold their terms.
+    await removeVouches(idb, app);
     if (app !== undefined) return;
     await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
