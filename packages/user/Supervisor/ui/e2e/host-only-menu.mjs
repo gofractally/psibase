@@ -96,6 +96,11 @@ const person = async (label, hasPrf, userAgent) => {
         if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
     });
     page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
+    // What has been asked and not answered: when a page stops responding, this is what it waits for.
+    const unanswered = new Map();
+    context.on("request", (r) => unanswered.set(r, { at: Date.now(), what: `${r.method()} ${r.resourceType()} ${r.url().slice(0, 140)}` }));
+    context.on("requestfinished", (r) => unanswered.delete(r));
+    context.on("requestfailed", (r) => unanswered.delete(r));
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
     const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -111,7 +116,7 @@ const person = async (label, hasPrf, userAgent) => {
             automaticPresenceSimulation: true,
         },
     });
-    return { context, page, log, visited, cdp, label, authenticatorId };
+    return { context, page, log, visited, unanswered, cdp, label, authenticatorId };
 };
 
 let n = 0;
@@ -130,6 +135,11 @@ const step = async (p, label, fn) => {
         console.log(`ok   ${label}${out ? " — " + out : ""}`);
     } catch (e) {
         console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
+        // First, before anything that waits on the page: what it had asked for and not been answered.
+        const now = Date.now();
+        const waited = [...(p.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
+        for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms: ${o.what}`);
+        for (const f of p.page.frames()) console.log("     frame " + f.url().slice(0, 110));
         console.log("     at " + p.page.url() + "  (" + (await snap(p, "fail")) + ")");
         const text = await p.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
