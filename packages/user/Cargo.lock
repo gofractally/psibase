@@ -3399,6 +3399,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "provider-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "provider-pkg"
+version = "0.29.0"
+dependencies = [
+ "provider",
+ "psibase-user-workspace-hack",
+ "r-provider",
+]
+
+[[package]]
 name = "psibase"
 version = "0.29.0"
 dependencies = [
@@ -3809,6 +3833,20 @@ version = "0.29.0"
 dependencies = [
  "async-graphql",
  "profiles",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-provider"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "provider",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",

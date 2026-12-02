@@ -5506,6 +5506,7 @@ dependencies = [
  "psibase",
  "psibase-rust-workspace-hack",
  "psibase_service",
+ "psio",
  "serde",
  "test_package",
 ]
