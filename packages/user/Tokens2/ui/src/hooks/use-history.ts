@@ -33,11 +33,15 @@ const fetchPage = async (tokenId: number, after: string) => {
  *
  * It is never refetched on a timer or on focus. `refreshHistoryHead` puts
  * new entries in front when the live wallet shows that something moved.
+ *
+ * `enabled` false holds the first question back (the list that shows it
+ * waits for its own first paint: see useAfterPaint).
  */
-export const useHistory = (user: string, tokenId: number) => {
+export const useHistory = (user: string, tokenId: number, enabled = true) => {
     const queryClient = useQueryClient();
     return useInfiniteQuery({
         queryKey: QueryKey.history(user, tokenId),
+        enabled,
         queryFn: async ({ pageParam }) => {
             const page = await fetchPage(tokenId, pageParam);
             // A list that is first read just after the wallet was told of
