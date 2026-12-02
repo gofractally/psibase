@@ -3,8 +3,9 @@
 //! is read back.
 
 use ethbridge_client_plugin::api::{self, sync};
+use ethbridge_client_plugin::logic;
 use ethbridge_client_plugin::__dispatcher as plugin;
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK, VIEWS};
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as broker;
 use psibase_client_plugin::stamp::{Stamp, Stamped};
@@ -44,16 +45,34 @@ fn stamped(body: &str, block: u32) -> Vec<u8> {
     psio::to_pssz(&Stamped { body: body.as_bytes().to_vec(), block: Some(Stamp { number: block, id: format!("{block:064x}") }) })
 }
 
-/// Signs `user` in and answers the first read at `block`.
-fn start(user: &str, block: u32) -> Vec<Envelope> {
+/// Signs alice in and answers her subscription at `block`. Returns the
+/// subscription's request and what the plugin sent on the answer.
+fn start(block: u32) -> (u64, Vec<Envelope>) {
     broker::reset();
-    broker::login(plugin, user, "ethbridge", "c0ffee");
+    broker::login(plugin, "alice", "ethbridge", "c0ffee");
+    // One subscription: the state's query. Nothing else is asked.
+    let out = sent();
+    assert_eq!(out.len(), 1, "{out:?}");
+    let subscribe = one(out, "subscribe");
+    let query = String::from_utf8(psio::from_pssz::<args::subscribe>(&subscribe.body).unwrap().request.body).unwrap();
+    assert!(query.contains("state {") && query.contains(r#"accountNumber(account: "alice")"#), "{query}");
+    let update = host::Update { block, answer: Some(state_json(99_900_000, "null").into_bytes()), events: vec![] };
+    broker::reply(plugin, subscribe.request, NEXT, psio::to_pssz(&update));
+    (subscribe.request, sent())
+}
+
+/// Nobody signed in: one read, no subscription.
+fn start_guest(block: u32) -> Vec<Envelope> {
+    broker::reset();
+    broker::login(plugin, "", "ethbridge", "c0ffee");
     let read = one(sent(), "read");
-    assert_eq!(read.to, HOST);
-    let query = query_of(&read);
-    assert!(query.contains("state {"), "{query}");
-    assert_eq!(query.contains("accountNumber"), !user.is_empty(), "the account's number is asked for only for somebody: {query}");
+    assert!(!query_of(&read).contains("accountNumber"), "nobody's number is asked for");
     broker::reply(plugin, read.request, OK, stamped(&state_json(99_900_000, "null"), block));
+    sent()
+}
+
+fn block(subscription: u64, block: u32, events: Vec<Vec<u8>>) -> Vec<Envelope> {
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block, answer: None, events }));
     sent()
 }
 
@@ -70,19 +89,83 @@ fn summary() -> api::Summary {
     call("summary", psio::to_pssz(&())).unwrap()
 }
 
+fn state_changed(reserve: u64, escrow: u64, active: Option<u64>) -> Vec<u8> {
+    logic::body_of(logic::STATE_CHANGED, psio::to_pssz(&logic::StateChangedArgs { who: logic::Audience { readers: vec![], everyone: true }, reserve, escrow, active, paused: false }))
+}
+
 #[test]
-fn the_state_is_read_once_at_a_block_and_said() {
-    let out = start("alice", 40);
+fn a_signed_in_users_state_is_one_subscription_and_live() {
+    let (_, out) = start(40);
     assert_eq!(events_of(&out), ["state_changed", "synced"]);
     let s = summary();
-    assert_eq!((s.user.as_str(), s.sync.as_str(), s.block), ("alice", sync::READ, 40));
+    assert_eq!((s.user.as_str(), s.sync.as_str(), s.block), ("alice", sync::LIVE, 40));
     assert_eq!(s.reserve_text, "0.99900000 ETH");
     // A summary is answered from what is held: nothing is asked of the node.
     assert!(sent().is_empty());
 }
 
 #[test]
-fn a_summary_before_the_first_answer_waits_for_it_and_a_failed_read_says_stale() {
+fn the_bridges_events_are_folded_in_and_nothing_is_read_again() {
+    let (subscription, _) = start(40);
+    // A block with nothing of the bridge's: the block moves on.
+    let out = block(subscription, 41, vec![]);
+    assert_eq!(events_of(&out), ["synced"]);
+    assert_eq!(summary().block, 41);
+    // Somebody's withdrawal was asked for: the totals changed.
+    let out = block(subscription, 42, vec![state_changed(99_900_000, 801_000, None)]);
+    assert_eq!(events_of(&out), ["state_changed", "activity_changed", "synced"]);
+    assert!(out.iter().all(|e| e.method != "read" && e.method != "query"), "an event is folded in, not read after: {out:?}");
+    let s = summary();
+    assert_eq!((s.escrow_text.as_str(), s.block, s.sync.as_str()), ("0.00801000 ETH", 42, sync::LIVE));
+    // A batch was made, and this user's withdrawal is in it.
+    let who = logic::Audience { readers: vec![49158], everyone: false };
+    let mine = logic::body_of(logic::WITHDRAWAL_CHANGED, psio::to_pssz(&logic::WithdrawalChangedArgs { who: who.clone(), id: 1, owner: 49158, status: 1, batch: Some(0) }));
+    let batch = logic::body_of(logic::BATCH_CHANGED, psio::to_pssz(&logic::BatchChangedArgs { who: logic::Audience { readers: vec![], everyone: true }, nonce: 0, status: 0, signatures: 0, ready: false }));
+    let out = block(subscription, 43, vec![mine, batch, state_changed(99_900_000, 801_000, Some(0))]);
+    assert_eq!(events_of(&out), ["state_changed", "activity_changed", "synced"]);
+    assert_eq!(summary().active_batch, "0");
+    // A deposit of the user's was credited: said in words, for the client's frame.
+    let credited = logic::body_of(logic::DEPOSIT_CREDITED, psio::to_pssz(&logic::DepositCreditedArgs { who, id: 2, owner: 49158, credited: 999_000 }));
+    let out = block(subscription, 44, vec![credited]);
+    assert_eq!(events_of(&out), ["notice", "activity_changed", "synced"]);
+    let told = psio::from_pssz::<api::events::api::args::notice>(&one(out, "notice").body).unwrap().text;
+    assert_eq!(told, "Your deposit 2 was credited: the bridge holds 0.00999000 ETH for you");
+}
+
+#[test]
+fn an_event_this_version_does_not_know_makes_one_read() {
+    let (subscription, _) = start(40);
+    let out = block(subscription, 41, vec![logic::body_of(20, vec![1, 2, 3])]);
+    let read = one(out, "read");
+    broker::reply(plugin, read.request, OK, stamped(&state_json(5, "null"), 41));
+    assert_eq!(summary().reserve_text, "0.00000005 ETH");
+}
+
+#[test]
+fn when_the_subscription_ends_it_says_stale_and_subscribes_again_at_once() {
+    let (subscription, _) = start(40);
+    broker::reply(plugin, subscription, ERROR, psio::to_pssz(&"reset: the chain switched forks".to_string()));
+    let out = sent();
+    assert_eq!(events_of(&out), ["stale"]);
+    let again = one(out, "subscribe");
+    let s = summary();
+    assert_eq!((s.sync.as_str(), s.reason.as_str(), s.block), (sync::STALE, "the chain switched forks", 40));
+    // The new answer stands whatever its block (here an EARLIER one: another fork).
+    let update = host::Update { block: 38, answer: Some(state_json(7, "null").into_bytes()), events: vec![] };
+    broker::reply(plugin, again.request, NEXT, psio::to_pssz(&update));
+    assert_eq!(events_of(&sent()), ["state_changed", "synced"]);
+    let s = summary();
+    assert_eq!((s.sync.as_str(), s.block, s.reserve_text.as_str()), (sync::LIVE, 38, "0.00000007 ETH"));
+    // A node at its limit of subscribers: answered, not followed. What was read stands.
+    broker::reply(plugin, again.request, ERROR, psio::to_pssz(&"no-place: the node sends no events now".to_string()));
+    let out = sent();
+    assert!(!events_of(&out).contains(&"stale"), "{out:?}");
+    one(out, "subscribe");
+    assert_eq!(summary().sync, sync::READ);
+}
+
+#[test]
+fn nobody_signed_in_reads_once_and_a_summary_before_the_answer_waits_for_it() {
     broker::reset();
     broker::login(plugin, "", "ethbridge", "c0ffee");
     let read = one(sent(), "read");
@@ -93,33 +176,33 @@ fn a_summary_before_the_first_answer_waits_for_it_and_a_failed_read_says_stale()
     let out = sent();
     assert_eq!(events_of(&out), ["stale"]);
     let waited: api::Summary = psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(7)).expect("the summary").body).unwrap();
-    assert_eq!(waited.sync, sync::STALE);
-    let s = summary();
-    assert_eq!((s.sync.as_str(), s.reason.as_str()), (sync::STALE, "the node is away"));
+    assert_eq!((waited.sync.as_str(), waited.reason.as_str()), (sync::STALE, "the node is away"));
+    // Read: as of a block, not followed.
+    let out = start_guest(40);
+    assert_eq!(events_of(&out), ["state_changed", "synced"]);
+    assert_eq!(summary().sync, sync::READ);
 }
 
 #[test]
 fn an_answer_of_an_earlier_block_never_replaces_what_is_held() {
-    start("alice", 40);
-    // The view asks to read again; the answer is of block 39 (it was on its way).
+    start(40);
     broker::request(plugin, VIEW, 5, "refresh", psio::to_pssz(&()));
     let read = one(sent(), "read");
     broker::reply(plugin, read.request, OK, stamped(&state_json(1, "null"), 39));
     let out = sent();
     assert!(!events_of(&out).contains(&"state_changed"), "{out:?}");
-    assert_eq!(summary().reserve_text, "0.99900000 ETH");
-    assert_eq!(summary().block, 40);
-    // One of a later block does.
+    assert_eq!((summary().reserve_text.as_str(), summary().block), ("0.99900000 ETH", 40));
+    // One of a later block does (the relay's finality is not in any event: this is how it is learned).
     broker::request(plugin, VIEW, 6, "refresh", psio::to_pssz(&()));
     let read = one(sent(), "read");
     broker::reply(plugin, read.request, OK, stamped(&state_json(5, "null"), 41));
     assert_eq!(events_of(&sent()), ["state_changed", "synced", "activity_changed"]);
-    assert_eq!((summary().reserve_text.as_str(), summary().block), ("0.00000005 ETH", 41));
+    assert_eq!((summary().reserve_text.as_str(), summary().block, summary().sync.as_str()), ("0.00000005 ETH", 41, sync::LIVE));
 }
 
 #[test]
 fn the_deposit_is_described_for_the_users_own_wallet_and_nothing_is_sent() {
-    start("alice", 40);
+    start(40);
     let call: api::EthCall = call("deposit_request", psio::to_pssz(&("0.1".to_string(),))).unwrap();
     assert_eq!(call.to, "0x00000000000000000000000000000000000000aa");
     assert_eq!(call.value_wei, "100000000000000000");
@@ -129,14 +212,14 @@ fn the_deposit_is_described_for_the_users_own_wallet_and_nothing_is_sent() {
     let refused: Result<api::EthCall, String> = self::call("deposit_request", psio::to_pssz(&("0.000000001".to_string(),)));
     assert!(refused.unwrap_err().contains("eight decimal places"));
     // Nobody signed in: nobody to credit.
-    start("", 40);
+    start_guest(40);
     let refused: Result<api::EthCall, String> = self::call("deposit_request", psio::to_pssz(&("0.1".to_string(),)));
     assert!(refused.unwrap_err().contains("sign in"));
 }
 
 #[test]
 fn my_withdrawals_are_asked_for_by_owner_a_page_at_a_time() {
-    start("alice", 40);
+    start(40);
     broker::request(plugin, VIEW, 9, "withdrawals", psio::to_pssz(&(true, Page::before(10, "7"))));
     let read = one(sent(), "read");
     let query = query_of(&read);
@@ -153,31 +236,82 @@ fn my_withdrawals_are_asked_for_by_owner_a_page_at_a_time() {
     broker::request(plugin, VIEW, 10, "withdrawals", psio::to_pssz(&(false, Page::last(5))));
     assert!(query_of(&one(sent(), "read")).contains("withdrawals(last: 5)"));
     // Mine, signed out: refused without asking the node.
-    start("", 40);
+    start_guest(40);
     let refused: Result<Connection<api::Withdrawal>, String> = call("withdrawals", psio::to_pssz(&(true, Page::last(5))));
     assert!(refused.unwrap_err().starts_with("not-signed-in"));
 }
 
+/// Answers the read of what the bridge holds for alice.
+fn answer_held(units: u64) -> Vec<Envelope> {
+    let read = one(sent(), "read");
+    assert!(query_of(&read).contains(r#"heldFor(owner: "alice")"#));
+    broker::reply(plugin, read.request, OK, stamped(&format!(r#"{{"data":{{"heldFor":"{units}"}}}}"#), 41));
+    sent()
+}
+
 #[test]
-fn a_command_is_one_transaction_of_this_service_and_then_one_read() {
-    start("alice", 40);
+fn a_withdrawal_takes_what_the_bridge_holds_and_asks_the_wallet_only_for_what_is_missing() {
+    let (subscription, _) = start(40);
+    let address = "0xAbCDEFabcdefABCDEF0123456789abcdefABCDEF".to_string();
+    // Enough is held (amount 0.008 + fee 0.00001): one action of this service, nobody else's.
+    broker::request(plugin, VIEW, 11, "withdraw", psio::to_pssz(&(address.clone(), "0.008".to_string())));
+    let out = answer_held(999_000);
+    let submit = one(out, "submit");
+    let actions = psio::from_pssz::<args::submit>(&submit.body).unwrap().actions;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].method, "withdraw");
+    assert_eq!(actions[0].data, psio::to_pssz(&("abcdefabcdefabcdef0123456789abcdefabcdef".to_string(), 800_000u64)));
+    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: Some(Stamp { number: 45, id: String::new() }) }));
+    // Live: its effect comes by the bridge's events; nothing is read again.
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "read"), "{out:?}");
+    let receipt: api::Receipt = psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(11)).unwrap().body).unwrap();
+    assert_eq!(receipt.block, 45);
+    assert_eq!(events_of(&block(subscription, 45, vec![state_changed(99_900_000, 801_000, None)])), ["state_changed", "activity_changed", "synced"]);
+
+    // Not enough held (500 of 801000): ONE transaction across two apps: the wallet adds
+    // the user's deposit of exactly what is missing into ethbridge.alice.16, then withdraw.
+    broker::request(plugin, VIEW, 12, "withdraw", psio::to_pssz(&(address, "0.008".to_string())));
+    let out = answer_held(500);
+    let open = one(out, "tx_open");
+    broker::reply(plugin, open.request, OK, psio::to_pssz(&77u64));
+    let wallet = one(sent(), "deposit_into");
+    assert_eq!(wallet.to, "tokens2");
+    let asked: tokens2_client_api::api::args::deposit_into = psio::from_pssz(&wallet.body).unwrap();
+    assert_eq!((asked.tx, asked.token, asked.kind, asked.amount_units.as_str()), (77, 7, 16, "800500"));
+    broker::reply(plugin, wallet.request, OK, Vec::new());
+    let add = one(sent(), "tx_add");
+    let added = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
+    assert_eq!((added.handle, added.actions[0].method.as_str()), (77, "withdraw"));
+    broker::reply(plugin, add.request, OK, Vec::new());
+    let submit = one(sent(), "tx_submit");
+    // The user declines the transaction the client showed them: the caller's failure, by its kind.
+    broker::reply(plugin, submit.request, ERROR, psio::to_pssz(&"declined: you did not approve it".to_string()));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(12)).unwrap();
+    assert_eq!(reply.method, ERROR);
+    assert!(psio::from_pssz::<String>(&reply.body).unwrap().starts_with("declined"));
+
+    // Refused before anything is asked: an address that is not one, an amount finer than a unit.
+    for (address, amount, why) in [("0x12", "0.008", "40 hex digits"), ("0xAbCDEFabcdefABCDEF0123456789abcdefABCDEF", "0.000000001", "eight decimal places")] {
+        let refused: Result<api::Receipt, String> = call("withdraw", psio::to_pssz(&(address.to_string(), amount.to_string())));
+        assert!(refused.unwrap_err().contains(why));
+        assert!(sent().is_empty());
+    }
+}
+
+#[test]
+fn a_command_is_one_transaction_of_this_service() {
+    start(40);
     broker::request(plugin, VIEW, 11, "cancel", psio::to_pssz(&("3".to_string(),)));
     let submit = one(sent(), "submit");
     assert_eq!(submit.to, HOST);
     let actions = psio::from_pssz::<args::submit>(&submit.body).unwrap().actions;
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].method, "cancel");
-    assert_eq!(actions[0].data, psio::to_pssz(&(3u64,)));
+    assert_eq!((actions[0].method.as_str(), &actions[0].data), ("cancel", &psio::to_pssz(&(3u64,))));
     broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: Some(Stamp { number: 45, id: String::new() }) }));
-    // What it changed only the service can say: the state is read again, once.
     let out = sent();
-    assert!(out.iter().all(|e| e.in_reply_to != Some(11)), "the receipt waits for the read");
-    let read = one(out, "read");
-    broker::reply(plugin, read.request, OK, stamped(&state_json(99_900_000, "null"), 45));
-    let out = sent();
-    assert_eq!(events_of(&out), ["synced", "activity_changed"]);
     let receipt: api::Receipt = psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(11)).unwrap().body).unwrap();
-    assert_eq!((receipt.block, receipt.text.as_str()), (45, "Withdrawal 3 cancelled"));
+    assert_eq!((receipt.block, receipt.text.as_str()), (45, "Withdrawal 3 cancelled: what was locked is held for you again"));
 
     // gather: the batch's nonce and the signer as the service takes them.
     broker::request(plugin, VIEW, 12, "gather", psio::to_pssz(&("0".to_string(), 2u32)));
@@ -192,15 +326,17 @@ fn a_command_is_one_transaction_of_this_service_and_then_one_read() {
 }
 
 #[test]
-fn a_command_is_for_this_apps_own_view_and_a_signed_in_user() {
-    start("alice", 40);
-    // Another app's plugin.
-    broker::request(plugin, "evil", 20, "make_batch", psio::to_pssz(&()));
-    let out = sent();
-    assert!(out.iter().all(|e| e.method != "submit"), "{out:?}");
-    assert_eq!(out.iter().find(|e| e.in_reply_to == Some(20)).unwrap().method, ERROR);
+fn a_command_and_what_is_held_for_the_user_are_for_this_apps_own_view() {
+    start(40);
+    // Another app's plugin: no transaction, and not what the bridge holds for the user either.
+    for (method, args) in [("make_batch", psio::to_pssz(&())), ("held", psio::to_pssz(&())), ("withdraw", psio::to_pssz(&("0x12".to_string(), "1".to_string())))] {
+        broker::request(plugin, "evil", 20, method, args);
+        let out = sent();
+        assert!(out.iter().all(|e| e.method != "submit" && e.method != "read" && e.method != "tx_open"), "{method}: {out:?}");
+        assert_eq!(out.iter().find(|e| e.in_reply_to == Some(20)).unwrap().method, ERROR, "{method}");
+    }
     // Nobody signed in.
-    start("", 40);
+    start_guest(40);
     let refused: Result<api::Receipt, String> = call("make_batch", psio::to_pssz(&()));
     assert!(refused.unwrap_err().starts_with("not-signed-in"));
     assert!(sent().iter().all(|e| e.method != "submit"));
