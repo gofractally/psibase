@@ -19,6 +19,7 @@ mod apps;
 mod config;
 mod driver;
 mod events;
+mod handoff;
 mod node;
 mod reflect;
 mod screen;
@@ -73,6 +74,9 @@ struct NodeOptions {
     /// Load an app's modules (client-plugin.wasm, cli.view.wasm) from a directory: tokens2=./dir
     #[arg(long, global = true, value_name = "SERVICE=DIR")]
     dev: Vec<String>,
+    /// Signing in through the browser: show the link, do not open a browser
+    #[arg(long, global = true)]
+    no_browser: bool,
 }
 
 #[derive(Subcommand)]
@@ -83,6 +87,30 @@ enum Command {
         /// The key's name in the vault (default: the account's name)
         #[arg(long)]
         key: Option<String>,
+    },
+    /// FOR TESTS of the sign-in page (refused unless CLPSI_TEST_SIGN_IN=1):
+    /// the real listener and unsealing of the browser sign-in, with a
+    /// GIVEN one-time key and port; what arrives is written as JSON, and
+    /// nothing touches the vault or a node
+    SignIn {
+        /// The one-time private key (P-256): a PKCS #8 PEM file, or a file of 64 hex digits
+        #[arg(long)]
+        test_key: PathBuf,
+        /// The port on 127.0.0.1 to listen on (1024 to 65535)
+        #[arg(long)]
+        port: u16,
+        /// The nonce, base64url of 16 bytes (default: a random one)
+        #[arg(long)]
+        nonce: Option<String>,
+        /// The chain id a record must name (default: any)
+        #[arg(long, default_value = "")]
+        chain: String,
+        /// The network's root host, for the link
+        #[arg(long, default_value = "psibase.localhost")]
+        root: String,
+        /// (The output is JSON lines either way.)
+        #[arg(long)]
+        json: bool,
     },
     /// Forget who is signed in
     Logout,
@@ -294,6 +322,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::SignIn { test_key, port, nonce, chain, root, json: _ } => test_sign_in(&test_key, port, nonce, &chain, &root),
         Command::Login { account, key } => {
             let mut context = context(&cli.node)?;
             let key = key.unwrap_or_else(|| account.clone());
@@ -474,8 +503,77 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     }
 }
 
+/// `clpsi sign-in --test-key`: the terminal's half of the browser sign-in
+/// as the sign-in page's own tests need it. Two JSON lines: the link and
+/// code; then the record that arrived (its private key as its public key),
+/// or why it was refused.
+fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: &str, root: &str) -> Result<()> {
+    use p256::pkcs8::DecodePrivateKey;
+    if std::env::var("CLPSI_TEST_SIGN_IN").as_deref() != Ok("1") {
+        bail!("`clpsi sign-in --test-key` is for tests of the sign-in page: it signs nothing in. Set CLPSI_TEST_SIGN_IN=1 to run it.");
+    }
+    let text = std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
+    let text = text.trim();
+    let secret = if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let bytes: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect();
+        p256::SecretKey::from_slice(&bytes).map_err(|_| anyhow!("not a P-256 private key"))?
+    } else {
+        p256::SecretKey::from_pkcs8_pem(text).map_err(|_| anyhow!("the test key is a P-256 private key: PKCS #8 PEM, or 64 hex digits"))?
+    };
+    let nonce = match nonce {
+        Some(nonce) => handoff::unb64(&nonce)?,
+        None => handoff::random(16)?,
+    };
+    let offer = handoff::Offer { secret, nonce, port };
+    let listener = handoff::Listener::start(port, &offer.nonce)?;
+    println!("{}", serde_json::json!({ "link": offer.link(root), "code": offer.code(), "port": listener.port, "nonce": handoff::b64(&offer.nonce) }));
+    let wait = std::env::var("CLPSI_SIGNIN_TIMEOUT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    let Ok(delivery) = listener.deliveries.recv_timeout(std::time::Duration::from_secs(wait)) else {
+        println!("{}", serde_json::json!({ "ok": false, "error": "no browser reached this terminal in time" }));
+        std::process::exit(2);
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let opened = offer.open(&delivery.sealed).and_then(|record| {
+        handoff::check(&record, chain, now)?;
+        // The key as the vault's own module reads it: its public key.
+        let mut vault = psibase_vault::Vault::new();
+        let sealed = vault.handle(&psibase_vault::Request {
+            method: psibase_vault::method::SEAL.to_string(),
+            name: "test".to_string(),
+            passphrase: "test".to_string(),
+            text: record.private_key.clone(),
+            entropy: handoff::random(60)?,
+            ..Default::default()
+        });
+        match sealed.error {
+            Some(error) => bail!("the record's key is not one the vault takes: {error}"),
+            None => Ok((record, sealed.text)),
+        }
+    });
+    match opened {
+        Ok((record, public)) => {
+            let _ = delivery.verdict.send(Ok((record.account.clone(), root.to_string())));
+            println!(
+                "{}",
+                serde_json::json!({ "ok": true, "v": record.v, "chain": record.chain, "account": record.account,
+                    "keyType": record.key_type, "publicKey": public, "expires": record.expires })
+            );
+        }
+        Err(error) => {
+            let _ = delivery.verdict.send(Err(format!("{error:#}")));
+            println!("{}", serde_json::json!({ "ok": false, "error": format!("{error:#}") }));
+        }
+    }
+    // The tab is answered before the listener goes.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    Ok(())
+}
+
 fn main() {
     let cli = Cli::parse();
+    if cli.node.no_browser {
+        std::env::set_var("CLPSI_NO_BROWSER", "1");
+    }
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     if let Err(error) = runtime.block_on(run(cli)) {
         eprintln!("clpsi: {error:#}");
