@@ -91,7 +91,7 @@ function(target_mapped_include_directories target type)
     endforeach()
 endfunction()
 
-set(DEP_URL https://github.com/gofractally/psibase/releases/download/deps)
+set(DEP_URL https://github.com/avelsi-io/psibase/releases/download/deps)
 set(GMP_ARCHIVE gmp-6.2.1.tar.zst)
 set(GMP_EXTRACTED gmp-6.2.1)
 set(GMP_SHA256 8a0c3596c09855450eb67f6e81c5fb6a10babfc4a803d012a877b54c430ea66b)

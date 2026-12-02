@@ -4,7 +4,7 @@ version = "0.29.0"
 edition.workspace = true
 license.workspace = true
 description = "Macros to support psibase development"
-repository = "https://github.com/gofractally/psibase"
+repository = "https://github.com/avelsi-io/psibase"
 homepage = "https://psibase.io"
 
 [dependencies]

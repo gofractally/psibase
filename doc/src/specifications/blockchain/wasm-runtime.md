@@ -16,4 +16,4 @@ Psibase therefore defines a custom WebAssembly run-time based on a battle-tested
 
 # Reference implementation
 
-The reference implementation for the custom Psibase WebAssembly runtime currently satisfies all goals. It can be found [here](https://github.com/gofractally/eos-vm).
+The reference implementation for the custom Psibase WebAssembly runtime currently satisfies all goals. It can be found [here](https://github.com/avelsi-io/eos-vm).

@@ -44,7 +44,7 @@ Some of our developers have very strong success with Ubuntu on WSL2, and also wi
 
 ### Environment setup
 
-> 📦 We maintain containerized development environments to simplify the development process. Developing within a container means the environment will automatically be set up for you. See the [Psibase Contributor](https://github.com/gofractally/psibase-contributor) repository for instructions on how to build from source within a container.
+> 📦 We maintain containerized development environments to simplify the development process. Developing within a container means the environment will automatically be set up for you. See the [Psibase Contributor](https://github.com/avelsi-io/psibase-contributor) repository for instructions on how to build from source within a container.
 
 The following is a list of dependencies you are required to install:
 
@@ -72,7 +72,7 @@ Other notes:
 - Set the `WASI_SDK_PREFIX` environment variable before building to the root of your llvm installation (e.g. `/usr/lib/llvm-16`). Alternatively, set this variable during the build using the CMake flag `-DWASI_SDK_PREFIX=....`.
 - Add the following targets to rust: `wasm32-wasip1`, `wasm32-unknown-unknown`
 
-> 🔍 You can reference the [Ubuntu 22.04 dockerfile](https://github.com/gofractally/image-builders/blob/main/docker/ubuntu-2204-builder.Dockerfile), [Ubuntu 24.04 dockerfile](https://github.com/gofractally/image-builders/blob/main/docker/ubuntu-2404-builder.Dockerfile), or [Ubuntu 26.04 dockerfile](https://github.com/gofractally/image-builders/blob/main/docker/ubuntu-2604-builder.Dockerfile) for an example on how an environment could be set up.
+> 🔍 You can reference the [Ubuntu 22.04 dockerfile](https://github.com/avelsi-io/image-builders/blob/main/docker/ubuntu-2204-builder.Dockerfile), [Ubuntu 24.04 dockerfile](https://github.com/avelsi-io/image-builders/blob/main/docker/ubuntu-2404-builder.Dockerfile), or [Ubuntu 26.04 dockerfile](https://github.com/avelsi-io/image-builders/blob/main/docker/ubuntu-2604-builder.Dockerfile) for an example on how an environment could be set up.
 
 ### Build
 
@@ -102,17 +102,17 @@ The following are some of the common/useful build flags you can use to configure
 
 ## Running psibase infrastructure 🚀
 
-> 🔍 We currently do not provide an ARM binary or docker image. If your device uses an ARM chip, you should build psinode (or its [docker image](https://github.com/gofractally/image-builders)) yourself.
+> 🔍 We currently do not provide an ARM binary or docker image. If your device uses an ARM chip, you should build psinode (or its [docker image](https://github.com/avelsi-io/image-builders)) yourself.
 
 To run psinode, you can either build from source as described above, or you can install prebuilt binaries through one of the following two methods:
 
-1. Installing a binary release, the latest of which can be found on our [Releases](https://github.com/gofractally/psibase/releases) page. We provide binary packages for Ubuntu 22.04, Ubuntu 24.04, and Ubuntu 26.04.
-2. Installing our psinode [Docker Image](https://github.com/orgs/gofractally/packages/container/package/psinode).
+1. Installing a binary release, the latest of which can be found on our [Releases](https://github.com/avelsi-io/psibase/releases) page. We provide binary packages for Ubuntu 22.04, Ubuntu 24.04, and Ubuntu 26.04.
+2. Installing our psinode [Docker Image](https://github.com/orgs/avelsi-io/packages/container/package/psinode).
 
 To execute psinode from the docker image, you can use the following docker command (make sure to specify the `VERSION` you want to run):
 
 ```
-docker run --rm -p 8080:8080 -p 3000:3000 -p 9090:9090 ghcr.io/gofractally/psinode:VERSION
+docker run --rm -p 8080:8080 -p 3000:3000 -p 9090:9090 ghcr.io/avelsi-io/psinode:VERSION
 ```
 
 Run psinode with `--help` to learn about the various options, or consult our technical [docs](https://docs.psibase.io/).
@@ -125,7 +125,7 @@ Alternatively, fork the project and do whatever you want with it!
 
 ### MacOS 🍏
 
-If you have a Mac (including Apple Silicon), you can use an Ubuntu 22.04 VM or Docker container. We do not host ARM variants of our [docker images](https://github.com/orgs/gofractally/packages?repo_name=image-builders) on our GitHub container registry. Therefore if you would like to use either the `psibase-builder-ubuntu-2204` or `psibase-contributor` on your Apple Silicon Mac, you should pull the [image-builders](https://github.com/gofractally/image-builders) repo and build the images yourself.
+If you have a Mac (including Apple Silicon), you can use an Ubuntu 22.04 VM or Docker container. We do not host ARM variants of our [docker images](https://github.com/orgs/avelsi-io/packages?repo_name=image-builders) on our GitHub container registry. Therefore if you would like to use either the `psibase-builder-ubuntu-2204` or `psibase-contributor` on your Apple Silicon Mac, you should pull the [image-builders](https://github.com/avelsi-io/image-builders) repo and build the images yourself.
 
 ## Support 📱
 

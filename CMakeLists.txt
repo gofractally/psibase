@@ -77,7 +77,7 @@ if(DEFINED WASI_SDK_PREFIX)
     # The stack protector requires an entropy source so we can't support it.
     #  -msimd128 is disabled because binaryen 105 doesn't fully support it
     ExternalProject_Add(wasm-botan
-        URL https://github.com/gofractally/psibase/releases/download/deps/Botan-3.1.1.tar.xz
+        URL https://github.com/avelsi-io/psibase/releases/download/deps/Botan-3.1.1.tar.xz
         URL_HASH SHA256=30c84fe919936a98fef5331f246c62aa2c0e4d2085b2d4511207f6a20afa3a6b
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan
@@ -1702,7 +1702,7 @@ cpack_add_component(WASI GROUP SDK)
 cpack_add_component(libpsibase GROUP SDK)
 
 set(CPACK_PACKAGE_NAME psidk)
-set(CPACK_PACKAGE_VENDOR "Fractally, LLC")
+set(CPACK_PACKAGE_VENDOR "Avelsi")
 set(CPACK_PACKAGE_DESCRIPTION)
 set(CPACK_PACKAGE_HOMEPAGE_URL https://about.psibase.io)
 set(CPACK_GENERATOR TGZ)

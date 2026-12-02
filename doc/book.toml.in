@@ -22,8 +22,8 @@ command = "mdbook-mermaid"
 default-theme = "ayu"
 preferred-dark-theme = "ayu"
 mathjax-support = true
-git-repository-url = "https://github.com/gofractally/psibase"
-edit-url-template = "https://github.com/gofractally/psibase/edit/main/{path}"
+git-repository-url = "https://github.com/avelsi-io/psibase"
+edit-url-template = "https://github.com/avelsi-io/psibase/edit/main/{path}"
 additional-css = [
     "theme/css/pagetoc.css", 
     "theme/css/pagetoc-tock.css",

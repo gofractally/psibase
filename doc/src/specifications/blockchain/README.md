@@ -37,4 +37,4 @@ Psibase is less philosophically motivated by interoperability with other network
 
 ## Reference implementation 
 
-The reference implementation of this blockchain protocol, including reference implementations of the necessary WebAssembly components and associated front-end applications, can be found in the psibase repository [here](https://github.com/gofractally/psibase).
+The reference implementation of this blockchain protocol, including reference implementations of the necessary WebAssembly components and associated front-end applications, can be found in the psibase repository [here](https://github.com/avelsi-io/psibase).
