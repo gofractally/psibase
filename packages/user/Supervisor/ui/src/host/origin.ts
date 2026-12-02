@@ -1,26 +1,50 @@
 // Which app a page is, from its origin. This file imports nothing: the
 // host-only frame (../host-entry.ts) must not load the legacy supervisor's
 // utilities (../utils.ts), which start its network queries when they are
-// imported. `serviceFromOrigin` there is the same function, kept there so
-// that the legacy frame's files are as they were.
+// imported. That file takes `serviceFromOrigin` from here.
+//
+// THE SCHEME IS PART OF IT. An origin of another scheme is not of this
+// network, whatever its host: on a network served over https the one
+// origin somebody on the path can produce is `http://<app>.<root>`, and a
+// page there must not be taken for the app. (A chain served over plain
+// http has both sides http, and passes.)
+
+const rootOf = (origin: string): { scheme: string; root: string; first: string } | undefined => {
+    try {
+        const url = new URL(origin);
+        const parts = url.hostname.split(".");
+        const first = parts.shift() ?? "";
+        return { scheme: url.protocol, root: `${parts.join(".")}${url.port ? ":" + url.port : ""}`, first };
+    } catch {
+        return undefined;
+    }
+};
 
 /**
  * The app whose page `callerOrigin` is: the first label of its host, if the
- * rest of the host (and the port) is this document's own network. Undefined
- * for an origin of another network.
+ * scheme, the rest of the host and the port are this document's own
+ * network's. Undefined for an origin of another network or another scheme.
+ * (`mine` is this document's origin; given only by tests.)
  */
-export const serviceFromOrigin = (callerOrigin: string): string | undefined => {
-    const extractRootDomain = (origin: string): string => {
+export const serviceFromOrigin = (callerOrigin: string, mine: string = window.origin): string | undefined => {
+    const caller = rootOf(callerOrigin);
+    const me = rootOf(mine);
+    if (!caller || !me || !caller.first) return undefined;
+    return caller.scheme === me.scheme && caller.root === me.root ? caller.first : undefined;
+};
+
+/**
+ * Whether `origin` is this network's root or one of its apps, in this
+ * document's scheme: the origins a supervisor frame takes messages from.
+ */
+export const ofThisNetwork = (origin: string, mine: string = window.origin): boolean => {
+    const me = rootOf(mine);
+    if (!me) return false;
+    try {
         const url = new URL(origin);
-        const parts = url.hostname.split(".");
-        parts.shift();
-        return `${parts.join(".")}${url.port ? ":" + url.port : ""}`;
-    };
-
-    const callerRoot = extractRootDomain(callerOrigin);
-    const myRoot = extractRootDomain(window.origin);
-
-    return callerRoot === myRoot
-        ? new URL(callerOrigin).hostname.split(".")[0]
-        : undefined;
+        const host = `${url.hostname}${url.port ? ":" + url.port : ""}`;
+        return url.protocol === me.scheme && (host === me.root || host.endsWith("." + me.root));
+    } catch {
+        return false;
+    }
 };

@@ -26,10 +26,9 @@
 // Nothing here is given to a page: the rules of host/frame.ts hold (the app
 // is read from the origin of the window that posted, never from a message).
 import { CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientPluginRequest } from "@psibase/common-lib/messaging";
-import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { createClientPluginHost } from "./host/frame";
-import { serviceFromOrigin } from "./host/origin";
+import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { accountFor } from "./sign-in/device";
 
@@ -74,8 +73,8 @@ const host = createClientPluginHost(
 
 // As the legacy frame's `shouldHandleMessage` (main.ts): only the window
 // that embeds this frame, only if it is the top window (or this origin's
-// own page embeds it), only an origin of this network.
-const rootHostname = new URL(siblingUrl()).hostname;
+// own page embeds it), only an origin of this network. Stricter than that
+// one in two ways: the scheme and the port must be this frame's own.
 const embedded = (() => {
     try {
         return window.top?.location.origin === window.location.origin;
@@ -85,12 +84,8 @@ const embedded = (() => {
 })();
 const accepted = (event: MessageEvent) => {
     if (event.source !== window.parent || !(window.parent === window.top || embedded)) return false;
-    try {
-        const hostname = new URL(event.origin).hostname;
-        return hostname === rootHostname || hostname.endsWith("." + rootHostname);
-    } catch {
-        return false;
-    }
+    // This network's root or an app of it, in this frame's own scheme and port (origin.ts).
+    return ofThisNetwork(event.origin);
 };
 
 window.addEventListener("message", (event) => {
