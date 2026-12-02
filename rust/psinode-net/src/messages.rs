@@ -1,0 +1,554 @@
+//! Every message a peer sends, as declared in the C++ sources named beside
+//! each. Field names and order are the C++ ones: the order is the encoding.
+//!
+//! Message type 0 is reserved, so that a message signature can never be a
+//! block signature (whose preimage begins with a zero byte). Types 1-31 are
+//! routing messages, 32-63 consensus messages (`routing_base.hpp:20-23`).
+//! Types 64 and above on a socket belong to the `x-peers` service.
+#![allow(non_snake_case)]
+
+use psibase::{
+    block_id, AccountNumber, BlockHeader, BlockNum, Checksum256, Claim, SignedBlock,
+    StateChecksum, StateSignature, TermNum,
+};
+use psio::pssz::Nested;
+
+/// C++ `producer_id` (`net_base.hpp`).
+pub type ProducerId = AccountNumber;
+/// C++ `RouterId` (`shortest_path_routing.hpp`).
+pub type RouterId = u64;
+
+/// C++ `loggers::to_string(const Checksum256&)`: upper-case hex.
+pub fn checksum_to_string(c: &Checksum256) -> String {
+    const XDIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut result = String::with_capacity(64);
+    for ch in c {
+        result.push(XDIGITS[(ch >> 4) as usize] as char);
+        result.push(XDIGITS[(ch & 0xf) as usize] as char);
+    }
+    result
+}
+
+/// C++ `psio::to_hex`: upper-case hex too (the C++ node's log shows it for
+/// the keys of a snapshot part).
+fn to_hex(bytes: &[u8]) -> String {
+    const XDIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for ch in bytes {
+        result.push(XDIGITS[(ch >> 4) as usize] as char);
+        result.push(XDIGITS[(ch & 0xf) as usize] as char);
+    }
+    result
+}
+
+/// A message with a type byte. `log_string` is the form the C++ node logs
+/// ("Sending message: ..." / "Received message: ..." on the `p2p` channel).
+pub trait NetMessage:
+    psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>
+{
+    const TYPE: u8;
+    /// The C++ `to_string()` of the message.
+    fn log_string(&self) -> String;
+}
+
+/// A message that is sent inside a [`SignedMessage`] (C++ concept
+/// `NeedsSignature`: it has a `signer` member).
+pub trait NeedsSignature: NetMessage {
+    fn signer(&self) -> &Claim;
+}
+
+macro_rules! net_message {
+    ($name:ident, $type:expr, |$self:ident| $text:expr) => {
+        impl NetMessage for $name {
+            const TYPE: u8 = $type;
+            fn log_string(&$self) -> String {
+                $text
+            }
+        }
+    };
+}
+macro_rules! needs_signature {
+    ($name:ident) => {
+        impl NeedsSignature for $name {
+            fn signer(&self) -> &Claim {
+                &self.signer
+            }
+        }
+    };
+}
+
+// ---------------------------------------------------------------------------
+// routing_base.hpp
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct InitMessage {
+    pub version: u32,
+}
+net_message!(InitMessage, 1, |self| format!("init: version={}", self.version));
+
+/// The only protocol version (C++ `routing_base::protocol_version`).
+pub const PROTOCOL_VERSION: u32 = 0;
+
+// ---------------------------------------------------------------------------
+// SignedMessage.hpp
+// ---------------------------------------------------------------------------
+
+/// A message and its signature. `data` is the message as it was signed and
+/// as it is sent: the signature is over `[T::TYPE] || data`, the bytes as
+/// carried, never a re-encoding.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[psio(definition_will_not_change)]
+pub struct SignedMessage<T: NeedsSignature> {
+    pub data: Nested<T>,
+    pub signature: Vec<u8>,
+}
+
+impl<T: NeedsSignature> SignedMessage<T> {
+    pub const TYPE: u8 = T::TYPE;
+
+    /// Packs the message.
+    pub fn new(msg: &T, signature: Vec<u8>) -> Self {
+        SignedMessage {
+            data: Nested::unchecked(psio::to_pssz(msg)),
+            signature,
+        }
+    }
+
+    /// What is signed and verified: the type byte, then `data` as carried
+    /// (C++ `routing_base::verify_signature`).
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        let mut raw = Vec::with_capacity(self.data.len() + 1);
+        raw.push(T::TYPE);
+        raw.extend_from_slice(self.data.bytes());
+        raw
+    }
+
+    pub fn unpack(&self) -> psio::pssz::PsszResult<T> {
+        self.data.decode()
+    }
+
+    /// C++ `SignedMessage::to_string`: that of the message.
+    pub fn log_string(&self) -> String {
+        match self.unpack() {
+            Ok(msg) => msg.log_string(),
+            Err(e) => format!("undecodable signed message: {}", e),
+        }
+    }
+}
+
+/// What a message's signature covers, for a message that is to be signed:
+/// the type byte then its PSSZ (C++ `serialize_unsigned_message`).
+pub fn signature_preimage<T: NetMessage>(msg: &T) -> Vec<u8> {
+    crate::serializer::serialize_unsigned_message(msg)
+}
+
+// ---------------------------------------------------------------------------
+// direct_routing.hpp (not used by psinode, whose routing is shortest-path)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct ProducerMessage {
+    pub producer: ProducerId,
+}
+net_message!(ProducerMessage, 2, |self| format!("producer: {}", self.producer));
+
+// ---------------------------------------------------------------------------
+// shortest_path_routing.hpp
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[psio(definition_will_not_change)]
+pub struct SequenceNumber {
+    pub value: u16,
+}
+
+impl SequenceNumber {
+    /// Not even a partial ordering, because it is cyclic (C++ `operator<`).
+    pub fn less(&self, rhs: &SequenceNumber) -> bool {
+        self.value != rhs.value && (rhs.value.wrapping_sub(self.value) & 0x8000) == 0
+    }
+    pub fn add(&self, i: u16) -> SequenceNumber {
+        SequenceNumber {
+            value: self.value.wrapping_add(i),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, psio::PsszPack, psio::PsszUnpack)]
+#[psio(definition_will_not_change)]
+pub struct RouteMetric {
+    pub value: u16,
+}
+
+impl RouteMetric {
+    pub const INFINITE: RouteMetric = RouteMetric { value: 0xffff };
+    /// Saturating at `INFINITE` (C++ `operator+`).
+    pub fn add(&self, rhs: &RouteMetric) -> RouteMetric {
+        RouteMetric {
+            value: self.value.saturating_add(rhs.value),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct RoutingEnvelope {
+    pub destination: ProducerId,
+    /// A complete framed message: its type byte, then its body.
+    pub data: Vec<u8>,
+}
+net_message!(RoutingEnvelope, 3, |self| {
+    // C++ takes the serializer to print the content.
+    format!(
+        "to {}: {}",
+        self.destination,
+        crate::serializer::message_to_string(&self.data)
+    )
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct RouteUpdateMessage {
+    pub producer: ProducerId,
+    pub seqno: SequenceNumber,
+    pub metric: RouteMetric,
+    pub router: RouterId,
+}
+net_message!(RouteUpdateMessage, 4, |self| format!(
+    "route update: {} seqno={} metric={}",
+    self.producer, self.seqno.value, self.metric.value
+));
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct RouteSeqnoRequest {
+    pub producer: ProducerId,
+    pub seqno: SequenceNumber,
+    /// 64 when a node originates the request.
+    pub ttl: u16,
+}
+net_message!(RouteSeqnoRequest, 5, |self| format!(
+    "seqno request: {} seqno={} ttl={}",
+    self.producer, self.seqno.value, self.ttl
+));
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct RequestRoutesMessage {}
+net_message!(RequestRoutesMessage, 6, |self| "request routes".to_string());
+
+// ---------------------------------------------------------------------------
+// blocknet.hpp, ForkDb.hpp
+// ---------------------------------------------------------------------------
+
+/// C++ `ExtendedBlockId` (`ForkDb.hpp`); the member names are the C++ ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct ExtendedBlockId {
+    pub _id: Checksum256,
+    pub _num: BlockNum,
+}
+
+impl ExtendedBlockId {
+    pub fn id(&self) -> Checksum256 {
+        self._id
+    }
+    pub fn num(&self) -> BlockNum {
+        self._num
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct HelloRequest {
+    pub xid: ExtendedBlockId,
+    pub committed: bool,
+}
+net_message!(HelloRequest, 32, |self| format!(
+    "hello: id={} blocknum={}",
+    checksum_to_string(&self.xid._id),
+    self.xid._num
+));
+
+/// The text both block messages log: what the C++ reads through a view of
+/// the packed block. Here the block is decoded; if it does not decode, the
+/// C++ would have refused the frame already.
+fn block_to_string(kind: &str, block: &Nested<SignedBlock>) -> String {
+    match block.decode() {
+        Ok(signed) => {
+            let header: &BlockHeader = &signed.block.header;
+            format!(
+                "{}: term={} leader={} id={} blocknum={} irreversible={}{}",
+                kind,
+                header.term,
+                header.producer,
+                checksum_to_string(&block_id(header)),
+                header.blockNum,
+                header.commitNum,
+                if signed.auxConsensusData.is_some() {
+                    " auxConsensusData"
+                } else {
+                    ""
+                }
+            )
+        }
+        Err(e) => format!("{}: undecodable: {}", kind, e),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct BlockMessage {
+    /// The packed block as it was received: a block id never depends on a
+    /// re-encoding of the transactions.
+    pub block: Nested<SignedBlock>,
+}
+net_message!(BlockMessage, 34, |self| block_to_string("block", &self.block));
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct StateChecksumMessage {
+    pub blockId: Checksum256,
+    pub state: StateChecksum,
+    pub signature: StateSignature,
+}
+net_message!(StateChecksumMessage, 42, |self| format!(
+    "state checksum: id={} producer={} service={} native={}",
+    checksum_to_string(&self.blockId),
+    self.signature.account,
+    checksum_to_string(&self.state.serviceRoot),
+    checksum_to_string(&self.state.nativeRoot)
+));
+
+/// A row of a snapshot part (C++ `SnapshotItem`, `ForkDb.hpp`).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct SnapshotItem {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct SnapshotPartMessage {
+    pub blockId: Checksum256,
+    /// A `DbId` as its number. The C++ decoder accepts any number here and
+    /// the handler refuses all but `service` and `native`; keeping the
+    /// number keeps that order of checks.
+    pub db: u32,
+    pub lowKey: Vec<u8>,
+    /// Empty means the end of the database.
+    pub highKey: Vec<u8>,
+    pub rows: Vec<SnapshotItem>,
+}
+net_message!(SnapshotPartMessage, 43, |self| format!(
+    "snapshot part: blockid={} nrows={} db={} [{},{})",
+    checksum_to_string(&self.blockId),
+    self.rows.len(),
+    self.db,
+    to_hex(&self.lowKey),
+    to_hex(&self.highKey)
+));
+
+impl SnapshotPartMessage {
+    pub fn db_id(&self) -> Option<psibase::DbId> {
+        psibase::DbId::from_u32(self.db)
+    }
+}
+
+/// A signed block with an empty transaction list.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct BlockHeaderMessage {
+    pub block: Nested<SignedBlock>,
+}
+net_message!(BlockHeaderMessage, 44, |self| block_to_string(
+    "block header",
+    &self.block
+));
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct SnapshotVerifyMessage {
+    pub blockId: Checksum256,
+    pub hash: StateChecksum,
+    pub signatures: Vec<StateSignature>,
+}
+net_message!(SnapshotVerifyMessage, 45, |self| format!(
+    "snapshot verify: block={} nsig={}",
+    checksum_to_string(&self.blockId),
+    self.signatures.len()
+));
+
+/// A producer-to-producer message with contents completely defined by
+/// services. Never sent bare: a bare frame of type 64 goes to `x-peers`
+/// (it is its `IdMessage`). It travels inside a [`RoutingEnvelope`].
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct WasmProducerMessage {
+    pub data: Vec<u8>,
+    pub producer: AccountNumber,
+    pub signer: Claim,
+}
+net_message!(WasmProducerMessage, 64, |self| format!(
+    "wasm prod: producer={}",
+    self.producer
+));
+needs_signature!(WasmProducerMessage);
+
+// ---------------------------------------------------------------------------
+// cft.hpp
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct ConfirmMessage {
+    pub term: TermNum,
+    pub follower_id: ProducerId,
+    pub head_num: BlockNum,
+    pub signer: Claim,
+}
+net_message!(ConfirmMessage, 35, |self| format!(
+    "confirm: term={} follower={} blocknum={}",
+    self.term, self.follower_id, self.head_num
+));
+needs_signature!(ConfirmMessage);
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct RequestVoteRequest {
+    pub term: TermNum,
+    pub candidate_id: ProducerId,
+    pub last_log_index: BlockNum,
+    pub last_log_term: TermNum,
+    pub signer: Claim,
+}
+net_message!(RequestVoteRequest, 36, |self| format!(
+    "request vote: term={} candidate={}",
+    self.term, self.candidate_id
+));
+needs_signature!(RequestVoteRequest);
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct RequestVoteResponse {
+    pub term: TermNum,
+    pub candidate_id: ProducerId,
+    pub voter_id: ProducerId,
+    pub vote_granted: bool,
+    pub signer: Claim,
+}
+net_message!(RequestVoteResponse, 37, |self| format!(
+    "vote: term={} candidate={} voter={} vote granted={}",
+    self.term,
+    self.candidate_id,
+    self.voter_id,
+    // C++ std::to_string(bool) prints the integer.
+    self.vote_granted as u8
+));
+needs_signature!(RequestVoteResponse);
+
+// ---------------------------------------------------------------------------
+// bft.hpp
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct PrepareMessage {
+    pub block_id: Checksum256,
+    pub producer: AccountNumber,
+    pub signer: Claim,
+}
+net_message!(PrepareMessage, 38, |self| format!(
+    "prepare: id={} producer={}",
+    checksum_to_string(&self.block_id),
+    self.producer
+));
+needs_signature!(PrepareMessage);
+
+/// To save space, irreversibility proofs carry only `(producer, signature)`
+/// and the verifier rebuilds this message and re-encodes it, assuming the
+/// signature remains valid. Its encoding must therefore never change.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[psio(definition_will_not_change)]
+pub struct CommitMessage {
+    pub block_id: Checksum256,
+    pub producer: AccountNumber,
+    pub signer: Claim,
+}
+net_message!(CommitMessage, 39, |self| format!(
+    "commit: id={} producer={}",
+    checksum_to_string(&self.block_id),
+    self.producer
+));
+needs_signature!(CommitMessage);
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct ProducerConfirm {
+    pub producer: AccountNumber,
+    pub signature: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct ViewChangeMessage {
+    pub term: TermNum,
+    pub producer: AccountNumber,
+    pub signer: Claim,
+
+    // This is the best block which is prepared in a previous term. This
+    // is sufficient to guarantee the properties that we require
+    // - The block must be prepared
+    // - We must not commit a better block in a previous term
+    pub best_prepared: Checksum256,
+    pub best_prepared_term: TermNum,
+    pub prepares: Vec<ProducerConfirm>,
+    pub nextPrepares: Option<Vec<ProducerConfirm>>,
+}
+net_message!(ViewChangeMessage, 40, |self| format!(
+    "view change: term={} producer={} prepared={}",
+    self.term,
+    self.producer,
+    checksum_to_string(&self.best_prepared)
+));
+needs_signature!(ViewChangeMessage);
+
+impl ViewChangeMessage {
+    /// C++ `by_best_prepared`: the order view changes are compared in.
+    pub fn by_best_prepared(&self) -> (TermNum, Checksum256) {
+        (self.best_prepared_term, self.best_prepared)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct RequestViewMessage {}
+net_message!(RequestViewMessage, 41, |self| "request view".to_string());
+
+/// The content of `SignedBlock::auxConsensusData` under BFT.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct BlockConfirm {
+    pub blockNum: BlockNum,
+    pub commits: Vec<ProducerConfirm>,
+    pub nextCommits: Option<Vec<ProducerConfirm>>,
+}
+
+// ---------------------------------------------------------------------------
+// The messages of the x-peers service (packages/local/XPeers/src/XPeers.cpp).
+// They share the socket: a bare frame whose type is 64 or more is theirs.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct IdMessage {
+    pub nodeId: u64,
+    pub connectionId: i32,
+}
+impl IdMessage {
+    pub const TYPE: u8 = 64;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct DuplicateConnectionMessage {
+    pub connectionId: i32,
+    pub secure: bool,
+}
+impl DuplicateConnectionMessage {
+    pub const TYPE: u8 = 65;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct HostnamesMessage {
+    // C++ `std::vector<std::string>` with no utf8 attribute: bytes.
+    pub hosts: Vec<psio::pssz::RawString>,
+}
+impl HostnamesMessage {
+    pub const TYPE: u8 = 66;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct CheckDuplicatesMessage {}
+impl CheckDuplicatesMessage {
+    pub const TYPE: u8 = 67;
+}

@@ -1,0 +1,42 @@
+[package]
+name = "psinode-difftest"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "Test tooling for the Rust port of psinode: captures blocks, state and peer traffic from the C++ node and checks the Rust crates against them"
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# Snapshot files and stored fixtures may be gzip; psibase already uses flate2.
+flate2 = "1.0"
+psibase.workspace = true
+psinode-net = { path = "../psinode-net" }
+psio.workspace = true
+# Verifies the signatures the C++ node made (blocks, state checksums, signed
+# peer messages) over preimages built by the Rust code: the only way to show
+# a preimage is the same without a C++ tool. Already in the workspace lock
+# file at this version (psibase uses it for signing).
+secp256k1 = { version = "0.27", features = ["global-context"] }
+# The WebSocket handshake and framing for p2p-tap and ws-relay, over a unix
+# socket. Already in the workspace lock file (0.28, through reqwest's
+# dependents); no TLS, no async runtime.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+
+[[bin]]
+name = "p2p-tap"
+path = "src/bin/p2p_tap.rs"
+
+[[bin]]
+name = "ws-relay"
+path = "src/bin/ws_relay.rs"
+
+[[bin]]
+name = "snapshot-file"
+path = "src/bin/snapshot_file.rs"
+
+[[bin]]
+name = "p2p-dump"
+path = "src/bin/p2p_dump.rs"

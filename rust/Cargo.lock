@@ -3945,6 +3945,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "psinode-difftest"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "psibase",
+ "psinode-net",
+ "psio",
+ "secp256k1",
+ "tungstenite",
+]
+
+[[package]]
+name = "psinode-net"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psio",
+]
+
+[[package]]
 name = "psio"
 version = "0.1.0"
 dependencies = [

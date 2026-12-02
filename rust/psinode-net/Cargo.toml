@@ -1,0 +1,13 @@
+[package]
+name = "psinode-net"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "The psibase peer protocol: message types, framing and (later) the consensus state machines of libraries/net"
+license.workspace = true
+
+[dependencies]
+psibase.workspace = true
+psio.workspace = true

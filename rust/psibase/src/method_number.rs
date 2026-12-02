@@ -22,11 +22,15 @@ custom_error! { pub MethodNumberError
 /// use psibase::MethodNumber;
 /// let hello = MethodNumber::from("hello");
 /// ```
+// Ordered by value, as the C++ `operator<=>` orders it: the order of a
+// producer set, on which the BFT leader of a term depends.
 #[derive(
     Debug,
     Default,
     PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Copy,
     Clone,
     Hash,

@@ -1,8 +1,6 @@
 #![allow(non_snake_case)]
 
-use crate::{
-    AccountNumber, MethodNumber, TimePointSec, TimePointUSec, WasmConfigRow,
-};
+use crate::{AccountNumber, MethodNumber, TimePointSec, TimePointUSec, VMOptions};
 use async_graphql::{InputObject, SimpleObject, Union};
 
 // TODO: move
@@ -66,13 +64,13 @@ impl Action {
 /// The genesis action is the first action of the first transaction of
 /// the first block. The action struct's fields are ignored, except
 /// rawData, which contains this struct.
-#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
 pub struct GenesisActionData {
     pub memo: String,
     pub services: Vec<GenesisService>,
 }
 
-#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
 pub struct GenesisService {
     pub service: AccountNumber,
     pub flags: u64,
@@ -211,12 +209,14 @@ pub struct SignedTransaction {
     pub subjectiveData: Option<Vec<Vec<u8>>>,
 }
 
-type TermNum = u32;
+pub type TermNum = u32;
 
 #[derive(
     Debug,
     Clone,
     Default,
+    PartialEq,
+    Eq,
     SimpleObject,
     InputObject,
     psio::PsszPack,
@@ -237,6 +237,8 @@ pub struct Producer {
     Debug,
     Clone,
     Default,
+    PartialEq,
+    Eq,
     SimpleObject,
     InputObject,
     psio::PsszPack,
@@ -254,6 +256,8 @@ pub struct CftConsensus {
     Debug,
     Clone,
     Default,
+    PartialEq,
+    Eq,
     SimpleObject,
     InputObject,
     psio::PsszPack,
@@ -267,10 +271,17 @@ pub struct BftConsensus {
     pub producers: Vec<Producer>,
 }
 
-#[derive(Debug, Clone, Union, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Union, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub enum ConsensusData {
     CftConsensus(CftConsensus),
     BftConsensus(BftConsensus),
+}
+
+/// A default C++ `std::variant` holds its first alternative.
+impl Default for ConsensusData {
+    fn default() -> Self {
+        ConsensusData::CftConsensus(CftConsensus::default())
+    }
 }
 
 impl ConsensusData {
@@ -286,6 +297,8 @@ impl ConsensusData {
     Debug,
     Clone,
     Default,
+    PartialEq,
+    Eq,
     SimpleObject,
     InputObject,
     psio::PsszPack,
@@ -306,6 +319,8 @@ pub struct ConsensusBytes {
     Debug,
     Clone,
     Default,
+    PartialEq,
+    Eq,
     SimpleObject,
     InputObject,
     psio::PsszPack,
@@ -334,20 +349,43 @@ impl BlockHeaderAuthAccount {
     }
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+/// The wasm configuration a block header commits to (C++
+/// `psibase::BlockHeaderWasmConfig`, `block.hpp`). It has the members of
+/// [`crate::WasmConfigRow`] but not its defaults: a default
+/// `BlockHeaderWasmConfig` is all zeros (`uniformVMOptions(0)`), where a
+/// default `WasmConfigRow` holds the chain's default limits. The encoding
+/// does not depend on defaults (PSSZ prunes only absent trailing optionals),
+/// so the two are the same bytes for the same values.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct BlockHeaderWasmConfig {
+    pub numExecutionMemories: u32,
+    pub vmOptions: VMOptions,
+}
+
+impl Default for BlockHeaderWasmConfig {
+    fn default() -> Self {
+        BlockHeaderWasmConfig {
+            numExecutionMemories: 0,
+            vmOptions: VMOptions::uniform(0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct Consensus {
     pub data: ConsensusData,
     pub services: Vec<BlockHeaderAuthAccount>,
-    pub wasmConfig: WasmConfigRow,
+    pub wasmConfig: BlockHeaderWasmConfig,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct PendingConsensus {
     pub consensus: Consensus,
     pub blockNum: BlockNum,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+/// This commits to all the state used to verify block signatures.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct JointConsensus {
     pub current: Consensus,
     pub next: Option<PendingConsensus>,
@@ -357,6 +395,8 @@ pub struct JointConsensus {
     Debug,
     Clone,
     Default,
+    PartialEq,
+    Eq,
     SimpleObject,
     InputObject,
     psio::PsszPack,
@@ -373,7 +413,7 @@ pub struct BlockHeaderCode {
     pub code: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct BlockHeader {
     pub previous: Checksum256,
     pub blockNum: BlockNum,
@@ -383,39 +423,39 @@ pub struct BlockHeader {
     pub commitNum: BlockNum,
 
     // Holds a sha256 of the current JointConsensus
-    consensusState: Checksum256,
+    pub consensusState: Checksum256,
 
     // Holds a merkle root of the transactions in the block.
     // This does not depend on execution, so that it can be
     // verified early. The leaves of the tree have type
     // TransactionInfo.
-    trxMerkleRoot: Checksum256,
+    pub trxMerkleRoot: Checksum256,
 
     // The merkle root of events generated while processing the block.
     // It is zero-initialized at the start of a block and
     // may be updated by services..
-    eventMerkleRoot: Checksum256,
+    pub eventMerkleRoot: Checksum256,
 
     // If newConsensus is set, activates joint consensus on
     // this block. Joint consensus must not be active already.
     // Joint consensus ends after this block becomes irreversible.
-    newConsensus: Option<Consensus>,
+    pub newConsensus: Option<Consensus>,
 
     // This contains the code for authServices
     // It MUST contain all code that was added in this block
     // It MUST NOT contain code that is not in authServices
     // It MAY contain code that is unchanged from the previous block
     // authCode MUST NOT be included when calculating a block hash.
-    authCode: Option<Vec<BlockHeaderCode>>,
+    pub authCode: Option<Vec<BlockHeaderCode>>,
 }
 
-#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct Block {
     pub header: BlockHeader,
     pub transactions: Vec<SignedTransaction>,
 }
 
-#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct SignedBlock {
     pub block: Block,
     pub signature: Vec<u8>,
@@ -423,8 +463,15 @@ pub struct SignedBlock {
     pub auxConsensusData: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct BlockInfo {
     pub header: BlockHeader,
     pub blockId: Checksum256,
+}
+
+/// The key form of a [`Claim`] (C++ `psibase::ClaimKey`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
+pub struct ClaimKey {
+    pub service: AccountNumber,
+    pub rawData: Vec<u8>,
 }
