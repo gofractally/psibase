@@ -9,6 +9,7 @@ import {
     isFunctionCallRequest,
     isGetJsonRequest,
     isPreLoadPluginsRequest,
+    isWarmRequest,
 } from "@psibase/common-lib/messaging";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
@@ -78,6 +79,11 @@ addCallHandler(callHandlers, isPreLoadPluginsRequest, (msg) =>
         msg.data.id,
         msg.data.payload.plugins,
     ),
+);
+// Fetching ahead for someone about to open other apps (warm.ts decides
+// whether anything is done: never for a visitor).
+addCallHandler(callHandlers, isWarmRequest, (msg) =>
+    supervisor.warm(msg.origin, msg.data.id, msg.data.payload?.apps),
 );
 addCallHandler(callHandlers, isGetJsonRequest, (msg) =>
     supervisor.getJson(msg.origin, msg.data.id, msg.data.payload.plugin),

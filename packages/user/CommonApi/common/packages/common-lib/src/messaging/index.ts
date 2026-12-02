@@ -35,6 +35,13 @@ export {
 } from "./preload-plugins-request";
 
 export {
+    type WarmRequest,
+    type WarmReport,
+    isWarmRequest,
+    buildWarmRequest,
+} from "./warm-request";
+
+export {
     type PluginId,
     type QualifiedPluginId,
     isEqual,

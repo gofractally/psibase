@@ -6,6 +6,7 @@ import {
     createSharedViteConfig,
     getSharedUIPlugins,
     verifyViteCache,
+    warmList,
 } from "../../../vite.shared";
 
 const appDirectory = path.resolve(__dirname);
@@ -92,6 +93,10 @@ export default defineConfig((config) => ({
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
         declaredUpFront(),
+        // What a signed-in visitor's browser may fetch ahead (/warm.json).
+        // Not the translator (megabytes, fetched only when a plugin has to
+        // be translated) nor the page for trying password managers.
+        warmList({ leaveOut: /js-component-bindgen|\/browser-|__vite-browser-external|password-field-test/ }),
     ],
     build: {
         target: "esnext",

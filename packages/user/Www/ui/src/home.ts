@@ -796,6 +796,7 @@ const subscribe = () => {
                 latest = undefined;
             }
             feed = next;
+            if (next.user) warmAhead(next);
             reached.answered ??= performance.now();
             if (next.connection === "open") reached.live ??= performance.now();
             if (next.block !== undefined && next.time !== undefined)
@@ -807,6 +808,24 @@ const subscribe = () => {
             render();
         },
     );
+};
+
+// Someone signed in is likely to open one of their apps next: once the page
+// has its first answer and the browser is idle, the supervisor is asked to
+// fetch ahead what those apps are made of (their installed apps first, then
+// the featured ones). Whether it does is the supervisor's to decide, and it
+// never does for a visitor; this page is not even given the supervisor's
+// frame for one (`connect`).
+let askedAhead = false;
+const warmAhead = (first: LiveFeed) => {
+    if (askedAhead) return;
+    askedAhead = true;
+    const apps = [...new Set([...first.apps.map((a) => a.app), ...catalogue.keys()])].filter(
+        (app) => app !== SELF,
+    );
+    const ask = () => void supervisor?.warm(apps);
+    if ("requestIdleCallback" in window) window.requestIdleCallback(ask, { timeout: 5000 });
+    else setTimeout(ask, 2000);
 };
 
 /** Starts one failed app again; the others, and the feed, are not touched. */

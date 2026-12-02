@@ -5,6 +5,7 @@ import {
     createPsibaseConfig,
     createSharedViteConfig,
     verifyViteCache,
+    warmList,
 } from "../../../vite.shared";
 
 const appDirectory = path.resolve(__dirname);
@@ -19,6 +20,9 @@ export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
+        // What a signed-in visitor's browser may fetch ahead (/warm.json):
+        // a list of this build's files, read by Supervisor.
+        warmList(),
         {
             // The frame loads what the sign-in page asks of it by address
             // (frame.ts PASSKEY_OPS), so that the frame itself is one small

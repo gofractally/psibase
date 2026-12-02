@@ -6,6 +6,7 @@ import {
     createSharedViteConfig,
     getSharedUIPlugins,
     verifyViteCache,
+    warmList,
 } from "../../../vite.shared";
 
 const appDirectory = path.resolve(__dirname);
@@ -21,6 +22,8 @@ export default defineConfig((config) => ({
         }),
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
+        // What a signed-in visitor's browser may fetch ahead (/warm.json).
+        warmList({ plugins: ["host:vault"] }),
     ],
     build: {
         minify: true,

@@ -9,6 +9,7 @@ import {
     QualifiedPluginId,
 } from "./messaging/plugin-id";
 import { buildPreLoadPluginsRequest } from "./messaging/preload-plugins-request";
+import { type WarmReport, buildWarmRequest } from "./messaging/warm-request";
 import {
     isSupervisorInitialized,
     isSupervisorStartupFailed,
@@ -376,6 +377,28 @@ export class Supervisor {
             `Preload plugins: ${fqPlugins.map((p) => `${p.service}:${p.plugin}`).join(", ")}`,
             autoRedirectConfig,
             request,
+        );
+    }
+
+    /**
+     * Asks the supervisor to fetch ahead what `apps` (host names:
+     * "tokens2") are made of, for someone likely to open them next: their
+     * permanent files into the browser's cache, their plugins prepared.
+     *
+     * The supervisor does it only for someone signed in to an account, only
+     * when the network's home page asks, when the browser is idle and the
+     * connection is neither metered nor slow, and once per app and version.
+     * Otherwise it does nothing and says why.
+     * Never rejects: the answer is what was done for each app.
+     */
+    public warm(apps: string[]): Promise<WarmReport[]> {
+        return this.sendRequest(
+            `Warm: ${apps.join(", ")}`,
+            { enabled: false, returnPath: "/" },
+            buildWarmRequest(apps),
+        ).then(
+            (report) => (Array.isArray(report) ? (report as WarmReport[]) : []),
+            () => [],
         );
     }
 

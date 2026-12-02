@@ -28,6 +28,9 @@ export interface AppInterface {
         plugin: QualifiedPluginId,
     ) => Promise<void>;
 
+    // Fetching ahead for someone about to open other apps: see warm.ts.
+    warm: (callerOrigin: string, id: string, apps: unknown) => Promise<void>;
+
     // The feed of installed apps: see live/home-page.ts.
     asPage: AsPage;
 

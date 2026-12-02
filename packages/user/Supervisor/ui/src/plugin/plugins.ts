@@ -23,13 +23,19 @@ export class Plugins {
         return this.serviceContexts[service];
     }
 
-    constructor(supervisor: Supervisor) {
+    // `note`: told of each plugin as it is first loaded. A page's own set
+    // notes them as what its app needs (prefetch.ts); a set that prepares
+    // another app's plugins ahead (Supervisor.prepareFor) keeps its own list.
+    constructor(
+        supervisor: Supervisor,
+        private note: (plugin: QualifiedPluginId) => void = notePlugin,
+    ) {
         this.supervisor = supervisor;
     }
 
     public getPlugin(plugin: QualifiedPluginId): LoadedPlugin {
         const loaded = this.getServiceContext(plugin.service).loadPlugin(plugin.plugin);
-        if (loaded.new) notePlugin(plugin);
+        if (loaded.new) this.note(plugin);
         return loaded;
     }
 

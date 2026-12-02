@@ -74,6 +74,23 @@ export const notePlugin = (id: QualifiedPluginId) => {
     timer = window.setTimeout(persist, 200);
 };
 
+/**
+ * Notes plugins as ones `forApp` needs, for an app that is not this page's:
+ * when that app is opened, they are asked for at once like any it used
+ * before (warm.ts prepares an app's plugins ahead).
+ */
+export const noteFor = (forApp: string, ids: QualifiedPluginId[]) => {
+    const all = read();
+    const merged = new Set(all[forApp] ?? []);
+    for (const id of ids) if (!isHost(id.service)) merged.add(`${id.service}:${id.plugin}`);
+    all[forApp] = [...merged].slice(-LIMIT);
+    try {
+        window.localStorage.setItem(KEY, JSON.stringify(all));
+    } catch {
+        // Only an optimisation.
+    }
+};
+
 const quietBytes = async (url: string): Promise<Uint8Array | undefined> => {
     try {
         const token = guestBearerFor(url);

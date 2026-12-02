@@ -7,6 +7,7 @@ import {
     createPsibaseConfig,
     createSharedViteConfig,
     verifyViteCache,
+    warmList,
 } from "../../../vite.shared";
 
 const appDirectory = path.resolve(__dirname);
@@ -72,6 +73,8 @@ export default defineConfig((config) => ({
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
         declaredUpFront(appDirectory),
+        // What a signed-in visitor's browser may fetch ahead (/warm.json).
+        warmList(),
     ],
     build: {
         minify: true,

@@ -37,7 +37,7 @@ import { type OwnEventsIdentity, ownEventsTokenIs } from "./own-events";
 import { getRecoverableError } from "./plugin/errors";
 import { PluginLoader } from "./plugin/plugin-loader";
 import { Plugins } from "./plugin/plugins";
-import { warm } from "./plugin/prefetch";
+import { noteFor, warm } from "./plugin/prefetch";
 import { getServiceMap } from "./plugin/service-context";
 import { withTransactionLock } from "./transaction-lock";
 import {
@@ -58,6 +58,7 @@ import {
     endQueryRounds,
 } from "./plugin/plugin-host";
 import { noteVaultLocked } from "./vault-locked";
+import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -641,6 +642,66 @@ export class Supervisor implements AppInterface {
     // Calls from this tab run one at a time: the loader and the call context
     // belong to the tab and are not re-entrant.
     private entryQueue: Promise<unknown> = Promise.resolve();
+
+    // ------------------------------------------------ fetching ahead
+    //
+    // What a page asked to have fetched ahead for someone about to open
+    // other apps (warm.ts, which holds the rules).
+    async warm(callerOrigin: string, id: string, asked: unknown) {
+        const apps = namedApps(asked);
+        const reply = (report: unknown) =>
+            window.parent.postMessage(buildFunctionCallResponse(id, report), callerOrigin);
+        const no = await whyNot(callerOrigin).catch(() => "it could not be fetched");
+        if (no) return reply(refused(apps, no));
+        if (!(await this.signedIn(callerOrigin).catch(() => false)))
+            return reply(refused(apps, "nobody is signed in"));
+        // The rest takes its time, when the browser is idle, and is not
+        // waited for here: no call of the page is held up by it.
+        void warmApps(apps, (app, roots) => this.prepareFor(app, roots)).then(
+            reply,
+            () => reply(refused(apps, "it could not be fetched")),
+        );
+    }
+
+    // For warm.ts: whether an account is signed in where the request came
+    // from (the home page's own app). Asked of the accounts plugin, in a
+    // turn of its own; nothing the page says is believed.
+    private signedIn(callerOrigin: string): Promise<boolean> {
+        const run = async () => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(callerOrigin);
+                await this.preload([pluginId("host", "auth")]);
+                return !!this.supervisorCall(
+                    getCallArgs("host", "accounts", "api", "get-current-user", []),
+                );
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
+    // For warm.ts: fetches and prepares `roots` and everything they need
+    // (the loader's own walk: download, read, translate, compile; what it
+    // works out is kept on the device as for any call), and notes them as
+    // plugins of `app`, so that the app's page asks for all of them at
+    // once when it is opened. None of them is run, and none joins this
+    // page's own plugins: they are loaded in a set of their own, which is
+    // dropped.
+    private async prepareFor(app: string, roots: QualifiedPluginId[]): Promise<number> {
+        const seen: QualifiedPluginId[] = [];
+        const plugins = new Plugins(this, (id) => seen.push(id));
+        const loader = new PluginLoader(plugins);
+        loader.trackPlugins(await Promise.all(roots.map(toHomepageAlias)));
+        await loader.processPlugins();
+        await loader.awaitReady();
+        noteFor(app, seen);
+        return seen.length;
+    }
 
     // STOPGAP (#2311 phase 4), for own-events.ts only: the app the calling
     // page belongs to and the signed-in user's query token for it. It takes
