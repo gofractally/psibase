@@ -63,6 +63,7 @@
 use anyhow::Result;
 use psibase_client_plugin::envelope::{self, Envelope, ERROR, HELD, HOST, LOGIN, NEXT, OK, VAULT, VIEWS};
 use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::host::Evidence;
 use psibase_client_plugin::{failure, kind};
 use psio::{JsonText, PsszPack, PsszUnpack};
 use std::collections::{HashMap, VecDeque};
@@ -99,7 +100,22 @@ pub struct TxAction {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
 pub struct Submit {
     pub actions: Vec<TxAction>,
+    /// Evidence the transaction carries (a trailing optional, added
+    /// later): for each piece a claim after the signer's own and, at the
+    /// same place among the proofs, its proof, in this order. The bytes
+    /// are the plugin's; the host interprets none of them and they have
+    /// no part in which keys sign. The broker let each verify service
+    /// through ([`Broker::set_allowed_verifiers`]) and checked the bounds;
+    /// the host checks the bounds once more before it signs.
+    pub evidence: Option<Vec<Evidence>>,
 }
+
+/// The host call (a notification) by which the broker asks a host that
+/// said it answers ([`Broker::set_host_lists_verifiers`]) which verify
+/// services an app's plugin may name in evidence: its body is the packed
+/// name of the app. The host answers with
+/// [`Broker::set_allowed_verifiers`]; the transaction that needed it waits.
+pub const VERIFIERS: &str = "verifiers";
 
 /// How long a request waits for the user's decision in another app's view.
 pub const PRESENTATION_TIMEOUT_MS: u64 = 30 * 60_000;
@@ -197,6 +213,7 @@ struct FuelWait {
     actions: Vec<TxAction>,
     confirm: bool,
     handle: u64,
+    evidence: Vec<Evidence>,
 }
 
 /// A loaded module: one envelope in, the envelopes it sent out.
@@ -344,6 +361,13 @@ pub struct Broker {
     fuel_parked: Vec<FuelWait>,
     /// The host keeps a record of who vouched for which app ([`Broker::set_vouching`]).
     vouching: bool,
+    /// For an app, the verify services its plugin may name in evidence:
+    /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
+    allowed_verifiers: HashMap<String, Vec<String>>,
+    /// The host answers [`VERIFIERS`].
+    host_lists_verifiers: bool,
+    /// Transactions with evidence that wait for the host's list for their app.
+    verifier_parked: Vec<(HostCall, u64, Option<u64>)>,
     /// The sign-in's signature was asked for ([`Broker::sign_in`]).
     signed_in: bool,
     loader: Option<Loader>,
@@ -374,6 +398,9 @@ impl Broker {
             host_loads: false,
             fuel_parked: Vec::new(),
             vouching: false,
+            allowed_verifiers: HashMap::new(),
+            host_lists_verifiers: false,
+            verifier_parked: Vec::new(),
             signed_in: false,
             loader: None,
             counters: Counters::default(),
@@ -433,8 +460,8 @@ impl Broker {
             if !self.pending.contains_key(&wait.call.id) {
                 continue;
             }
-            if let Some(wait) = self.ask_for_fuel(wait.call, wait.actions, wait.confirm) {
-                self.hand_out(wait.call, wait.actions, wait.confirm);
+            if let Some(wait) = self.ask_for_fuel(wait.call, wait.actions, wait.confirm, wait.evidence) {
+                self.hand_out(wait.call, wait.actions, wait.confirm, wait.evidence);
             }
         }
     }
@@ -445,6 +472,40 @@ impl Broker {
     /// say so is never handed them (the broker answers the plugin itself).
     pub fn set_vouching(&mut self, keeps: bool) {
         self.vouching = keeps;
+    }
+
+    /// Which verify services `app`'s plugin may name in the evidence of
+    /// its transactions (`submit_with`): the host's word, from the chain,
+    /// with nothing taken from the plugin. The rule the host applies: `app`
+    /// itself, and the accounts that one installed package lists together
+    /// with `app`, where that package's owner is the account that owns
+    /// `app`. Whatever the list says, the broker never lets one of the
+    /// chain's key verifiers through. With no list for an app every
+    /// evidence of its plugin is refused. Setting a list lets the
+    /// transactions go on that waited for it ([`VERIFIERS`]).
+    pub fn set_allowed_verifiers(&mut self, app: &str, verifiers: Vec<String>) {
+        self.allowed_verifiers.insert(app.to_string(), verifiers);
+        let (waiting, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.verifier_parked).into_iter().partition(|(call, _, _)| call.app == app);
+        self.verifier_parked = rest;
+        for (call, instance, serving) in waiting {
+            // Still wanted? (Its asker may have ended meanwhile.)
+            if self.pending.contains_key(&call.id) {
+                self.transaction(call, instance, serving);
+            }
+        }
+    }
+
+    /// The list of an app is forgotten (its module changed: the host reads
+    /// it again when it is next needed).
+    pub fn forget_allowed_verifiers(&mut self, app: &str) {
+        self.allowed_verifiers.remove(app);
+    }
+
+    /// The host answers [`VERIFIERS`]: a transaction with evidence whose
+    /// app has no list yet WAITS while the host is asked, once, instead of
+    /// being refused. A host that does not say so is never asked.
+    pub fn set_host_lists_verifiers(&mut self, lists: bool) {
+        self.host_lists_verifiers = lists;
     }
 
     pub fn set_now(&mut self, now_ms: u64) {
@@ -831,7 +892,7 @@ impl Broker {
                 fuel: 0,
             };
             // Transactions are the broker's own: who may add what is policy.
-            if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "submit_under" | "tx_open" | "tx_add" | "tx_submit" | "tx_drop") {
+            if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "submit_with" | "submit_under" | "tx_open" | "tx_add" | "tx_submit" | "tx_drop") {
                 return self.transaction(call, instance, serving);
             }
             // A plugin's runtime says its state changed: the landing
@@ -1165,7 +1226,74 @@ impl Broker {
             "submit" => {
                 let a: args::submit = psio::from_pssz(&call.body).map_err(bad)?;
                 let actions = stamp(&call.app, a.actions);
-                self.hand_to_driver(call, actions, false)
+                self.hand_to_driver(call, actions, false, Vec::new())
+            }
+            "submit_with" => {
+                // Evidence: claims and their proofs, on a transaction of
+                // the plugin's own service's actions and nobody else's.
+                let a: args::submit_with = psio::from_pssz(&call.body).map_err(bad)?;
+                if let Some(why) = psibase_client_plugin::host::evidence_out_of_bounds(&a.evidence) {
+                    self.counters.refused += 1;
+                    return Err(why);
+                }
+                for piece in &a.evidence {
+                    if !valid_app(&piece.verify_service) {
+                        self.counters.refused += 1;
+                        return Err(format!("{:?} is not an account's name", piece.verify_service));
+                    }
+                    if psibase_client_plugin::host::KEY_VERIFIERS.contains(&piece.verify_service.as_str()) {
+                        self.counters.refused += 1;
+                        return Err(format!("{} checks the signatures of accounts: no evidence names it", piece.verify_service));
+                    }
+                }
+                if !a.evidence.is_empty() {
+                    // It rides only on the app's OWN transaction, started
+                    // in the app's own view: one that would need the
+                    // user's word (another app's view started it) is
+                    // refused, not asked about.
+                    if call.origin != call.app {
+                        self.counters.refused += 1;
+                        return Err(format!(
+                            "a transaction with evidence is {}'s own, started in its own view: not on a request {} started",
+                            call.app, call.origin
+                        ));
+                    }
+                    let Some(allowed) = self.allowed_verifiers.get(&call.app) else {
+                        if self.host_lists_verifiers && !call.notification {
+                            // The host says which, in its own time: the
+                            // transaction waits. Asked once for an app.
+                            if !self.verifier_parked.iter().any(|(parked, _, _)| parked.app == call.app) {
+                                self.host_calls.push(HostCall {
+                                    id: 0,
+                                    from: HOST.to_string(),
+                                    app: call.app.clone(),
+                                    kind: Kind::Plugin,
+                                    origin: call.app.clone(),
+                                    root: 0,
+                                    method: VERIFIERS.to_string(),
+                                    body: psio::to_pssz(&call.app),
+                                    notification: true,
+                                    confirm: false,
+                                    under: None,
+                                    fuel: 0,
+                                });
+                            }
+                            self.verifier_parked.push((call, instance, serving));
+                            return Ok(None);
+                        }
+                        self.counters.refused += 1;
+                        return Err(format!("no verify service is known to be {}'s: evidence is refused", call.app));
+                    };
+                    if let Some(piece) = a.evidence.iter().find(|piece| !allowed.contains(&piece.verify_service)) {
+                        self.counters.refused += 1;
+                        return Err(format!(
+                            "{} is not a verify service of {}'s (its own account, or one its package installed with it)",
+                            piece.verify_service, call.app
+                        ));
+                    }
+                }
+                let actions = stamp(&call.app, a.actions);
+                self.hand_to_driver(call, actions, false, a.evidence)
             }
             "submit_under" => {
                 // The plugin holds the user's earlier word for it (a
@@ -1174,7 +1302,7 @@ impl Broker {
                 let a: args::submit_under = psio::from_pssz(&call.body).map_err(bad)?;
                 self.log.push(format!("{}: a transaction under a permission given before: {}", call.app, a.permission));
                 let actions = stamp(&call.app, a.actions);
-                self.hand_to_driver(call, actions, true)
+                self.hand_to_driver(call, actions, true, Vec::new())
             }
             "tx_open" => {
                 self.next_id += 1;
@@ -1219,13 +1347,19 @@ impl Broker {
                 if call.method == "tx_drop" {
                     return Ok(Some(Vec::new()));
                 }
-                self.hand_to_driver(call, tx.actions, false)
+                self.hand_to_driver(call, tx.actions, false, Vec::new())
             }
             other => Err(format!("the host has no service `{other}`")),
         }
     }
 
-    fn hand_to_driver(&mut self, mut call: HostCall, actions: Vec<TxAction>, approved_before: bool) -> std::result::Result<Option<Vec<u8>>, String> {
+    fn hand_to_driver(
+        &mut self,
+        mut call: HostCall,
+        actions: Vec<TxAction>,
+        approved_before: bool,
+        evidence: Vec<Evidence>,
+    ) -> std::result::Result<Option<Vec<u8>>, String> {
         if call.notification {
             return Err("a transaction is a request: its result is awaited".to_string());
         }
@@ -1242,21 +1376,28 @@ impl Broker {
         // before anything is added for fuel.
         let crosses = must_confirm(&call.origin, &call.app, &actions);
         let confirm = !approved_before && crosses;
+        if !evidence.is_empty() && (confirm || approved_before) {
+            // Cannot be built today (`submit_with` stamps every action
+            // with the plugin's own app and is refused on another app's
+            // request); kept as the rule, where the transaction leaves.
+            self.counters.refused += 1;
+            return Err("a transaction with evidence is one app's own: it is not confirmed and not under a permission".to_string());
+        }
         // Said to the host only when the permission is WHY nobody is asked.
         call.under = (approved_before && crosses).then(|| call.app.clone());
         call.fuel = 0;
-        if let Some(wait) = self.ask_for_fuel(call, actions, confirm) {
-            self.hand_out(wait.call, wait.actions, wait.confirm);
+        if let Some(wait) = self.ask_for_fuel(call, actions, confirm, evidence) {
+            self.hand_out(wait.call, wait.actions, wait.confirm, wait.evidence);
         }
         Ok(None)
     }
 
     /// The transaction, to the driver: signed (after the user's word, if
     /// `confirm`) and pushed.
-    fn hand_out(&mut self, mut call: HostCall, actions: Vec<TxAction>, confirm: bool) {
+    fn hand_out(&mut self, mut call: HostCall, actions: Vec<TxAction>, confirm: bool, evidence: Vec<Evidence>) {
         call.confirm = confirm;
         call.method = SUBMIT.to_string();
-        call.body = psio::to_pssz(&Submit { actions });
+        call.body = psio::to_pssz(&Submit { actions, evidence: Some(evidence).filter(|e| !e.is_empty()) });
         self.submits.insert(call.id, false);
         self.host_calls.push(call);
     }
@@ -1265,8 +1406,8 @@ impl Broker {
     /// it was asked, and the transaction waits for its answer
     /// ([`Broker::fuel_answered`]). Otherwise nobody is asked and the
     /// transaction is given back as it was.
-    fn ask_for_fuel(&mut self, call: HostCall, actions: Vec<TxAction>, confirm: bool) -> Option<FuelWait> {
-        let wait = FuelWait { call, actions, confirm, handle: 0 };
+    fn ask_for_fuel(&mut self, call: HostCall, actions: Vec<TxAction>, confirm: bool, evidence: Vec<Evidence>) -> Option<FuelWait> {
+        let wait = FuelWait { call, actions, confirm, handle: 0, evidence };
         let Some(fuel) = self.fuel_app.clone() else { return Some(wait) };
         if wait.call.app == fuel || wait.actions.iter().any(|a| a.service == fuel) || wait.actions.len() + 2 > MAX_ACTIONS {
             return Some(wait);
@@ -1373,7 +1514,7 @@ impl Broker {
         }
         // Still wanted? (Its asker may have ended while the plugin was asked.)
         if self.pending.contains_key(&wait.call.id) {
-            self.hand_out(wait.call, actions, wait.confirm);
+            self.hand_out(wait.call, actions, wait.confirm, wait.evidence);
         }
     }
 
@@ -1883,6 +2024,218 @@ mod tests {
         assert!(!calls[0].confirm, "signed in is the approval");
         let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
         assert_eq!(submit.actions, [TxAction { service: "tokens2".into(), method: "credit".into(), data: vec![1, 2] }]);
+    }
+
+    // ---- evidence: `submit_with` ----
+
+    fn piece(verify: &str, claim: usize, proof: usize) -> Evidence {
+        Evidence { verify_service: verify.into(), claim: vec![9; claim], proof: vec![8; proof] }
+    }
+
+    /// A bridge's own view asked its plugin something; the plugin is
+    /// serving that request.
+    fn a_bridge(broker: &mut Broker) -> (Fake, Fake, u64) {
+        let (view, bridge) = (Fake::default(), Fake::default());
+        broker.add_plugin("ethbridge", Box::new(bridge.clone()));
+        view.send_next(request("ethbridge", "prove", 1));
+        broker.add_view("ethbridge", Box::new(view.clone()));
+        broker.pump();
+        let serving = bridge.last().request;
+        (view, bridge, serving)
+    }
+
+    fn with(evidence: Vec<Evidence>) -> Vec<u8> {
+        psio::to_pssz(&(action("deposit"), evidence))
+    }
+
+    /// What `module` was answered to its request `local`: the reply's
+    /// method and, of a failure, its words.
+    fn said(module: &Fake, local: u64) -> (String, String) {
+        let reply = module.seen().into_iter().rev().find(|e| e.in_reply_to == Some(local)).expect("an answer");
+        let words = if reply.method == ERROR { psio::from_pssz::<String>(&reply.body).unwrap() } else { String::new() };
+        (reply.method, words)
+    }
+
+    #[test]
+    fn evidence_rides_on_the_apps_own_transaction_for_a_verify_service_the_host_listed() {
+        let mut broker = Broker::new("alice", "c");
+        let (_view, bridge, serving) = a_bridge(&mut broker);
+        broker.set_allowed_verifiers("ethbridge", vec!["ethbridge".into(), "verify-eth".into()]);
+        let evidence = vec![piece("verify-eth", 32, 5000), piece("ethbridge", 1, 0)];
+        bridge.send_next(host_request("submit_with", 7, with(evidence.clone()), serving));
+        let calls = poke(&mut broker, "ethbridge");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, SUBMIT);
+        assert!(!calls[0].confirm, "its own view, its own service: nobody is asked");
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        assert_eq!(submit.actions, [TxAction { service: "ethbridge".into(), method: "deposit".into(), data: vec![1, 2] }]);
+        assert_eq!(submit.evidence, Some(evidence), "the plugin's bytes, in the plugin's order");
+        // With none it is `submit`, and the host is handed no evidence.
+        bridge.send_next(host_request("submit_with", 8, with(vec![]), serving));
+        let calls = poke(&mut broker, "ethbridge");
+        assert_eq!(psio::from_pssz::<Submit>(&calls[0].body).unwrap().evidence, None);
+        // A transaction without evidence packs as it did before the member existed... and is read by a reader of now.
+        #[derive(PsszPack)]
+        struct Before {
+            actions: Vec<TxAction>,
+        }
+        let old = psio::to_pssz(&Before { actions: submit.actions.clone() });
+        assert_eq!(psio::from_pssz::<Submit>(&old).unwrap(), Submit { actions: submit.actions, evidence: None });
+    }
+
+    #[test]
+    fn evidence_is_refused_by_default_for_another_verify_service_and_for_every_key_verifier() {
+        let mut broker = Broker::new("alice", "c");
+        let (_view, bridge, serving) = a_bridge(&mut broker);
+        // No list for the app: refused, whatever it names (its own account too).
+        for (local, verify) in [(7, "verify-eth"), (8, "ethbridge")] {
+            bridge.send_next(host_request("submit_with", local, with(vec![piece(verify, 32, 10)]), serving));
+            assert!(poke(&mut broker, "ethbridge").is_empty(), "{verify}");
+            let (method, words) = said(&bridge, local);
+            assert_eq!(method, ERROR);
+            assert!(words.contains("no verify service is known to be ethbridge's"), "{words}");
+        }
+        // A list: what is not on it is refused, one bad piece among good ones too.
+        broker.set_allowed_verifiers("ethbridge", vec!["ethbridge".into(), "verify-eth".into(), "verify-sig".into(), "verify-k1".into()]);
+        bridge.send_next(host_request("submit_with", 9, with(vec![piece("verify-eth", 32, 10), piece("verify-btc", 32, 10)]), serving));
+        assert!(poke(&mut broker, "ethbridge").is_empty());
+        assert!(said(&bridge, 9).1.contains("verify-btc is not a verify service of ethbridge's"), "{:?}", said(&bridge, 9));
+        // The chain's key verifiers: never, even where the host's list has them.
+        for (local, verify) in [(10u64, "verify-sig"), (11, "verify-k1"), (12, "verify-r1"), (13, "verify-br1")] {
+            bridge.send_next(host_request("submit_with", local, with(vec![piece(verify, 32, 10)]), serving));
+            assert!(poke(&mut broker, "ethbridge").is_empty(), "{verify}");
+            assert!(said(&bridge, local).1.contains("checks the signatures of accounts"), "{verify}: {:?}", said(&bridge, local));
+        }
+        // A name that is no account's.
+        bridge.send_next(host_request("submit_with", 14, with(vec![piece("Verify/Eth", 32, 10)]), serving));
+        assert!(poke(&mut broker, "ethbridge").is_empty());
+        assert_eq!(said(&bridge, 14).0, ERROR);
+        // Another app's list is not this app's.
+        broker.set_allowed_verifiers("btcbridge", vec!["verify-btc".into()]);
+        bridge.send_next(host_request("submit_with", 15, with(vec![piece("verify-btc", 32, 10)]), serving));
+        assert!(poke(&mut broker, "ethbridge").is_empty());
+        // Forgotten (the module changed): default deny again.
+        broker.forget_allowed_verifiers("ethbridge");
+        bridge.send_next(host_request("submit_with", 16, with(vec![piece("verify-eth", 32, 10)]), serving));
+        assert!(poke(&mut broker, "ethbridge").is_empty());
+    }
+
+    #[test]
+    fn evidence_over_any_bound_is_refused() {
+        use psibase_client_plugin::host::{MAX_CLAIM, MAX_EVIDENCE, MAX_PROOF, MAX_PROOFS_TOTAL};
+        let mut broker = Broker::new("alice", "c");
+        let (_view, bridge, serving) = a_bridge(&mut broker);
+        broker.set_allowed_verifiers("ethbridge", vec!["verify-eth".into()]);
+        let half = MAX_PROOFS_TOTAL / 2;
+        let refused: Vec<(Vec<Evidence>, &str)> = vec![
+            (vec![piece("verify-eth", 32, 1); MAX_EVIDENCE + 1], "at most 8 pieces"),
+            (vec![piece("verify-eth", 0, 1)], "a claim is 1 to 64 bytes"),
+            (vec![piece("verify-eth", MAX_CLAIM + 1, 1)], "a claim is 1 to 64 bytes"),
+            (vec![piece("verify-eth", 32, MAX_PROOF + 1)], "a proof is at most 1048576 bytes"),
+            (vec![piece("verify-eth", 32, half), piece("verify-eth", 32, half), piece("verify-eth", 32, 1)], "at most 1048576 bytes together"),
+        ];
+        for (n, (evidence, why)) in refused.into_iter().enumerate() {
+            let local = 20 + n as u64;
+            bridge.send_next(host_request("submit_with", local, with(evidence), serving));
+            assert!(poke(&mut broker, "ethbridge").is_empty(), "{why}");
+            assert!(said(&bridge, local).1.contains(why), "{why}: {:?}", said(&bridge, local).1);
+        }
+        // At each bound: taken.
+        let most = vec![piece("verify-eth", MAX_CLAIM, MAX_PROOFS_TOTAL / MAX_EVIDENCE); MAX_EVIDENCE];
+        bridge.send_next(host_request("submit_with", 40, with(most), serving));
+        assert_eq!(poke(&mut broker, "ethbridge").len(), 1);
+        bridge.send_next(host_request("submit_with", 41, with(vec![piece("verify-eth", 1, MAX_PROOF)]), serving));
+        assert_eq!(poke(&mut broker, "ethbridge").len(), 1);
+    }
+
+    #[test]
+    fn evidence_has_one_door_the_apps_own_transaction_started_in_its_own_view() {
+        let mut broker = Broker::new("alice", "c");
+        let (shop_view, shop, bridge) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("ethbridge", Box::new(bridge.clone()));
+        broker.set_allowed_verifiers("ethbridge", vec!["verify-eth".into()]);
+        broker.set_allowed_verifiers("shop", vec!["shop".into()]);
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view.clone()));
+        broker.pump();
+        let shop_serving = shop.last().request;
+        // Shop opens a transaction and asks the bridge: the bridge can add
+        // ACTIONS to it (`tx_add` takes actions and nothing else: a body
+        // with evidence after them does not read as its arguments)...
+        shop.send_next(host_request("tx_open", 2, Vec::new(), shop_serving));
+        poke(&mut broker, "shop");
+        let handle: u64 = psio::from_pssz(&shop.seen().into_iter().find(|e| e.in_reply_to == Some(2)).unwrap().body).unwrap();
+        shop.send_next(Envelope { on_behalf_of: Some(shop_serving), ..request("ethbridge", "join", 3) });
+        poke(&mut broker, "shop");
+        let serving = bridge.last().request;
+        bridge.send_next(host_request("tx_add", 5, psio::to_pssz(&(handle, action("deposit"), vec![piece("verify-eth", 32, 10)])), serving));
+        poke(&mut broker, "ethbridge");
+        bridge.send_next(host_request("tx_add", 6, psio::to_pssz(&(handle, action("deposit"))), serving));
+        poke(&mut broker, "ethbridge");
+        assert_eq!(said(&bridge, 6).0, OK);
+        // ...and the shared transaction, submitted by its opener, carries none.
+        shop.send_next(host_request("tx_submit", 7, psio::to_pssz(&(handle,)), shop_serving));
+        let calls = poke(&mut broker, "shop");
+        let submit: Submit = psio::from_pssz(&calls.iter().find(|c| c.method == SUBMIT).expect("the shared transaction").body).unwrap();
+        assert_eq!(submit.evidence, None);
+        assert!(calls.iter().find(|c| c.method == SUBMIT).unwrap().confirm, "it crosses apps: the user is asked");
+        // `submit_with` from the bridge while it serves shop's request is
+        // the bridge's OWN transaction, on a request another app's view
+        // started: it would have to be confirmed, so it is refused.
+        bridge.send_next(host_request("submit_with", 8, with(vec![piece("verify-eth", 32, 10)]), serving));
+        let calls = poke(&mut broker, "ethbridge");
+        assert!(calls.iter().all(|c| c.method != SUBMIT), "{calls:?}");
+        assert!(said(&bridge, 8).1.contains("not on a request shop started"), "{:?}", said(&bridge, 8));
+        // A plugin's transaction has its own app's actions and no other:
+        // there is no way to say another service in `submit_with`.
+        shop.send_next(host_request("submit_with", 9, with(vec![piece("shop", 32, 10)]), shop_serving));
+        let calls = poke(&mut broker, "shop");
+        let submit: Submit = psio::from_pssz(&calls.iter().find(|c| c.method == SUBMIT).unwrap().body).unwrap();
+        assert!(submit.actions.iter().all(|a| a.service == "shop"));
+        // Under a standing permission there is none: `submit_under` takes actions and words.
+        bridge.send_next(host_request("submit_under", 10, psio::to_pssz(&(action("deposit"), "a permission".to_string(), vec![piece("verify-eth", 32, 10)])), serving));
+        let calls = poke(&mut broker, "ethbridge");
+        for call in calls.iter().filter(|c| c.method == SUBMIT) {
+            assert_eq!(psio::from_pssz::<Submit>(&call.body).unwrap().evidence, None);
+        }
+        // A view sends no transaction at all.
+        shop_view.send_next(Envelope { to: "host".into(), method: "submit_with".into(), request: 11, body: with(vec![piece("shop", 32, 10)]), ..Envelope::default() });
+        assert!(poke(&mut broker, "shop/view").iter().all(|c| c.method != SUBMIT));
+    }
+
+    #[test]
+    fn a_host_that_lists_verifiers_is_asked_once_and_the_transaction_waits_for_its_answer() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_lists_verifiers(true);
+        let (_view, bridge, serving) = a_bridge(&mut broker);
+        bridge.send_next(host_request("submit_with", 7, with(vec![piece("verify-eth", 32, 10)]), serving));
+        bridge.send_next(host_request("submit_with", 8, with(vec![piece("verify-btc", 32, 10)]), serving));
+        let calls = poke(&mut broker, "ethbridge");
+        let asked: Vec<&HostCall> = calls.iter().filter(|c| c.method == VERIFIERS).collect();
+        assert_eq!(asked.len(), 1, "once for the app: {calls:?}");
+        assert_eq!((asked[0].app.as_str(), asked[0].notification), ("ethbridge", true));
+        assert_eq!(psio::from_pssz::<String>(&asked[0].body).unwrap(), "ethbridge");
+        assert!(calls.iter().all(|c| c.method != SUBMIT), "nothing is signed meanwhile");
+        // The host's answer: the one that is allowed goes on, the other is refused.
+        broker.set_allowed_verifiers("ethbridge", vec!["verify-eth".into()]);
+        let calls = broker.pump();
+        assert_eq!(calls.iter().filter(|c| c.method == SUBMIT).count(), 1);
+        assert!(said(&bridge, 8).1.contains("verify-btc is not a verify service"), "{:?}", said(&bridge, 8));
+        // Asked no more: the list is there.
+        bridge.send_next(host_request("submit_with", 9, with(vec![piece("verify-eth", 32, 10)]), serving));
+        let calls = poke(&mut broker, "ethbridge");
+        assert!(calls.iter().all(|c| c.method != VERIFIERS));
+        assert_eq!(calls.iter().filter(|c| c.method == SUBMIT).count(), 1);
+        // A host that found none says an empty list: refused, not left waiting.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_lists_verifiers(true);
+        let (_view, bridge, serving) = a_bridge(&mut broker);
+        bridge.send_next(host_request("submit_with", 7, with(vec![piece("verify-eth", 32, 10)]), serving));
+        poke(&mut broker, "ethbridge");
+        broker.set_allowed_verifiers("ethbridge", Vec::new());
+        assert!(broker.pump().iter().all(|c| c.method != SUBMIT));
+        assert_eq!(said(&bridge, 7).0, ERROR);
     }
 
     #[test]
