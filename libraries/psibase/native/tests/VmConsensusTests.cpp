@@ -392,12 +392,6 @@ TEST_CASE("VM consensus scalar FP preserves exact zero and NaN payload bits")
 TEST_CASE("VM consensus SIMD FP compares every lane bit")
 {
    Matrix m(PSIBASE_VM_CONSENSUS_VALUES_WASM);
-#if defined(__x86_64__)
-   // Known JIT2 divergence on x86-64: a SIMD float operation keeps the
-   // payload of a NaN operand where the other engines return the canonical
-   // NaN (f32x4.add of 0x7f812345 gives 0x7fc12345, not 0x7fc00000).
-   m.compareJit2 = false;
-#endif
    std::vector<psizam::v128_t> vectors;
    for (size_t i = 0; i < f32Seeds.size(); ++i)
       vectors.push_back({uint64_t(f32Seeds[i]) | (uint64_t(f32Seeds[(i + 1) % 14]) << 32),

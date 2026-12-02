@@ -5,7 +5,7 @@ psibase_declare_dependencies()
 find_package(Git REQUIRED)
 set(psitri_expected abb12ca6e9bbc74cdb5661d9e4d523d3ba0f0c99)
 set(ucc_expected d79166da0290fdf9d1f9d5880d4dfb45b2822cf3)
-set(psizam_expected c1b8d8eb9f6a15ab9148394a5d1e1b364cde0e26)
+set(psizam_expected 412cf0b0f648eb6dba8cecbeb7ed0acdf58a42dc)
 foreach(name psitri ucc psizam)
     psibase_acquire_dependency(${name})
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env GIT_OPTIONAL_LOCKS=0
