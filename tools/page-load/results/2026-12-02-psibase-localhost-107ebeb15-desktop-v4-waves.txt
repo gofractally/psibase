@@ -1,0 +1,100 @@
+The Exchange page's first price, three states of its document on one chain (packages of head 1a47385fb: the Supervisor, common-lib
+and the wallet; Exchange.psi of this branch), 2 December 2026. 150 ms added to every request by the tool's proxy, 5 cold + 5 warm
+loads, the warm load 6 s after its cold one; 1-minute load average 8.4 to 10.6 during the runs (--force, --max-load 100).
+Taken with a COPY of the browser track's tools/page-load (claude/page-load-waves 556fcb44e, not on head: it lists the waves as the
+proxy saw them, the shared worker's requests included, and has --warm-gap) to which this branch's `exchange` page id was added.
+Seconds, median (min-max); waves = the proxy's count before the price.
+
+| document                                                        | cold first price  | waves | requests | warm first price  | waves | requests |
+|-----------------------------------------------------------------|-------------------|-------|----------|-------------------|-------|----------|
+| v3 (85b1026f0's Supervisor; measured then, head's tool)         | 2.23 (2.23-2.28)  | 14    | 34       | 1.95 (1.91-2.00)  | 12    | 22       |
+| A. no modulepreload, five helper modules (ebefaa0cb's page)      | 2.09 (2.06-2.09)  | 13    | 34       | 1.76 (1.76-1.78)  | 11    | 22       |
+| B. modulepreload, five helper modules (7b5df4193)                | 2.05 (2.04-2.06)  | 13    | 34       | 1.74 (1.74-1.75)  | 11    | 22       |
+| C. modulepreload, three helper modules (107ebeb15)               | 1.92 (1.91-1.92)  | 12    | 32       | 1.60 (1.60-1.62)  | 10    | 20       |
+
+A against v3 is head's Supervisor, not this page: supervisor.wasm is now asked for with the two preflights (one wave less).
+B against A: the modules are asked for with the stylesheet, but eight requests to one host go six and two: no wave less.
+C against B: six requests, one wave. First paint is unchanged in all three (0.36 s).
+
+== ebefaa0cb-desktop-v4-nopreload (the cold and the warm load nearest the median; ms at which a wave's first request reached the proxy, how many, which)
+cold content [2071, 2089, 2087, 2063, 2088] proxyWaves [13, 13, 13, 13, 13] proxyReq [34, 34, 34, 34, 34]
+   @    2 ms  1  /@exchange
+   @  160 ms  2  style.css@exchange app.js@exchange
+   @  335 ms  6  common-lib.js@exchange amounts.js@exchange market-chart.js@exchange candle-history.js@exchange page-view.js@exchange wallet-link.js@exchange
+   @  497 ms  1  host.html@supervisor
+   @  652 ms  6  chainid@supervisor host-frame-CdDqaNi_.js@supervisor common-lib.js@supervisor modulepreload-polyfill-B5Qt9@supervisor preload-helper-CLcXU_4U.js@supervisor guest-session-BDlNJ2LU.js@supervisor
+   @  807 ms  6  account-keys-D5smEdUg.js@supervisor device-CXqBznJf.js@supervisor failure-Cgi6W5YM.js@supervisor origin-CE3IzAve.js@supervisor token-reader-CpZNUbdK.js@supervisor session-reader-CcgxEZkq.js@supervisor
+   @  961 ms  2  storage-keys-C5vBtK1s.js@supervisor frame-Ch5V03Ss.js@supervisor
+   @ 1130 ms  1  worker-1naO54Ww.js@supervisor
+   @ 1288 ms  4  supervisor.wasm@supervisor OPTIONS client-plugin.wasm@exchange OPTIONS graphql@branding socket subscribe@x-events
+   @ 1445 ms  2  client-plugin.wasm@exchange POST graphql@branding
+   @ 1615 ms  1  OPTIONS graphql@exchange
+   @ 1772 ms  1  POST graphql@exchange
+   @ 1928 ms  1  POST graphql@exchange
+warm content [1761, 1765, 1772, 1759, 1780] proxyWaves [11, 11, 11, 11, 11] proxyReq [22, 22, 22, 22, 22]
+   @    2 ms  1  /@exchange
+   @  159 ms  2  style.css@exchange app.js@exchange
+   @  330 ms  6  common-lib.js@exchange amounts.js@exchange market-chart.js@exchange candle-history.js@exchange page-view.js@exchange wallet-link.js@exchange
+   @  493 ms  1  host.html@supervisor
+   @  650 ms  2  chainid@supervisor common-lib.js@supervisor
+   @  812 ms  1  worker-1naO54Ww.js@supervisor
+   @  970 ms  4  supervisor.wasm@supervisor OPTIONS client-plugin.wasm@exchange OPTIONS graphql@branding socket subscribe@x-events
+   @ 1125 ms  2  client-plugin.wasm@exchange POST graphql@branding
+   @ 1292 ms  1  OPTIONS graphql@exchange
+   @ 1446 ms  1  POST graphql@exchange
+   @ 1605 ms  1  POST graphql@exchange
+
+== 7b5df4193-desktop-v4-preload (the cold and the warm load nearest the median; ms at which a wave's first request reached the proxy, how many, which)
+cold content [2057, 2049, 2045, 2048, 2044] proxyWaves [13, 13, 13, 13, 13] proxyReq [34, 34, 34, 34, 34]
+   @    2 ms  1  /@exchange
+   @  160 ms  6  style.css@exchange common-lib.js@exchange app.js@exchange amounts.js@exchange market-chart.js@exchange candle-history.js@exchange
+   @  316 ms  2  page-view.js@exchange wallet-link.js@exchange
+   @  474 ms  1  host.html@supervisor
+   @  630 ms  6  chainid@supervisor common-lib.js@supervisor host-frame-CdDqaNi_.js@supervisor modulepreload-polyfill-B5Qt9@supervisor preload-helper-CLcXU_4U.js@supervisor guest-session-BDlNJ2LU.js@supervisor
+   @  783 ms  6  account-keys-D5smEdUg.js@supervisor device-CXqBznJf.js@supervisor failure-Cgi6W5YM.js@supervisor origin-CE3IzAve.js@supervisor token-reader-CpZNUbdK.js@supervisor session-reader-CcgxEZkq.js@supervisor
+   @  936 ms  2  storage-keys-C5vBtK1s.js@supervisor frame-Ch5V03Ss.js@supervisor
+   @ 1095 ms  1  worker-1naO54Ww.js@supervisor
+   @ 1254 ms  4  supervisor.wasm@supervisor OPTIONS client-plugin.wasm@exchange OPTIONS graphql@branding socket subscribe@x-events
+   @ 1410 ms  2  client-plugin.wasm@exchange POST graphql@branding
+   @ 1577 ms  1  OPTIONS graphql@exchange
+   @ 1730 ms  1  POST graphql@exchange
+   @ 1888 ms  1  POST graphql@exchange
+warm content [1745, 1738, 1737, 1737, 1741] proxyWaves [11, 11, 11, 11, 11] proxyReq [22, 22, 22, 22, 22]
+   @    2 ms  1  /@exchange
+   @  159 ms  6  style.css@exchange common-lib.js@exchange app.js@exchange amounts.js@exchange candle-history.js@exchange market-chart.js@exchange
+   @  312 ms  2  page-view.js@exchange wallet-link.js@exchange
+   @  470 ms  1  host.html@supervisor
+   @  627 ms  2  chainid@supervisor common-lib.js@supervisor
+   @  789 ms  1  worker-1naO54Ww.js@supervisor
+   @  947 ms  4  supervisor.wasm@supervisor OPTIONS client-plugin.wasm@exchange OPTIONS graphql@branding socket subscribe@x-events
+   @ 1103 ms  2  client-plugin.wasm@exchange POST graphql@branding
+   @ 1270 ms  1  OPTIONS graphql@exchange
+   @ 1423 ms  1  POST graphql@exchange
+   @ 1580 ms  1  POST graphql@exchange
+
+== final-desktop-v4-preload-6files (the cold and the warm load nearest the median; ms at which a wave's first request reached the proxy, how many, which)
+cold content [1923, 1920, 1917, 1909, 1909] proxyWaves [12, 12, 12, 12, 12] proxyReq [32, 32, 32, 32, 32]
+   @    3 ms  1  /@exchange
+   @  162 ms  6  style.css@exchange common-lib.js@exchange amounts.js@exchange app.js@exchange charts.js@exchange links.js@exchange
+   @  341 ms  1  host.html@supervisor
+   @  496 ms  6  chainid@supervisor common-lib.js@supervisor host-frame-CdDqaNi_.js@supervisor modulepreload-polyfill-B5Qt9@supervisor preload-helper-CLcXU_4U.js@supervisor guest-session-BDlNJ2LU.js@supervisor
+   @  649 ms  6  account-keys-D5smEdUg.js@supervisor device-CXqBznJf.js@supervisor failure-Cgi6W5YM.js@supervisor origin-CE3IzAve.js@supervisor token-reader-CpZNUbdK.js@supervisor session-reader-CcgxEZkq.js@supervisor
+   @  804 ms  2  storage-keys-C5vBtK1s.js@supervisor frame-Ch5V03Ss.js@supervisor
+   @  963 ms  1  worker-1naO54Ww.js@supervisor
+   @ 1124 ms  4  supervisor.wasm@supervisor OPTIONS client-plugin.wasm@exchange OPTIONS graphql@branding socket subscribe@x-events
+   @ 1279 ms  2  client-plugin.wasm@exchange POST graphql@branding
+   @ 1447 ms  1  OPTIONS graphql@exchange
+   @ 1599 ms  1  POST graphql@exchange
+   @ 1757 ms  1  POST graphql@exchange
+warm content [1618, 1599, 1608, 1603, 1600] proxyWaves [10, 10, 10, 10, 10] proxyReq [20, 20, 20, 20, 20]
+   @    2 ms  1  /@exchange
+   @  160 ms  6  style.css@exchange common-lib.js@exchange app.js@exchange amounts.js@exchange links.js@exchange charts.js@exchange
+   @  338 ms  1  host.html@supervisor
+   @  494 ms  2  chainid@supervisor common-lib.js@supervisor
+   @  656 ms  1  worker-1naO54Ww.js@supervisor
+   @  814 ms  4  supervisor.wasm@supervisor OPTIONS client-plugin.wasm@exchange OPTIONS graphql@branding socket subscribe@x-events
+   @  968 ms  2  client-plugin.wasm@exchange POST graphql@branding
+   @ 1135 ms  1  OPTIONS graphql@exchange
+   @ 1288 ms  1  POST graphql@exchange
+   @ 1445 ms  1  POST graphql@exchange
+
