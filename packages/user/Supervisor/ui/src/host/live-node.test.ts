@@ -48,6 +48,9 @@ describe.skipIf(!live)("the host against a node", () => {
                 if (!res.ok) throw new Error(`refused: the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`);
                 return new Uint8Array(await res.arrayBuffer());
             },
+            stamped: async () => {
+                throw new Error("host: this test asks nothing of its own");
+            },
             submit: async () => {
                 throw new Error("host: this test signs nothing");
             },

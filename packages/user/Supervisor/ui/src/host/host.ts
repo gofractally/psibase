@@ -45,7 +45,14 @@ export type Payload =
     | { kind: "reply"; id: number; ok: false; source: "plugin" | "host"; code?: HostErrorCode; message: string }
     | { kind: "event"; session: number; name: string; json: string }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
-    | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string };
+    | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
+    /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
+    | { kind: "session"; id: number; user: string | null; accounts: string[] }
+    | { kind: "session"; id: number; unavailable: true }
+    | { kind: "session-changed" }
+    /** The network's name as of `block` (0: the node did not say which). */
+    | { kind: "network-name"; id: number; ok: true; name: string; block: number }
+    | { kind: "network-name"; id: number; ok: false; message: string };
 
 /** One page (or anything that stands for one) of `app`. */
 export type Channel = { app: string; send(payload: Payload): void };
@@ -80,6 +87,8 @@ export type HostDeps = {
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
     /** POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text. */
     query(app: string, contentType: string, body: Uint8Array): Promise<Uint8Array>;
+    /** The same, with the block the node says the answer is as of (its `Psibase-Block`; 0: it did not say). */
+    stamped(app: string, contentType: string, body: Uint8Array): Promise<{ body: Uint8Array; block: number }>;
     /** Signs and pushes; resolves when APPLIED with the transaction's id. Rejects with a failure's text. */
     submit(request: SubmitRequest): Promise<{ id: string }>;
     socket: Omit<EventSocketDeps, "token" | "setTimeout">;
@@ -90,6 +99,9 @@ export type HostDeps = {
     log(line: string): void;
 };
 
+/** The service that keeps the network's name, and its query for it. */
+const BRANDING = "branding";
+const NETWORK_NAME_QUERY = "{ networkName }";
 const HEAD = "application/x-psibase-head";
 const GRAPHQL = "application/graphql";
 
@@ -152,6 +164,8 @@ export class ClientHost {
     private ended = false;
     /** Subscriptions that came to nothing, by app: how many, and when last. */
     private failedSubs = new Map<string, { count: number; at: number }>();
+    /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
+    private network: Promise<{ name: string; block: number }> | undefined;
     private deps: HostDeps;
 
     constructor(deps: HostDeps) {
@@ -206,6 +220,31 @@ export class ClientHost {
                 this.process(outcome);
             },
             (e) => fail("unavailable", String((e as Error)?.message ?? e)),
+        );
+    }
+
+    /**
+     * The network's name, for a page's own chrome. THE HOST'S OWN QUERY, not
+     * a plugin's: one stamped query of the branding service as the host's
+     * user (a guest's token is taken too), kept in memory with its block.
+     * It is asked again after the event socket is made again (the node may
+     * be another, or the name may have changed while nothing was heard); a
+     * query that failed is not kept. Nothing polls.
+     */
+    networkName(channel: Channel, id: number) {
+        const asked = (this.network ??= this.deps
+            .stamped(BRANDING, GRAPHQL, new TextEncoder().encode(NETWORK_NAME_QUERY))
+            .then(({ body, block }) => {
+                const name = JSON.parse(new TextDecoder().decode(body))?.data?.networkName;
+                if (typeof name !== "string") throw new Error("the branding service did not answer a name");
+                return { name, block };
+            }));
+        asked.then(
+            ({ name, block }) => channel.send({ kind: "network-name", id, ok: true, name, block }),
+            (e) => {
+                if (this.network === asked) this.network = undefined;
+                channel.send({ kind: "network-name", id, ok: false, message: String((e as Error)?.message ?? e) });
+            },
         );
     }
 
@@ -435,6 +474,8 @@ export class ClientHost {
             { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout },
             {
                 state: (state) => {
+                    // The socket was lost and is being made again: the name is asked again by whoever asks next.
+                    if (state.status !== "live" && this.socketState?.status === "live") this.network = undefined;
                     this.socketState = state;
                     if (state.status !== "live") this.head = 0;
                     for (const channel of this.channels)

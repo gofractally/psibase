@@ -65,11 +65,18 @@ const KEY_STORE = "device-storage";
  * database is "non-trx"; the service account is the plugin's service,
  * `host` for both plugins read here.
  */
-const recordName = (chain: string, bucket: string, key: string) => `${chain}:${MODE_NON_TRANSACTIONAL}:${PLUGIN_SERVICE}:${bucket}:${key}`;
+export const recordName = (chain: string, bucket: string, key: string) => `${chain}:${MODE_NON_TRANSACTIONAL}:${PLUGIN_SERVICE}:${bucket}:${key}`;
 const MODE_NON_TRANSACTIONAL = "non-trx";
 const PLUGIN_SERVICE = "host";
 /** Who each app is entered as: key = the app, value = the account's name as UTF-8. Mirrors `logged_in_user_table`, packages/user/Host/plugin/accounts/src/db/apps_table.rs. */
-const LOGGED_IN_USER_BUCKET = "logged_in_user";
+export const LOGGED_IN_USER_BUCKET = "logged_in_user";
+/**
+ * The accounts connected to each app: key = the app, value = `psio::to_pssz` of the record
+ * `ConnectedAccounts { accounts: Vec<String> }` (read by ./session-reader.ts, which states that
+ * record's bytes). Mirrors `connected_accounts_table` and `ConnectedAccounts`,
+ * packages/user/Host/plugin/accounts/src/db/apps_table.rs.
+ */
+export const CONNECTED_ACCOUNTS_BUCKET = "connected_accounts";
 /** A user's query tokens: key = the app, value = `psio::to_pssz(&String)`, which for a String alone is its UTF-8 bytes with nothing before them. Mirrors `bucket_id`, packages/user/Host/plugin/auth/src/lib.rs. */
 const queryTokensBucket = (user: string) => `query_tokens-${user}`;
 // Both are `StorageDuration::Persistent`: the supervisor origin's
@@ -86,7 +93,7 @@ const TAG_BYTES = 16;
 /** A token's form: three base64url parts. Its middle part is JSON whose `sub` is the account (RTransact's login token). */
 const TOKEN_FORM = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 /** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 10 of a-z, 0-9 and single hyphens inside). */
-const ACCOUNT_FORM = /^(?=.{1,10}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const ACCOUNT_FORM = /^(?=.{1,10}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 // ---------------------------------------------------------------------
 
@@ -104,7 +111,7 @@ export type Identity = { user: string; token: string };
 /** An answer, or why there is none (for the caller's fallback and for tests; a reason never holds a secret). */
 export type Read = { ok: true; identity: Identity } | { ok: false; why: string };
 
-const no = (why: string): Read => ({ ok: false, why });
+const no = (why: string): { ok: false; why: string } => ({ ok: false, why });
 
 // As device-storage.ts's `isWebKit`: there the client key is in a cookie.
 // Telling a browser by its user agent is acceptable HERE only because every
@@ -139,6 +146,8 @@ const fromBase64 = (text: string): Uint8Array | undefined => {
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
 
 /** The client key's stored text, read and nothing more: a database or a store that is not there is not made. */
+/** There is no key store on this device: the legacy path has never run here. */
+const NO_KEY_STORE = Symbol("no key store");
 const storedClientKey = (idb: Pick<IDBFactory, "open">): Promise<unknown> =>
     new Promise((resolve, reject) => {
         // No version: the database is opened as it is.
@@ -151,13 +160,15 @@ const storedClientKey = (idb: Pick<IDBFactory, "open">): Promise<unknown> =>
         };
         open.onerror = (event) => {
             event.preventDefault?.();
-            reject(new Error(made ? "there is no key store yet" : "the key store could not be opened"));
+            if (made) resolve(NO_KEY_STORE);
+            else reject(new Error("the key store could not be opened"));
         };
         open.onblocked = () => reject(new Error("the key store is being changed"));
         open.onsuccess = () => {
             const db = open.result;
             try {
-                if (made) throw new Error("there is no key store yet");
+                // (An upgrade that was not undone: never taken for a store.)
+                if (made) throw new Error("the key store was being made");
                 if (db.version !== KEY_DB_VERSION) throw new Error("the key store is of another version");
                 if (!db.objectStoreNames.contains(KEY_STORE)) throw new Error("the key store has no such store");
                 const tx = db.transaction(KEY_STORE, "readonly");
@@ -176,6 +187,88 @@ const storedClientKey = (idb: Pick<IDBFactory, "open">): Promise<unknown> =>
             }
         };
     });
+
+/** The sealed store, opened for reading: names and records, by the keys derived from the device's client key. */
+export type Store = {
+    /** The stored name of a record's plaintext name. */
+    nameOf(plain: string): Promise<string>;
+    /** A record's plaintext, from its stored text; undefined if it is not a record that opens under `name`. */
+    open(name: string, value: string): Promise<Uint8Array | undefined>;
+    utf8(bytes: Uint8Array): string | undefined;
+};
+/**
+ * `neverWritten`: this device has no key store, or a key store of the
+ * expected form with no client key in it. The legacy path seals every
+ * record under that key, so it has sealed nothing a reader could open: a
+ * caller that reads "is there a record" may answer "there is none" (the
+ * session reader does). A caller that needs a record has no answer.
+ */
+export type Opened = { ok: true; store: Store } | { ok: false; why: string; neverWritten?: true };
+
+/** The keys, under the writer's lock (shared), non-extractable; nothing of them outlives the caller's use of `store`. */
+export const openStore = async (env: ReaderEnv): Promise<Opened> => {
+    if (!env.locks?.request) return no("no lock manager");
+    if (isWebKit(env.userAgent)) return no("the client key is not in IndexedDB on this browser");
+
+    // The client key, under the writer's lock, shared.
+    let stored: unknown;
+    await env.locks.request(CLIENT_KEY_LOCK, { mode: "shared" }, async () => {
+        stored = await storedClientKey(env.idb);
+    });
+    if (stored === NO_KEY_STORE) return { ...no("there is no key store yet"), neverWritten: true };
+    if (stored === undefined) return { ...no("no client key"), neverWritten: true };
+    const clientKey = fromBase64Url(stored, CLIENT_KEY_BYTES);
+    stored = undefined;
+    if (!clientKey) return no("the client key is not 32 bytes of base64url");
+
+    // Both keys non-extractable; the bytes they came from are zeroed.
+    const text = new TextEncoder();
+    const derive = async (info: string, algorithm: AesKeyGenParams | HmacKeyGenParams, usage: KeyUsage) =>
+        env.subtle.deriveKey(
+            { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: text.encode(info) },
+            base,
+            algorithm,
+            false,
+            [usage],
+        );
+    let base: CryptoKey;
+    let hmacKey: CryptoKey;
+    let aesKey: CryptoKey;
+    try {
+        base = await env.subtle.importKey("raw", clientKey as BufferSource, "HKDF", false, ["deriveKey"]);
+        hmacKey = await derive(HMAC_INFO, { name: "HMAC", hash: "SHA-256", length: 256 }, "sign");
+        aesKey = await derive(AES_INFO, { name: "AES-GCM", length: 256 }, "decrypt");
+    } finally {
+        clientKey.fill(0);
+    }
+
+    const nameOf = async (plain: string) => hex(await env.subtle.sign("HMAC", hmacKey, text.encode(plain)));
+    /** A record's plaintext, from its stored text; undefined if it is not a record that opens under `name`. */
+    const open = async (name: string, value: string): Promise<Uint8Array | undefined> => {
+        const sealed = fromBase64(value);
+        if (!sealed || sealed.length < NONCE_BYTES + TAG_BYTES) return undefined;
+        try {
+            return new Uint8Array(
+                await env.subtle.decrypt(
+                    { name: "AES-GCM", iv: sealed.subarray(0, NONCE_BYTES) as BufferSource, additionalData: text.encode(name), tagLength: TAG_BYTES * 8 },
+                    aesKey,
+                    sealed.subarray(NONCE_BYTES) as BufferSource,
+                ),
+            );
+        } catch {
+            return undefined;
+        }
+    };
+    const utf8 = (bytes: Uint8Array): string | undefined => {
+        try {
+            return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+            return undefined;
+        }
+    };
+
+    return { ok: true, store: { nameOf, open, utf8 } };
+};
 
 /**
  * Who `app` is entered as in the legacy key store and their query token for
@@ -206,64 +299,9 @@ const storedClientKey = (idb: Pick<IDBFactory, "open">): Promise<unknown> =>
 export const readIdentity = async (app: string, expectedUser: string, chain: string, env: ReaderEnv): Promise<Read> => {
     try {
         if (!app || !expectedUser || !chain) return no("nothing to read for");
-        if (!env.locks?.request) return no("no lock manager");
-        if (isWebKit(env.userAgent)) return no("the client key is not in IndexedDB on this browser");
-
-        // The client key, under the writer's lock, shared.
-        let stored: unknown;
-        await env.locks.request(CLIENT_KEY_LOCK, { mode: "shared" }, async () => {
-            stored = await storedClientKey(env.idb);
-        });
-        if (stored === undefined) return no("no client key");
-        const clientKey = fromBase64Url(stored, CLIENT_KEY_BYTES);
-        stored = undefined;
-        if (!clientKey) return no("the client key is not 32 bytes of base64url");
-
-        // Both keys non-extractable; the bytes they came from are zeroed.
-        const text = new TextEncoder();
-        const derive = async (info: string, algorithm: AesKeyGenParams | HmacKeyGenParams, usage: KeyUsage) =>
-            env.subtle.deriveKey(
-                { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: text.encode(info) },
-                base,
-                algorithm,
-                false,
-                [usage],
-            );
-        let base: CryptoKey;
-        let hmacKey: CryptoKey;
-        let aesKey: CryptoKey;
-        try {
-            base = await env.subtle.importKey("raw", clientKey as BufferSource, "HKDF", false, ["deriveKey"]);
-            hmacKey = await derive(HMAC_INFO, { name: "HMAC", hash: "SHA-256", length: 256 }, "sign");
-            aesKey = await derive(AES_INFO, { name: "AES-GCM", length: 256 }, "decrypt");
-        } finally {
-            clientKey.fill(0);
-        }
-
-        const nameOf = async (plain: string) => hex(await env.subtle.sign("HMAC", hmacKey, text.encode(plain)));
-        /** A record's plaintext, from its stored text; undefined if it is not a record that opens under `name`. */
-        const open = async (name: string, value: string): Promise<Uint8Array | undefined> => {
-            const sealed = fromBase64(value);
-            if (!sealed || sealed.length < NONCE_BYTES + TAG_BYTES) return undefined;
-            try {
-                return new Uint8Array(
-                    await env.subtle.decrypt(
-                        { name: "AES-GCM", iv: sealed.subarray(0, NONCE_BYTES) as BufferSource, additionalData: text.encode(name), tagLength: TAG_BYTES * 8 },
-                        aesKey,
-                        sealed.subarray(NONCE_BYTES) as BufferSource,
-                    ),
-                );
-            } catch {
-                return undefined;
-            }
-        };
-        const utf8 = (bytes: Uint8Array): string | undefined => {
-            try {
-                return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-            } catch {
-                return undefined;
-            }
-        };
+        const opened = await openStore(env);
+        if (!opened.ok) return no(opened.why);
+        const { nameOf, open, utf8 } = opened.store;
 
         // The two names first, then BOTH items in one synchronous step: the
         // legacy writer changes them in one turn of its own, so what is read

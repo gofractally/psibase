@@ -116,5 +116,7 @@ export {
     CLIENT_HOST_READY,
     CLIENT_HOST_PROTOCOL,
     CLIENT_HOST_PAGE,
+    CLIENT_HOST_ANSWERS,
+    type ClientHostAnswer,
     isClientHostReady,
 } from "./client-plugin";

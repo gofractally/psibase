@@ -1,0 +1,67 @@
+{
+  "comment": "Written by the REAL legacy path (host:accounts login, connect and logout, through host:db) in Chromium on a throwaway local chain, 2 December 2026, and captured from the supervisor origin's storage in four states: one account signed up at the app; a second account created and entered; switched back to the first; logged out of the app. Each state holds ONLY the two records session() reads (who the app is entered as, the accounts connected to it): no token is in this file. Every token the capture held was retired at the node (POST /logout) before this was committed; `retired` lists their SHA-256 and the status the node gave each afterwards.",
+  "chain": "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E",
+  "app": "tokens2",
+  "users": [
+    "seamyigc",
+    "sebdedfw"
+  ],
+  "clientKey": "bilX2XONFY7rcsz7tiWze6ZO1-qBHjeelOuVL02eQGc",
+  "states": {
+    "one": {
+      "local": {
+        "dfb3c48b835d428e51c5808295b53df983fe7430819b14cdc2436f3a1d285288": "N/iveVGdZnFvNH+bfsBE44hu8rDlTjtywazsbBRMX4L/k8EV",
+        "d0a0704ae79a6d4cf3533baa266743b3d9b9810617956c8422a5028212708c10": "tgTMve9HrI85cqRDb3uskZw0LeV32aOHJIu9CIUrk9Jqog1Y136EtauTShdA78i9"
+      }
+    },
+    "two": {
+      "local": {
+        "dfb3c48b835d428e51c5808295b53df983fe7430819b14cdc2436f3a1d285288": "AGhM7zQSHIvQntLp1Wlt6Srk4UO2ocwzNdrssHjJrQVm3idk",
+        "d0a0704ae79a6d4cf3533baa266743b3d9b9810617956c8422a5028212708c10": "6n8Hx3gply5u7YElrnHQbyANKZqLl2cWHHI9LJvS6CRvFGeuKmEsk+jOJCaRlMccw8RSjfDNx6Fq8u9u"
+      }
+    },
+    "switched": {
+      "local": {
+        "dfb3c48b835d428e51c5808295b53df983fe7430819b14cdc2436f3a1d285288": "thLidiIUvSiTFDdf2w4sLmFLB41VTlZVNZDpKhSb4ZsE49n6",
+        "d0a0704ae79a6d4cf3533baa266743b3d9b9810617956c8422a5028212708c10": "GwX3bdJjsJWIZiRdKoLjR6SwQharrNcWroykBIhtTcBO/yYLEchgVsG8vCMYOGQLO+JhVDFhg+PKHW6L"
+      }
+    },
+    "loggedOut": {
+      "local": {
+        "d0a0704ae79a6d4cf3533baa266743b3d9b9810617956c8422a5028212708c10": "GwX3bdJjsJWIZiRdKoLjR6SwQharrNcWroykBIhtTcBO/yYLEchgVsG8vCMYOGQLO+JhVDFhg+PKHW6L"
+      }
+    }
+  },
+  "retired": [
+    {
+      "of": "seamyigc@tokens2",
+      "sha256": "0c96b41c4b34aea3b89cb9d7b1d80770144ff9e55fd9b7f78a8dfd78a80292df",
+      "statusAfterLogout": 401
+    },
+    {
+      "of": "guest-session",
+      "sha256": "8bb3263a1d87172c830c12e620ab028721179a47f4e0e93c2dc829d741c20339",
+      "statusAfterLogout": 401
+    },
+    {
+      "of": "seamyigc@supervisor",
+      "sha256": "7d7f014ce34aa57305b58599ac0f7bf04c067d69f91576a620f8ba78fcacf310",
+      "statusAfterLogout": 401
+    },
+    {
+      "of": "sebdedfw@tokens2",
+      "sha256": "7bac5a73cea5a2e9b43b914c6a9712a2002927d683bfade339e4555d4fec05ec",
+      "statusAfterLogout": 401
+    },
+    {
+      "of": "guest-session",
+      "sha256": "619352d788c07fb8f8e8c5a20a8fc10cdc2372160983724b478876ba5f6720f8",
+      "statusAfterLogout": 401
+    },
+    {
+      "of": "seamyigc@tokens2",
+      "sha256": "2d4bc4a6599016513850254597f40b2aec71608b9987e54b5ed40a31175152fb",
+      "statusAfterLogout": 401
+    }
+  ]
+}

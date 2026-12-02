@@ -34,6 +34,7 @@ const fakeHost = (services: Services) => {
         detach: (c: Channel) => void detached.push(c),
         call: (c: Channel, id: number, method: string, args: string) =>
             c.send({ kind: "reply", id, ok: true, json: JSON.stringify({ method, args, app: c.app }) }),
+        networkName: (c: Channel, id: number) => c.send({ kind: "network-name", id, ok: true, name: `net of ${c.app}`, block: 7 }),
         renewed: () => void (renewed += 1),
         end: () => undefined,
     } as unknown as ClientHost;
@@ -328,6 +329,30 @@ describe("a shared host", () => {
         expect(pa.got[pa.got.length - 1]).toMatchObject({ kind: "reply", id: 10, ok: true });
     });
 
+    it("answers the network's name on the channel of the page that asked, and says why not once the session is over", async () => {
+        const s = setup();
+        const f = s.frame(hello("alice", "f1"));
+        const [a, b] = [s.page("tokens2"), s.page("symbol")];
+        f.host.attach(a.channel);
+        f.host.attach(b.channel);
+        f.host.networkName(b.channel, 4);
+        await turns();
+        expect(b.got.filter((p) => p.kind === "network-name")).toEqual([{ kind: "network-name", id: 4, ok: true, name: "net of symbol", block: 7 }]);
+        expect(a.got.some((p) => p.kind === "network-name")).toBe(false);
+        // A page that is not attached is not answered.
+        f.host.networkName(s.page("nft").channel, 5);
+        await turns();
+        // The node refuses the token and no frame states another: the session is over.
+        s.fake().services.refused();
+        await turns();
+        s.tick(3000);
+        await turns();
+        f.host.networkName(a.channel, 6);
+        await turns();
+        const last = a.got.filter((p) => p.kind === "network-name").pop();
+        expect(last).toMatchObject({ kind: "network-name", id: 6, ok: false });
+        expect((last as { message: string }).message).toMatch(/^signed-out:/);
+    });
     it("ends the session when no frame can state a token at all", async () => {
         const s = setup();
         const a = s.frame({ ...hello("alice", "lock-a"), token: undefined }, undefined, async () => undefined);
