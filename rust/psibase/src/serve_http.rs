@@ -189,6 +189,60 @@ pub fn serve_graphql<Query: async_graphql::ObjectType + 'static>(
     })
 }
 
+/// Handle pql requests
+///
+/// pql is a GraphQL query in binary form (`psio::graphql`): a client
+/// compiles query text against the schema this service publishes, the
+/// service parses no text, and the answer is the PSSZ of what the query
+/// selects, which the client reads as typed values or turns back into
+/// the JSON a GraphQL client expects. The same root answers both this and
+/// [serve_graphql]: its types carry `psio::GraphqlObject` beside
+/// async-graphql's derives, and its `impl` block `#[psio::graphql_object]`
+/// outermost over `#[Object]`; a field one of the two cannot answer yet is
+/// marked `#[pql(skip)]`.
+///
+/// * `POST /pql`: the body is a request as `psio::graphql::service::request`
+///   writes it (the query's signature, then the query). The reply is the
+///   answer's bytes: the data and the field errors, or why the query was
+///   refused, or that it was compiled for other field definitions than this
+///   service has (the client then fetches the schema again).
+/// * `GET /pql-schema`: the schema, as bytes.
+///
+/// Everything else is somebody else's: `None`. It takes the root by
+/// reference, so one root (which may carry who is asking) serves this and
+/// then [serve_graphql].
+///
+/// NOT YET: a bound on what a query may cost that is written down and the
+/// same for both doors. This applies `psio::graphql::Limits::default()`
+/// (query size, depth, response size); the text door has none of its own.
+/// Until that is settled, turn this on for a service deliberately.
+pub fn serve_pql<Query: psio::graphql::Object>(request: &HttpRequest, root: &Query) -> Option<HttpReply> {
+    let target = request.target.to_string_lossy();
+    let base = target.split_once('?').map_or(&*target, |(base, _)| base);
+    let reply = |status: u16, body: Vec<u8>| HttpReply {
+        status,
+        contentType: "application/octet-stream".into(),
+        body: body.into(),
+        headers: allow_cors_with_origin("*"),
+    };
+    match (base, request.method.as_str()) {
+        ("/pql", "POST") => Some(reply(
+            200,
+            psio::graphql::service::answer(root, &request.body, &psio::graphql::Limits::default()),
+        )),
+        ("/pql-schema", "GET") => Some(match psio::graphql::service::published_schema::<Query>() {
+            Ok((schema, _)) => reply(200, schema),
+            Err(error) => HttpReply {
+                status: 500,
+                contentType: "text/plain".into(),
+                body: format!("the schema cannot be written: {error}").into_bytes().into(),
+                headers: allow_cors_with_origin("*"),
+            },
+        }),
+        _ => None,
+    }
+}
+
 /// Serve GraphiQL UI
 ///
 /// This function serves the GraphiQL UI for `GET /graphiql.html` and `GET /graphiql`.

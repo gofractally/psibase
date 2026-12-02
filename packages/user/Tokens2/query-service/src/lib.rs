@@ -106,6 +106,10 @@ mod service {
         }
     }
 
+    // Both engines read this one block: async-graphql for a query sent as
+    // text (`/graphql`), psio for one sent as pql (`/pql`). psio's
+    // attribute is outermost, since it reads the block as written.
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         /// `user`'s record for each token it has anything in or has said
@@ -350,6 +354,7 @@ mod service {
         /// and one more when the service gives part of a price back.
         /// (Fuel bought or given, and fuel the account takes out, are
         /// always there.)
+        #[pql(skip)]
         async fn history(
             &self,
             user: AccountNumber,
@@ -423,7 +428,10 @@ mod service {
         .then_some(user)
         .flatten();
 
-        None.or_else(|| serve_graphql(&request, Query { user }))
+        // One root for both doors: who is asking is decided once, above.
+        let root = Query { user };
+        None.or_else(|| serve_pql(&request, &root))
+            .or_else(|| serve_graphql(&request, root))
             .or_else(|| serve_graphiql(&request))
     }
 }
