@@ -13,6 +13,11 @@
 //! (`signhash`), and that Ethereum's finality moved (`ethrelay`). Both are
 //! read when asked for (a batch that is opened; `refresh`).
 //!
+//! A proof of what happened on Ethereum (finality, a deposit, a batch's
+//! execution) is published by `prove`: one transaction of the bridge's
+//! action WITH ITS EVIDENCE (`host.submit_with`), the claim checked by
+//! `verify-eth`. The plugin is handed the proof; it has no source of one.
+//!
 //! It holds no Ethereum key and sends nothing to Ethereum: see
 //! `ethbridge_client_api::EthCall`.
 
@@ -497,6 +502,56 @@ impl ApiHandler for Bridge {
         }
         // The service's `gather(batch: u64, signer: u8)`.
         command("gather", psio::to_pssz(&(nonce, signer as u8)), format!("Signer {}'s signature gathered for batch {nonce}", signer + 1)).await
+    }
+
+    async fn prove(&self, steps: String) -> Result<Vec<Receipt>> {
+        commanding()?;
+        // Read whole before anything is sent: a step that cannot be
+        // published stops all of them.
+        let proofs = logic::proofs(&steps)?;
+        let count = proofs.len();
+        let mut receipts = Vec::with_capacity(count);
+        let mut relayed = false;
+        let mut failure = None;
+        for (n, proof) in proofs.into_iter().enumerate() {
+            // One transaction of this service's one action, with the
+            // evidence that action requires. The host says which verify
+            // services are this app's (from the chain) and holds the
+            // bounds; a host that carries no evidence refuses here, in
+            // its own words. A step waits for the one before it to be
+            // applied: a header is relayed onto what the last one made known.
+            let mut transaction = host::transaction();
+            transaction.add(proof.method, proof.args);
+            transaction.evidence(logic::VERIFY_SERVICE, proof.claim, proof.proof);
+            match transaction.submit().await {
+                Ok(applied) => {
+                    relayed |= proof.method == "relay";
+                    receipts.push(receipt(applied, proof.text));
+                }
+                Err(error) => {
+                    // The same kind of failure, saying where it stopped.
+                    let said = |text: String| if error.kind() == kind::PLUGIN { Error::new(text) } else { Error::of(error.kind(), text) };
+                    failure = Some(match (count, n) {
+                        (1, _) => error,
+                        (_, 0) => said(format!("step 1 of {count}: {}; nothing was published", error.text())),
+                        _ => said(format!("step {} of {count}: {}; the {n} before it were published", n + 1, error.text())),
+                    });
+                    break;
+                }
+            }
+        }
+        if relayed {
+            // Ethereum's finality is the relay's and in no event of the
+            // bridge's: read once (never of a block before the last one's).
+            let _ = read_state().await;
+            emit().activity_changed();
+        } else if !receipts.is_empty() {
+            after_command().await;
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(receipts),
+        }
     }
 }
 

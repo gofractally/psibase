@@ -16,6 +16,11 @@ ethbridge-client-api = { path = "api" }
 # The wallet's client plugin adds the user's deposit into what the bridge
 # holds for them: a plugin adds only its own service's actions.
 tokens2-client-api = { path = "../../Tokens2/client-plugin/api" }
+# The facts and witnesses of Ethereum evidence, as the bridge's service and
+# `verify-eth` read them: the claim of a proof is the commitment of its
+# fact, computed by the same code. Plain Rust (no BLS: a witness is checked
+# on the chain, by `verify-eth`, not here).
+ethrelay-core = { path = "../../EthRelay/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

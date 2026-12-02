@@ -2,7 +2,7 @@
 //!
 //! Six screens, by number or by pointing at their names: the Bridge, a
 //! Deposit, Withdraw, the user's Activity, the Explorer, and the Relay's
-//! tools. It holds no logic: it draws what its app's plugin answers and
+//! tools (among them: publishing a proof from a file). It holds no logic: it draws what its app's plugin answers and
 //! tells it what the user asked. What needs a transaction on Ethereum is
 //! SHOWN (to, value, data, a ready command line) for the user's own
 //! Ethereum wallet: nothing here sends it.
@@ -57,6 +57,18 @@ pub enum Prompt {
     /// A withdrawal: first where to, then how much.
     WithdrawAddress,
     WithdrawAmount,
+    /// A proof to publish: the path of a file that holds one step.
+    ProofFile,
+}
+
+impl Prompt {
+    /// The most characters of what is typed for it.
+    fn room(self) -> usize {
+        match self {
+            Prompt::ProofFile => 400,
+            _ => 80,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -142,7 +154,7 @@ impl Ui {
             WITHDRAW => format!("w withdraw   {tabs}"),
             ACTIVITY => format!("Tab deposits/withdrawals   ↑↓ a row   c cancel   n older   p newer   {tabs}"),
             EXPLORER => format!("Tab which list   ↑↓ a row   Enter a batch   n older   p newer   {tabs}"),
-            RELAY => format!("m make a batch   c collect allocated ETH   {tabs}"),
+            RELAY => format!("m make a batch   c collect allocated ETH   p publish a proof   {tabs}"),
             _ => tabs.to_string(),
         }
     }
@@ -416,15 +428,59 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
             }
             out.push(Line::from(""));
             out.push(Line::styled("  Signatures are gathered and a batch is executed from its row on Explorer (5).", dim));
-            out.push(Line::styled("  Proofs (finality, deposits, completed batches) are published by a relayer:", dim));
-            out.push(Line::styled("  a client plugin cannot attach a proof to a transaction yet.", dim));
+            match &u.input {
+                Some((Prompt::ProofFile, typed)) => {
+                    out.push(Line::from(format!("  File with the proof   {typed}")));
+                    cursor = Some((24 + typed.chars().count() as u16, (out.len() - 1) as u16));
+                }
+                _ => {
+                    hits.push((out.len(), "p".to_string()));
+                    out.push(Line::styled("  p   Publish a proof (finality, a deposit, a completed batch): a file's path", bold));
+                }
+            }
+            out.push(Line::from(""));
+            out.push(Line::styled("  A proof is one step of a proof source, as JSON in a file: a fact, its witness, and", dim));
+            out.push(Line::styled("  for a receipt the Ethereum block (and the batch it completes). It goes to the chain", dim));
+            out.push(Line::styled("  with the bridge's action, checked by verify-eth; a deposit's publisher earns its bounty.", dim));
             out.push(Line::styled("  That a provider published a signature, and Ethereum's finality, are not in the", dim));
             out.push(Line::styled("  bridge's events: r reads them again.", dim));
         }
     }
     out.push(Line::from(""));
-    out.push(Line::styled(format!("  {}", u.message), if u.failed { warn } else { Style::new().fg(Color::Green) }));
+    // The message, on as many lines as it needs (a chain's refusal of one
+    // step of several says where it stopped and what was published).
+    let width = u.screen.as_ref().map_or(100, |s| s.size().0 as usize).saturating_sub(4).max(20);
+    for line in wrapped(&u.message, width) {
+        out.push(Line::styled(format!("  {line}"), if u.failed { warn } else { Style::new().fg(Color::Green) }));
+    }
     (out, hits, cursor)
+}
+
+/// A sentence on lines of at most `width` characters, broken at spaces
+/// (a word longer than a line is cut). At least one line, and at most six.
+pub fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        loop {
+            let last = lines.last_mut().unwrap();
+            let used = last.chars().count();
+            let room = width.saturating_sub(used + usize::from(used > 0));
+            if word.len() <= room {
+                if used > 0 {
+                    last.push(' ');
+                }
+                last.extend(word.iter());
+                break;
+            }
+            if used == 0 {
+                last.extend(word.drain(..width.max(1)));
+            }
+            lines.push(String::new());
+        }
+    }
+    lines.truncate(6);
+    lines
 }
 
 fn redraw() {
@@ -550,6 +606,32 @@ async fn typed(prompt: Prompt, text: String) {
             });
             return;
         }
+        Prompt::ProofFile => {
+            say(Ok("Publishing the proof…".to_string()));
+            redraw();
+            // A view has no file system: the client hands it the bytes of
+            // the file the user named, and the plugin is handed the step.
+            let step = match term::ask_client().file(text.trim().to_string()).await {
+                Ok(bytes) => String::from_utf8(bytes).map_err(|_| pcp::Error::new("that file is not text: a proof step is JSON")),
+                Err(error) => Err(error),
+            };
+            match step {
+                // The last receipt says what the last step was; before it, how many there were.
+                Ok(steps) => {
+                    command(plugin().prove(steps).await.map(|mut receipts| {
+                        let count = receipts.len();
+                        let mut last = receipts.pop().unwrap_or_default();
+                        if count > 1 {
+                            last.text = format!("{count} proofs published; the last: {}", last.text);
+                        }
+                        last
+                    }))
+                    .await
+                }
+                Err(error) => say(Err(error)),
+            }
+            return;
+        }
         Prompt::WithdrawAmount => {
             let to = with(|u| u.to.clone());
             say(Ok("Asking for the withdrawal…".to_string()));
@@ -613,7 +695,7 @@ impl ViewHandler for View {
                 }),
                 c if c.chars().count() == 1 && !key.ctrl => with(|u| {
                     if let Some((_, text)) = &mut u.input {
-                        if text.chars().count() < 80 {
+                        if text.chars().count() < prompt.room() {
                             text.push_str(c);
                         }
                     }
@@ -750,6 +832,7 @@ impl ViewHandler for View {
             "d" if with(|u| u.tab == DEPOSIT) => with(|u| u.input = Some((Prompt::DepositAmount, String::new()))),
             "w" if with(|u| u.tab == WITHDRAW) => with(|u| u.input = Some((Prompt::WithdrawAddress, String::new()))),
             "c" if with(|u| u.tab == RELAY) => with(|u| u.input = Some((Prompt::ClaimRecipient, String::new()))),
+            "p" if with(|u| u.tab == RELAY) => with(|u| u.input = Some((Prompt::ProofFile, String::new()))),
             "m" if with(|u| u.tab == RELAY) => {
                 say(Ok("Making a batch…".to_string()));
                 redraw();
@@ -851,6 +934,18 @@ mod tests {
     }
 
     #[test]
+    fn a_long_message_is_shown_whole_on_several_lines() {
+        let said = "step 2 of 2: service 'ethbridge' aborted with message: ETH batch is not outstanding; the 1 before it were published";
+        let lines = wrapped(said, 40);
+        assert!(lines.len() > 1 && lines.iter().all(|l| l.chars().count() <= 40), "{lines:?}");
+        assert_eq!(lines.join(" "), said);
+        assert_eq!(wrapped("", 40), [""]);
+        assert_eq!(wrapped(&"x".repeat(90), 40).iter().map(|l| l.len()).collect::<Vec<_>>(), [40, 40, 10]);
+        let u = Ui { tab: RELAY, message: said.to_string(), failed: true, ..Ui::default() };
+        assert!(text(&u).0.replace('\n', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("the 1 before it were published"));
+    }
+
+    #[test]
     fn every_row_and_every_action_can_be_pointed_at() {
         let w = |id: &str, can: bool| Row::W(Withdrawal { id: id.into(), can_cancel: can, status_text: "queued".into(), ..Withdrawal::default() });
         let u = Ui { tab: ACTIVITY, summary: Some(summary()), rows: vec![w("2", true), w("1", false)], selected: 1, ..Ui::default() };
@@ -859,9 +954,15 @@ mod tests {
         assert!(text.contains("Your withdrawals"), "{text}");
         let keys: Vec<&str> = hits.iter().map(|(_, k)| k.as_str()).collect();
         assert_eq!(keys, ["row:0", "row:1"]);
-        // The relay's two actions and the deposit's one.
+        // The relay's three actions and the deposit's one.
         let relay = Ui { tab: RELAY, ..Ui::default() };
-        assert_eq!(self::text(&relay).1.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["m", "c"]);
+        assert_eq!(self::text(&relay).1.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["m", "c", "p"]);
+        // A proof is published from a file the user names: the path is typed where the action was.
+        let typing = Ui { tab: RELAY, input: Some((Prompt::ProofFile, "/tmp/deposit-step.json".to_string())), ..Ui::default() };
+        let (text, hits) = self::text(&typing);
+        assert!(text.contains("File with the proof   /tmp/deposit-step.json"), "{text}");
+        assert_eq!(hits.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["m", "c"]);
+        assert!(Prompt::ProofFile.room() > Prompt::DepositAmount.room(), "a path is longer than an amount");
         let deposit = Ui { tab: DEPOSIT, ..Ui::default() };
         assert_eq!(self::text(&deposit).1.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["d"]);
     }

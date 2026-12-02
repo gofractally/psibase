@@ -667,6 +667,158 @@ pub fn claim_call(state: &State, recipient: &str) -> Result<EthCall> {
     })
 }
 
+// ---------------------------------------------------------------- proofs
+
+/// The chain's verify service that checks Ethereum evidence: an account
+/// of the bridge's own package (a host lets a plugin name no other).
+pub const VERIFY_SERVICE: &str = "verify-eth";
+/// The most bytes of a step's text (a witness, a fact and what names them).
+pub const MAX_STEP: usize = 262_144;
+/// The most bytes of what `prove` is handed (what a terminal's client
+/// hands a view of a file, `term::MAX_FILE`).
+pub const MAX_STEPS_TEXT: usize = 512 * 1024;
+/// The most steps in what `prove` is handed: a finality update, the
+/// headers back to a receipt's block (a proof source walks at most 128),
+/// and the receipts.
+pub const MAX_STEPS: usize = 136;
+/// The most bytes of a fact, as the bridge's service takes it.
+pub const MAX_FACT: usize = 32_768;
+
+/// One proof step, ready to send: the bridge's action and the evidence
+/// its transaction carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proof {
+    /// The bridge's action: `relay`, `deposit` or `complete`.
+    pub method: &'static str,
+    /// Its arguments, packed as the service takes them.
+    pub args: Vec<u8>,
+    /// The claim `verify-eth` checks: the fact's commitment, 32 bytes.
+    pub claim: Vec<u8>,
+    /// The proof for it: the witness, as JSON.
+    pub proof: Vec<u8>,
+    /// What was published, in words.
+    pub text: String,
+}
+
+/// Reads what `prove` is handed into its steps, in order: one step, a
+/// list of steps, or a proof source's answer (`{"steps": [...]}`, whose
+/// other members are the source's own; one that says `"pending": true`
+/// has nothing to publish yet and says why in `message`).
+pub fn proofs(text: &str) -> Result<Vec<Proof>> {
+    if text.len() > MAX_STEPS_TEXT {
+        return Err(Error::new(format!("what is published at once is at most {MAX_STEPS_TEXT} bytes: this is {}", text.len())));
+    }
+    let not_steps = |e: String| Error::new(format!("this is not a proof step (a fact and its witness, as JSON): {e}"));
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| not_steps(e.to_string()))?;
+    let steps = match value {
+        serde_json::Value::Array(steps) => steps,
+        serde_json::Value::Object(mut answer) if answer.contains_key("steps") || answer.contains_key("pending") => {
+            if answer.get("pending").and_then(|p| p.as_bool()) == Some(true) {
+                let why = answer.get("message").and_then(|m| m.as_str()).unwrap_or("nothing to publish yet");
+                return Err(Error::new(format!("the proof source says it is not ready: {}", why.chars().take(200).collect::<String>())));
+            }
+            match answer.remove("steps") {
+                Some(serde_json::Value::Array(steps)) => steps,
+                _ => return Err(not_steps("`steps` is a list".to_string())),
+            }
+        }
+        step => vec![step],
+    };
+    if steps.is_empty() {
+        return Err(Error::new("there is nothing to publish: the proof source gave no step (what it proves may be on the chain already)"));
+    }
+    if steps.len() > MAX_STEPS {
+        return Err(Error::new(format!("at most {MAX_STEPS} steps are published at once: these are {}", steps.len())));
+    }
+    let count = steps.len();
+    steps
+        .into_iter()
+        .enumerate()
+        .map(|(n, step)| proof(step).map_err(|e| if count == 1 { e } else { Error::new(format!("step {} of {count}: {}", n + 1, e.text())) }))
+        .collect()
+}
+
+/// Reads one step (`{"fact", "witness", "block"?, "batch"?, "child"?}`)
+/// into the action and the evidence. The fact is read and written back by
+/// the code the bridge's service reads it with (`ethrelay-core`), so the
+/// claim here is the claim the action will look for. Nothing of the
+/// witness is checked here beyond its kind and size: that is
+/// `verify-eth`'s work, on the chain.
+fn proof(step: serde_json::Value) -> Result<Proof> {
+    use ethrelay_core::Fact;
+    // The witness is carried, not read: only its kind is looked at (its
+    // content is `verify-eth`'s to read, and a typed copy of every
+    // witness's shape would be most of this module).
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Step {
+        fact: Fact,
+        witness: serde_json::Value,
+        block: Option<String>,
+        batch: Option<u64>,
+        child: Option<String>,
+    }
+    let step: Step = serde_json::from_value(step).map_err(|e| Error::new(format!("this is not a proof step (a fact and its witness, as JSON): {e}")))?;
+    let kind = match &step.fact {
+        Fact::Update(_) => "Update",
+        Fact::Header(_) => "Header",
+        Fact::Receipt(_) => "Receipt",
+        Fact::Bootstrap(_) | Fact::Account(_) => return Err(Error::new("this proof sets the bridge up: it is its operator's to publish, not a client's")),
+    };
+    if step.witness.get("kind").and_then(|k| k.as_str()) != Some(kind) || step.witness.get("witness").is_none() {
+        return Err(Error::new("the witness is not of the fact's kind"));
+    }
+    let proof = serde_json::to_vec(&step.witness).map_err(|e| Error::new(e.to_string()))?;
+    if proof.len() > ethrelay_core::MAX_WITNESS {
+        return Err(Error::new(format!("a witness is at most {} bytes: this one is {}", ethrelay_core::MAX_WITNESS, proof.len())));
+    }
+    let fact_json = serde_json::to_string(&step.fact).map_err(|e| Error::new(e.to_string()))?;
+    if fact_json.len() > MAX_FACT {
+        return Err(Error::new(format!("a fact is at most {MAX_FACT} bytes: this one is {}", fact_json.len())));
+    }
+    if proof.len() + fact_json.len() > MAX_STEP {
+        return Err(Error::new(format!("a proof step is at most {MAX_STEP} bytes")));
+    }
+    let claim = step.fact.commitment().to_vec();
+    let hash = |text: &str, what: &str| -> Result<String> {
+        let hex = text.strip_prefix("0x").unwrap_or(text);
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::new(format!("{what} is an Ethereum block's hash: 64 hex digits")));
+        }
+        Ok(hex.to_ascii_lowercase())
+    };
+    let carried = format!("a proof of {} bytes, checked by {VERIFY_SERVICE}", proof.len());
+    let (method, args, text) = match &step.fact {
+        Fact::Update(update) => {
+            if step.block.is_some() || step.batch.is_some() || step.child.is_some() {
+                return Err(Error::new("a finality update names no block, batch or child"));
+            }
+            // The service's `relay(fact_json: String, child: Option<String>)`.
+            ("relay", psio::to_pssz(&(fact_json, None::<String>)), format!("Ethereum finality published: slot {} ({carried})", update.finalized_slot))
+        }
+        Fact::Header(header) => {
+            if step.block.is_some() || step.batch.is_some() {
+                return Err(Error::new("a block header names no block or batch"));
+            }
+            let child = step.child.as_deref().map(|child| hash(child, "the child")).transpose()?;
+            ("relay", psio::to_pssz(&(fact_json, child)), format!("Ethereum block {} published ({carried})", header.block_number))
+        }
+        _ => {
+            if step.child.is_some() {
+                return Err(Error::new("a receipt names no child"));
+            }
+            let block = hash(step.block.as_deref().ok_or_else(|| Error::new("a receipt's proof names the Ethereum block it is in"))?, "the block")?;
+            match step.batch {
+                // The service's `complete(batch: u64, block: String, fact_json: String)`.
+                Some(batch) => ("complete", psio::to_pssz(&(batch, block, fact_json)), format!("Batch {batch}'s execution on Ethereum published ({carried})")),
+                // The service's `deposit(block: String, fact_json: String)`.
+                None => ("deposit", psio::to_pssz(&(block, fact_json)), format!("Deposit proof published ({carried})")),
+            }
+        }
+    };
+    Ok(Proof { method, args, claim, proof, text })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

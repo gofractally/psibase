@@ -8,6 +8,10 @@
 //! in a string. An Ethereum address or hash is hex without `0x` where it
 //! comes from the chain, and with `0x` in what a person is to copy.
 //!
+//! A proof of what happened on Ethereum is published by `prove`: the
+//! plugin is handed the proof (it has no source of one: it reaches
+//! nothing outside its host) and sends it with the bridge's action.
+//!
 //! NOTHING HERE HOLDS OR USES AN ETHEREUM KEY. Three things happen on
 //! Ethereum and need a transaction there: the deposit, executing a signed
 //! batch, and collecting what a batch allocated. For each the plugin says
@@ -252,6 +256,30 @@ interface! {
         fn make_batch() -> Receipt;
         /// Has the bridge take in signer `signer`'s published signature.
         fn gather(batch: String, signer: u32) -> Receipt;
+
+        // ---- proofs: transactions that carry evidence ----
+        /// Publishes proofs of what happened on Ethereum. `steps` is JSON
+        /// text as a proof source makes it: one step
+        /// `{"fact": …, "witness": …, "block": …, "batch": …, "child": …}`
+        /// (the last three as the step needs them), a list of steps, or
+        /// the source's whole answer `{"steps": [...]}`. Each step is one
+        /// transaction, sent when the one before it was applied; what a
+        /// step is decides the bridge's action:
+        ///   a finality update, or a block header (`child`: the known
+        ///   block it is the parent of)                       -> `relay`
+        ///   a receipt with `block` and no `batch`            -> `deposit`
+        ///   a receipt with `block` and `batch`               -> `complete`
+        /// A transaction carries the evidence its action requires: the
+        /// claim (the fact's commitment, 32 bytes) and the witness as its
+        /// proof (at most 196608 bytes, the chain's own bound), checked by
+        /// the chain's `verify-eth` before the action runs. Anybody signed
+        /// in may publish (a deposit's publisher earns its bounty); the
+        /// plugin checks nothing of a witness and has no source of one.
+        /// Everything is read before anything is sent; a step the chain
+        /// refuses stops the rest, and the failure says how many were
+        /// published. A host that cannot carry evidence yet (a browser's,
+        /// today) refuses in its own words and nothing is sent.
+        fn prove(steps: String) -> Vec<Receipt>;
     }
 }
 
