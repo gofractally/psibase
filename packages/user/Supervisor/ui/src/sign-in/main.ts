@@ -24,6 +24,7 @@ import {
     type StartedOver,
     type View,
 } from "./context";
+import { clearHostState } from "../host/storage-keys";
 import { guestLogin as sessionForPasskey } from "./guest-login";
 import { dropHeld, holdRoot, sweepHeld, takeHeldRoot } from "./held-root";
 import {
@@ -355,6 +356,9 @@ const signOutEverywhere = async () => {
     clearDevice();
     clearGuestSession();
     await dropHeld();
+    // Nor what the host of client plugins kept on this device: its rows
+    // are filed under the account's name (host/storage-keys.ts).
+    await clearHostState();
 };
 
 // The origin that actually serves an app. Some names are aliases that the
@@ -1224,6 +1228,8 @@ const forgetOtherNetwork = async () => {
         clearGuestSession();
         window.localStorage.removeItem(WHO_KEY);
         window.localStorage.removeItem(APPS_KEY);
+        // What client plugins kept on this device is about that chain too.
+        await clearHostState();
         window.localStorage.setItem(NETWORK_KEY, id);
     }
 };
