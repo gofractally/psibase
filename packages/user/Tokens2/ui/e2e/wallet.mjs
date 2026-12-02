@@ -1475,9 +1475,28 @@ await step("3i.2", "B pays an invoice in the wallet and is sent back to the paye
     await main(page).getByRole("button", { name: /^Pay 1\.2500/ }).click();
     const went = (await left).url();
     bal.b -= 12500;
+    // The tab is on its way out of the wallet: to the payee's site, which
+    // for an account without one leads on to the sign-in page, and that page
+    // moves on once more by itself as it loads. A visit to the wallet begun
+    // in the middle of that is sometimes interrupted by it, or is answered
+    // by it instead. So the wallet is opened until the tab is in the wallet.
+    const backToWallet = async (address) => {
+        for (let tries = 1; ; tries++) {
+            const went = await page.goto(address).then(
+                () => new URL(page.url()).host === new URL(APP).host,
+                (e) => {
+                    if (!/interrupted by another navigation/.test(e.message)) throw e;
+                    return false;
+                },
+            );
+            if (went) return;
+            if (tries === 4) throw new Error(`the tab is at ${page.url()} after opening ${address} four times`);
+            await page.waitForTimeout(500);
+        }
+    };
     // Back in the wallet: the balance is less by it and the history has it,
     // with what it was for.
-    await page.goto(`${APP}/token/${token}`);
+    await backToWallet(`${APP}/token/${token}`);
     await balanceIs(page, amount(bal.b), 60000);
     await card(page, "History").locator("li", { hasText: "order 17" }).first().waitFor({ timeout: T });
     // Declining goes back too, saying so, and sends nothing.
@@ -1485,7 +1504,7 @@ await step("3i.2", "B pays an invoice in the wallet and is sent back to the paye
     const declined = page.waitForRequest((r) => r.url().startsWith(`${back}&status=declined`), { timeout: 60000 });
     await main(page).getByRole("button", { name: "Decline" }).click();
     await declined;
-    await page.goto(`${APP}/token/${token}`);
+    await backToWallet(`${APP}/token/${token}`);
     await balanceIs(page, amount(bal.b), 60000);
     b.loads = 0;
     return `sent back to ${went}`;
