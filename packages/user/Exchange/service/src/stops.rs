@@ -596,7 +596,7 @@ pub fn snapshot(m: &Market, time: u64) -> Model {
     }
 }
 
-/// Actual physical cash remains in the isolated market subaccount. These writes
+/// Actual physical cash remains in the book's own escrow. These writes
 /// only reclassify funded cash between relay, orders, credit and stop claims.
 pub fn execute(
     m: &mut Market,
@@ -605,6 +605,11 @@ pub fn execute(
     refund_seed: bool,
 ) -> (u64, u64, u32) {
     use crate::service as native;
+    // A seeded auction commits the seed below, which checks the book; one
+    // with no seed moves no funds in, and still must not run on a short book.
+    if seed.is_none() {
+        native::require_book(m);
+    }
     let original = snapshot(m, native::now());
     let p = plan(&original, seed.as_ref());
     if let Some(seed) = &seed {
