@@ -329,7 +329,7 @@ const showSend = (sent: boolean) => {
     const account = approved?.account ?? "";
     $("send-title").textContent = sent ? "Look at your terminal" : "Approved. One more step";
     $("send-text").textContent = sent
-        ? `A new tab told the terminal. It should now say it is signed in as ${account}; then you can close this page. It can act as ${account} until you replace the account's signing key ("Sign out other devices" in the account's settings).`
+        ? `A new tab was opened to tell your terminal. If the terminal now says it is signed in as ${account}, you can close this page. It can then act as ${account} until you replace the account's signing key ("Sign out other devices" in the account's settings).`
         : `Press the button to tell your terminal. A new tab opens and speaks to the terminal on this computer.`;
     $("cl-send").hidden = sent;
     $("send-again").hidden = !sent;
@@ -466,7 +466,7 @@ const wire = (link: TerminalLink) => {
             minute: "2-digit",
         });
         $("paste-hint").textContent =
-            `The terminal takes it until ${until}, and only the terminal that made this link can open it. Once the terminal is signed in, close this page.`;
+            `The terminal takes it until ${until}, and only the terminal that made this link can open it. If you copy it, it stays on your clipboard until you copy something else. Once the terminal is signed in, close this page.`;
         $("paste-shown").hidden = false;
     });
 
@@ -518,7 +518,14 @@ const start = async () => {
     }
     // Another link in the same tab is another sign-in, from the start.
     window.addEventListener("hashchange", () => window.location.reload());
+    // The sealed record does not outlive the page that made it: it goes
+    // when the page is left, and a page the browser brings back from its
+    // memory (Back, a tab reopened) starts again instead of showing what
+    // it showed.
     window.addEventListener("pagehide", forget);
+    window.addEventListener("pageshow", (e) => {
+        if (e.persisted) window.location.reload();
+    });
     wire(link);
     show("start");
     $("cl-name").focus();

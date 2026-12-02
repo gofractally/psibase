@@ -6,6 +6,7 @@
 // Usage: node cli-login.mjs <port> <nameA>
 //   CLPSI      the terminal client (default ~/clpsi-signin-test/clpsi)
 //   CLPSI_KEY  a one-time P-256 private key for it, PKCS #8 PEM (default: one is made with openssl)
+//   SHOTS      where a picture of each screen is saved, cl-NN-<screen>.png (default /tmp/pw-signin/shots)
 import { chromium } from "playwright-core";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -204,6 +205,7 @@ await step(a, "the terminal's link opens the page, which names the network and n
     const said = await text(page, "notice");
     if (!/not signed in to an account named nobodyhere/.test(said)) throw new Error("said: " + said);
     if (prompts(a)) throw new Error("the passkey was asked for");
+    await snap(page, "refused-not-signed-in");
     return said.slice(0, 90);
 });
 
@@ -219,6 +221,7 @@ await step(a, `${A} is typed and approved with its passkey: a new tab posts to t
     const before = await stored();
     const what = await text(page, "cl-what");
     if (!what.includes(`act as ${A}`)) throw new Error("the page does not say what is granted: " + what);
+    await snap(page, "start-account-typed");
     const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: 60000 }), page.click("#cl-approve")]);
     const arrived = await t.next();
     if (!arrived.ok) throw new Error("the terminal refused it: " + arrived.error);
@@ -227,6 +230,7 @@ await step(a, `${A} is typed and approved with its passkey: a new tab posts to t
     const tabText = (await tab.locator("body").innerText()).replace(/\s+/g, " ");
     if (tabUrl !== `http://127.0.0.1:${t.port}/cli-login`) throw new Error("the new tab is at " + tabUrl);
     if (!tabText.includes(`signed in as ${A}`)) throw new Error("the terminal's page says: " + tabText.slice(0, 200));
+    await snap(tab, "the-terminals-tab");
     const opener = await tab.evaluate(() => window.opener === null);
     if (!opener) throw new Error("the terminal's tab was given a handle on this page");
     await tab.close();
@@ -261,14 +265,15 @@ await step(a, "the terminal took that one delivery and listens no more: sending 
     return "the new tab: " + url;
 });
 
-await step(a, `the account's settings say a terminal was signed in, and how that is taken back`, async (page) => {
+await step(a, `the account's settings say its signing key was handed to a terminal, and how that is taken back`, async (page) => {
     await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${A}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 });
     await page.waitForSelector("text=Sign out other devices", { timeout: 30000 });
     const shown = (await page.locator("#mg-body").innerText()).replace(/\s+/g, " ");
-    if (!/Terminal\s*Signed in/.test(shown) || !shown.includes("takes that back")) throw new Error("the settings say: " + shown.slice(0, 300));
+    // The settings say what this browser knows (a key was handed over), not that a terminal signed in.
+    if (!/Terminal\s*Key handed over/.test(shown) || !shown.includes("If it reached that terminal")) throw new Error("the settings say: " + shown.slice(0, 300));
     await snap(page, "settings");
-    return shown.match(/Terminal\s*Signed in[^.]*?(?= A terminal)/)?.[0] ?? "";
+    return shown.match(/Terminal\s*Key handed over[^.]*?(?= This signing key)/)?.[0] ?? "";
 });
 
 let pasted;
@@ -290,6 +295,7 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     if (a.context.pages().length !== before) throw new Error("a tab was opened without a press");
     if (await page.isVisible("#cl-code")) throw new Error("the code is asked for before the delivery was tried");
     const waitingTitle = await text(page, "send-title");
+    await snap(page, "approved-one-more-step");
     const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: 30000 }), page.click("#cl-send")]);
     await tab.waitForLoadState("domcontentloaded").catch(() => {});
     await tab.close();
@@ -299,6 +305,7 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     await page.click("#cl-code-ok");
     await visible(page, "code-notice");
     const bad = await text(page, "code-notice");
+    await snap(page, "code-wrong");
     if (await page.isVisible("#view-paste")) throw new Error("a wrong code opened the paste screen");
     await page.fill("#cl-code", t.code.replace("-", "").toLowerCase());
     await page.click("#cl-code-ok");
@@ -309,6 +316,7 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     }
     if (await page.isVisible("#cl-text")) throw new Error("the text is shown before the account was typed");
     if ((await text(page, "cl-text")) !== "") throw new Error("the text is in the page before the account was typed");
+    await snap(page, "paste-warning");
     await page.fill("#cl-confirm", "nobodyhere");
     await page.click("#paste-form button[type=submit]");
     await visible(page, "paste-bad");
@@ -316,8 +324,9 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     await page.fill("#cl-confirm", A);
     await page.click("#paste-form button[type=submit]");
     await visible(page, "cl-text");
-    await snap(page, "paste");
+    await snap(page, "paste-text");
     const b = await text(page, "cl-text");
+    if (!(await text(page, "paste-hint")).includes("stays on your clipboard")) throw new Error("the page does not say a copy stays on the clipboard");
     if (!/^[A-Za-z0-9_-]{200,}$/.test(b)) throw new Error("the text is not base64url: " + b.slice(0, 40));
     pasted = { b, nonce: t.nonce, port: t.port };
     return `"${waitingTitle}"; wrong code: "${bad.slice(0, 44)}…"; passkey prompts ${prompts(a)}; the text is ${b.length} characters`;
@@ -367,6 +376,7 @@ await step(a, "an account signed in here from a key file is not handed on, and n
         const said = await text(page, "notice");
         if (!/key file/.test(said)) throw new Error("said: " + said);
         if (prompts(a)) throw new Error("the passkey was asked for");
+        await snap(page, "refused-key-file");
         return said.slice(0, 100);
     } finally {
         await mark(undefined);

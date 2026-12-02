@@ -52,10 +52,11 @@ export interface DeviceEntry extends ListedAccount {
      */
     credentialId?: string;
     /**
-     * The account's signing key was handed to a terminal from this browser
+     * The account's signing key was sealed for a terminal from this browser
      * (cli-login.ts): when (seconds since 1970), and which signing key it
-     * was (its sequence value). The terminal can act as the account until
-     * that key is replaced, so this is said where the key is replaced.
+     * was (its sequence value). Whether it arrived this browser does not
+     * know. If it did, the terminal can act as the account until that key
+     * is replaced, so this is said where the key is replaced.
      */
     terminal?: { at: number; activeSeq: string };
 }
