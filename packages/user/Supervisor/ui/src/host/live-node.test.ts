@@ -32,7 +32,7 @@ describe.skipIf(!live)("the host against a node", () => {
             chain,
             token: () => token,
             session: 1,
-            broker: await WebAssembly.compile(readFileSync(`${dir}/supervisor.wasm`)),
+            broker: () => WebAssembly.compile(readFileSync(`${dir}/supervisor.wasm`)),
             loadPlugin: async (app) => {
                 try {
                     return await WebAssembly.compile(readFileSync(`${dir}/${app}/client-plugin.wasm`));

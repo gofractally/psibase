@@ -29,11 +29,22 @@ export type Environment = {
 
 let broker: Promise<WebAssembly.Module> | undefined;
 
+const SUPERVISOR_WASM = { site: "supervisor", path: "/supervisor.wasm" } as const;
+const CLIENT_PLUGIN_PATH = "/client-plugin.wasm";
+type FileId = { site: string; path: string };
+const fileKey = (f: FileId) => `${f.site}${f.path}`;
+/**
+ * A file's version as its site names it: the ETag of the file, which is the
+ * first 16 hex digits of its content hash, spelled as the node spells them
+ * (packages/user/Sites/src/Sites.cpp: `etag`, `namesContent`). A request
+ * with `?v=` EXACTLY that is answered `immutable`; with anything else it is
+ * answered `no-cache` and its content is the same, so a version that is
+ * wrong or old costs a revalidation and never a wrong file.
+ */
+const VERSION = /^[0-9A-Fa-f]{16}/;
+
 export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const { user, chain } = env;
-    const module = await (broker ??= compileResponse(fetch(env.sibling("supervisor", "/supervisor.wasm"))));
-    // A load that failed is tried again by the next host.
-    broker.catch(() => (broker = undefined));
     let tables;
     try {
         tables = createTableStore(user, indexedDbBackend(chain, user));
@@ -66,16 +77,59 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             id: /^[0-9a-fA-F]{64}$/.test(id) ? id.toLowerCase() : "",
         };
     };
+    // THE MODULES ARE ASKED FOR BY VERSION (`?v=`): the browser then keeps
+    // them without asking again (`immutable`), and what is asked at each
+    // start is ONE request of `sites` for the versions of the files this
+    // host is about to load (`/plugin-hashes`: the hash of each named
+    // file), instead of one conditional request per file. Where the
+    // versions cannot be had (the endpoint is not there, or refuses) the
+    // files are asked for plainly, as before.
+    const versions = new Map<string, Promise<string | undefined>>();
+    const askVersions = (files: FileId[]) => {
+        const answer: Promise<(unknown)[]> = fetch(env.sibling("sites", "/plugin-hashes"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...authorized() },
+            body: JSON.stringify({ files }),
+        })
+            .then(async (res) => (res.ok ? ((await res.json())?.hashes ?? []) : []))
+            .catch(() => []);
+        files.forEach((file, i) =>
+            versions.set(
+                fileKey(file),
+                answer.then((hashes) => {
+                    const hash = hashes[i];
+                    return typeof hash === "string" ? VERSION.exec(hash)?.[0] : undefined;
+                }),
+            ),
+        );
+    };
+    /** `file`'s version, asked together with `others` that are not known yet. */
+    const versionOf = (file: FileId, others: FileId[] = []) => {
+        if (!versions.has(fileKey(file))) askVersions([file, ...others].filter((f) => !versions.has(fileKey(f))));
+        return versions.get(fileKey(file))!;
+    };
+    const versioned = async (file: FileId, others: FileId[] = []) => {
+        const version = await versionOf(file, others);
+        return env.sibling(file.site, file.path) + (version ? `?v=${version}` : "");
+    };
     return {
         user,
         chain,
         token: env.token,
         session: env.session,
-        broker: module,
+        broker: () => {
+            // One compiled broker for every host of this context.
+            const loading = (broker ??= versioned(SUPERVISOR_WASM).then((url) => compileResponse(fetch(url))));
+            // A load that failed is tried again by the next host.
+            loading.catch(() => broker === loading && (broker = undefined));
+            return loading;
+        },
         loadPlugin: async (app) => {
+            // Its version is asked with the broker's, if that is not known yet: one request for both.
+            const url = await versioned({ site: app, path: CLIENT_PLUGIN_PATH }, broker ? [] : [SUPERVISOR_WASM]);
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
-            const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
+            const res = await fetch(url, { headers: authorized() });
             return res.ok ? res : undefined;
         },
         query: async (app, contentType, body) => (await post(app, contentType, body, true)).body,
