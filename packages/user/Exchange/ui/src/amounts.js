@@ -1,27 +1,9 @@
-// Amounts and transaction arguments stay integers end to end. Number is used
-// only by the SVG chart to map an already-computed price onto display pixels.
-export const UINT64_MAX = (1n << 64n) - 1n;
-export const COMMITTED_MAX = (1n << 40n) - 1n;
-export function committed(value, name = 'Committed amount') {
-  const n = integer(value, name);
-  if (n > COMMITTED_MAX) throw new Error(`${name} is too large for this market.`);
-  return n;
-}
-export function integer(value, name = 'Value', allowZero = false) {
-  const text = String(value).trim();
-  if (!/^\d+$/.test(text)) throw new Error(`${name} must be a whole number.`);
-  const n = BigInt(text);
-  if (n > UINT64_MAX || n < (allowZero ? 0n : 1n)) throw new Error(`${name} is outside the allowed range.`);
-  return n;
-}
-export function atoms(value, precision, name = 'Amount', allowZero = false) {
-  const text = String(value).trim();
-  if (!Number.isInteger(precision) || precision < 0 || precision > 18) throw new Error('Unsupported token precision.');
-  if (!/^(?:\d+)(?:\.\d+)?$/.test(text)) throw new Error(`${name} must be a positive decimal number.`);
-  const [whole, fraction = ''] = text.split('.');
-  if (fraction.length > precision) throw new Error(`${name} supports at most ${precision} decimal places.`);
-  return integer(BigInt(whole) * 10n ** BigInt(precision) + BigInt(fraction.padEnd(precision, '0') || '0'), name, allowZero);
-}
+// What only DRAWS. Every amount and price the page shows is the client
+// plugin's text, and every figure of a transaction is the plugin's
+// (`estimate` / `place`): nothing here parses what a person typed.
+// These helpers write integers the plugin gave as decimals, for the chart's
+// axes and tooltips and for the defaults a ticket is opened with (which the
+// plugin reads again as text, like anything typed).
 export function decimal(value, precision, maxFraction = precision, group = true) {
   let n;
   try { n = BigInt(value ?? 0); } catch { return '—'; }
@@ -33,29 +15,20 @@ export function decimal(value, precision, maxFraction = precision, group = true)
   const fraction = String(n % scale).padStart(precision, '0').slice(0, maxFraction).replace(/0+$/, '');
   return `${negative ? '−' : ''}${whole}${fraction ? `.${fraction}` : ''}`;
 }
-export function priceAtoms(tick, market, baseToken, quoteToken) {
-  return BigInt(tick) * BigInt(market.quote_tick) * 10n ** BigInt(baseToken.precision) / BigInt(market.base_lot);
+// `ticks` price steps as a price, from the plugin's text of ONE step
+// (`Market.price_step`, e.g. "0.01"): an exact product, written without
+// grouping so that it can stand in a field.
+export function timesStep(ticks, stepText) {
+  const text = String(stepText).replace(/,/g, '');
+  if (!/^\d+(\.\d+)?$/.test(text)) return '';
+  const [whole, fraction = ''] = text.split('.');
+  return decimal(BigInt(ticks) * BigInt(whole + fraction), fraction.length, fraction.length, false);
 }
-export function priceText(tick, market, baseToken, quoteToken) {
-  return decimal(priceAtoms(tick, market, baseToken, quoteToken), quoteToken.precision, Math.min(quoteToken.precision, 6));
-}
-export function priceTick(input, market, baseToken, quoteToken) {
-  const numerator = atoms(input, quoteToken.precision, 'Price') * BigInt(market.base_lot);
-  const denominator = BigInt(market.quote_tick) * 10n ** BigInt(baseToken.precision);
-  if (numerator % denominator) throw new Error('Price must be an exact multiple of this market’s price tick.');
-  return integer(numerator / denominator, 'Price tick');
-}
-export function ceilDiv(a, b) { return (a + b - 1n) / b; }
-export function relayOutput(market, sellBase, input) {
-  const reserveIn = BigInt(sellBase ? market.x : market.y);
-  const reserveOut = BigInt(sellBase ? market.y : market.x);
-  const remaining = ceilDiv(BigInt(market.k), reserveIn + BigInt(input));
-  return reserveOut > remaining ? reserveOut - remaining : 0n;
-}
-export function relayPrice(market, baseToken, quoteToken) {
-  if (!BigInt(market.x || 0)) return '—';
-  const p = BigInt(market.y) * 10n ** BigInt(baseToken.precision) / BigInt(market.x);
-  return decimal(p, quoteToken.precision, Math.min(quoteToken.precision, 4));
+// A plugin's 64-bit integer for a call's arguments: a number where it is
+// one exactly, else its digits.
+export function u64(value) {
+  const n = BigInt(value ?? 0);
+  return n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : String(n);
 }
 export function safeText(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
