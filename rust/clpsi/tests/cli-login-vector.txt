@@ -1,6 +1,9 @@
 # The test vector of the browser sign-in (see the design page). Made by
-# cli_login_page.py (an implementation with Python's standard library only);
-# clpsi's own sealing must give the same bytes (rust/clpsi/src/handoff.rs).
+# `cli_login_page.py --vector` (an implementation with Python's standard library
+# only, itself checked against RFC 9180 Appendix A.3.1 by `--rfc`); clpsi's own
+# sealing must give the same bytes (rust/clpsi/src/handoff.rs, which is held to
+# the same appendix by its unit test).
+suite DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, base mode (RFC 9180: kem_id 0x0010, kdf_id 0x0001, aead_id 0x0001)
 recipient-private-key 1111111111111111111111111111111111111111111111111111111111111111
 recipient-public-key 040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794
 k BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q
@@ -11,4 +14,5 @@ code TGW9-U6SL
 info 7073696261736520636c692d6c6f67696e207631000102030405060708090a0b0c0d0e0f
 ephemeral-private-key 2222222222222222222222222222222222222222222222222222222222222222
 plaintext {"v":1,"chain":"c0ffee","account":"alice","keyType":"secp256k1","privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000}
-b BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoUOFl94VWQ9jXgP69o6-cHgXvQMs8VXkgtv6lBWqJpXdZgBO90u8ihuPGUJf9KpZ2h0eC2Xqso-HQ2szxomiHPF33wJZp1o8Xe8FwxL8ugoso3lQyyu2MEq74V7T_wwFtRlA2Z-cSDTyL9-RuY6PMNT5D0RvK4k-yEJHaRaU8LHwB2rnk2R7U-6He4Wq3t9JxeP_axbZIIfN8455I_-TtIEGYXJ4xB6xH9h
+sealed 04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c912852a44560e873780d4e22fb6785f96ad89067ed2a0438a657dfcaba99047b7685794d171bc0f067c8d1b8fcc91c626a0e78e03d84c94dab5be52234bd48ff9ff643ad4889ea333cf89237bb7f67c14a31aa1e10253d6b0f53bd0c684a91d08b39aac1ce914c0bd1a2729a44715ccd74119efddea0ed4406d9b0bd5f38c6d60e8967183ee1edfb0f1b26b9730bbac4a9ebf2474ad9ef8a3cd3eb113f3cf1e23599f81fdf38485ecc0b2c5
+b BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoUqRFYOhzeA1OIvtnhflq2JBn7SoEOKZX38q6mQR7doV5TRcbwPBnyNG4_MkcYmoOeOA9hMlNq1vlIjS9SP-f9kOtSInqMzz4kje7f2fBSjGqHhAlPWsPU70MaEqR0Is5qsHOkUwL0aJymkRxXM10EZ793qDtRAbZsL1fOMbWDolnGD7h7fsPGya5cwu6xKnr8kdK2e-KPNPrET888eI1mfgf3zhIXswLLF

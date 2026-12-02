@@ -57,7 +57,10 @@ the code are also written there), and, only with `CLPSI_TEST_SIGN_IN=1`,
 command `clpsi sign-in --test-key <file> --port <n> --json` (the real listener and unsealing
 for the sign-in page's own tests: it prints what arrived and signs nothing in).
 `tests/cli_login_page.py` plays the page with Python's standard library only;
-`tests/cli-login-vector.txt` is the test vector.
+`tests/cli-login-vector.txt` is the test vector. The sealing is HPKE (RFC 9180) base mode,
+DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, written out in `src/handoff.rs` and held
+to the RFC's own vectors (Appendix A.3.1) by the unit test `hpke_is_rfc_9180s_by_its_appendix_a_3_1`;
+`tests/cli_login_page.py --rfc` checks the stand-in against the same appendix.
 
 ## The parts
 

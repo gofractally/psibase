@@ -486,8 +486,9 @@ impl SignIn {
                 line(y, "Sign in with your browser   (accounts made with a passkey)".to_string(), 0, term::style::BOLD);
                 line(y + 2, "If your browser cannot reach this terminal, the page will offer a text to paste.".to_string(), 11, 0);
                 line(y + 3, "Paste it HERE, in this terminal, and nowhere else: not in a chat, not in a form, not to a person.".to_string(), 11, 0);
-                line(y + 5, "Open this address in the browser where your account is (it was opened for you, if this computer can):".to_string(), 0, 0);
-                y += 6;
+                line(y + 4, "(If a website, a message or a person gave you a link or a code, stop: only a terminal you started shows them.)".to_string(), 11, 0);
+                line(y + 6, "Open this address in the browser where your account is (it was opened for you, if this computer can):".to_string(), 0, 0);
+                y += 7;
                 let width = (cols as usize).saturating_sub(6).max(20);
                 let link: Vec<char> = handoff.link.chars().collect();
                 for piece in link.chunks(width) {
@@ -509,15 +510,17 @@ impl SignIn {
                 line(y + 3, format!("and the code {} there. Paste that text here.", handoff.offer.code()), 0, 0);
                 line(y + 5, "That text is this account's signing key, sealed for this terminal. Paste it only here.".to_string(), 11, 0);
                 line(y + 6, "Anybody who asks you to send it to them is trying to take the account.".to_string(), 11, 0);
+                line(y + 7, "If a website, a message or a person gave you the link or the code, stop:".to_string(), 11, 0);
+                line(y + 8, "only a terminal you started yourself shows them.".to_string(), 11, 0);
                 let count = typed.chars().count();
                 let shown = match count {
                     0 => String::new(),
                     n if n <= 40 => typed.clone(),
                     n => format!("{}…  ({n} characters)", typed.chars().take(32).collect::<String>()),
                 };
-                cursor = Some((12 + shown.chars().count() as u16, y + 8));
-                line(y + 8, format!("Response  {shown}"), 0, 0);
-                y += 9;
+                cursor = Some((12 + shown.chars().count() as u16, y + 10));
+                line(y + 10, format!("Response  {shown}"), 0, 0);
+                y += 11;
             }
             Stage::Passphrase { account, typed } => {
                 line(y, format!("The passphrase of the key `{account}` in this terminal's vault:"), 0, 0);
