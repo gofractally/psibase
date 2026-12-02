@@ -235,7 +235,14 @@ impl Ledger for Chain {
         Sites::call().remove(icon_path(token).into());
     }
     fn data_ok(&self, data: &[u8]) -> bool {
-        psio::pjson::validate(data).is_ok()
+        // Well formed, and no more: tags, sizes, counts, offsets, depth.
+        // Whether a frame is the ONE encoding of its value (canonical) is
+        // not checked here. That check re-encodes the frame, and brought
+        // 75 KB of code and tables into this service (a third of it) to
+        // judge at most 256 bytes that the service stores and never
+        // reads. psio's encoders write the canonical form; a reader that
+        // needs it checks it.
+        psio::pjson::lazy::validate(data).is_ok()
     }
     fn pending_tag(&mut self, about: &[u8]) -> u128 {
         // The id of the transaction is the hash of its packed form. There

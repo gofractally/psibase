@@ -94,7 +94,7 @@ Changing it does not touch what the account holds or what already waits: an acco
 
 ## Memo and data
 
-A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of canonical pjson, for the services involved (an order, a bill); the service checks that it is well formed and stores nothing of it but what an escrow's opening transfer carried. Canonical: each value has one form and only that form is taken (`psio::pjson::validate`), so `data` has to be written by the encoders of the psio the node was built with (`to_pjson`, `from_json`, the JS `pjsonEncode`); bytes written by an older psio, or by hand in another form of the same value, are refused. A chain test (`a_transfers_data_is_canonical_pjson`) holds the rule with examples of both.
+A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of pjson, for the services involved (an order, a bill); the service checks that it is well formed (`psio::pjson::lazy::validate`: tags, sizes, counts, offsets, depth) and stores nothing of it but what an escrow's opening transfer carried. It does not check that a frame is the one canonical encoding of its value: psio's encoders (`to_pjson`, `from_json`, the JS `pjsonEncode`) write that form, and the check for it re-encodes the frame, which brought 75 KB of code and tables into this service, a third of it, to judge a blob the service never reads (measured with the psio pin of 2026-12-01: 230,291 bytes before, 305,112 with the strict check). A reader that needs the canonical form checks it. A chain test (`a_transfers_data_is_well_formed_pjson`) holds the rule with examples of what is taken and what is refused.
 
 ## Layout
 
