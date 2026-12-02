@@ -98,8 +98,15 @@ pub mod kind {
     /// since the answer: what was delivered cannot be continued.
     pub const RESET: &str = "reset";
 
-    pub const ALL: &[&str] =
-        &[DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET];
+    /// The node refused what was asked of the plugin's own service (a
+    /// query it does not answer, as when the service changed and the
+    /// plugin did not): nothing was read. The text is the node's own. For
+    /// a subscription the host asks again on its own schedule.
+    pub const REFUSED: &str = "refused";
+
+    pub const ALL: &[&str] = &[
+        DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED,
+    ];
 }
 
 /// `kind: text`, the form a failure with a kind travels in.

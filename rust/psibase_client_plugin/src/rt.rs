@@ -114,7 +114,8 @@ pub fn now_ms() -> u64 {
 #[cfg(not(target_arch = "wasm32"))]
 fn raw_send(bytes: &[u8]) {
     let envelope = psio::from_pssz::<Envelope>(bytes).expect("a module sends envelopes");
-    testing::OUTBOX.with(|o| o.borrow_mut().push_back(envelope));
+    // (Not while the thread's state is being torn down.)
+    let _ = testing::OUTBOX.try_with(|o| o.borrow_mut().push_back(envelope));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -249,6 +250,29 @@ pub(crate) fn clear_deadline(request: u64) {
     })
 }
 
+/// A stream is let go of before it ended: nobody waits for it any more,
+/// and the broker is told (`cancel`, to the host), so that whoever feeds
+/// it stops: a subscription that is dropped does not stay open on the
+/// node's socket.
+pub(crate) fn cancel(request: u64) {
+    let known = RT
+        .try_with(|rt| match rt.try_borrow_mut() {
+            Ok(mut rt) => rt.waits.remove(&request).map(|_| rt.instance),
+            Err(_) => None,
+        })
+        .ok()
+        .flatten();
+    if let Some(instance) = known {
+        send(&Envelope {
+            instance,
+            to: crate::envelope::HOST.to_string(),
+            method: crate::envelope::CANCEL.to_string(),
+            body: psio::to_pssz(&request),
+            ..Envelope::default()
+        });
+    }
+}
+
 /// Nobody waits for `request` any more: a reply that still comes is stale.
 pub(crate) fn forget(request: u64) {
     // Not while the thread's state is being torn down.
@@ -340,6 +364,12 @@ pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
         let waker = RT.with(|rt| {
             let mut rt = rt.borrow_mut();
             match rt.waits.get_mut(&request) {
+                // The user is deciding: this wait is not timed any more.
+                // Not a reply: whoever waits is not woken.
+                Some(wait) if envelope.method == crate::envelope::HELD => {
+                    wait.deadline = 0;
+                    None
+                }
                 Some(wait) => {
                     wait.replies.push_back(Reply { method: envelope.method, body: envelope.body });
                     wait.waker.take()

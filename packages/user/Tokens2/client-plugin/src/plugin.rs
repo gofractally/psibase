@@ -5,7 +5,7 @@ use crate::api::{self, ApiHandler, Receipt};
 use crate::logic;
 use crate::pages::{self, At, List};
 use crate::standing::{Permission, Refusal};
-use crate::state::{self, Balance, HeldRow, Owned, Reader, RequestRow, StandingRow, Token, Waiting};
+use crate::state::{self, Asked, Balance, HeldRow, Owned, Reader, RequestRow, StandingRow, Token, Waiting};
 use psibase_client_plugin::{envelope, Remote};
 use std::future::Future;
 use psibase::services::tokens::Quantity;
@@ -18,37 +18,37 @@ use tokens2_core::kind;
 
 pub struct Tokens2;
 
-/// Continues a list after what the tables hold: `size` rows from the
+/// Continues a list after what the tables hold: up to `size` rows from the
 /// node's connections `lists`, one after the other, from `at`. Returns the
 /// rows (as the lines of a wallet that holds nothing else), whether there
 /// are more, and the cursor to go on from. A read at a block: not kept,
 /// not folded with events.
-async fn beyond(lists: &[List], mut at: At, size: usize, rows: fn(&logic::WalletData) -> usize) -> Result<(logic::WalletData, bool, String)> {
+///
+/// One call is at most two queries, whatever they hold: a page may come
+/// back short or EMPTY with more to follow (a page of the user's records
+/// none of which keeps an escrow; the end of one list where the next
+/// begins), and whoever shows it asks again. Never a loop here: that
+/// would be a read of a whole list in one call.
+async fn beyond(lists: &[List], mut at: At, size: usize) -> Result<(logic::WalletData, bool, String)> {
     let (user, me, block) = (host::user(), state::me()?, state::block());
-    loop {
-        let Some(&list) = lists.get(at.list) else {
-            return Ok((logic::WalletData::default(), false, String::new()));
-        };
-        if at.cursor.is_empty() {
-            // After the node's first page, which is what the tables hold:
-            // where that ends is the node's to say.
-            let end = pages::end_from_json(list, &host::query(pages::first_page_end_query(list, &user)?).await?)?;
-            if !end.more {
-                at = At { list: at.list + 1, cursor: String::new() };
-                continue;
-            }
-            at.cursor = end.cursor;
+    let Some(&list) = lists.get(at.list) else {
+        return Ok((logic::WalletData::default(), false, String::new()));
+    };
+    let onward = |next: At| (next.list < lists.len(), next.text());
+    if at.cursor.is_empty() {
+        // After the node's first page, which is what the tables hold:
+        // where that ends is the node's to say.
+        let end = pages::end_from_json(list, &host::query(pages::first_page_end_query(list, &user)?).await?)?;
+        if !end.more {
+            let (more, cursor) = onward(At { list: at.list + 1, cursor: String::new() });
+            return Ok((logic::WalletData::default(), more, cursor));
         }
-        let answer = host::query(pages::page_query(list, &user, size, &at.cursor)?).await?;
-        let (wallet, end) = pages::page_from_json(list, &answer, me, block)?;
-        let next = if end.more { At { list: at.list, cursor: end.cursor } } else { At { list: at.list + 1, cursor: String::new() } };
-        let more = next.list < lists.len();
-        if rows(&wallet) == 0 && more {
-            at = next;
-            continue;
-        }
-        return Ok((wallet, more, next.text()));
+        at.cursor = end.cursor;
     }
+    let answer = host::query(pages::page_query(list, &user, size, &at.cursor)?).await?;
+    let (wallet, end) = pages::page_from_json(list, &answer, me, block)?;
+    let (more, cursor) = onward(if end.more { At { list: at.list, cursor: end.cursor } } else { At { list: at.list + 1, cursor: String::new() } });
+    Ok((wallet, more, cursor))
 }
 
 /// A page read from the node as a connection. Every row's cursor is the
@@ -224,6 +224,77 @@ fn calling_app() -> Result<String> {
     Ok(sender)
 }
 
+thread_local! {
+    /// (app, token): the user declined that app a standing permission for
+    /// that token; until this instance ends it is not asked about again.
+    static REFUSED: std::cell::RefCell<std::collections::BTreeSet<(String, u32)>> = Default::default();
+}
+
+fn same_request(row: &Asked, request: &Asked) -> bool {
+    row.app == request.app
+        && row.what == request.what
+        && (row.token_id, row.each.as_str(), row.total.as_str(), row.days)
+            == (request.token_id, request.each.as_str(), request.total.as_str(), request.days)
+}
+
+/// Another app's request that only the user can decide: it is written
+/// down (one for an app and a kind; asked again with other limits, the
+/// newer takes its place), the client is asked to bring THE WALLET'S OWN
+/// VIEW forward, which explains it and takes the decision, and the caller
+/// is answered `needs-user` at once: this is that answer. Nothing waits
+/// here. When the decision is made the broker delivers the caller's
+/// request once more.
+async fn to_the_user(mut request: Asked, about: &str) -> Error {
+    let table = Table::<Asked>::new();
+    let recorded = async {
+        let rows = table.range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        let mut id = None;
+        for row in rows.nodes().filter(|row| row.app == request.app && row.what == request.what) {
+            if same_request(row, &request) && row.status == api::decision::WAITING {
+                id = Some(row.id.clone());
+            } else {
+                table.erase(&row.id).await?;
+            }
+        }
+        if let Some(id) = id {
+            return Ok::<String, Error>(id);
+        }
+        request.id = format!("{}-{}", request.app, psibase_client_plugin::now_ms());
+        request.origin = host::origin();
+        request.status = api::decision::WAITING.to_string();
+        request.asked_at = now_seconds();
+        table.put(&request).await?;
+        state::decisions_changed();
+        Ok(request.id.clone())
+    }
+    .await;
+    let id = match recorded {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    // Shown now, or not (nobody is there; a client that cannot switch
+    // views now): the request is on record either way.
+    let _ = host::present("request", id.clone()).await;
+    let service = host::service();
+    Error::needs_user(&service, &id, format!("{} asks {about}: that is yours to decide, in {service}", request.app))
+}
+
+fn asking(row: Asked, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Asking {
+    api::Asking {
+        token: if row.what == api::what::PERMISSION { label(tokens, row.token_id) } else { String::new() },
+        id: row.id,
+        app: row.app,
+        origin: row.origin,
+        what: row.what,
+        status: row.status,
+        token_id: row.token_id,
+        each: row.each,
+        total: row.total,
+        days: row.days,
+        asked_at: row.asked_at,
+    }
+}
+
 /// A token as the service has it (with the NFT that carries its ownership).
 async fn raw_token(id: u32) -> Result<tokens2_core::view::TokenInfo> {
     let answer = host::query(logic::token_query(id)).await?;
@@ -323,7 +394,7 @@ async fn waiting_transfer(token: u32, creditor: &str, debitor: &str, tag: &str) 
 async fn settle(what: &str, token: u32, creditor: &str, debitor: &str, tag: &str, to: AccountNumber) -> Result<Receipt> {
     own_view_only()?;
     signed_in()?;
-    state::ready().await;
+    state::ready().await?;
     let info = known_token(token).await?;
     let (from, row) = waiting_transfer(token, creditor, debitor, tag).await?;
     let amount = logic::parse_nonzero(&row.amount, info.precision)?;
@@ -346,12 +417,14 @@ impl ApiHandler for Tokens2 {
     // ---- reads ----
 
     async fn summary(&self) -> Result<api::Summary> {
-        state::ready().await;
+        // Answered once there is something to say: the first answer, or
+        // that the node refused the query (the summary then says so).
+        let _ = state::ready().await;
         Ok(state::summary())
     }
 
     async fn balances(&self, page: Page) -> Result<Connection<api::BalanceLine>> {
-        state::ready().await;
+        state::ready().await?;
         let block = state::block();
         let line = |balance: &Balance, tokens: &BTreeMap<u32, api::TokenInfo>| {
             let info = tokens
@@ -361,7 +434,7 @@ impl ApiHandler for Tokens2 {
             state::balance_line(balance, info)
         };
         if let Some((at, size)) = at_node(&page)? {
-            let (wallet, more, end) = beyond(&[List::Holdings], at, size, |w| w.balances.len()).await?;
+            let (wallet, more, end) = beyond(&[List::Holdings], at, size).await?;
             let tokens = infos(&wallet);
             return Ok(node_page(wallet.balances.iter().map(|l| line(&state::balance_of(l), &tokens)), more, end));
         }
@@ -372,11 +445,11 @@ impl ApiHandler for Tokens2 {
     }
 
     async fn waiting(&self, page: Page) -> Result<Connection<api::PendingTransfer>> {
-        state::ready().await;
+        state::ready().await?;
         let (block, user) = (state::block(), host::user());
         const LISTS: [List; 2] = [List::WaitingForMe, List::WaitingFromMe];
         if let Some((at, size)) = at_node(&page)? {
-            let (wallet, more, end) = beyond(&LISTS, at, size, |w| w.pending.len()).await?;
+            let (wallet, more, end) = beyond(&LISTS, at, size).await?;
             let tokens = infos(&wallet);
             return Ok(node_page(wallet.pending.iter().map(|l| pending_transfer(state::waiting_of(l), &tokens, &user)), more, end));
         }
@@ -387,13 +460,13 @@ impl ApiHandler for Tokens2 {
     }
 
     async fn held_for_me(&self, page: Page) -> Result<Connection<api::Held>> {
-        state::ready().await;
+        state::ready().await?;
         let block = state::block();
         // Held for the user are the escrows with rows of their own and
         // those kept in the records of what the user holds.
         const LISTS: [List; 2] = [List::HeldForMe, List::Holdings];
         if let Some((at, size)) = at_node(&page)? {
-            let (wallet, more, end) = beyond(&LISTS, at, size, |w| w.held_for_me.len()).await?;
+            let (wallet, more, end) = beyond(&LISTS, at, size).await?;
             let tokens = infos(&wallet);
             return Ok(node_page(wallet.held_for_me.iter().map(|l| held(state::held_of(l), &tokens)), more, end));
         }
@@ -422,7 +495,7 @@ impl ApiHandler for Tokens2 {
         // What an account owns is that account's to see: for the wallet's
         // own views, never for another app's plugin.
         own_view_only()?;
-        state::ready().await;
+        state::ready().await?;
         state::owned_ready().await?;
         let token = |owned: Owned| api::OwnedToken { token: owned.info, ownership_pending: owned.ownership_pending, nft: owned.nft };
         // Past the table (the first page): from the node, after a token's
@@ -450,7 +523,7 @@ impl ApiHandler for Tokens2 {
         if user.is_empty() {
             return Ok(Connection::default());
         }
-        state::ready().await;
+        state::ready().await?;
         let after = page.after.clone().unwrap_or_default();
         let query = logic::history_query(&user, token, size as u32, &after)?;
         // The history is the node's index, read by a query of its own
@@ -871,6 +944,8 @@ impl ApiHandler for Tokens2 {
 
     async fn revoke(&self, app: String, token: u32) -> Result<()> {
         own_view_only()?;
+        // Taken back on purpose: the app may ask again, also in this session.
+        REFUSED.with(|r| r.borrow_mut().remove(&(app.clone(), token)));
         Table::<StandingRow>::new().erase(&(app.clone(), token)).await?;
         state::permission_changed(&app, token);
         Ok(())
@@ -882,26 +957,21 @@ impl ApiHandler for Tokens2 {
         let app = calling_app()?;
         signed_in()?;
         page.size()?;
-        // The user is asked once per app; the answer is kept on this
-        // device, a refusal too, so that an app cannot ask until it wears
-        // the user down. (The wallet's own Permissions screen forgets it.)
+        // The user decides once per app, in the wallet's own view; the
+        // answer is kept on this device, a refusal too, so that an app
+        // cannot ask until it wears the user down. (The wallet's own
+        // Permissions screen forgets it.)
         let allowed = match Table::<Reader>::new().get(&app).await? {
             Some(reader) => reader.allowed,
             None => {
-                let question = host::Question {
-                    title: format!("Let {app} see your balances?"),
-                    text: format!("The app {app} asks which tokens you hold and how much of each.\nIt is asked once; you can take it back in the wallet."),
-                    choices: vec!["Let it see them".to_string(), "No".to_string()],
-                };
-                let allowed = host::ask(question).await? == 0;
-                Table::<Reader>::new().put(&Reader { app: app.clone(), allowed }).await?;
-                allowed
+                let request = Asked { app: app.clone(), what: api::what::BALANCES.to_string(), ..Asked::default() };
+                return Err(to_the_user(request, "whether it may see your balances").await);
             }
         };
         if !allowed {
             return Err(Error::of(psibase_client_plugin::kind::DECLINED, format!("you did not let {app} see your balances")));
         }
-        state::ready().await;
+        state::ready().await?;
         let block = state::block();
         let rows = Table::<Balance>::new().range(page).await?;
         let tokens = tokens_of(rows.nodes().map(|b| b.token_id)).await?;
@@ -986,24 +1056,87 @@ impl ApiHandler for Tokens2 {
         // limits that could not be given.
         let (each_units, total_units) = (logic::parse_amount(&each, info.precision)?, logic::parse_amount(&total, info.precision)?);
         Permission::new(&app, token, each_units, total_units, days, now_seconds()).map_err(|why| refusal(why, info.precision))?;
-        let text = |units| tokens2_core::decimal::format(units, info.precision);
-        let question = host::Question {
-            title: format!("Let {app} take payments in {}?", info.label()),
-            text: format!(
-                "The app {app} asks to take {} from your balance without asking each time:\n  at most {} {} a payment\n  at most {} {} in any {days} days\nPayments go to the account {app} only. You can take this back in the wallet at any time.",
-                info.label(),
-                text(each_units),
-                info.label(),
-                text(total_units),
-                info.label(),
-            ),
-            choices: vec!["Allow".to_string(), "No".to_string()],
-        };
-        if host::ask(question).await? != 0 {
+        // In this session the user said no to this app for this token:
+        // it is not brought up again until the wallet is started anew.
+        if REFUSED.with(|r| r.borrow().contains(&(app.clone(), token))) {
             return Ok(false);
         }
-        give_permission(&app, token, &each, &total, days).await?;
-        Ok(true)
+        let request = Asked {
+            app: app.clone(),
+            what: api::what::PERMISSION.to_string(),
+            token_id: token,
+            each: each.trim().to_string(),
+            total: total.trim().to_string(),
+            days,
+            ..Asked::default()
+        };
+        // Decided since it was asked (in the view that was presented, or
+        // in another run of the program): the app hears it, once. An
+        // allowed permission was given when the user decided.
+        let waiting = Table::<Asked>::new().range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        if let Some(row) = waiting.nodes().find(|row| same_request(row, &request) && row.status != api::decision::WAITING) {
+            Table::<Asked>::new().erase(&row.id).await?;
+            state::decisions_changed();
+            let allowed = row.status == api::decision::ALLOWED;
+            if !allowed {
+                REFUSED.with(|r| r.borrow_mut().insert((app.clone(), token)));
+            }
+            return Ok(allowed);
+        }
+        Err(to_the_user(request, "whether it may take payments").await)
+    }
+
+    async fn decisions(&self, page: Page) -> Result<Connection<api::Asking>> {
+        own_view_only()?;
+        let rows = Table::<Asked>::new().range(page).await?;
+        let tokens = tokens_of(rows.nodes().filter(|row| row.what == api::what::PERMISSION).map(|row| row.token_id)).await?;
+        Ok(rows.map(|row| asking(row, &tokens)))
+    }
+
+    async fn decision(&self, id: String) -> Result<Option<api::Asking>> {
+        own_view_only()?;
+        let Some(row) = Table::<Asked>::new().get(&id).await? else { return Ok(None) };
+        let tokens = tokens_of(Some(row.token_id).into_iter().filter(|_| row.what == api::what::PERMISSION)).await?;
+        Ok(Some(asking(row, &tokens)))
+    }
+
+    async fn decide(&self, id: String, allow: bool) -> Result<()> {
+        // The decision is the user's, made in the wallet's own view: no
+        // other app's plugin, and no other app's view, can give it.
+        if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+            return Err(Error::new("a decision is given in the wallet's own view"));
+        }
+        signed_in()?;
+        let Some(mut row) = Table::<Asked>::new().get(&id).await?.filter(|row| row.status == api::decision::WAITING) else {
+            return Err(Error::new("that request is not waiting any more"));
+        };
+        if row.what == api::what::BALANCES {
+            Table::<Reader>::new().put(&Reader { app: row.app.clone(), allowed: allow }).await?;
+            Table::<Asked>::new().erase(&id).await?;
+        } else {
+            if allow {
+                give_permission(&row.app, row.token_id, &row.each, &row.total, row.days).await?;
+            }
+            // Kept until the app that asked has heard it.
+            row.status = if allow { api::decision::ALLOWED } else { api::decision::DECLINED }.to_string();
+            Table::<Asked>::new().put(&row).await?;
+        }
+        state::decisions_changed();
+        // Done: the client goes back to where the user was, and the call
+        // that needed this is delivered once more.
+        host::dismiss(id).await
+    }
+
+    async fn readers(&self, page: Page) -> Result<Connection<api::BalanceReader>> {
+        own_view_only()?;
+        Ok(Table::<Reader>::new().range(page).await?.map(|row| api::BalanceReader { app: row.app, allowed: row.allowed }))
+    }
+
+    async fn forget_reader(&self, app: String) -> Result<()> {
+        own_view_only()?;
+        Table::<Reader>::new().erase(&app).await?;
+        state::decisions_changed();
+        Ok(())
     }
 
     async fn to_units(&self, token: u32, amount: String) -> Result<u64> {

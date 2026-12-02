@@ -28,6 +28,10 @@ pub mod sync {
     pub const ANSWERED: &str = "answered";
     /// As of `block`, and no longer kept current: being read again.
     pub const STALE: &str = "stale";
+    /// The node refused the wallet's query (`reason` is its word): nothing
+    /// new can be read until it answers. Reads that waited for the first
+    /// answer fail (`refused`); the client asks again on its schedule.
+    pub const FAILED: &str = "failed";
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -227,6 +231,50 @@ pub struct StandingPermission {
     pub payments: Vec<StandingPayment>,
 }
 
+/// What another app asked of the wallet that only the user can decide, in
+/// the wallet's own view. Kept on this device until it is decided (and,
+/// for a permission, until the app that asked has heard the decision).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Asking {
+    pub id: String,
+    /// The app whose plugin asked, and the app whose view started it.
+    pub app: String,
+    pub origin: String,
+    /// `what::*`
+    pub what: String,
+    /// `decision::*`
+    pub status: String,
+    /// For a standing permission: the token, its label, and the limits
+    /// as the app asked for them.
+    pub token_id: u32,
+    pub token: String,
+    pub each: String,
+    pub total: String,
+    pub days: u32,
+    /// Seconds since 1970.
+    pub asked_at: u64,
+}
+
+pub mod what {
+    /// A standing permission to take payments.
+    pub const PERMISSION: &str = "permission";
+    /// To read which tokens the user holds and how much of each.
+    pub const BALANCES: &str = "balances";
+}
+
+pub mod decision {
+    pub const WAITING: &str = "waiting";
+    pub const ALLOWED: &str = "allowed";
+    pub const DECLINED: &str = "declined";
+}
+
+/// An app the user decided about reading their balances.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct BalanceReader {
+    pub app: String,
+    pub allowed: bool,
+}
+
 /// A symbol the user holds that is on no token yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct HeldSymbol {
@@ -367,10 +415,24 @@ interface! {
         /// `days` days of `token`. For the wallet's own view.
         fn allow(app: String, token: u32, each: String, total: String, days: u32);
         fn revoke(app: String, token: u32);
+        /// What other apps asked that waits for the user (and decisions
+        /// the asking app has not heard yet). For the wallet's own view.
+        fn decisions(page: Page) -> Connection<Asking>;
+        fn decision(id: String) -> Option<Asking>;
+        /// The user's decision of a request, given in the wallet's own
+        /// view and nowhere else.
+        fn decide(id: String, allow: bool);
+        /// The apps the user decided about reading their balances, and
+        /// forgetting one (it is asked about again).
+        fn readers(page: Page) -> Connection<BalanceReader>;
+        fn forget_reader(app: String);
 
         // ---- for other apps' plugins (the sender is not this app) ----
-        /// The user's balances. The user is asked once per app whether it
-        /// may read them; the answer is kept on this device.
+        /// The user's balances. Whether an app may read them is the
+        /// user's to decide, once per app, in the wallet's own view: until
+        /// then the answer is the failure `needs-user` (the client brings
+        /// the wallet's view forward and delivers the call again when the
+        /// decision is made). The answer is kept on this device.
         fn balances_of_user(page: Page) -> Connection<UserBalance>;
         /// A payment to the calling app's own account under the standing
         /// permission the user gave it. Nobody is asked: the permission is
@@ -381,7 +443,9 @@ interface! {
         /// The calling app gives its permission up.
         fn give_up(token: u32);
         /// The calling app asks the user for a standing permission. The
-        /// client asks (never a view); true if it was given.
+        /// wallet's own view explains the limits and takes the decision:
+        /// until then the answer is the failure `needs-user` (see
+        /// `balances_of_user`). True if it was given, false if declined.
         fn request_permission(token: u32, each: String, total: String, days: u32) -> bool;
         fn to_units(token: u32, amount: String) -> u64;
         fn to_decimal(token: u32, units: u64) -> String;
@@ -420,6 +484,8 @@ pub mod events {
             fn history_changed(since: u32, moves: u32);
             /// A standing permission was given, changed, used or taken back.
             fn permission_changed(app: String, token_id: u32);
+            /// What waits for the user's decision changed.
+            fn decisions_changed();
             /// Read at `block`, and the node sends no events now: what is
             /// shown is a snapshot until it does.
             fn answered(block: u32, reason: String);

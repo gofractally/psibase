@@ -195,7 +195,8 @@ impl Server {
             }
             "export" => {
                 let file = self.file(&ask.name)?;
-                let reply = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::EXPORT) })?;
+                // `text`: the form to write it in (empty: as it was taken in).
+                let reply = self.module(Request { passphrase: ask.passphrase.clone(), text: ask.text.clone(), file, ..request(method::EXPORT) })?;
                 Answer { text: reply.text, ..Answer::default() }
             }
             "public" => {
@@ -346,9 +347,10 @@ impl VaultClient {
     pub fn import(&self, name: &str, key: &str, passphrase: &str) -> Result<String> {
         Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: key.to_string(), ..Self::named("import", name) })?.text)
     }
-    /// Gives a key out, as the text that was taken in.
-    pub fn export(&self, name: &str, passphrase: &str) -> Result<String> {
-        Ok(self.ask(Ask { passphrase: passphrase.to_string(), ..Self::named("export", name) })?.text)
+    /// Gives a key out: as the text that was taken in (`form` empty), or
+    /// as `pem` or `wif`.
+    pub fn export(&self, name: &str, passphrase: &str, form: &str) -> Result<String> {
+        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: form.to_string(), ..Self::named("export", name) })?.text)
     }
     pub fn public_key(&self, name: &str) -> Result<String> {
         Ok(self.ask(Self::named("public", name))?.text)

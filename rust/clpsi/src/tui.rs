@@ -122,6 +122,24 @@ impl App {
                 self.notice = format!("{app}: {text}");
             }
         }
+        // A module changed on the network. Its plugin was started again by
+        // the driver; the view is started again here, so that it reads
+        // everything anew (and is itself the new one, if it changed).
+        while let Some((app, plugin)) = self.driver.restarted.pop_front() {
+            if !self.open.iter().any(|open| *open == app) {
+                continue;
+            }
+            match self.driver.apps.view(&app).and_then(|code| code.start()) {
+                Ok(view) => {
+                    self.driver.broker.add_view(&app, Box::new(view));
+                    let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                    self.driver.broker.notify(&view_address(&app), "resize", psio::to_pssz(&(cols, rows)));
+                    self.driver.settle();
+                    self.notice = format!("{app} was updated on the network: {} started again", if plugin { "it was" } else { "its view was" });
+                }
+                Err(error) => self.notice = format!("{app} was updated, and its view does not start: {error:#}"),
+            }
+        }
         // A plugin asked for its own app's view, for a decision: the view
         // comes to the front and is told which request; clpsi's frame
         // says who asked. Input goes to that view: the decision is its
