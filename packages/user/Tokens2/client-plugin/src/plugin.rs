@@ -542,7 +542,12 @@ async fn give_permission(app: &str, token: u32, each: &str, total: &str, days: u
         }
     }
     .map_err(|why| refusal(why, info.precision))?;
-    Table::<StandingRow>::new().put(&standing_row(&permission)).await?;
+    let table = Table::<StandingRow>::new();
+    let key = (app.clone(), token);
+    // What is there now, as it is: put back if the host refuses.
+    let before = table.get(&key).await?;
+    let written = standing_row(&permission);
+    table.put(&written).await?;
     state::permission_changed(&app, token);
     // The host is told that the user gave `app` a standing permission
     // here, in the wallet's own view: a host that signs under one without
@@ -551,7 +556,18 @@ async fn give_permission(app: &str, token: u32, each: &str, total: &str, days: u
     // such record answers ok.
     // (A name no app can have is not told: no plugin could ever use it.)
     if host::origin() == host::service() && envelope::valid_app(&app) {
-        host::vouch(app.clone()).await?;
+        if let Err(refused) = host::vouch(app.clone()).await {
+            // The host does not have it: the table goes back to what it
+            // was (the row as before, or none), so that what the wallet
+            // lists is always what can pay. Only if the row is still what
+            // was just written: a payment counted meanwhile is not undone.
+            match &before {
+                Some(row) => table.put_if(row, Some(&written)).await?,
+                None => table.erase_if(&key, &written).await?,
+            };
+            state::permission_changed(&app, token);
+            return Err(refused);
+        }
     }
     Ok(())
 }
@@ -566,18 +582,25 @@ async fn unvouch_if_none_remains(app: &str) -> Result<()> {
     if app == host::service() || !envelope::valid_app(app) {
         return Ok(());
     }
-    let mut page = Page::first(psibase_client_plugin::page::MAX_PAGE);
-    loop {
-        let rows = Table::<StandingRow>::new().range(page).await?;
-        if rows.nodes().any(|row| row.app == app) {
-            return Ok(());
-        }
-        if !rows.page_info.has_next_page {
-            break;
-        }
-        page = Page::after(psibase_client_plugin::page::MAX_PAGE, rows.page_info.end_cursor.clone());
+    // One keyed read, no walk: the table's key is (app, token), a key is
+    // its members' keys one after the other, and a text's key ends where
+    // no longer text's goes on (psio's `00 00`). So the key of the app
+    // ALONE sorts after every smaller app's rows and before every row of
+    // this app: the first row after it is this app's, if it has one.
+    let after = psibase_client_plugin::page::cursor_of(&psio::to_key(&app.to_string()));
+    let next = Table::<StandingRow>::new().range(Page::after(1, after)).await?;
+    if next.nodes().any(|row| row.app == app) {
+        return Ok(());
     }
-    host::unvouch(app).await
+    // The row is gone and the views were told; only the host's note is
+    // left. A failure here has a kind of its own: the removal stands, and
+    // the same command again tells the host again.
+    host::unvouch(app).await.map_err(|error| {
+        Error::of(
+            psibase_client_plugin::kind::UNVOUCH_FAILED,
+            format!("{app}'s permission is taken back here, but the host could not be told to forget it ({}): take it back again", error.text()),
+        )
+    })
 }
 
 /// The transfer `tag` that `creditor` sent to `debitor` and that waits.

@@ -106,6 +106,15 @@ impl<R: Row> Table<R> {
         apply(R::PERSISTENT, vec![write], true).await
     }
 
+    /// Removes the row under `key` only if it is still `expected`.
+    /// `false`: somebody changed it (or it is gone); nothing was removed.
+    pub async fn erase_if(&self, key: &R::Key, expected: &R) -> Result<bool> {
+        let mut write = self.erasure(key);
+        write.check = true;
+        write.expect = Some(psio::to_pssz(expected));
+        apply(R::PERSISTENT, vec![write], true).await
+    }
+
     /// A page of the table in the order of its primary key.
     pub async fn range(&self, page: Page) -> Result<Connection<R>> {
         let rows = if R::PERSISTENT {
