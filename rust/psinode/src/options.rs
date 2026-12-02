@@ -1,0 +1,976 @@
+//! The options of `psinode` (`programs/psinode/main.cpp:2401-2700`): their
+//! names, defaults, help texts and checks, and how the command line and the
+//! config file are combined.
+//!
+//! ```text
+//! psinode <database> [options]
+//! ```
+//!
+//! The first argument is the database directory if it does not start with
+//! `-`. Options come from the command line and then from
+//! `<database>/config` (or, if that file does not exist yet, from the
+//! template `share/psibase/config.in` of the installation). The command
+//! line wins, except for the options that add up (`--mount`,
+//! `--pkcs11-module`, `--usage-trusted-proxy`). Anything the node does not
+//! know is kept for the services: command line arguments as they were
+//! typed, config file keys as a map.
+
+use crate::listen::ListenSpec;
+use crate::program_options::{
+    collect_unrecognized, parse_command_line, Error, Invalid, OptionDescription, OptionsDescription,
+    ParsedOption, Semantic, VariablesMap,
+};
+use psinode_config::config_file::{parse_config_file, ConfigFileOptions};
+use psinode_prover::Prover;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const USAGE: &str = "USAGE: psinode database [OPTIONS]";
+
+/// The version this port follows (`PSIBASE_VERSION_*`): the reference
+/// build's
+pub const VERSION: &str = "0.29.0";
+
+/// The execution engines of this node (`psibase::vm::engines()`). The plan
+/// has one.
+pub const ENGINES: [&str; 1] = ["wasmtime"];
+
+/// How psinode reads its config file (C++ `config_options`): shell commands
+/// are processed by the shell and do not go through another round of
+/// expansion; unknown keys are for the services.
+pub const CONFIG_OPTIONS: ConfigFileOptions = ConfigFileOptions {
+    expand_value: |key| !key.ends_with(".command"),
+    allow_unregistered: true,
+};
+
+// ---- value types ---------------------------------------------------------
+
+fn value_error(text: &str) -> Invalid {
+    Invalid::Value(text.to_string())
+}
+
+/// `boost::lexical_cast` to an unsigned integer of `bits` bits: an
+/// optional sign and digits; a minus sign negates modulo 2^bits (Boost's
+/// behaviour: `-1` is the largest value).
+fn lexical_cast_unsigned(s: &str, bits: u32) -> Option<u64> {
+    psinode_config::log::filter::cast_unsigned(s.as_bytes(), bits).ok()
+}
+
+fn validate_u64(s: &str) -> Result<(), Invalid> {
+    lexical_cast_unsigned(s, 64).map(|_| ()).ok_or_else(|| value_error(s))
+}
+
+fn validate_u32(s: &str) -> Result<(), Invalid> {
+    lexical_cast_unsigned(s, 32).map(|_| ()).ok_or_else(|| value_error(s))
+}
+
+/// Boost's `validate` for `bool`: `on yes 1 true` / `off no 0 false`, in
+/// any case; an empty value is true
+fn parse_bool(s: &str) -> Result<bool, Invalid> {
+    let lower = s.to_ascii_lowercase();
+    match lower.as_str() {
+        "" | "on" | "yes" | "1" | "true" => Ok(true),
+        "off" | "no" | "0" | "false" => Ok(false),
+        _ => Err(Invalid::Bool(lower)),
+    }
+}
+
+/// A size in bytes (C++ `byte_size`): a number and an optional unit, `B`,
+/// `KiB` `MiB` `GiB` `TiB` (or `K` `M` `G` `T`) for powers of 1024, `KB`
+/// `MB` `GB` `TB` for powers of 1000. A size that does not fit 64 bits
+/// wraps, as in the C++.
+pub fn parse_byte_size(s: &str) -> Result<u64, Invalid> {
+    let digits = s.bytes().take_while(|c| c.is_ascii_digit()).count();
+    let Some(mut value) = s[..digits].parse::<u64>().ok().filter(|_| digits > 0) else {
+        return Err(value_error(s));
+    };
+    let rest = &s[digits..];
+    if !rest.is_empty() {
+        let unit = rest.trim_start_matches([' ', '\t']);
+        match unit {
+            "B" => {}
+            "KiB" | "K" => value = value.wrapping_shl(10),
+            "MiB" | "M" => value = value.wrapping_shl(20),
+            "GiB" | "G" => value = value.wrapping_shl(30),
+            "TiB" | "T" => value = value.wrapping_shl(40),
+            "KB" => value = value.wrapping_mul(1000),
+            "MB" => value = value.wrapping_mul(1_000_000),
+            "GB" => value = value.wrapping_mul(1_000_000_000),
+            "TB" => value = value.wrapping_mul(1_000_000_000_000),
+            // The message names what is left of the value, not all of it.
+            _ => return Err(value_error(unit)),
+        }
+    }
+    Ok(value)
+}
+
+/// The longest an HTTP client may take to send or receive a message (C++
+/// `Timeout`): a number of microseconds. No timeout is the value -1 s, as
+/// in the C++ (`std::chrono::seconds(-1)`); every other value, negative
+/// ones included, is a timeout. (A host configuration document can carry
+/// any number; the node writes it to the config file as it is, see
+/// `NOTES.md`.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeout(pub i64);
+
+impl Timeout {
+    pub const NONE: Timeout = Timeout(-1_000_000);
+
+    /// A number with an optional fraction and unit (`s`, `ms`, `us`, `µs`,
+    /// `ns`; seconds without one), or `inf`, `off`, `no`, `false` or
+    /// nothing for no timeout.
+    pub fn parse(s: &str) -> Result<Timeout, Invalid> {
+        if matches!(s, "" | "inf" | "off" | "no" | "false") {
+            return Ok(Timeout::NONE);
+        }
+        let mut value: u64 = 0;
+        let mut frac = false;
+        let mut divisor: u64 = 1;
+        let mut len = 0;
+        for ch in s.bytes() {
+            if ch == b'.' && !frac {
+                frac = true;
+            } else if ch.is_ascii_digit() {
+                value = value.wrapping_mul(10).wrapping_add((ch - b'0') as u64);
+                if frac {
+                    divisor = divisor.wrapping_mul(10);
+                }
+            } else {
+                break;
+            }
+            len += 1;
+        }
+        let rest = &s[len..];
+        if !rest.is_empty() {
+            let unit = rest.trim_start_matches([' ', '\t']);
+            match unit {
+                "s" => {}
+                "ms" => divisor = divisor.wrapping_mul(1000),
+                // U+00B5 MICRO SIGN and U+03BC GREEK SMALL LETTER MU
+                "us" | "\u{b5}s" | "\u{3bc}s" => divisor = divisor.wrapping_mul(1_000_000),
+                "ns" => divisor = divisor.wrapping_mul(1_000_000_000),
+                _ => return Err(value_error(unit)),
+            }
+        }
+        // A divisor that wrapped to zero would divide by zero in the C++.
+        let micros = value.wrapping_mul(1_000_000).checked_div(divisor).ok_or_else(|| value_error(s))?;
+        Ok(Timeout(micros as i64))
+    }
+
+    /// The JSON form: the number of microseconds; no timeout is null
+    pub fn micros(&self) -> Option<i64> {
+        (*self != Timeout::NONE).then_some(self.0)
+    }
+}
+
+impl std::fmt::Display for Timeout {
+    /// C++ `to_string(const Timeout&)`: what is written to the config file
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let us = self.0;
+        if *self == Timeout::NONE {
+            f.write_str("inf")
+        } else if us % 1_000_000 == 0 {
+            write!(f, "{} s", us / 1_000_000)
+        } else if us % 1000 == 0 {
+            write!(f, "{} ms", us / 1000)
+        } else {
+            write!(f, "{us} us")
+        }
+    }
+}
+
+/// `hostpath[:mountpath]` (C++ `MountArg`)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountArg {
+    pub host_path: String,
+    pub mount_path: String,
+}
+
+impl MountArg {
+    pub fn parse(s: &str) -> MountArg {
+        match s.split_once(':') {
+            None => MountArg {
+                host_path: s.to_string(),
+                mount_path: s.to_string(),
+            },
+            Some((host, mount)) => MountArg {
+                host_path: host.to_string(),
+                mount_path: mount.to_string(),
+            },
+        }
+    }
+}
+
+// ---- the option table ----------------------------------------------------
+
+fn any(_: &str) -> Result<(), Invalid> {
+    Ok(())
+}
+
+const fn value(value_name: &'static str, validate: fn(&str) -> Result<(), Invalid>) -> Semantic {
+    Semantic {
+        value_name,
+        default_text: "",
+        default_value: None,
+        multiple: false,
+        composing: false,
+        zero_tokens: false,
+        validate,
+    }
+}
+
+const fn with_default(mut s: Semantic, default_value: &'static str, default_text: &'static str) -> Semantic {
+    s.default_value = Some(default_value);
+    s.default_text = default_text;
+    s
+}
+
+/// `std::vector<T>` with `default_value({}, "")`
+const fn list(mut s: Semantic, composing: bool) -> Semantic {
+    s.multiple = true;
+    s.composing = composing;
+    s.default_value = Some("");
+    s
+}
+
+const fn switch(default_value: Option<&'static str>) -> Semantic {
+    Semantic {
+        value_name: "arg",
+        default_text: "",
+        default_value,
+        multiple: false,
+        composing: false,
+        zero_tokens: true,
+        validate: any,
+    }
+}
+
+fn option(long_name: &'static str, short_name: &'static str, semantic: Semantic, description: &str) -> OptionDescription {
+    OptionDescription {
+        long_name,
+        short_name,
+        description: description.to_string(),
+        semantic,
+    }
+}
+
+fn validate_key(s: &str) -> Result<(), Invalid> {
+    psinode_prover::prover_from_key_option(s)
+        .map(|_| ())
+        .map_err(|e| Invalid::Other(e.to_string()))
+}
+
+fn validate_listen(s: &str) -> Result<(), Invalid> {
+    ListenSpec::parse(s).map(|_| ()).ok_or_else(|| value_error(s))
+}
+
+/// The options that are in the config file and on the command line (C++
+/// `common_opts`), in the order of the help text
+pub fn common_options() -> OptionsDescription {
+    let mut d = OptionsDescription::new("Options");
+    d.add(option(
+        "proof-timeout-ms",
+        "",
+        with_default(value("arg", validate_u64), "200", "200"),
+        "Maximum proof-admission CPU time in milliseconds (default 200; independent of objective block CPU)",
+    ));
+    d.add(option(
+        "producer",
+        "-p",
+        with_default(value("name", any), "", ""),
+        "Name of this producer",
+    ));
+    d.add(option(
+        "key",
+        "-k",
+        list(value("arg", validate_key), false),
+        "A private key to use for block production",
+    ));
+    d.add(option(
+        "passphrase-file",
+        "",
+        with_default(value("arg", any), "", ""),
+        "A file containing a passphrase used to encrypt secrets",
+    ));
+    d.add(option(
+        "listen",
+        "-l",
+        list(value("endpoint", validate_listen), false),
+        "TCP or local socket endpoint on which the server accepts connections",
+    ));
+    d.add(option(
+        "mount",
+        "",
+        list(value("hostpath[:mountpath]", any), true),
+        "Makes files available to services",
+    ));
+    d.add(option(
+        "database-template",
+        "",
+        with_default(value("arg", any), "XDefault", ""),
+        "Template to install when initializing a new database",
+    ));
+    d.add(option(
+        "database-cache-policy",
+        "",
+        with_default(value("arg", any), "disabled", "disabled"),
+        "Generic psitri cache policy. This candidate supports disabled: read promotion off, pinned-cache budget 0 MiB. Performance qualification is pending.",
+    ));
+    d.add(option(
+        "database-sync",
+        "",
+        with_default(value("arg", any), "none", "none"),
+        "What a block's state publication waits for. none: never flush; state survives a process crash but not a power loss or kernel crash, which is recovered from peers. flush: fsync every publication and rebuild from flushed state after a power loss. full: also flush the drive cache.",
+    ));
+    d.add(option(
+        "database-max-size",
+        "",
+        with_default(value("arg", |s| parse_byte_size(s).map(|_| ())), "0", "0"),
+        "The most the database file may grow to, in bytes (suffixes as for other sizes). 0: no limit but the disk. A node that reaches it stops; set it at least 128 MiB above the database's size.",
+    ));
+    d.add(option(
+        "database-min-free-space",
+        "",
+        with_default(value("arg", |s| parse_byte_size(s).map(|_| ())), "1 GiB", "1 GiB"),
+        "Space the database leaves free on its filesystem. A node that would need it stops.",
+    ));
+    d.add(option(
+        "tls-trustfile",
+        "",
+        list(value("path", any), false),
+        "A list of trusted Certification Authorities in PEM format",
+    ));
+    d.add(option(
+        "tls-cert",
+        "",
+        with_default(value("path", any), "", ""),
+        "The file containing the server's certificate in PEM format",
+    ));
+    d.add(option(
+        "tls-key",
+        "",
+        with_default(value("path", any), "", ""),
+        "The file containing the private key corresponding to --tls-cert in PEM format",
+    ));
+    d.add(option(
+        "pkcs11-module",
+        "",
+        list(value("path", any), true),
+        "Path to a PKCS #11 module to load",
+    ));
+    d.add(option(
+        "http-timeout",
+        "",
+        with_default(value("seconds", |s| Timeout::parse(s).map(|_| ())), "", ""),
+        "The maximum time for HTTP clients to send or receive a message",
+    ));
+    d.add(option(
+        "service-threads",
+        "",
+        with_default(value("num", validate_u64), "1", ""),
+        "The number of threads that run async actions posted by services",
+    ));
+    d.add(option(
+        "max-websockets",
+        "",
+        with_default(value("num", validate_u32), "4096", "4096"),
+        "The most WebSocket connections that are subscribed to events at once. One more is not subscribed: its queries are answered, and it is closed (1013, \"too many subscribers\") when it has asked nothing for 2 s, at the latest after 10 s; and no more of those are held at once than this number either. (When the thread that serves them falls more than 50 ms behind the chain, the hundredth of them with the most waiting is closed with the reason \"too slow\")",
+    ));
+    d.add(option(
+        "socket-lag-budget",
+        "",
+        with_default(value("ms", validate_u32), "50", "50"),
+        "How far the thread that serves event subscriptions may be behind the chain. The chain waits for it at most this long, once; and each transaction it comes to this late closes the hundredth of the subscribed connections with the most waiting (\"too slow\")",
+    ));
+    let boolean = |s: &str| parse_bool(s).map(|_| ());
+    d.add(option(
+        "ui-events",
+        "",
+        with_default(value("arg", boolean), "on", "on"),
+        "Keep the UI events that services emit and deliver them to the WebSockets that subscribe. Off, a node keeps none and nobody can subscribe",
+    ));
+    d.add(option(
+        "transaction-traces",
+        "",
+        with_default(value("arg", boolean), "on", "on"),
+        "Keep a trace of every transaction: each action and nested call with its arguments, what it returned, its console output and how long it took. A developer's tool. Off, a transaction has its outcome and its result and nothing else, and whoever pushed it is sent only those",
+    ));
+    d.add(option(
+        "usage-metering",
+        "",
+        with_default(value("arg", boolean), "on", "on"),
+        "Record how much each connection identity (account, client address, peer) uses of this node. Node-local; nothing is refused",
+    ));
+    d.add(option(
+        "usage-trusted-proxy",
+        "",
+        list(value("prefix", any), true),
+        "An address or prefix (10.0.0.0/8) of a reverse proxy whose Forwarded and X-Forwarded-For headers name the client. Loopback and unix sockets are always trusted; from anyone else the headers are ignored",
+    ));
+    d.add(option(
+        "usage-max-records",
+        "",
+        with_default(value("num", validate_u64), "4096", "4096"),
+        "The most identities of one kind that have a usage record. When a kind is full the records that would expire soonest are folded into its overflow record",
+    ));
+    d.add(option(
+        "usage-retention-base",
+        "",
+        with_default(value("seconds", validate_u64), "3600", "3600"),
+        "How long a usage record that used nothing is kept after it was last seen",
+    ));
+    d.add(option(
+        "usage-retention-per-unit",
+        "",
+        with_default(value("seconds", validate_u64), "60", "60"),
+        "How much longer a usage record is kept for each unit it used (a request, a websocket message, a pushed transaction, a millisecond of node time, 64 KiB transferred)",
+    ));
+    d.add(option(
+        "usage-retention-max",
+        "",
+        with_default(value("seconds", validate_u64), "2592000", "2592000"),
+        "The longest a usage record is kept after it was last seen",
+    ));
+    d.add(option(
+        "usage-window",
+        "",
+        with_default(value("seconds", validate_u64), "3600", "3600"),
+        "The length of the window that recent use is reported for",
+    ));
+    d.add(option(
+        "usage-flush-interval",
+        "",
+        with_default(value("seconds", validate_u64), "10", "10"),
+        "How often the usage counters are written to the node's storage",
+    ));
+    d
+}
+
+/// `--help`, `--version`: command line only, shown in the help
+fn command_only_options() -> Vec<OptionDescription> {
+    vec![
+        option("help", "-h", switch(None), "Show this message"),
+        option("version", "-V", switch(None), "Print version information"),
+    ]
+}
+
+/// The options of this node only, not of the chain: every engine computes
+/// the same results, so a config file should not pin one (C++
+/// `engine_opts`)
+pub fn engine_options() -> OptionsDescription {
+    let mut d = OptionsDescription::new("Execution engine");
+    d.add(option(
+        "vm-engine",
+        "",
+        value("name", any),
+        &format!(
+            "Execution engine for services. This build has: {}. Default: the first, or PSIBASE_VM_ENGINE",
+            ENGINES.join(", ")
+        ),
+    ));
+    d.add(option(
+        "debug-services",
+        "",
+        switch(Some("0")),
+        "Run services with debugging support: log where in a service a failed call was, and register compiled services with an attached debugger (gdb, lldb). Slower. Needs the wasmtime engine. Default: off, or PSIBASE_DEBUG_SERVICES",
+    ));
+    d
+}
+
+/// Removed controls, read only to give existing configuration files a
+/// useful migration error (C++ `legacy_opts`)
+fn legacy_options() -> Vec<OptionDescription> {
+    vec![option("database-cache-size", "", value("arg", any), "")]
+}
+
+/// Everything the command line knows (C++ `desc`)
+pub fn command_line_options() -> OptionsDescription {
+    let mut d = common_options();
+    d.options.extend(command_only_options());
+    d.add_all(&engine_options());
+    d.options.extend(legacy_options());
+    d
+}
+
+/// Everything the config file knows (C++ `cfg_opts`)
+pub fn config_file_options() -> OptionsDescription {
+    let mut d = common_options();
+    d.add(option("logger.*", "", value("arg", any), "Log configuration"));
+    d.options.extend(legacy_options());
+    d
+}
+
+/// What `psinode --help` prints (to standard error, with exit status 1)
+pub fn help_text() -> String {
+    let mut common = common_options();
+    common.options.extend(command_only_options());
+    format!("{USAGE}\n\n{}\n{}\n", common.print(), engine_options().print())
+}
+
+/// What `psinode --version` prints (to standard error, with exit status 1)
+pub fn version_text() -> String {
+    format!("psinode {VERSION}\n")
+}
+
+// ---- the result ----------------------------------------------------------
+
+/// The value of a service-defined option: a string, or a list of strings
+/// for an option that was given more than once (C++ `ExtraConfigField`).
+/// What the config file gives is always the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtraConfigField {
+    String(String),
+    List(Vec<String>),
+}
+
+/// C++ `PsinodeServiceConfig`
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServiceConfig {
+    /// The command line arguments that psinode did not recognize. A
+    /// configuration written through x-admin does not carry them.
+    pub argv: Option<Vec<String>>,
+    /// The config file keys that psinode did not recognize
+    pub config: BTreeMap<String, ExtraConfigField>,
+}
+
+/// C++ `extraConfig`: the unregistered keys of a config file, without a
+/// leading `service.`
+fn extra_config(options: &[ParsedOption]) -> BTreeMap<String, ExtraConfigField> {
+    let mut result: BTreeMap<String, ExtraConfigField> = BTreeMap::new();
+    for option in options {
+        if !option.unregistered || option.value.is_empty() {
+            continue;
+        }
+        let key = option.string_key.strip_prefix("service.").unwrap_or(&option.string_key);
+        match result.get_mut(key) {
+            Some(ExtraConfigField::List(list)) => list.extend(option.value.iter().cloned()),
+            _ => {
+                result.insert(key.to_string(), ExtraConfigField::List(option.value.clone()));
+            }
+        }
+    }
+    result
+}
+
+/// Every option of a node, with the value it runs with
+pub struct Options {
+    pub database: String,
+    pub proof_timeout_ms: u64,
+    pub producer: String,
+    /// The keys of `--key`, in order
+    pub keys: Arc<psinode_prover::CompoundProver>,
+    /// The passphrase that encrypts `<database>/secrets`: the contents of
+    /// `--passphrase-file` without its trailing newlines, or
+    /// `PSIBASE_PASSPHRASE`, or empty
+    pub passphrase: String,
+    pub passphrase_file: String,
+    pub listen: Vec<ListenSpec>,
+    pub mount: Vec<MountArg>,
+    pub database_template: String,
+    pub database_cache_policy: String,
+    pub database_sync: String,
+    pub database_max_size: u64,
+    pub database_min_free_space: u64,
+    pub tls_trustfile: Vec<String>,
+    pub tls_cert: String,
+    pub tls_key: String,
+    pub pkcs11_modules: Vec<String>,
+    pub http_timeout: Timeout,
+    pub service_threads: u64,
+    pub max_websockets: u32,
+    pub socket_lag_budget: u32,
+    pub ui_events: bool,
+    pub transaction_traces: bool,
+    pub usage_metering: bool,
+    pub usage_trusted_proxy: Vec<String>,
+    pub usage_max_records: u64,
+    pub usage_retention_base: u64,
+    pub usage_retention_per_unit: u64,
+    pub usage_retention_max: u64,
+    pub usage_window: u64,
+    pub usage_flush_interval: u64,
+    /// `--vm-engine`, if it was given
+    pub vm_engine: Option<String>,
+    /// `--debug-services` was given
+    pub debug_services: bool,
+    /// `logger.<name>.<option>` of the config file, in order of name
+    pub loggers: Vec<(String, String)>,
+    /// What the node does not know and the services get
+    pub service: ServiceConfig,
+    /// The command line as it was read, for a restart (C++ `original_args`)
+    pub command_line: Vec<ParsedOption>,
+    /// A config file value that the host configuration document would hold
+    /// is not UTF-8. The C++ node reads such a file and then fails when it
+    /// writes the document ("json: string is not valid UTF-8").
+    pub not_utf8_in_document: bool,
+}
+
+/// How reading the options ended
+pub enum Outcome {
+    Run(Box<Options>),
+    /// `--help`: print [`help_text`] to standard error, exit 1
+    Help,
+    /// `--version`: print [`version_text`] to standard error, exit 1
+    Version,
+    /// Print the message to standard error, exit 1
+    Error(String),
+}
+
+/// What the options need from the process: the working directory, the
+/// environment and the installation. A test gives its own.
+pub struct Environment {
+    /// Where relative paths start (C++ `std::filesystem::current_path()`)
+    pub current_dir: PathBuf,
+    /// The installation prefix: `share/psibase/config.in` under it is the
+    /// config template
+    pub prefix: PathBuf,
+    /// `PSIBASE_PASSPHRASE`
+    pub passphrase: Option<String>,
+}
+
+impl Environment {
+    pub fn of_process() -> std::io::Result<Environment> {
+        Ok(Environment {
+            current_dir: std::env::current_dir()?,
+            prefix: psinode_config::prefix::install_prefix()?,
+            passphrase: std::env::var("PSIBASE_PASSPHRASE").ok(),
+        })
+    }
+
+    /// C++ `config_template_path`: what a database without a config file
+    /// starts with
+    pub fn config_template_path(&self) -> PathBuf {
+        self.prefix.join("share").join("psibase").join("config.in")
+    }
+
+    /// C++ `database_template_path`: the local services a new database is
+    /// initialized from
+    pub fn database_template_path(&self) -> PathBuf {
+        self.prefix.join("share").join("psibase").join("services")
+    }
+
+    /// C++ `package_path`
+    pub fn package_path(&self) -> PathBuf {
+        self.prefix.join("share").join("psibase").join("packages")
+    }
+}
+
+fn names(desc: &OptionsDescription) -> Vec<&str> {
+    desc.options.iter().map(|o| o.long_name).collect()
+}
+
+/// C++ `psibase::parse_config_file` into the options of
+/// `boost::program_options`
+fn read_config_file(contents: &[u8], desc: &OptionsDescription, path: &Path) -> Result<Vec<ParsedOption>, Error> {
+    let options = parse_config_file(contents, &names(desc), &CONFIG_OPTIONS, &path.to_string_lossy())
+        .map_err(|e| Error(e.0))?;
+    Ok(options
+        .into_iter()
+        .map(|o| ParsedOption {
+            string_key: o.key.clone(),
+            value: vec![o.value],
+            original_tokens: vec![o.key, o.original_value],
+            unregistered: o.unregistered,
+            not_utf8: !o.valid_utf8,
+            ..Default::default()
+        })
+        .collect())
+}
+
+/// The checks the C++ runs as notifiers, in order of the option's name,
+/// and the values they produce
+fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(), String> {
+    let cast = |name: &str, bits: u32| -> u64 {
+        vm.value(name).and_then(|v| lexical_cast_unsigned(v, bits)).unwrap_or(0)
+    };
+    let text = |name: &str| vm.value(name).unwrap_or("").to_string();
+    let list = |name: &str| vm.get(name).map(|v| v.values.clone()).unwrap_or_default();
+    let boolean = |name: &str| vm.value(name).map_or(true, |v| parse_bool(v).unwrap_or(true));
+    for (name, variable) in vm.iter() {
+        match name {
+            "database-cache-policy" => {
+                out.database_cache_policy = text(name);
+                if out.database_cache_policy != "disabled" {
+                    return Err("Unsupported database-cache-policy; this candidate supports only disabled".into());
+                }
+            }
+            "database-cache-size" => {
+                return Err("database-cache-size is a removed control; replace it with database-cache-policy=disabled (psitri read promotion off, pinned-cache budget 0 MiB)".into());
+            }
+            "database-max-size" => {
+                out.database_max_size = parse_byte_size(&text(name)).unwrap_or(0);
+            }
+            "database-min-free-space" => {
+                out.database_min_free_space = parse_byte_size(&text(name)).unwrap_or(0);
+            }
+            "database-sync" => {
+                out.database_sync = text(name);
+                if !matches!(out.database_sync.as_str(), "none" | "flush" | "full") {
+                    return Err("Unsupported database-sync; expected none, flush, or full".into());
+                }
+            }
+            "database-template" => out.database_template = text(name),
+            "debug-services" => out.debug_services = !variable.defaulted,
+            "http-timeout" => out.http_timeout = Timeout::parse(&text(name)).unwrap_or(Timeout::NONE),
+            "key" => {
+                for key in &variable.values {
+                    let prover = psinode_prover::prover_from_key_option(key).map_err(|e| e.to_string())?;
+                    out.keys.add(Arc::new(prover));
+                }
+            }
+            "listen" => {
+                out.listen = variable.values.iter().filter_map(|v| ListenSpec::parse(v)).collect();
+            }
+            "max-websockets" => out.max_websockets = cast(name, 32) as u32,
+            "mount" => out.mount = variable.values.iter().map(|v| MountArg::parse(v)).collect(),
+            "passphrase-file" => {
+                out.passphrase_file = text(name);
+                if !out.passphrase_file.is_empty() {
+                    // Relative to the working directory, as open(2) has it
+                    let path = env.current_dir.join(&out.passphrase_file);
+                    let mut contents = std::fs::read(&path)
+                        .map_err(|_| format!("read {} failed", out.passphrase_file))?;
+                    while matches!(contents.last(), Some(b'\r' | b'\n')) {
+                        contents.pop();
+                    }
+                    out.passphrase = String::from_utf8_lossy(&contents).into_owned();
+                } else {
+                    out.passphrase = env.passphrase.clone().unwrap_or_default();
+                }
+            }
+            "pkcs11-module" => out.pkcs11_modules = list(name),
+            "producer" => out.producer = text(name),
+            "proof-timeout-ms" => {
+                out.proof_timeout_ms = cast(name, 64);
+                if out.proof_timeout_ms == 0 || out.proof_timeout_ms > 60000 {
+                    return Err("proof-timeout-ms must be between 1 and 60000".into());
+                }
+            }
+            "service-threads" => out.service_threads = cast(name, 64),
+            "socket-lag-budget" => out.socket_lag_budget = cast(name, 32) as u32,
+            "tls-cert" => out.tls_cert = text(name),
+            "tls-key" => out.tls_key = text(name),
+            "tls-trustfile" => out.tls_trustfile = list(name),
+            "transaction-traces" => out.transaction_traces = boolean(name),
+            "ui-events" => out.ui_events = boolean(name),
+            "usage-flush-interval" => out.usage_flush_interval = cast(name, 64),
+            "usage-max-records" => out.usage_max_records = cast(name, 64),
+            "usage-metering" => out.usage_metering = boolean(name),
+            "usage-retention-base" => out.usage_retention_base = cast(name, 64),
+            "usage-retention-max" => out.usage_retention_max = cast(name, 64),
+            "usage-retention-per-unit" => out.usage_retention_per_unit = cast(name, 64),
+            "usage-trusted-proxy" => out.usage_trusted_proxy = list(name),
+            "usage-window" => out.usage_window = cast(name, 64),
+            "vm-engine" => {
+                let engine = text(name);
+                if !ENGINES.contains(&engine.as_str()) {
+                    return Err(format!(
+                        "no execution engine named {} in this build ({})",
+                        engine,
+                        ENGINES.join(", ")
+                    ));
+                }
+                out.vm_engine = Some(engine);
+            }
+            _ if name.starts_with("logger.") => {
+                out.loggers.push((name.to_string(), variable.values.first().cloned().unwrap_or_default()));
+            }
+            // help, version
+            _ => {}
+        }
+    }
+    // After the notifiers (C++ parse_args)
+    for prefix in &out.usage_trusted_proxy {
+        if crate::ip::parse_ip_address_prefix(prefix).is_none() {
+            return Err(format!("usage-trusted-proxy: not an address prefix: {prefix}"));
+        }
+    }
+    Ok(())
+}
+
+fn new_options(database: String) -> Options {
+    Options {
+        database,
+        proof_timeout_ms: 0,
+        producer: String::new(),
+        keys: Arc::new(psinode_prover::CompoundProver::new()),
+        passphrase: String::new(),
+        passphrase_file: String::new(),
+        listen: Vec::new(),
+        mount: Vec::new(),
+        database_template: String::new(),
+        database_cache_policy: String::new(),
+        database_sync: String::new(),
+        database_max_size: 0,
+        database_min_free_space: 0,
+        tls_trustfile: Vec::new(),
+        tls_cert: String::new(),
+        tls_key: String::new(),
+        pkcs11_modules: Vec::new(),
+        http_timeout: Timeout::NONE,
+        service_threads: 0,
+        max_websockets: 0,
+        socket_lag_budget: 0,
+        ui_events: true,
+        transaction_traces: true,
+        usage_metering: true,
+        usage_trusted_proxy: Vec::new(),
+        usage_max_records: 0,
+        usage_retention_base: 0,
+        usage_retention_per_unit: 0,
+        usage_retention_max: 0,
+        usage_window: 0,
+        usage_flush_interval: 0,
+        vm_engine: None,
+        debug_services: false,
+        loggers: Vec::new(),
+        service: ServiceConfig::default(),
+        command_line: Vec::new(),
+        not_utf8_in_document: false,
+    }
+}
+
+/// Reads the options of a node from its command line (`argv` without the
+/// program name) and its config file, as `main` of the C++ does up to the
+/// point where it would start the node.
+pub fn parse(argv: &[String], env: &Environment) -> Outcome {
+    // The database is the first argument, if that is not an option.
+    let (database, args) = match argv.first() {
+        Some(first) if !first.starts_with('-') => (Some(first.clone()), &argv[1..]),
+        _ => (None, argv),
+    };
+    let desc = command_line_options();
+    let cfg_opts = config_file_options();
+    let mut vm = VariablesMap::default();
+    let mut options = new_options(database.clone().unwrap_or_default());
+
+    let result = (|| -> Result<(), String> {
+        let parsed = parse_command_line(&desc, args).map_err(|e| e.0)?;
+        options.service.argv = Some(collect_unrecognized(&parsed));
+        vm.store(&parsed, &desc, true).map_err(|e| e.0)?;
+        options.command_line = parsed;
+        let Some(database) = &database else {
+            return Err("database is required".into());
+        };
+        let config_path = Path::new(database).join("config");
+        let absolute = env.current_dir.join(&config_path);
+        // std::filesystem::is_regular_file follows symlinks; exists() too.
+        let source = if absolute.is_file() {
+            Some(absolute)
+        } else if !absolute.exists() {
+            let template = env.config_template_path();
+            template.is_file().then_some(template)
+        } else {
+            None
+        };
+        if let Some(source) = source {
+            // An unreadable file reads as an empty one, as a failed
+            // std::ifstream does.
+            let contents = std::fs::read(&source).unwrap_or_default();
+            // The messages name the config file of the database, also when
+            // the template is what is read.
+            let parsed = read_config_file(&contents, &cfg_opts, &config_path).map_err(|e| e.0)?;
+            options.service.config = extra_config(&parsed);
+            // What of the file ends up in the host configuration document:
+            // the service options, and the node's own that are part of it.
+            options.not_utf8_in_document = parsed.iter().any(|o| {
+                o.not_utf8
+                    && ((o.unregistered && !o.value.is_empty())
+                        || o.string_key.starts_with("logger.")
+                        || matches!(
+                            o.string_key.as_str(),
+                            "listen" | "pkcs11-module" | "tls-cert" | "tls-key" | "tls-trustfile"
+                        ))
+            });
+            vm.store(&parsed, &cfg_opts, false).map_err(|e| e.0)?;
+        }
+        notify(&vm, env, &mut options)
+    })();
+
+    if let Err(message) = result {
+        if vm.count("help") == 0 && vm.count("version") == 0 {
+            return Outcome::Error(message);
+        }
+    }
+    if vm.count("help") != 0 {
+        return Outcome::Help;
+    }
+    if vm.count("version") != 0 {
+        return Outcome::Version;
+    }
+    Outcome::Run(Box::new(options))
+}
+
+impl Options {
+    /// The claims of the keys the node holds
+    pub fn key_claims(&self) -> Vec<psibase::Claim> {
+        let mut claims = Vec::new();
+        self.keys.get_claims(&mut claims);
+        claims
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_byte_size("0").unwrap(), 0);
+        assert_eq!(parse_byte_size("1 GiB").unwrap(), 1 << 30);
+        assert_eq!(parse_byte_size("1G").unwrap(), 1 << 30);
+        assert_eq!(parse_byte_size("3MB").unwrap(), 3_000_000);
+        assert_eq!(parse_byte_size("7\t K").unwrap(), 7 << 10);
+        assert_eq!(parse_byte_size("5B").unwrap(), 5);
+        assert_eq!(parse_byte_size("5 ").unwrap_err(), Invalid::Value("".into()));
+        assert_eq!(parse_byte_size("5 gib").unwrap_err(), Invalid::Value("gib".into()));
+        assert_eq!(parse_byte_size("x").unwrap_err(), Invalid::Value("x".into()));
+        assert_eq!(parse_byte_size("-1").unwrap_err(), Invalid::Value("-1".into()));
+        assert_eq!(parse_byte_size("").unwrap_err(), Invalid::Value("".into()));
+        assert!(parse_byte_size("18446744073709551616").is_err());
+    }
+
+    #[test]
+    fn timeouts() {
+        let t = |s: &str| Timeout::parse(s).unwrap();
+        assert_eq!(t(""), Timeout::NONE);
+        assert_eq!(t("inf"), Timeout::NONE);
+        assert_eq!(t("off"), Timeout::NONE);
+        assert_eq!(t("4"), Timeout(4_000_000));
+        assert_eq!(t("4s"), Timeout(4_000_000));
+        assert_eq!(t("4 s"), Timeout(4_000_000));
+        assert_eq!(t("1.5"), Timeout(1_500_000));
+        assert_eq!(t("250ms"), Timeout(250_000));
+        assert_eq!(t("250 \u{b5}s"), Timeout(250));
+        assert_eq!(t("250\u{3bc}s"), Timeout(250));
+        assert_eq!(t("1500ns"), Timeout(1));
+        assert_eq!(t("s"), Timeout(0));
+        // one decimal point; what follows the number has to be a unit
+        assert_eq!(Timeout::parse("1.2.3").unwrap_err(), Invalid::Value(".3".into()));
+        assert_eq!(Timeout::parse("4 minutes").unwrap_err(), Invalid::Value("minutes".into()));
+        assert_eq!(Timeout::parse("x").unwrap_err(), Invalid::Value("x".into()));
+        assert_eq!(Timeout(4_000_000).to_string(), "4 s");
+        assert_eq!(Timeout(1_500_000).to_string(), "1500 ms");
+        assert_eq!(Timeout(250).to_string(), "250 us");
+        assert_eq!(Timeout::NONE.to_string(), "inf");
+        assert_eq!(Timeout(0).to_string(), "0 s");
+        // What a host configuration document can put there
+        assert_eq!(Timeout(-1).to_string(), "-1 us");
+        assert_eq!(Timeout(-1).micros(), Some(-1));
+        assert_eq!(Timeout::NONE.micros(), None);
+    }
+
+    #[test]
+    fn bools_and_mounts() {
+        assert_eq!(parse_bool("ON"), Ok(true));
+        assert_eq!(parse_bool("No"), Ok(false));
+        assert_eq!(parse_bool(""), Ok(true));
+        assert_eq!(parse_bool("Maybe"), Err(Invalid::Bool("maybe".into())));
+        assert_eq!(
+            MountArg::parse("/a:/b:c"),
+            MountArg { host_path: "/a".into(), mount_path: "/b:c".into() }
+        );
+        assert_eq!(MountArg::parse("/a"), MountArg { host_path: "/a".into(), mount_path: "/a".into() });
+    }
+}

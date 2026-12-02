@@ -16,10 +16,13 @@ members = [
     "psibase_service",
     "psinode-admission",
     "psinode-difftest",
+    "psinode",
+    "psinode-config",
     # psinode-native is a member of the node workspace (rust/psinode-vm):
     # it depends on the node's wasmtime, which this workspace's lock file
     # cannot hold (rust/psinode-native/NOTES.md, "Workspaces").
     "psinode-net",
+    "psinode-prover",
     "psinode-storage",
     "reserved-names",
     # must be present for `caro hakari` to find the workspace-hack

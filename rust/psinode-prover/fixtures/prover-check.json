@@ -1,0 +1,1761 @@
+{
+ "build": "/Users/dlarimer/psibase-tokens2-build",
+ "psinode_version": "psinode 0.29.0",
+ "ran_at": "2026-12-02T09:28:59Z",
+ "scenarios": [
+  "keys",
+  "main",
+  "wif",
+  "softhsm"
+ ],
+ "passed": 330,
+ "failed": 0,
+ "results": [
+  {
+   "check": "CLI WIF key: public key",
+   "ok": true
+  },
+  {
+   "check": "CLI WIF key: WIF text",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: public key",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: WIF",
+   "ok": true
+  },
+  {
+   "check": "CLI WIF key: public key",
+   "ok": true
+  },
+  {
+   "check": "CLI WIF key: WIF text",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: public key",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: WIF",
+   "ok": true
+  },
+  {
+   "check": "CLI WIF key: public key",
+   "ok": true
+  },
+  {
+   "check": "CLI WIF key: WIF text",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: public key",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: WIF",
+   "ok": true
+  },
+  {
+   "check": "CLI WIF key: public key",
+   "ok": true
+  },
+  {
+   "check": "CLI WIF key: WIF text",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: public key",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "CLI PEM key: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: public key (k1)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust WIF read by the CLI: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: public key (k1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust WIF read by the CLI: public key",
+   "ok": true
+  },
+  {
+   "check": "the psibase command line does not read a r1 private key file with a compressed public point, whether Rust or openssl wrote it (the two files are identical)",
+   "ok": null,
+   "error": "Error: InconsistentComponents"
+  },
+  {
+   "check": "Rust key read by the CLI: public key (r1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: public key (k1)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust WIF read by the CLI: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: public key (k1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust WIF read by the CLI: public key",
+   "ok": true
+  },
+  {
+   "check": "the psibase command line does not read a r1 private key file with a compressed public point, whether Rust or openssl wrote it (the two files are identical)",
+   "ok": null,
+   "error": "Error: InconsistentComponents"
+  },
+  {
+   "check": "Rust key read by the CLI: public key (r1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: public key (k1)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust WIF read by the CLI: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: public key (k1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust WIF read by the CLI: public key",
+   "ok": true
+  },
+  {
+   "check": "the psibase command line does not read a r1 private key file with a compressed public point, whether Rust or openssl wrote it (the two files are identical)",
+   "ok": null,
+   "error": "Error: InconsistentComponents"
+  },
+  {
+   "check": "Rust key read by the CLI: public key (r1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: public key (k1)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust WIF read by the CLI: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: public key (k1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "Rust key read by the CLI: WIF",
+   "ok": true
+  },
+  {
+   "check": "Rust WIF read by the CLI: public key",
+   "ok": true
+  },
+  {
+   "check": "the psibase command line does not read a r1 private key file with a compressed public point, whether Rust or openssl wrote it (the two files are identical)",
+   "ok": null,
+   "error": "Error: InconsistentComponents"
+  },
+  {
+   "check": "Rust key read by the CLI: public key (r1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key: the CLI prints the PEM Rust wrote",
+   "ok": true
+  },
+  {
+   "check": "openssl command line",
+   "ok": null,
+   "version": "OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)"
+  },
+  {
+   "check": "openssl k1 key: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: SEC1 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: EC PRIVATE KEY PEM",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: DER file",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key, compressed: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 signature verifies in Rust",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 signature verifies in openssl",
+   "ok": true,
+   "output": "Verified OK"
+  },
+  {
+   "check": "Rust k1 signature is deterministic",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 key read by openssl: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 key read by openssl: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: SEC1 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: EC PRIVATE KEY PEM",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: DER file",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key, compressed: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 signature verifies in Rust",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 signature verifies in openssl",
+   "ok": true,
+   "output": "Verified OK"
+  },
+  {
+   "check": "Rust r1 signature is deterministic",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 key read by openssl: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 key read by openssl: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: SEC1 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: EC PRIVATE KEY PEM",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: DER file",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key, compressed: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 signature verifies in Rust",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 signature verifies in openssl",
+   "ok": true,
+   "output": "Verified OK"
+  },
+  {
+   "check": "Rust k1 signature is deterministic",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 key read by openssl: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 key read by openssl: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: SEC1 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: EC PRIVATE KEY PEM",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: DER file",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key, compressed: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 signature verifies in Rust",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 signature verifies in openssl",
+   "ok": true,
+   "output": "Verified OK"
+  },
+  {
+   "check": "Rust r1 signature is deterministic",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 key read by openssl: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 key read by openssl: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: SEC1 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: EC PRIVATE KEY PEM",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: DER file",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key, compressed: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 signature verifies in Rust",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 signature verifies in openssl",
+   "ok": true,
+   "output": "Verified OK"
+  },
+  {
+   "check": "Rust k1 signature is deterministic",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 key read by openssl: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 key read by openssl: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: SEC1 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: EC PRIVATE KEY PEM",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: DER file",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key, compressed: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 signature verifies in Rust",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 signature verifies in openssl",
+   "ok": true,
+   "output": "Verified OK"
+  },
+  {
+   "check": "Rust r1 signature is deterministic",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 key read by openssl: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 key read by openssl: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: SEC1 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: EC PRIVATE KEY PEM",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key: DER file",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 key, compressed: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl k1 signature verifies in Rust",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 signature verifies in openssl",
+   "ok": true,
+   "output": "Verified OK"
+  },
+  {
+   "check": "Rust k1 signature is deterministic",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 key read by openssl: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust k1 key read by openssl: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: SEC1 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: EC PRIVATE KEY PEM",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key: DER file",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 key, compressed: public key",
+   "ok": true
+  },
+  {
+   "check": "openssl r1 signature verifies in Rust",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 signature verifies in openssl",
+   "ok": true,
+   "output": "Verified OK"
+  },
+  {
+   "check": "Rust r1 signature is deterministic",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 key read by openssl: public key",
+   "ok": true
+  },
+  {
+   "check": "Rust r1 key read by openssl: PKCS #8 bytes",
+   "ok": true
+  },
+  {
+   "check": "openssl signatures are deterministic",
+   "ok": null,
+   "deterministic": false
+  },
+  {
+   "check": "node generates a key for verify-k1",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "node-generated verify-k1 key: Rust reads the config line, same claim",
+   "ok": true
+  },
+  {
+   "check": "node-generated verify-k1 key: Rust writes the same config line",
+   "ok": true
+  },
+  {
+   "check": "node-generated verify-k1 key is compressed",
+   "ok": true
+  },
+  {
+   "check": "node generates a key for verify-r1",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "node-generated verify-r1 key: Rust reads the config line, same claim",
+   "ok": true
+  },
+  {
+   "check": "node-generated verify-r1 key: Rust writes the same config line",
+   "ok": true
+  },
+  {
+   "check": "node-generated verify-r1 key is compressed",
+   "ok": true
+  },
+  {
+   "check": "node generates a key for verify-br1",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "node-generated verify-br1 key: Rust reads the config line, same claim",
+   "ok": true
+  },
+  {
+   "check": "node-generated verify-br1 key: Rust writes the same config line",
+   "ok": true
+  },
+  {
+   "check": "node-generated verify-br1 key is compressed",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-k1 pkcs8 compressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-k1 pkcs8 compressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-k1 pkcs8 compressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-k1 sec1 compressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-k1 sec1 compressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-k1 sec1 compressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-k1 pkcs8 uncompressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-k1 pkcs8 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-k1 pkcs8 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-k1 sec1 uncompressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-k1 sec1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-k1 sec1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-r1 pkcs8 compressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-r1 pkcs8 compressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-r1 pkcs8 compressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-r1 sec1 compressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-r1 sec1 compressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-r1 sec1 compressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-r1 pkcs8 uncompressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-r1 pkcs8 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-r1 pkcs8 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-r1 sec1 uncompressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-r1 sec1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-r1 sec1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-br1 pkcs8 compressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-br1 pkcs8 compressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-br1 pkcs8 compressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-br1 sec1 compressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-br1 sec1 compressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-br1 sec1 compressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-br1 pkcs8 uncompressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-br1 pkcs8 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-br1 pkcs8 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "node loads a Rust key (verify-br1 sec1 uncompressed)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "Rust key in the node: claim (verify-br1 sec1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "Rust key in the node: config line (verify-br1 sec1 uncompressed)",
+   "ok": true
+  },
+  {
+   "check": "GET /native/admin/keys lists every key",
+   "ok": true
+  },
+  {
+   "check": "a K1 key for verify-r1 is refused by both",
+   "ok": true,
+   "cpp": "verify-r1 does not verify this kind of key",
+   "rust": "verify-r1 does not verify this kind of key"
+  },
+  {
+   "check": "...with the same text",
+   "ok": true
+  },
+  {
+   "check": "a service that is not a verifier is refused by the node",
+   "ok": true,
+   "cpp": "Not implemented for native signing: auth-sig"
+  },
+  {
+   "check": "key encoding: PKCS #8 without the public key",
+   "ok": null,
+   "agree": true,
+   "node_accepts": true,
+   "rust_accepts": true,
+   "node": "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A034200042D366A1C150F3F73786734F11DD9E0E8040B24B18857B48C0F1CE1D6265F8F5F9B8087F7DE1EB22E15264557A049D16A3D7A3912157E60EF2364BBB83C6AB42E\"}",
+   "rust": "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A034200042D366A1C150F3F73786734F11DD9E0E8040B24B18857B48C0F1CE1D6265F8F5F9B8087F7DE1EB22E15264557A049D16A3D7A3912157E60EF2364BBB83C6AB42E\"}",
+   "der": "303e020100301006072a8648ce3d020106052b8104000a0427302502010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44"
+  },
+  {
+   "check": "key encoding: PKCS #8 with the curve repeated inside",
+   "ok": null,
+   "agree": true,
+   "node_accepts": true,
+   "rust_accepts": true,
+   "node": "{\"service\":\"verify-k1\",\"rawData\":\"3036301006072A8648CE3D020106052B8104000A032200022D366A1C150F3F73786734F11DD9E0E8040B24B18857B48C0F1CE1D6265F8F5F\"}",
+   "rust": "{\"service\":\"verify-k1\",\"rawData\":\"3036301006072A8648CE3D020106052B8104000A032200022D366A1C150F3F73786734F11DD9E0E8040B24B18857B48C0F1CE1D6265F8F5F\"}",
+   "der": "306d020100301006072a8648ce3d020106052b8104000a0456305402010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a00706052b8104000aa124032200022d366a1c150f3f73786734f11dd9e0e8040b24b18857b48c0f1ce1d6265f8f5f"
+  },
+  {
+   "check": "key encoding: SEC1 without the public key",
+   "ok": null,
+   "agree": true,
+   "node_accepts": true,
+   "rust_accepts": true,
+   "node": "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A034200042D366A1C150F3F73786734F11DD9E0E8040B24B18857B48C0F1CE1D6265F8F5F9B8087F7DE1EB22E15264557A049D16A3D7A3912157E60EF2364BBB83C6AB42E\"}",
+   "rust": "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A034200042D366A1C150F3F73786734F11DD9E0E8040B24B18857B48C0F1CE1D6265F8F5F9B8087F7DE1EB22E15264557A049D16A3D7A3912157E60EF2364BBB83C6AB42E\"}",
+   "der": "302e02010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a00706052b8104000a"
+  },
+  {
+   "check": "key encoding: SEC1 without the curve",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "openssl error: error:1E08010C:DECODER routines::unsupported",
+   "rust": "invalid key: the key does not name its curve",
+   "der": "304b02010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a124032200022d366a1c150f3f73786734f11dd9e0e8040b24b18857b48c0f1ce1d6265f8f5f"
+  },
+  {
+   "check": "key encoding: SEC1 with neither",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "openssl error: error:068000A8:asn1 encoding routines::wrong tag",
+   "rust": "invalid key: the key does not name its curve",
+   "der": "302502010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44"
+  },
+  {
+   "check": "key encoding: SEC1 with the public key of another key",
+   "ok": null,
+   "agree": false,
+   "node_accepts": true,
+   "rust_accepts": false,
+   "node": "{\"service\":\"verify-k1\",\"rawData\":\"3036301006072A8648CE3D020106052B8104000A032200033AB3897A93052CD146D62538576AD64AEFBDF2209BF9A12F8A85D29D22025404\"}",
+   "rust": "invalid key: the public key in the file is not the public key of the private key",
+   "der": "305402010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a00706052b8104000aa124032200033ab3897a93052cd146d62538576ad64aefbdf2209bf9a12f8a85d29d22025404"
+  },
+  {
+   "check": "key encoding: PKCS #8 with the public key of another key",
+   "ok": null,
+   "agree": false,
+   "node_accepts": true,
+   "rust_accepts": false,
+   "node": "{\"service\":\"verify-k1\",\"rawData\":\"3036301006072A8648CE3D020106052B8104000A032200033AB3897A93052CD146D62538576AD64AEFBDF2209BF9A12F8A85D29D22025404\"}",
+   "rust": "invalid key: the public key in the file is not the public key of the private key",
+   "der": "3064020100301006072a8648ce3d020106052b8104000a044d304b02010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a124032200033ab3897a93052cd146d62538576ad64aefbdf2209bf9a12f8a85d29d22025404"
+  },
+  {
+   "check": "key encoding: SEC1 with a hybrid point",
+   "ok": null,
+   "agree": false,
+   "node_accepts": true,
+   "rust_accepts": false,
+   "node": "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A034200062D366A1C150F3F73786734F11DD9E0E8040B24B18857B48C0F1CE1D6265F8F5F9B8087F7DE1EB22E15264557A049D16A3D7A3912157E60EF2364BBB83C6AB42E\"}",
+   "rust": "invalid key: unsupported public key encoding",
+   "der": "307402010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a00706052b8104000aa144034200062d366a1c150f3f73786734f11dd9e0e8040b24b18857b48c0f1ce1d6265f8f5f9b8087f7de1eb22e15264557a049d16a3d7a3912157e60ef2364bbb83c6ab42e"
+  },
+  {
+   "check": "key encoding: SEC1 with a 31-byte secret",
+   "ok": null,
+   "agree": true,
+   "node_accepts": true,
+   "rust_accepts": true,
+   "node": "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A034200046F8DA89A7E461CD3E750986CF209FDA805A27E5096499D60D8AADA0514F3BE8DE6124B260DA75BC2DB810BEFC32046E1A6766E0BF991CAC4443AB17502AA6242\"}",
+   "rust": "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A034200046F8DA89A7E461CD3E750986CF209FDA805A27E5096499D60D8AADA0514F3BE8DE6124B260DA75BC2DB810BEFC32046E1A6766E0BF991CAC4443AB17502AA6242\"}",
+   "der": "302d020101041f9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a00706052b8104000a"
+  },
+  {
+   "check": "key encoding: SEC1 with a zero secret",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "Unsupported public key",
+   "rust": "invalid key: the private key is 0 or not below the group order",
+   "der": "302e02010104200000000000000000000000000000000000000000000000000000000000000000a00706052b8104000a"
+  },
+  {
+   "check": "key encoding: SEC1 with the group order as secret",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "Unsupported public key",
+   "rust": "invalid key: the private key is 0 or not below the group order",
+   "der": "302e0201010420fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141a00706052b8104000a"
+  },
+  {
+   "check": "key encoding: PKCS #8 with trailing bytes",
+   "ok": null,
+   "agree": false,
+   "node_accepts": true,
+   "rust_accepts": false,
+   "node": "{\"service\":\"verify-k1\",\"rawData\":\"3036301006072A8648CE3D020106052B8104000A032200022D366A1C150F3F73786734F11DD9E0E8040B24B18857B48C0F1CE1D6265F8F5F\"}",
+   "rust": "invalid key: trailing bytes in DER",
+   "der": "3064020100301006072a8648ce3d020106052b8104000a044d304b02010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a124032200022d366a1c150f3f73786734f11dd9e0e8040b24b18857b48c0f1ce1d6265f8f5f00"
+  },
+  {
+   "check": "key encoding: truncated PKCS #8",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "openssl error: error:0688010A:asn1 encoding routines::nested asn1 error",
+   "rust": "invalid key: malformed DER",
+   "der": "3064020100301006072a8648ce3d020106052b8104000a044d304b02010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44a124032200022d366a1c150f3f73786734f11dd9e0e8040b24b18857b48c0f1ce1d6265f8f"
+  },
+  {
+   "check": "key encoding: PKCS #8 for another algorithm (RSA oid)",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "openssl error: error:0680009B:asn1 encoding routines::too long",
+   "rust": "Unsupported key type",
+   "der": "303b020100300d06092a864886f70d01010105000427302502010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44"
+  },
+  {
+   "check": "key encoding: PKCS #8 for another curve (secp384r1)",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "Unsupported public key",
+   "rust": "Unsupported key type",
+   "der": "303e020100301006072a8648ce3d020106052b810400220427302502010104200d9fe238590c97ceffab604a31902364a6e7a00ea7c5971ef5b814b746dbea44"
+  },
+  {
+   "check": "key encoding: empty",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "openssl error: error:06800066:asn1 encoding routines::bad object header",
+   "rust": "invalid key: malformed DER",
+   "der": ""
+  },
+  {
+   "check": "key encoding: not DER",
+   "ok": null,
+   "agree": true,
+   "node_accepts": false,
+   "rust_accepts": false,
+   "node": "openssl error: error:03000091:digital envelope routines::private key decode error",
+   "rust": "invalid key: malformed DER",
+   "der": "68656c6c6f"
+  },
+  {
+   "check": "producer key: node-generated verify-k1",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "producer key: node-generated verify-r1",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "producer key: node-generated verify-br1",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "producer key: rust-made verify-k1 pkcs8 compressed",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "producer key: rust-made verify-k1 pkcs8 uncompressed",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "producer key: rust-made verify-r1 pkcs8 compressed",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "producer key: rust-made verify-r1 pkcs8 uncompressed",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "producer key: rust-made verify-br1 pkcs8 compressed",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "producer key: rust-made verify-br1 pkcs8 uncompressed",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "account with a Rust key (verify-k1 k1) via psibase create -k <PEM written by Rust>",
+   "ok": true
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "a flipped bit in r is refused by the node and by Rust (verify-k1 k1)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a flipped bit in s is refused by the node and by Rust (verify-k1 k1)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the high-S twin is refused by the node and by Rust (verify-k1 k1)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a signature over other data is refused by the node and by Rust (verify-k1 k1)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "63 bytes is refused by the node and by Rust (verify-k1 k1)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "64 zero bytes is refused by the node and by Rust (verify-k1 k1)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the other encoding of the public key is not the account's key (verify-k1 k1)",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerk10 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "account with a Rust key (verify-k1 k1 uncompressed) via auth-sig::setKeys",
+   "ok": true
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "a flipped bit in r is refused by the node and by Rust (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a flipped bit in s is refused by the node and by Rust (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the high-S twin is refused by the node and by Rust (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a signature over other data is refused by the node and by Rust (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "63 bytes is refused by the node and by Rust (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "64 zero bytes is refused by the node and by Rust (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the other encoding of the public key is not the account's key (verify-k1 k1 uncompressed)",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerk11 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "account with a Rust key (verify-r1 r1) via psibase create -k <PEM written by Rust>",
+   "ok": true
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "a flipped bit in r is refused by the node and by Rust (verify-r1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a flipped bit in s is refused by the node and by Rust (verify-r1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the high-S twin is refused by the node and by Rust (verify-r1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a signature over other data is refused by the node and by Rust (verify-r1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "63 bytes is refused by the node and by Rust (verify-r1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "64 zero bytes is refused by the node and by Rust (verify-r1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the other encoding of the public key is not the account's key (verify-r1 r1)",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerr12 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "a claim naming verify-br1 for an account that stored verify-r1 is refused",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerr12 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "account with a Rust key (verify-r1 r1 uncompressed) via auth-sig::setKeys",
+   "ok": true
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "a flipped bit in r is refused by the node and by Rust (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a flipped bit in s is refused by the node and by Rust (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the high-S twin is refused by the node and by Rust (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a signature over other data is refused by the node and by Rust (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "63 bytes is refused by the node and by Rust (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "64 zero bytes is refused by the node and by Rust (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the other encoding of the public key is not the account's key (verify-r1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerr13 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "a claim naming verify-br1 for an account that stored verify-r1 is refused",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerr13 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "account with a Rust key (verify-br1 r1) via auth-sig::setKeys",
+   "ok": true
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "a flipped bit in r is refused by the node and by Rust (verify-br1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a flipped bit in s is refused by the node and by Rust (verify-br1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the high-S twin is refused by the node and by Rust (verify-br1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a signature over other data is refused by the node and by Rust (verify-br1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "63 bytes is refused by the node and by Rust (verify-br1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "64 zero bytes is refused by the node and by Rust (verify-br1 r1)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the other encoding of the public key is not the account's key (verify-br1 r1)",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerr14 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "a claim naming verify-r1 for an account that stored verify-br1 is refused",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerr14 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "account with a Rust key (verify-br1 r1 uncompressed) via auth-sig::setKeys",
+   "ok": true
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "Rust-signed transaction applied (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "error": null,
+   "rust_verify": "valid"
+  },
+  {
+   "check": "a flipped bit in r is refused by the node and by Rust (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a flipped bit in s is refused by the node and by Rust (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the high-S twin is refused by the node and by Rust (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "a signature over other data is refused by the node and by Rust (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "63 bytes is refused by the node and by Rust (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "64 zero bytes is refused by the node and by Rust (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid",
+   "rust": "signature invalid"
+  },
+  {
+   "check": "the other encoding of the public key is not the account's key (verify-br1 r1 uncompressed)",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerr15 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "a claim naming verify-r1 for an account that stored verify-br1 is refused",
+   "ok": true,
+   "cpp": "HTTP 500: service 'transact' aborted with message: Authorization for signerr15 -> accounts::setauthserv failed"
+  },
+  {
+   "check": "psinode -k <WIF from Rust>: the claim (K/L...)",
+   "ok": true
+  },
+  {
+   "check": "...and Rust reads the same --key value",
+   "ok": true
+  },
+  {
+   "check": "...and the node does not write it to its config file",
+   "ok": true
+  },
+  {
+   "check": "psinode -k <WIF from Rust>: the claim (5...)",
+   "ok": true
+  },
+  {
+   "check": "...and Rust reads the same --key value",
+   "ok": true
+  },
+  {
+   "check": "...and the node does not write it to its config file",
+   "ok": true
+  },
+  {
+   "check": "the node lists the token, locked",
+   "ok": true,
+   "device": {
+    "name": "psibase",
+    "id": "pkcs11:token=psibase;manufacturer=SoftHSM%20project;model=SoftHSM%20v2;serial=1126508fbc04c3ed",
+    "unlocked": false
+   }
+  },
+  {
+   "check": "token URI: node and Rust",
+   "ok": true
+  },
+  {
+   "check": "the node wrote a secrets file",
+   "ok": true
+  },
+  {
+   "check": "secrets file written by the node, read by Rust: the unlock row",
+   "ok": true
+  },
+  {
+   "check": "Rust refuses the secrets file with a wrong passphrase",
+   "ok": true,
+   "rust": "Failed to read encrypted file: /private/tmp/psinode-rs-prover-3dhypfq1/hsm/h/secrets"
+  },
+  {
+   "check": "node generates a verify-k1 key on the token",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "node generates a verify-r1 key on the token",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "node generates a verify-br1 key on the token",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "node imports a Rust key into the token",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "...its claim",
+   "ok": true
+  },
+  {
+   "check": "token keys are not written to the config file",
+   "ok": true
+  },
+  {
+   "check": "keys on the token: node and Rust",
+   "ok": true
+  },
+  {
+   "check": "token keys",
+   "ok": null,
+   "node": [
+    {
+     "service": "verify-k1",
+     "rawData": "3056301006072A8648CE3D020106052B8104000A034200044A85D0E78934F75A2E7778CDABDF746C9AEDC3B1C25442B08AA4401E15CD70E6E1EA6C17BC5897639A04EA341ACB843079F8A481EDC910F269F464B5759A1B16"
+    },
+    {
+     "service": "verify-r1",
+     "rawData": "3059301306072A8648CE3D020106082A8648CE3D030107034200044050293591BA41AAF2233FCE2A7CC984A4B13DE18B9C612CE0895A39146A3F3F322056EAB46EA17F5CA60A5D9B05743BC7155B4D599C4B347A010D7B72FC0CD1"
+    },
+    {
+     "service": "verify-br1",
+     "rawData": "3059301306072A8648CE3D020106082A8648CE3D03010703420004F249E35FDAF5A793A43F965555F0BA6F9F79852FFC9DB1CB23D928DF1C392F0AE5D6333FB52BCBAEA2B252B545E589D6432E507B829E80909A6D717ED66967CB"
+    },
+    {
+     "service": "verify-k1",
+     "rawData": "3056301006072A8648CE3D020106052B8104000A03420004EB767D57EB8B098D3696074F9B22ECBEB457F7DD78CAB63FC2722A5CBDA25D5E54DD41A7C43EF3EB3297AE083D56B2CE11DD790538B7EC3038AF68D0E9E247BE"
+    }
+   ],
+   "rust": [
+    "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A03420004EB767D57EB8B098D3696074F9B22ECBEB457F7DD78CAB63FC2722A5CBDA25D5E54DD41A7C43EF3EB3297AE083D56B2CE11DD790538B7EC3038AF68D0E9E247BE\"}",
+    "{\"service\":\"verify-r1\",\"rawData\":\"3059301306072A8648CE3D020106082A8648CE3D03010703420004F249E35FDAF5A793A43F965555F0BA6F9F79852FFC9DB1CB23D928DF1C392F0AE5D6333FB52BCBAEA2B252B545E589D6432E507B829E80909A6D717ED66967CB\"}",
+    "{\"service\":\"verify-r1\",\"rawData\":\"3059301306072A8648CE3D020106082A8648CE3D030107034200044050293591BA41AAF2233FCE2A7CC984A4B13DE18B9C612CE0895A39146A3F3F322056EAB46EA17F5CA60A5D9B05743BC7155B4D599C4B347A010D7B72FC0CD1\"}",
+    "{\"service\":\"verify-k1\",\"rawData\":\"3056301006072A8648CE3D020106052B8104000A034200044A85D0E78934F75A2E7778CDABDF746C9AEDC3B1C25442B08AA4401E15CD70E6E1EA6C17BC5897639A04EA341ACB843079F8A481EDC910F269F464B5759A1B16\"}"
+   ]
+  },
+  {
+   "check": "token signature (key made by the node) verifies",
+   "ok": true
+  },
+  {
+   "check": "token signature (key made by the node) verifies",
+   "ok": true
+  },
+  {
+   "check": "token signature (key made by the node) verifies",
+   "ok": true
+  },
+  {
+   "check": "token signature (key made by the node) verifies",
+   "ok": true
+  },
+  {
+   "check": "Rust imports a key into the token: claim",
+   "ok": true
+  },
+  {
+   "check": "the node unlocks the token from its secrets file on restart",
+   "ok": true
+  },
+  {
+   "check": "keys on the token after Rust added three: node and Rust",
+   "ok": true
+  },
+  {
+   "check": "secrets file written by Rust: the node unlocks the token with it",
+   "ok": true
+  },
+  {
+   "check": "...and lists the same keys",
+   "ok": true
+  },
+  {
+   "check": "lock",
+   "ok": true,
+   "text": ""
+  },
+  {
+   "check": "after lock, the row is gone from the file the node rewrote",
+   "ok": true
+  },
+  {
+   "check": "transaction signed on the token through Rust is applied (verify-k1)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "token-signed transaction with a flipped bit is refused (verify-k1)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid"
+  },
+  {
+   "check": "transaction signed on the token through Rust is applied (verify-r1)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "token-signed transaction with a flipped bit is refused (verify-r1)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid"
+  },
+  {
+   "check": "transaction signed on the token through Rust is applied (verify-br1)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "token-signed transaction with a flipped bit is refused (verify-br1)",
+   "ok": true,
+   "cpp": "service 'verify-br1' aborted with message: signature invalid"
+  },
+  {
+   "check": "transaction signed on the token through Rust is applied (verify-k1)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "token-signed transaction with a flipped bit is refused (verify-k1)",
+   "ok": true,
+   "cpp": "service 'verify-k1' aborted with message: signature invalid"
+  },
+  {
+   "check": "transaction signed on the token through Rust is applied (verify-r1)",
+   "ok": true,
+   "error": null
+  },
+  {
+   "check": "token-signed transaction with a flipped bit is refused (verify-r1)",
+   "ok": true,
+   "cpp": "service 'verify-r1' aborted with message: signature invalid"
+  }
+ ]
+}

@@ -1,0 +1,38 @@
+[package]
+name = "psinode"
+version.workspace = true
+# Newer than the workspace's (1.64, which the service SDK keeps for services):
+# the node crates use let-else, OnceLock, is_some_and, ptr::addr_eq.
+rust-version = "1.80"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+publish = false
+description = "The psibase node in Rust (C++ programs/psinode). For now: the command line, the config file and the host configuration; the node itself is later tasks"
+license.workspace = true
+
+[dependencies]
+psibase.workspace = true
+psio.workspace = true
+psinode-config = { path = "../psinode-config" }
+psinode-prover = { path = "../psinode-prover" }
+# inet_pton / inet_ntop for --listen, as Boost.Asio reads and prints addresses
+libc = "0.2"
+
+[dev-dependencies]
+# The recorded results of capture/config_check.py are JSON.
+serde_json.workspace = true
+
+[lib]
+name = "psinode"
+path = "src/lib.rs"
+
+# Named psinode-rs until one implementation is chosen, so that both can be
+# installed side by side (doc/rust-node-port-plan.md, 5.1).
+[[bin]]
+name = "psinode-rs"
+path = "src/main.rs"
+
+[[bin]]
+name = "psinode-config-tool"
+path = "src/bin/config_tool.rs"
