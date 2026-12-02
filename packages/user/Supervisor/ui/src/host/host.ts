@@ -108,9 +108,10 @@ export const fromHex = (hex: string) => {
  * Whether `name` can be an app: a psibase account name (the broker's
  * `valid_app`, rust/psibase_broker/src/broker.rs). Above all it has no "/":
  * a module's address is its app's name, or that with "/view", and nothing
- * else may read as either.
+ * else may read as either. A name beginning "x-" is a node-local service
+ * (one operator's node, not the chain): no client plugin is loaded from one.
  */
-export const validApp = (name: string) => /^[a-z](?:[a-z0-9-]{0,16}[a-z0-9])?$/.test(name);
+export const validApp = (name: string) => /^[a-z](?:[a-z0-9-]{0,16}[a-z0-9])?$/.test(name) && !name.startsWith("x-");
 
 /**
  * The page a transaction is signed for: the one whose OWN call, still open,

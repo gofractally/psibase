@@ -356,7 +356,9 @@ Every host follows the same rule: the browser host checks the same export.
   - *A module is started only under an account's name* (`valid_app` in the broker, the same
     rule in each host before anything is fetched for a name): lowercase letters, digits and
     hyphens, no `/`. An address is an app's name, or that with `/view`; a plugin under a name
-    of a view's form would be taken for a view and its requests for a page's. A transaction an add fails in
+    of a view's form would be taken for a view and its requests for a page's. A name beginning
+    `x-` is a node-local service (one operator's node, not the chain): no client plugin is
+    loaded from one. Default deny; revisit only if someone needs it. A transaction an add fails in
     is not sent: nothing is finished, and the next call starts by emptying what is open.
 - **Signing in to `clpsi` with an account made by passkey in a browser** is a hand-off as
   `gh auth login` does: the terminal shows a link and a code; the sign-in page seals the

@@ -99,9 +99,9 @@ const setup = () => {
 
 describe("an app's name", () => {
     it("is an account's name: nothing that could read as a view's address, and the broker's rule", () => {
-        for (const name of ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijklmnopqrs"])
+        for (const name of ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijklmnopqrs", "x-events", "x-admin", "x-"])
             expect(validApp(name), name).toBe(false);
-        for (const name of ["a", "tokens2", "auth-sig", "x-events", "abcdefghijklmnopqr"]) expect(validApp(name), name).toBe(true);
+        for (const name of ["a", "tokens2", "auth-sig", "x", "xa-b", "abcdefghijklmnopqr"]) expect(validApp(name), name).toBe(true);
     });
 });
 

@@ -1283,7 +1283,7 @@ impl Broker {
 /// not ending with a hyphen. Above all it has no `/`: a member's address
 /// is its app's name, or that with `/view`, and nothing else may read as
 /// either. A host checks this before it fetches anything for a name a
-/// module gave it.
+/// module gave it. Names beginning `x-` (node-local services) are refused.
 pub fn valid_app(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()
@@ -1291,6 +1291,10 @@ pub fn valid_app(name: &str) -> bool {
         && bytes[0].is_ascii_lowercase()
         && bytes[bytes.len() - 1] != b'-'
         && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        // A name beginning `x-` is a node-local service: served by one
+        // operator's node, not by the chain. No client plugin is loaded
+        // from one. (Default deny; revisit only if someone needs it.)
+        && !name.starts_with("x-")
 }
 
 pub fn must_confirm(origin: &str, opener_app: &str, actions: &[TxAction]) -> bool {
@@ -1641,13 +1645,13 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         // A plugin under a name of a view's form would be taken for a view,
         // and its requests for a page's.
-        for name in ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijklmnopqrs"] {
+        for name in ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijklmnopqrs", "x-events", "x-admin", "x-"] {
             assert!(!valid_app(name), "{name:?}");
             assert!(!broker.add_plugin(name, Box::new(Fake::default())), "plugin {name:?}");
             assert!(!broker.add_view(name, Box::new(Fake::default())), "view {name:?}");
             assert!(!broker.has(name) && !broker.has(&envelope::view_address(name)));
         }
-        for name in ["a", "tokens2", "auth-sig", "x-events", "abcdefghijklmnopqr"] {
+        for name in ["a", "tokens2", "auth-sig", "x", "xa-b", "abcdefghijklmnopqr"] {
             assert!(valid_app(name), "{name:?}");
         }
         assert!(broker.add_plugin("tokens2", Box::new(Fake::default())));
