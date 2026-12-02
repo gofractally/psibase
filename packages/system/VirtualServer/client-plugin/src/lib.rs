@@ -47,11 +47,42 @@ interface! {
         fn login(user: String, service: String, chain: String);
         /// The signed-in user's fuel, read from the node now.
         fn fuel() -> Fuel;
+        /// The landing page's card: the user's fuel in a line.
+        fn card() -> pcp::card::Card;
+        /// Fills the user's fuel to its capacity now, from their balance
+        /// of the billing token (as much as they have): one transaction of
+        /// the wallet's transfer and this service's `refresh_res`. For
+        /// this app's own view. Answers the transaction's id; empty:
+        /// nothing was missing, or nothing to buy it with.
+        fn fill() -> String;
+        /// Sets what the client keeps the fuel at: refilled when below
+        /// `threshold_percent` of `capacity` (0: never refilled for the
+        /// user), `capacity` in the billing token, as a decimal. The
+        /// service's `conf_buffer`. For this app's own view.
+        fn set_auto_fill(threshold_percent: u32, capacity: String) -> String;
         /// From the client's broker, before a transaction of the user's is
         /// signed: adds a refill to the transaction `tx` if one is due.
         /// Answers what it added in words; empty: nothing.
         fn top_up(tx: u64) -> String;
     }
+}
+
+fn percent(balance: u64, capacity: u64) -> u64 {
+    if capacity == 0 {
+        return 0;
+    }
+    (balance as u128 * 100 / capacity as u128).min(999) as u64
+}
+
+/// A command is this app's own view's to give.
+fn own_view() -> Result<()> {
+    if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+        return Err(Error::new("this is for the Resources app's own view"));
+    }
+    if host::user().is_empty() {
+        return Err(Error::of(pcp::kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    Ok(())
 }
 
 /// What was read, and when: a transaction does not cost two queries.
@@ -168,6 +199,83 @@ impl ApiHandler for Vserver {
             capacity_text,
             threshold_percent: threshold as u32,
         })
+    }
+
+    async fn card(&self) -> Result<pcp::card::Card> {
+        let mut card = pcp::card::Card { title: "Resources".to_string(), ..Default::default() };
+        if host::user().is_empty() {
+            card.lines.push("Sign in to see your fuel".to_string());
+            return Ok(card);
+        }
+        let fuel = self.fuel().await?;
+        if !fuel.enabled {
+            card.lines.push("This network does not bill".to_string());
+            return Ok(card);
+        }
+        let (balance, capacity): (u64, u64) = (fuel.balance.parse().unwrap_or(0), fuel.capacity.parse().unwrap_or(0));
+        card.lines.push(format!("Fuel {} of {} ({}%)", fuel.balance_text, fuel.capacity_text, percent(balance, capacity)));
+        match fuel.threshold_percent {
+            0 => {
+                card.lines.push("not refilled for you".to_string());
+                if percent(balance, capacity) < 10 {
+                    card.notice = "fuel is low".to_string();
+                }
+            }
+            threshold => card.lines.push(format!("refilled when below {threshold}%")),
+        }
+        Ok(card)
+    }
+
+    async fn fill(&self) -> Result<String> {
+        own_view()?;
+        let user = host::user();
+        let (enabled, token) = billing().await?;
+        let Some(token) = token.filter(|_| enabled) else { return Err(Error::new("this network does not bill: there is no fuel to buy")) };
+        let ((balance, capacity, _), _) = resources(&user, true).await?;
+        let missing = capacity.saturating_sub(balance);
+        if missing == 0 {
+            return Ok(String::new());
+        }
+        // One transaction, opened here: the wallet's plugin adds the
+        // transfer (at most what is missing, no more than the user has),
+        // this one its own service's action. It crosses apps, so the
+        // client shows it to the user before it is signed.
+        let tx = host::open_transaction().await?;
+        let wallet = tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE));
+        let added = wallet.refuel(tx.handle(), token, missing.to_string(), "Filling the resource buffer".to_string()).await?;
+        if added == "0" {
+            return Ok(String::new());
+        }
+        tx.add("refresh_res", psio::to_pssz(&())).await?;
+        let applied = tx.submit().await?;
+        HELD.with(|h| h.borrow_mut().resources = None);
+        Ok(applied.id)
+    }
+
+    async fn set_auto_fill(&self, threshold_percent: u32, capacity: String) -> Result<String> {
+        own_view()?;
+        if threshold_percent > 100 {
+            return Err(Error::new("a threshold is 0 (never) to 100 percent"));
+        }
+        // The amount with the billing token's decimals, which are those
+        // the service writes the present capacity with.
+        let ((_, _, _), (_, written)) = resources(&host::user(), true).await?;
+        let decimals = written.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        let text = capacity.trim();
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+        if whole.is_empty() || fraction.len() > decimals || !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
+            return Err(Error::new(format!("a capacity is an amount of the billing token with at most {decimals} decimals")));
+        }
+        let capacity: u64 = format!("{whole}{fraction:0<decimals$}").parse().map_err(|_| Error::new("that capacity is too large"))?;
+        if capacity == 0 {
+            return Err(Error::new("a capacity is more than nothing"));
+        }
+        // The service's `conf_buffer(config: Option<BufferConfig { threshold_percent: u8, capacity: u64 }>)`.
+        let mut transaction = host::transaction();
+        transaction.add("conf_buffer", psio::to_pssz(&(Some((threshold_percent as u8, capacity)),)));
+        let applied = transaction.submit().await?;
+        HELD.with(|h| h.borrow_mut().resources = None);
+        Ok(applied.id)
     }
 
     async fn top_up(&self, tx: u64) -> Result<String> {

@@ -49,6 +49,13 @@ cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rus
 (cd "$HERE/tests/echo-view" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
 
+# The echo view once more, saying it was built for a contract no client
+# knows yet: for the test that clpsi refuses it in words.
+(cd "$HERE/tests/echo-view" && PSIBASE_CLIENT_CONTRACT=99 CARGO_TARGET_DIR="$TARGET/echo-future" \
+    cargo build --release --target wasm32-unknown-unknown)
+mkdir -p "$OUT/future"
+cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/future/client-plugin.wasm"
+cp "$TARGET/echo-future/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/future/cli.view.wasm"
 mkdir -p "$OUT/tokens2" "$OUT/echo" "$OUT/shop" "$OUT/www" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles"
 for app in symbol nft sites profiles; do
     cp "$TARGET/user/wasm32-wasip1/release/${app}_client_plugin.wasm" "$OUT/$app/client-plugin.wasm"
@@ -60,7 +67,10 @@ cp "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/pr
 cp "$TARGET/user/wasm32-unknown-unknown/release/www_client_plugin.wasm" "$OUT/www/client-plugin.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/www_cli_view.wasm" "$OUT/www/cli.view.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/client-plugin.wasm"
+(cd "$ROOT/packages/system/VirtualServer/cli-view" && CARGO_TARGET_DIR="$TARGET/vserver" \
+    cargo build --release --target wasm32-unknown-unknown)
 mkdir -p "$OUT/vserver"
+cp "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_cli_view.wasm" "$OUT/vserver/cli.view.wasm"
 cp "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_client_plugin.wasm" "$OUT/vserver/client-plugin.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/client-plugin.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/shop/cli.view.wasm"

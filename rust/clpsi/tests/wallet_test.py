@@ -1394,6 +1394,87 @@ def c13_sub_accounts(alice):
     check('The sub-account spare holds 1.5 PSI' in parts[1], 'n makes one (a form)')
 
 
+def c14_contract(alice):
+    print('C14: the contract has a version; additions are trailing optionals; a module of another version is refused in words')
+    dev = alice.dev
+    alice.dev = dev + ['--dev', 'www=' + APPS + '/www', '--dev', 'future=' + APPS + '/future']
+    try:
+        # A view built for a contract this clpsi does not know (99): not
+        # started; clpsi says so where it would have been; the rest works.
+        screen = alice.headless('until:Your_apps clickon:future until:cannot_be_shown_here dump F1 until:Your_apps 1 until:SPENDABLE dump', app=None, size='120x30')
+        parts = screen.split('----\n')
+        show('V1. a view of a contract this clpsi does not know', parts[0])
+        check('future cannot be shown here' in parts[0] and 'it was built for a newer clpsi than this one: update clpsi' in parts[0]
+              and 'Your other apps are not affected' in parts[0] and 'The shop' not in parts[0],
+              'a view built for a newer contract is not started, and clpsi says so in words where it would have been shown')
+        check('SPENDABLE' in parts[1], 'the way home is still clpsi\'s, and the other apps work')
+    finally:
+        alice.dev = dev
+    # Additive changes: a clpsi built BEFORE hit regions existed runs the
+    # views of now, and the clpsi of now runs views built before.
+    old = os.environ.get('CLPSI_OLD', HOME + '/clpsi-demo/bin3/clpsi')
+    before = os.environ.get('CLPSI_OLD_MODULES', HOME + '/clpsi-demo/modules2')
+    if os.path.exists(old):
+        node = alice.node
+        result = subprocess.run([old, *node, '--dev', 'tokens2=' + DEV, '--dev', 'profiles=' + APPS + '/profiles', 'open', 'tokens2', '--headless',
+                                 '--size', '110x30', '--keys', 'until:PSI 6 until:EACH_PAYMENT dump'], env=alice.env, capture_output=True, text=True, timeout=120)
+        check(result.returncode == 0 and 'EACH PAYMENT' in result.stdout,
+              'a clpsi built before hit regions (%s) shows the wallet\'s view of now: it reads the frames and skips what it does not know %s'
+              % (old.replace(HOME, '~'), result.stderr.strip()[-120:]))
+    else:
+        print('  (no older clpsi at %s: that half is not checked)' % old)
+    if os.path.exists(before + '/tokens2/cli.view.wasm'):
+        dev = alice.dev
+        alice.dev = dev + ['--dev', 'tokens2=' + before + '/tokens2']
+        try:
+            screen = alice.headless('until:PSI dump', size='110x30')
+            check('SPENDABLE' in screen, 'the clpsi of now shows a view built before hit regions (its frames have none)')
+        finally:
+            alice.dev = dev
+    else:
+        print('  (no older modules at %s: that half is not checked)' % before)
+
+
+def c15_resources(alice):
+    print('C15: Resources: the user\'s fuel, filling it, and what it is kept at')
+    dev = alice.dev
+    alice.dev = dev + ['--dev', 'www=' + APPS + '/www', '--dev', 'vserver=' + APPS + '/vserver']
+    try:
+        fuel = alice.call('vserver', 'fuel')
+        check(fuel['enabled'] and int(fuel['capacity']) > 0, 'fuel(): %s of %s, refilled below %s%%' % (fuel['balance_text'], fuel['capacity_text'], fuel['threshold_percent']))
+        # What it is kept at: a larger buffer, never refilled by itself.
+        bigger = '%.4f' % (int(fuel['capacity']) / 10000 + 7)
+        check(len(alice.call('vserver', 'set_auto_fill', {'threshold_percent': 0, 'capacity': bigger})) == 64, 'set_auto_fill: one transaction (the service\'s conf_buffer)')
+        now = alice.call('vserver', 'fuel')
+        for _ in range(12):
+            if now['capacity_text'] == bigger:
+                break
+            time.sleep(0.5)
+            now = alice.call('vserver', 'fuel')
+        check(now['capacity_text'] == bigger and now['threshold_percent'] == 0, 'the buffer is %s now, and not refilled for alice' % bigger)
+        refused = alice.clpsi('call', 'vserver', 'fill', '{}', ok=False)
+        check(refused.returncode != 0 and 'declined' in refused.stderr, 'fill crosses apps (the wallet\'s transfer): with nobody to approve it, it is not done')
+        filled = alice.call('vserver', 'fill', yes=True)
+        check(len(filled) == 64, 'fill, approved: one transaction of the wallet\'s transfer and vserver\'s refresh_res')
+        for _ in range(12):
+            if int(alice.call('vserver', 'fuel')['balance']) > int(now['balance']) + 50000:
+                break
+            time.sleep(0.5)
+        after = alice.call('vserver', 'fuel')
+        check(int(after['balance']) > int(now['balance']) + 50000, 'the fuel is up: %s -> %s of %s' % (now['balance_text'], after['balance_text'], after['capacity_text']))
+        # The landing page's card, and the view.
+        screen = alice.headless('until:Your_apps until:Fuel_ dump clickon:Resources until:Your_resources until:Fuel___ dump Esc until:Your_apps', app=None, size='120x34')
+        parts = screen.split('----\n')
+        show('R1. the Resources card on the landing page', parts[0])
+        show('R2. the Resources page', parts[1])
+        check('Resources' in parts[0] and 'Fuel ' in parts[0] and 'not refilled for you' in parts[0], 'the landing page has a Resources card: the fuel, and that it is not refilled')
+        check('Your resources' in parts[1] and '█' in parts[1] and 'It is NOT refilled for you' in parts[1] and 'f   Fill it now' in parts[1],
+              'the Resources page shows the fuel as a bar, says what happens when it runs out, and offers to fill it')
+        alice.call('vserver', 'set_auto_fill', {'threshold_percent': 20, 'capacity': fuel['capacity_text']})
+    finally:
+        alice.dev = dev
+
+
 def c11_fuel(alice, bob):
     print('C11: fuel: the broker asks the resource app\'s plugin before a transaction is signed')
     vserver = ['--dev', 'vserver=' + APPS + '/vserver']
@@ -1605,6 +1686,12 @@ def main():
         if phase == 'c10':
             c10_browser_sign_in(alice)
             return
+        if phase == 'c14':
+            c14_contract(alice)
+            return
+        if phase == 'c15':
+            c15_resources(alice)
+            return
         if phase == 'c13':
             c13_sub_accounts(alice)
             return
@@ -1663,6 +1750,8 @@ def main():
         c11_fuel(alice, bob)
         c12_navigation(alice)
         c13_sub_accounts(alice)
+        c14_contract(alice)
+        c15_resources(alice)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')

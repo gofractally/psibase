@@ -1,0 +1,22 @@
+[package]
+name = "vserver-cli-view"
+description = "Resources on a terminal (vserver's /cli.view.wasm): the user's fuel, filling it, and what the client keeps it at"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
+ratatui = { version = "0.29", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# A workspace of its own, as the client plugin beside it.
+[workspace]
