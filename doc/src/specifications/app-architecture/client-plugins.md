@@ -947,6 +947,16 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   before any cross-app delivery, with a test) in the same change that builds loading such a
   plugin. If that check is ever not possible, the one-app logout must call
   `clearHostState(app)` instead.
+- **Reads and receipts say their block in the browser host too** (host.ts, as
+  `rust/clpsi/src/driver.rs`): `host.read` answers the bytes with the node's `Psibase-Block`
+  and `Psibase-Block-Id`; `host.read_at(query, block)` asks again while the node answers below
+  that block (34 times, 300 ms apart, about 10 s; then the answer is given as it is and its
+  stamp says so); `query`, `read` and `read_at` are never answered below the block of the
+  session's own last applied transaction; `Applied.block` is `Psibase-In-Block` of the
+  push's reply, else that reply's stamp + 1 (read where the legacy `transact` plugin's push
+  is answered: `Supervisor.pushAnswered`). A host service this host does not have is refused
+  as `no such method: <name>`, the one form a plugin recognises
+  (`Error::is_unknown_method`), in the browser host and in the broker's own arm.
 - **Consent step one (on head since 806d30335, 2 December 2026; the plugins' side and the standing-permission steps since dbf0298eb):** the check above in
   host.ts, frame.ts and `Supervisor.hostSubmit`; the host's record of vouches; the broker's
   `under`, `fuel`, `vouch` / `unvouch`; in the browser the broker asks the fuel app's plugin,

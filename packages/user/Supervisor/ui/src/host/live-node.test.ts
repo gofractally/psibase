@@ -49,6 +49,15 @@ describe.skipIf(!live)("the host against a node", () => {
                 if (!res.ok) throw new Error(`refused: the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`);
                 return new Uint8Array(await res.arrayBuffer());
             },
+            read: async (app, contentType, body) => {
+                const res = await fetch(sibling(app, "/graphql"), {
+                    method: "POST",
+                    headers: { "Content-Type": contentType, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                    body: body as BodyInit,
+                });
+                if (!res.ok) throw new Error(`refused: the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`);
+                return { body: new Uint8Array(await res.arrayBuffer()), block: Number(res.headers.get("Psibase-Block") ?? 0) || 0, id: res.headers.get("Psibase-Block-Id") ?? "" };
+            },
             stamped: async () => {
                 throw new Error("host: this test asks nothing of its own");
             },

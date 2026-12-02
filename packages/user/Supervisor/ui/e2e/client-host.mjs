@@ -199,6 +199,9 @@ context.on("request", (request) => {
         .then(async (response) => {
             const trace = await response?.json().catch(() => undefined);
             entry.error = trace?.error ?? null;
+            // What the node said of the block, as the browser's network layer saw it (a page reads only what is exposed).
+            const headers = response?.headers() ?? {};
+            entry.node = { inBlock: headers["psibase-in-block"], block: headers["psibase-block"], exposed: headers["access-control-expose-headers"] };
             entry.status = response?.status() ?? 0;
         })
         .catch(() => (entry.status = 0));
@@ -314,6 +317,12 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
         window.plugin.call("send", { token: 1, to: "prod", amount: "1.5000", memo: "from the browser host", require_ack: false }),
     );
     expect(receipt && typeof receipt === "object", `the receipt is ${JSON.stringify(receipt)}`);
+    // THE RECEIPT NAMES ITS BLOCK (the node's word for the block the transaction is in), and a read
+    // made right after it is of that block or later: the session never reads below its own write.
+    expect(Number.isInteger(receipt.block) && receipt.block > 0, `the receipt names no block: ${JSON.stringify(receipt)}`);
+    const after = await page.evaluate(() => window.plugin.call("history", { token: 1, page: window.page1.page }));
+    expect(Number.isInteger(after.block) && after.block >= receipt.block, `a read made after the write is of block ${after.block}, the write is in block ${receipt.block}`);
+    expect(after.edges.length > 0, "the history read after the write does not have it");
     await page.waitForFunction(
         () => window.events.some((e) => e.name === "balance_changed" && e.args.balance.token.id === 1 && e.args.balance.amount === "98.5000"),
         null,
@@ -322,6 +331,10 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
     expect(psi?.amount === "98.5000", `PSI is ${psi?.amount}`);
+    // Which of the node's two words the block came from, as the signing frame said it.
+    const source = log.map((l) => /the pushed transaction's block is \d+ \(([^)]+)\)/.exec(l)?.[1]).filter(Boolean).pop();
+    const node = pushes.at(-1)?.node;
+    return `applied in block ${receipt.block}${source ? ` (from ${source})` : ""}; the node's reply to the push: Psibase-In-Block ${node?.inBlock ?? "absent"}, Psibase-Block ${node?.block ?? "absent"}, exposed to a page: ${node?.exposed ?? "nothing"}; the history read right after it is of block ${after.block}`;
 });
 
 await step("that first transaction, and only it, loaded the legacy path into the host-only frame (the key store signs)", async () => {

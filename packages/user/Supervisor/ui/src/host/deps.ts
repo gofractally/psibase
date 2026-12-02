@@ -6,7 +6,7 @@
 import { accountNumber } from "../sign-in/account-keys";
 import { socketCodec } from "./codec";
 import { failure } from "./events";
-import type { HostDeps, SubmitRequest } from "./host";
+import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbVouches, memoryVouches } from "./vouches";
 import { compileResponse } from "./wasm-module";
@@ -21,7 +21,7 @@ export type Environment = {
     /** The address of `path` at `app`'s host on this network. */
     sibling(app: string, path: string): string;
     /** Signs and pushes: only a document of the supervisor's origin can. */
-    submit(request: SubmitRequest): Promise<{ id: string }>;
+    submit(request: SubmitRequest): Promise<Submitted>;
     /** The node no longer takes the token. */
     refused?(): void;
     log(line: string): void;
@@ -57,8 +57,14 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         if (!res.ok)
             throw new Error(failure("refused", `the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`));
         // The block the answer is as of, where the node says it (gofractally/psibase#2357).
+        // (Both are exposed to a page of another origin by the node's Access-Control-Expose-Headers.)
         const block = Number(res.headers.get("Psibase-Block") ?? 0);
-        return { body: new Uint8Array(await res.arrayBuffer()), block: Number.isSafeInteger(block) && block > 0 ? block : 0 };
+        const id = res.headers.get("Psibase-Block-Id") ?? "";
+        return {
+            body: new Uint8Array(await res.arrayBuffer()),
+            block: Number.isSafeInteger(block) && block > 0 ? block : 0,
+            id: /^[0-9a-fA-F]{64}$/.test(id) ? id.toLowerCase() : "",
+        };
     };
     return {
         user,
@@ -73,6 +79,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             return res.ok ? res : undefined;
         },
         query: async (app, contentType, body) => (await post(app, contentType, body, true)).body,
+        read: (app, contentType, body) => post(app, contentType, body, true),
         // The host's own question (the network's name): a refusal of it fails that question and
         // does not put the user's sign-in in doubt (a guest without a token is refused it).
         stamped: (app, contentType, body) => post(app, contentType, body, false),

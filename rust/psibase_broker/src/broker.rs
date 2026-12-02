@@ -1221,7 +1221,8 @@ impl Broker {
                 }
                 self.hand_to_driver(call, tx.actions, false)
             }
-            other => Err(format!("the host has no service `{other}`")),
+            // (In the one form a plugin recognises: `Error::is_unknown_method`.)
+            other => Err(psibase_client_plugin::Error::unknown_method(other).message().to_string()),
         }
     }
 

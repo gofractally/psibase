@@ -71,7 +71,8 @@ export type Legacy = {
      * it (`under`, `fuel`, `confirm`): whoever signs makes THE CHECK
      * (consent.ts) itself, on what it is about to sign.
      */
-    submit(origin: string, user: string, transaction: HostTransaction): Promise<void>;
+    /** Resolves when applied, with the block the transaction is in (0: the node did not say). */
+    submit(origin: string, user: string, transaction: HostTransaction): Promise<{ block: number }>;
 };
 
 type Page = {
@@ -137,9 +138,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
         await checkSubmit(transaction, app, user, await chainIdPromise, await stores(origin, user));
-        await legacy.submit(origin, user, transaction);
-        // The key store does not say the transaction's id.
-        return { id: "" };
+        const { block } = await legacy.submit(origin, user, transaction);
+        // The key store does not say the transaction's id; the node said its block.
+        return { id: "", block };
     };
 
     /** The check's stores as a document of this origin has them. */
