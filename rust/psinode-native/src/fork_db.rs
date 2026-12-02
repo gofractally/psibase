@@ -1138,14 +1138,22 @@ impl ForkDb {
         };
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
+        let mut found = true;
         let id = if let Some(next) = db.kv_get::<Block, _>(DbId::BlockLog, &num.wrapping_add(1))? {
             next.header.previous
         } else if let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &num)? {
             BlockInfo::new(block.header).blockId
         } else {
+            found = false;
             Checksum256::default()
         };
-        if num < self.commit_index && id != Checksum256::default() {
+        // (`found`, not "the id is not zero": block 1, the state before
+        // genesis, has the zero id, and it is what a peer that synced from
+        // genesis and never sent a block is at (`last_received`). Without
+        // this every new head unpacked the genesis block once per such
+        // peer: 0.27 s per block on a producer with one C++ follower,
+        // measured; T23.)
+        if num < self.commit_index && found {
             let mut cache = self.block_id_cache.borrow_mut();
             if cache.len() >= 4096 {
                 cache.clear();

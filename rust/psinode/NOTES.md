@@ -2585,6 +2585,20 @@ Nothing beyond what a follower persists. In particular:
    `WasmProducerMessage` is not done (T28).
 8. `pkcs11-module` and `passphrase-file` are still read and reported: the
    node signs with software keys only.
+9. **The id of block 1 is cached** (`ForkDb::get_block_id`,
+   `../psinode-native/src/fork_db.rs`). A peer that synced from genesis
+   and never sent a block is at `last_received = (zero id, 1)`; at every
+   new head `on_fork_switch` asks for the common ancestor of that, which
+   reads block 2 from the block log and unpacks it to learn that block 1
+   is the zero id. Block 2 is the boot block: megabytes. Measured on a
+   Rust producer with one C++ follower (debug build): 0.27 s per block
+   between the commit and the block leaving, every block. The cache of
+   irreversible ids that the follower work added skipped exactly this id
+   (it took "zero" for "unknown"). With it cached the block leaves in the
+   millisecond of the commit. The C++ unpacks it each time
+   (`ForkDb.hpp`, `get_block_id`); a release build takes less, the cost
+   is there. Found because the delay made the window of "In the C++", 2,
+   wide enough to be hit by 2 of 16 SIGKILLs.
 
 ### Judgment calls (2026-12-02, nobody to ask)
 
@@ -2821,9 +2835,10 @@ that fork.
    `SnapshotRow` (`ForkDb.hpp:1818-1839`). A producer that stops between
    the write and the send finds its signature in the row after the
    restart and broadcasts nothing; with one producer the checkpoint then
-   stays unverified on every other node. Seen once in 12 SIGKILLs of the
-   Rust producer (the window is the rest of the handler; the C++ has the
-   same order of operations).
+   stays unverified on every other node. Seen in 2 of 16 SIGKILLs of the
+   Rust producer while that window was 0.27 s wide ("Different from the
+   C++", 9); it is the rest of the handler now, as in the C++, which has
+   the same order of operations.
 3. **After a restart a producer computes again the checksum of every
    block it still has a revision for** (its irreversible block is then
    the oldest of them; "In the C++", the node, above): a Rust producer

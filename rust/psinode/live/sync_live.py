@@ -1136,6 +1136,7 @@ class Live(cc.Capture):
             head_before = self.head(a)['blockNum']
             produced_before = self.produced(a)
             time.sleep(rng.uniform(0.0, 1.0))
+            killed_at = time.time()
             a.child.kill()
             a.child.wait()
             a.session.close()
@@ -1148,7 +1149,7 @@ class Live(cc.Capture):
             read_head = int(m.group(1)[:8], 16) if m else None
             last_produced = max(produced_before)
             self.step('blocks after kill %d' % i, lambda: self.wait_blocks(a, 3, timeout=60))
-            kills.append({'head_reported': head_before, 'last_produced': last_produced, 'read_head': read_head,
+            kills.append({'at': killed_at, 'head_reported': head_before, 'last_produced': last_produced, 'read_head': read_head,
                           'recovering': 'recovering' in text, 'restart_seconds': round(restarted, 1)})
             self.check(read_head is not None and read_head >= head_before,
                        'SIGKILL %d mid-production: the restart read head %s (last head reported over HTTP %d, last block it logged as produced %d), %s, and it produces again'
@@ -1224,7 +1225,15 @@ class Live(cc.Capture):
             # a block that was produced while the node was connected.
             calculated = set(int(i[:8], 16) for i in re.findall(r'Calculating state checksum ([0-9A-F]{64})', log))
             verified_ids = set(int(i[:8], 16) for i in re.findall(r'Verified state checksum ([0-9A-F]{64})', log))
-            since = 0 if n is b else want + 2
+            # For x: from the first checkpoint it verified on (it was
+            # connected by then), which must be within a few blocks of its
+            # start.
+            if n is b:
+                since = 0
+            else:
+                since = min(verified_ids) if verified_ids else 0
+                self.check(verified_ids and since <= want + 8,
+                           'C++ node %s verified its first signed checkpoint at block %s (it was started when the producer was at %d)' % (n.hostname, since, want))
             unverified = sorted(h for h in calculated - verified_ids if h >= since)
             # A producer that is killed after it stored its signature of a
             # checkpoint and before the message left never sends it: after
@@ -1247,7 +1256,18 @@ class Live(cc.Capture):
                           '' if not unverified else ' EXCEPT %s' % unverified[:6]))
             self.report.setdefault('checksums', {})[n.hostname] = {'computed': computed, 'verified': verified}
             p2p = [line for line in complaints[n.hostname] if '[p2p]' in line or '[peer ' in line or '[consensus]' in line or '[block]' in line or '[chain]' in line]
-            self.check(not p2p, 'C++ node %s logged nothing above info about a peer, a block or consensus (%d lines above info in all)' % (n.hostname, len(complaints[n.hostname])))
+            # The producer was killed with SIGKILL: a C++ node that was
+            # writing to it at that moment says so.
+            def at_a_kill(line):
+                m = re.match(r'\[(\S+)\]', line)
+                t = parse_time(m.group(1)) if m else None
+                return (t is not None and re.search(r'Broken pipe|Connection reset|End of file', line)
+                        and any(abs(t - k['at']) < 3 for k in kills))
+            lost_link = [line for line in p2p if at_a_kill(line)]
+            p2p = [line for line in p2p if line not in lost_link]
+            self.check(not p2p, 'C++ node %s logged nothing above info about a peer, a block or consensus (%d lines above info in all%s)'
+                       % (n.hostname, len(complaints[n.hostname]),
+                          '' if not lost_link else '; %d of them the connection that broke when the producer was killed: %s' % (len(lost_link), lost_link[0][-40:])))
             for line in complaints[n.hostname][:6]:
                 self.note('%s: %s' % (n.hostname, line[:260]))
         self.report['rs_producer'] = {

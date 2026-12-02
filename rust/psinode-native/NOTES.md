@@ -879,3 +879,10 @@ caller sets the `auxConsensusData` of the stored block with
 `set_produced_block_data`); `push_transaction` never defers (no
 `deferUncompiledCode`); UI events of the produced block are not kept.
 How it is driven, and every result: `../psinode/NOTES.md`, "Production".
+
+`get_block_id` (not production, changed with it): the cache of
+irreversible block ids now also holds block 1, whose id is zero; it used
+to take a zero id for "not found" and read and unpacked block 2 (the boot
+block) at every call for block 1, which a node serving a peer that synced
+from genesis makes at every new head. `../psinode/NOTES.md`, "Production",
+"Different from the C++", 9.
