@@ -206,7 +206,7 @@ await step("a proof: the page says plainly that a browser's host refuses it toda
     await until("#proof-progress", "Not published");
     const said = await text("#proof-progress");
     expect(!/already credited/.test(said), `the transaction reached the chain: ${said}`);
-    expect(/evidence|no such|not known|unknown/i.test(said), `the refusal does not say it is the host's: ${said}`);
+    expect(/evidence|no method|no such/i.test(said), `the refusal does not say it is the host's: ${said}`);
     const own = requests.filter((u) => new URL(u).host === `ethbridge.${root}`);
     expect(own.length === 0, `the page asked its service for ${own.join(" ")}`);
     return said.slice(0, 200);
