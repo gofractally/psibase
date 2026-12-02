@@ -531,10 +531,11 @@ namespace psibase
       }
 
       // Returns false if the write was consumed and must not be stored.
-      bool verifyWriteSession(TransactionContext& context,
-                              std::span<const char>  key,
-                              std::span<const char>  value)
+      bool verifyWriteSession(NativeFunctions&      self,
+                              std::span<const char> key,
+                              std::span<const char> value)
       {
+         auto& context = self.transactionContext;
          NativeTableNum table;
          check(key.size() >= sizeof(table), "Unrecognized key in nativeSession");
          table = nativeTableOf(key);
@@ -551,6 +552,14 @@ namespace psibase
          else if (table == socketIdentityTable)
          {
             applySocketIdentity(context, key, value);
+            return false;
+         }
+         else if (table == runOriginTable)
+         {
+            // A run posted for an account: taken from x-run's code only
+            applyRunOrigin(context.blockContext.systemContext.usage.get(),
+                           context.blockContext.db, self.code.codeNum,
+                           (self.code.flags & ExecutionContext::isLocal) != 0, key, value);
             return false;
          }
          else
@@ -1030,7 +1039,7 @@ namespace psibase
              }
              else if (bucketDb == DbId::nativeSession)
              {
-                if (!verifyWriteSession(transactionContext, fullKey,
+                if (!verifyWriteSession(*this, fullKey,
                                         {value.data(), value.size()}))
                    return;
              }

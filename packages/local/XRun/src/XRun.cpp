@@ -38,6 +38,22 @@ std::uint64_t XRun::post(RunMode mode, Action action, MicroSeconds maxTime, Meth
    return row.id;
 }
 
+std::uint64_t XRun::postFor(AccountNumber account,
+                            RunMode       mode,
+                            Action        action,
+                            MicroSeconds  maxTime,
+                            MethodNumber  callback)
+{
+   // Who may point a run's cost at an account: whoever may post (post
+   // checks it, for the same sender). Native refuses the row below from
+   // any code but this service's.
+   auto id = post(mode, std::move(action), maxTime, callback);
+   // Consumed by native: it sets the origin of run `id`, whose row post
+   // has just written, and aborts if the account is not one.
+   Native::session().open<RunOriginTable>().put(RunOriginRow{id, account});
+   return id;
+}
+
 std::uint64_t XRun::verify(Checksum256       transactionHash,
                            psibase::Claim    claim,
                            std::vector<char> proof,

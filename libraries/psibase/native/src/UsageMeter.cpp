@@ -2,11 +2,13 @@
 
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
+#include <psibase/serviceEntry.hpp>
 
 #include <psio/key.hpp>
 #include <psio/pssz.hpp>
 
 #include <algorithm>
+#include <cstring>
 
 namespace psibase
 {
@@ -507,5 +509,32 @@ namespace psibase
              UsageIdentity::resolve(endpoint_, forwardedFor(headers), proxies), forwarded_);
       }
       return forwarded_;
+   }
+
+   void applyRunOrigin(UsageMeter*           meter,
+                       Database&             db,
+                       AccountNumber         writer,
+                       bool                  writerIsLocal,
+                       std::span<const char> key,
+                       std::span<const char> value)
+   {
+      check(writerIsLocal && writer == runServiceNum,
+            "Only x-run may say which account a run is posted for");
+      check(psio::validate_strict<RunOriginRow>(psio::pssz{}, value).ok(),
+            "RunOriginRow has invalid format");
+      auto row      = psio::from_pssz<RunOriginRow>(psio::trusted{value});
+      auto expected = psio::to_key(row.key());
+      check(key.size() == expected.size() &&
+                !std::memcmp(key.data(), expected.data(), key.size()),
+            "RunOriginRow has incorrect key");
+      // An account: a number that is the number of a name, and that name
+      auto identity = UsageIdentity::account(row.account);
+      check(isValid(identity) && AccountNumber{std::string_view{identity.id}} == row.account,
+            "RunOriginRow does not name an account");
+      check(db.kvGetRaw(DbId::nativeSubjective, psio::to_key(runKey(row.run))).has_value(),
+            "RunOriginRow names a run that does not exist");
+      if (!meter || !meter->enabled())
+         return;
+      meter->setRunOrigin(row.run, meter->find(identity));
    }
 }  // namespace psibase
