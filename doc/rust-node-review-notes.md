@@ -19,8 +19,12 @@ consensus rule as the network runs it, or needs your decision.
    set by native frame size, which differs between x86-64 and arm64, and by
    one frame between two builds of the same engine on one machine. A
    transaction that recurses to just that depth succeeds on one node and
-   fails on another. Measured on arm64 only. The fix is in psizam's parser
-   and is a consensus change. (`rust/psinode-admission/NOTES.md` 5.1,
+   fails on another. **Measured on both architectures (2026-12-02):** the
+   same module and call overflow at depth 16,980 on arm64 and 16,844 on
+   x86-64 for the large shape, and at 190,649 against 174,762 (8.3% apart)
+   for the small one. A function whose stack cost is counted correctly
+   overflows at the same depth on both. The fix is in psizam's parser and is
+   a consensus change. (`rust/psinode-admission/NOTES.md` 5.1,
    `rust/psinode-vm/NOTES.md`.)
 2. **psizam admits `br_table`s the engine cannot compile.** Only the default
    label's operand types are checked. Such a module passes admission and then
@@ -62,7 +66,15 @@ consensus rule as the network runs it, or needs your decision.
 
 ## Not verified anywhere yet
 
-- x86-64 and Linux: everything so far ran on arm64 macOS only.
+- x86-64 Linux was run once (2026-12-02, psiber.net, g++ 15.2 and clang 20):
+  psitri's Rust tests at main 5b3c56cf (96 pass, the 64-byte cache-line
+  layout read and written in both directions with the C++), the admission
+  crate (recorded and live against the C++ built there: no difference), the
+  message codec and fixtures, and the VM cases (float, SIMD, relaxed SIMD
+  and arithmetic identical to arm64; only the native-stack depths above
+  differ). Work after those commits has run on arm64 macOS only.
+- A store written on one cache-line size is refused on the other with an
+  "incompatible version" message (as in the C++); nothing converts one.
 - That Rust rejects exactly the malformed peer frames the C++ rejects.
 - Agreement of the VM layer with a running `psinode` (it is compared with a
   reference tool built from the same C++ sources and the same engine library).

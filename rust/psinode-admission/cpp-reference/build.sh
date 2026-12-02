@@ -115,7 +115,7 @@ flags=(-O2 -DNDEBUG -std=gnu++23 -fbracket-depth=1024 ${sanitize[@]+"${sanitize[
 # Every symbol the two objects leave undefined that is not the C or C++
 # runtime's: defined here to abort, so that reaching one is loud.
 nm -g "$out/PsizamPolicy.o" "$out/admission_reference.o" | sed -n 's/^[0-9a-f]* [TSDB] //p' | sort -u >"$out/defined.txt"
-nm -u "$out/PsizamPolicy.o" "$out/admission_reference.o" | sed -n 's/^ *U //p; /^__Z/p' | grep '^__Z' | sort -u >"$out/undefined.txt"
+nm -u "$out/PsizamPolicy.o" "$out/admission_reference.o" | sed -n 's/^ *U //p; /^__*Z/p' | grep -E '^__?Z' | sort -u >"$out/undefined.txt"
 {
    echo '#include <stdio.h>'
    echo '#include <stdlib.h>'
