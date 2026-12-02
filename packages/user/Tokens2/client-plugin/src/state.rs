@@ -110,6 +110,40 @@ pub struct Watched {
 }
 table!(Watched, persistent, u32, |row| row.token);
 
+/// A token the user owns, or is offered the ownership of. Kept current by
+/// reading the service's list again when a token's details change, when
+/// the wallet took a movement, and after the user's own commands. (The
+/// service emits no event for a change of owner made elsewhere: that is
+/// seen at the next of those.)
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Owned {
+    pub token_id: u32,
+    pub info: api::TokenInfo,
+    pub ownership_pending: bool,
+    /// The NFT that carries the ownership.
+    pub nft: u32,
+}
+table!(Owned, transient, u32, |row| row.token_id);
+
+/// A standing permission: the legacy plugin's `Permission` (its rules are
+/// `standing.rs`, reused), packed. Kept by the host, for this device and
+/// this user: the chain holds nothing of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct StandingRow {
+    pub app: String,
+    pub token_id: u32,
+    pub permission: Vec<u8>,
+}
+table!(StandingRow as "Standing", persistent, (String, u32), |row| (row.app.clone(), row.token_id));
+
+/// An app the user was asked about reading their balances, and the answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Reader {
+    pub app: String,
+    pub allowed: bool,
+}
+table!(Reader, persistent, String, |row| row.app.clone());
+
 // ---------------------------------------------------------------------
 // What is held outside the tables: the fold's own state
 
@@ -126,6 +160,12 @@ struct State {
     synced: Signal,
     open_requests: u32,
     next_request: u64,
+    /// The owned tokens are to be read again.
+    owned_stale: bool,
+    /// They were read at least once.
+    owned_read: bool,
+    /// The user owns more tokens than the first page, which the table holds.
+    owned_more: bool,
 }
 
 thread_local! {
@@ -268,6 +308,15 @@ async fn publish(block: u32) -> Result<()> {
             api::TokenInfo { id, ..api::TokenInfo::default() }
         })
     };
+    // A token's details changed, or the wallet took a movement: what the
+    // user owns may have, and so may the history.
+    let moved = (old.since, old.moves) != (new.since, new.moves);
+    if !tokens_changed.is_empty() || moved {
+        STATE.with(|s| s.borrow_mut().owned_stale = true);
+    }
+    if moved && old.block != 0 {
+        emit().history_changed(new.since, new.moves);
+    }
     for token in tokens_changed {
         emit().token_changed(token.info);
     }
@@ -349,10 +398,29 @@ async fn follow(answered: &mut bool) -> Result<String> {
         match &update.answer {
             Some(answer) => {
                 *answered = true;
+                // The answer is the service's bytes; that they are JSON is
+                // `logic`'s to know (the one module of query text and parsing).
+                let answer = std::str::from_utf8(answer).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?;
                 let view = logic::view_from_snapshot(answer, me, update.block, &watch)?;
-                STATE.with(|s| s.borrow_mut().view = Some(view));
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.view = Some(view);
+                    s.owned_stale = true;
+                });
             }
             None => {
+                // What somebody else did that concerns the user, in words,
+                // from the events as they are (before they are folded in:
+                // a view forgets a token nothing mentions any more).
+                let told = STATE.with(|s| match s.borrow().view.as_ref() {
+                    Some(view) => logic::block_events(view, update.block, &update.events)
+                        .map(|events| logic::notices(me, &logic::precisions(view), &events))
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                });
+                for notice in told {
+                    emit().notice(if notice.text.is_empty() { notice.title } else { format!("{}: {}", notice.title, notice.text) });
+                }
                 let complete = STATE.with(|s| match s.borrow_mut().view.as_mut() {
                     Some(view) => logic::apply_bodies(view, update.block, &update.events),
                     None => true,
@@ -365,6 +433,19 @@ async fn follow(answered: &mut bool) -> Result<String> {
         supply_missing().await?;
         let block = STATE.with(|s| s.borrow().view.as_ref().map_or(update.block, |v| v.block));
         publish(block).await?;
+        if STATE.with(|s| std::mem::take(&mut s.borrow_mut().owned_stale)) {
+            // Not the wallet's own state, and a query of its own: read in
+            // a task of its own, so that the events that follow are not
+            // kept waiting for it. A failure is tried again at the next
+            // change and does not end the subscription.
+            pcp::spawn(async {
+                if let Err(error) = refresh_owned().await {
+                    pcp::log(&format!("the owned tokens could not be read: {error}"));
+                    STATE.with(|s| s.borrow_mut().owned_stale = true);
+                }
+                Ok(())
+            });
+        }
     }
     Ok("the subscription ended".to_string())
 }
@@ -382,7 +463,20 @@ async fn keep_current() -> Result<()> {
             Ok(reason) => reason,
             Err(error) => error.to_string(),
         };
-        if !answered {
+        let (kind, text) = pcp::failure_parts(&reason);
+        let (kind, text) = (kind.to_string(), text.to_string());
+        // How the stream ended is the node's own word (the host passes it
+        // on). `no-place`: the node answered and sends no events: what was
+        // read stands and is shown, as a snapshot. Anything else: what is
+        // held can no longer be trusted to be complete.
+        let status = if kind == pcp::kind::NO_PLACE && answered { sync::ANSWERED } else { sync::STALE };
+        let of_the_connection =
+            [pcp::kind::NO_PLACE, pcp::kind::LOST, pcp::kind::TOO_SLOW, pcp::kind::RESET, pcp::kind::HOST].contains(&kind.as_str());
+        if !answered && !of_the_connection {
+            // The node refused the query itself: asking again at once
+            // would be refused again. (After a lost connection or a full
+            // node there is NO pause here: the host holds the next
+            // subscription until the node can be asked, for every plugin.)
             pcp::log(&format!("the wallet could not be read: {reason}"));
             host::sleep(3_000).await?;
         }
@@ -390,19 +484,23 @@ async fn keep_current() -> Result<()> {
             let mut s = s.borrow_mut();
             // Before the first answer there is nothing to call stale.
             if s.view.is_some() {
-                s.status = sync::STALE;
+                s.status = status;
             }
-            s.reason = reason.clone();
+            s.reason = text.clone();
             s.view.is_some()
         });
         if had_view {
             if let Some(mut row) = Table::<Sync>::new().get(&0).await? {
-                row.status = sync::STALE.to_string();
-                row.reason = reason.clone();
+                row.status = status.to_string();
+                row.reason = text.clone();
                 Table::<Sync>::new().put(&row).await?;
             }
         }
-        emit().stale(reason);
+        if status == sync::ANSWERED {
+            emit().answered(block(), text);
+        } else {
+            emit().stale(text);
+        }
     }
 }
 
@@ -464,6 +562,11 @@ pub fn summary() -> api::Summary {
             waiting_from_me: from_me,
             held_for_me: held,
             open_requests: s.open_requests,
+            // The tables hold the first page of each list: where the
+            // service said there are more, the counts are of that page.
+            more_balances: s.shown.as_ref().map_or(false, |w| w.more_balances),
+            more_waiting: s.shown.as_ref().map_or(false, |w| w.more_pending),
+            more_held: s.shown.as_ref().map_or(false, |w| w.more_held),
         }
     })
 }
@@ -516,6 +619,7 @@ pub async fn request_asked(what: String) -> Result<api::Request> {
         error: String::new(),
         transaction: String::new(),
         at: pcp::now_ms(),
+        kind: String::new(),
     };
     Table::<RequestRow>::new().put(&RequestRow::of(request.clone())).await?;
     emit().request_changed(request.clone());
@@ -531,7 +635,8 @@ pub async fn request_done(mut request: api::Request, outcome: &Result<host::Appl
         }
         Err(error) => {
             request.status = api::status::FAILED.to_string();
-            request.error = error.to_string();
+            request.error = error.text().to_string();
+            request.kind = error.kind().to_string();
         }
     }
     STATE.with(|s| {
@@ -540,5 +645,124 @@ pub async fn request_done(mut request: api::Request, outcome: &Result<host::Appl
     });
     Table::<RequestRow>::new().put(&RequestRow::of(request.clone())).await?;
     emit().request_changed(request);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Owned tokens
+
+async fn all_rows<R: pcp::Row + Clone>() -> Result<Vec<R>> {
+    let mut rows = Vec::new();
+    let mut page = Page::first(pcp::page::MAX_PAGE);
+    loop {
+        let got = Table::<R>::new().range(page).await?;
+        rows.extend(got.nodes().cloned());
+        if !got.page_info.has_next_page || rows.len() >= 10_000 {
+            return Ok(rows);
+        }
+        page = Page::after(pcp::page::MAX_PAGE, got.page_info.end_cursor);
+    }
+}
+
+/// Reads the tokens the user owns (or is offered) from the node and brings
+/// the `Owned` table to it. True if anything changed (and the views were
+/// told).
+pub async fn refresh_owned() -> Result<bool> {
+    let user = host::user();
+    if user.is_empty() {
+        return Ok(false);
+    }
+    // The first page: what the table holds. What is after it is read
+    // from the node when a view asks for it (`owned_page`).
+    let answer = host::query(logic::owned_tokens_query(&user)?).await?;
+    let page = logic::owned_page_from_json(&answer)?;
+    let new = keyed(page.tokens.into_iter().map(owned_row));
+    let old = keyed(all_rows::<Owned>().await?.into_iter());
+    let more_changed = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.owned_read = true;
+        std::mem::replace(&mut s.owned_more, page.more) != page.more
+    });
+    let (batch, changed, gone) = changes(Batch::new(), &old, &new);
+    if changed.is_empty() && gone.is_empty() {
+        if more_changed {
+            emit().owned_changed();
+        }
+        return Ok(false);
+    }
+    batch.commit().await?;
+    emit().owned_changed();
+    Ok(true)
+}
+
+fn owned_row(owned: logic::OwnedToken) -> Owned {
+    Owned {
+        token_id: owned.id,
+        info: token_info(&logic::token_details(owned.id, &owned.info)),
+        ownership_pending: owned.ownership_pending,
+        nft: owned.info.nft,
+    }
+}
+
+/// Whether the user owns more tokens than the table holds.
+pub fn owned_more() -> bool {
+    STATE.with(|s| s.borrow().owned_more)
+}
+
+/// A page of the owned tokens after the token `after`, from the node: a
+/// read at a block, not kept.
+pub async fn owned_page(first: usize, after: &str) -> Result<(Vec<Owned>, bool)> {
+    let answer = host::query(logic::owned_tokens_page_query(&host::user(), first as u32, after)?).await?;
+    let page = logic::owned_page_from_json(&answer)?;
+    Ok((page.tokens.into_iter().map(owned_row).collect(), page.more))
+}
+
+/// Whether the service said the user has more rows of a list than the
+/// tables hold.
+pub fn more_of(list: crate::pages::List) -> bool {
+    use crate::pages::List;
+    STATE.with(|s| {
+        s.borrow().shown.as_ref().map_or(false, |w| match list {
+            List::Holdings => w.more_balances,
+            List::HeldForMe => w.more_held,
+            List::WaitingForMe | List::WaitingFromMe => w.more_pending,
+        })
+    })
+}
+
+pub fn balance_of(line: &logic::BalanceLine) -> Balance {
+    balance_row(line)
+}
+pub fn waiting_of(line: &logic::PendingLine) -> Waiting {
+    waiting_row(line)
+}
+pub fn held_of(line: &logic::HeldLine) -> HeldRow {
+    held_row(line)
+}
+
+/// After a command of the issuer's: the list is read again, and once more
+/// a moment later if the node's answer did not have the change yet.
+pub async fn owned_after_command() {
+    for pause in [0, 400, 1200] {
+        if pause != 0 && host::sleep(pause).await.is_err() {
+            return;
+        }
+        if let Ok(true) = refresh_owned().await {
+            return;
+        }
+    }
+}
+
+/// Tells the views a standing permission was given, changed, used or
+/// taken back.
+pub fn permission_changed(app: &str, token: u32) {
+    emit().permission_changed(app.to_string(), token);
+}
+
+/// The owned tokens, read a first time if they were not yet.
+pub async fn owned_ready() -> Result<()> {
+    if !STATE.with(|s| s.borrow().owned_read) {
+        refresh_owned().await?;
+    }
     Ok(())
 }

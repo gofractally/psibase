@@ -23,7 +23,7 @@ mod node;
 mod reflect;
 mod screen;
 mod tui;
-mod vault;
+mod vaultd;
 mod wasm;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -32,7 +32,7 @@ use config::{Home, Session};
 use driver::{Driver, Unattended};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use vault::Vault;
+use vaultd::VaultClient;
 
 /// A line for the developer: what modules log, what the broker refused.
 /// To the file `$CLPSI_LOG`, if it is set (the terminal is the app's).
@@ -50,8 +50,9 @@ pub fn dev_log(line: &str) {
 struct Cli {
     #[command(flatten)]
     node: NodeOptions,
+    /// None: clpsi's home screen, the apps there are.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Args, Clone)]
@@ -117,7 +118,14 @@ enum Command {
         #[arg(long)]
         typescript: bool,
     },
-    /// Open an app, full screen
+    /// The apps that have a client plugin or a terminal view
+    Apps,
+    /// The vault process: the user's keys, in a process of their own
+    Vault {
+        #[command(subcommand)]
+        command: VaultCommand,
+    },
+    /// Open an app, full screen (no app: the home screen)
     Open(OpenArgs),
     /// `clpsi <app>` opens the app
     #[command(external_subcommand)]
@@ -126,7 +134,7 @@ enum Command {
 
 #[derive(Args)]
 struct OpenArgs {
-    app: String,
+    app: Option<String>,
     /// No terminal: play `--keys` and write the screen as text
     #[arg(long)]
     headless: bool,
@@ -139,6 +147,16 @@ struct OpenArgs {
     /// Approve transactions without the question (for --headless tests of other things)
     #[arg(long)]
     yes: bool,
+}
+
+#[derive(Subcommand)]
+enum VaultCommand {
+    /// Run the vault (clpsi starts it itself when a key is first needed)
+    Serve,
+    /// End it: every key is locked until its passphrase is given again
+    Stop,
+    /// Whether it runs
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -221,10 +239,14 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    match cli.command {
+    let Some(command) = cli.command else {
+        let args = OpenArgs { app: None, headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+        return open(&cli.node, args).await;
+    };
+    match command {
         Command::Key { command } => {
             let home = Home::locate()?;
-            let mut vault = vault::FileVault::new(&home);
+            let vault = VaultClient::new(&home);
             match command {
                 KeyCommand::Generate { name } => {
                     println!("{}", vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?.trim_end());
@@ -254,19 +276,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Login { account, key } => {
             let mut context = context(&cli.node)?;
             let key = key.unwrap_or_else(|| account.clone());
-            let mut vault = vault::FileVault::new(&context.home);
-            vault.public_key(&key).with_context(|| format!("`clpsi key import <file> --name {key}` first"))?;
-            vault.unlock(&key, &passphrase(&format!("The passphrase of the key `{key}`: "))?)?;
-            let user = psibase::AccountNumber::from_exact(&account).map_err(|_| anyhow!("not an account name: {account}"))?;
-            context.args.token = None;
-            let node = context.args.node()?;
-            let chain = node.chain_id().await.context("asking the node which network it is")?;
-            let token = node.login(user, |transaction| Ok(psio::to_pssz(&vault.sign(&key, transaction)?))).await?;
-            context.session.chain = Some(chain.clone());
-            context.session.user = Some(account.clone());
-            context.session.token = Some(token);
-            context.session.key = Some(key);
-            context.session.save(&context.home)?;
+            let chain = sign_in(&mut context, &account, &key).await?;
             println!("signed in as {account} on {} (network {}…)", context.args.api, &chain[..chain.len().min(16)]);
             Ok(())
         }
@@ -317,30 +327,122 @@ async fn run(cli: Cli) -> Result<()> {
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             reflect::session(&mut driver, &plugin).await
         }
+        Command::Vault { command } => {
+            let home = Home::locate()?;
+            match command {
+                VaultCommand::Serve => vaultd::serve(home).await,
+                VaultCommand::Stop => {
+                    println!("{}", if VaultClient::new(&home).stop() { "the vault process ended: its keys are locked" } else { "no vault process runs" });
+                    Ok(())
+                }
+                VaultCommand::Status => {
+                    let pid = std::fs::read_to_string(home.path("vault.pid")).unwrap_or_default();
+                    match VaultClient::new(&home).is_running() {
+                        true => println!("the vault process runs (pid {})", pid.trim()),
+                        false => println!("no vault process runs"),
+                    }
+                    Ok(())
+                }
+            }
+        }
+        Command::Apps => {
+            let mut context = context(&cli.node)?;
+            let driver = driver(&mut context).await?;
+            println!("{:<14} {:<14} {}", "APP", "CLIENT PLUGIN", "TERMINAL VIEW");
+            for app in driver.apps.candidates() {
+                let (plugin, view) = (driver.apps.has_plugin(&app), driver.apps.has_view(&app));
+                if plugin || view {
+                    println!("{app:<14} {:<14} {}", if plugin { "yes" } else { "-" }, if view { "yes: clpsi " .to_string() + &app } else { "-".to_string() });
+                }
+            }
+            Ok(())
+        }
         Command::Open(args) => open(&cli.node, args).await,
         Command::App(words) => {
             let Some(app) = words.first() else { bail!("which app?") };
             if words.len() > 1 {
                 bail!("`clpsi {app}` opens the app; for one command use `clpsi call {app} <method> [json]`");
             }
-            let args = OpenArgs { app: app.clone(), headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+            let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false };
             open(&cli.node, args).await
         }
     }
 }
 
+/// Signs in: the node gives a token for a signed `loginSys`; remembered.
+/// Returns the network's id.
+async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<String> {
+    let vault = VaultClient::new(&context.home);
+    vault.public_key(key).with_context(|| format!("`clpsi key import <file> --name {key}` first"))?;
+    // The vault process keeps a key unlocked for the clpsi that come
+    // after: the passphrase is asked for when it is locked.
+    if !vault.is_unlocked(key) {
+        vault.unlock(key, &passphrase(&format!("The passphrase of the key `{key}`: "))?)?;
+    }
+    let user = psibase::AccountNumber::from_exact(account).map_err(|_| anyhow!("not an account name: {account}"))?;
+    context.args.token = None;
+    let node = context.args.node()?;
+    let chain = node.chain_id().await.context("asking the node which network it is")?;
+    // Signing in is the host's own act (no plugin, no view is part of
+    // it): clpsi asks the vault itself for this one signature.
+    let token = node
+        .login(user, |transaction| {
+            let (packed, digest) = vault.prepare(key, transaction)?;
+            Ok(VaultClient::assemble(packed, vault.sign_digest(key, &digest)?))
+        })
+        .await?;
+    context.session.chain = Some(chain.clone());
+    context.session.user = Some(account.to_string());
+    context.session.token = Some(token.clone());
+    context.session.key = Some(key.to_string());
+    context.session.save(&context.home)?;
+    context.args.token = Some(token);
+    Ok(chain)
+}
+
 async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     let mut context = context(options)?;
-    let mut driver = driver(&mut context).await?;
-    let network = context.args.node()?.root_host().to_string();
-    if args.yes {
-        driver.unattended = Some(Unattended { approve: true });
-    }
-    if args.headless {
-        let (cols, rows) = args.size.split_once('x').ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
-        tui::headless(driver, &args.app, &network, (cols.parse()?, rows.parse()?), &args.keys).await
-    } else {
-        tui::interactive(driver, &args.app, &network).await
+    // One session is one user. Being somebody else (the home screen's `u`,
+    // or a view asking the client) ends it and starts another: a new
+    // broker, and new instances of every plugin and view.
+    loop {
+        let mut driver = driver(&mut context).await?;
+        let network = context.args.node()?.root_host().to_string();
+        if args.yes {
+            driver.unattended = Some(Unattended { approve: true });
+        }
+        // The apps the home screen lists: those with a terminal view.
+        let available: Vec<String> = match &args.app {
+            Some(_) => Vec::new(),
+            None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
+        };
+        let outcome = if args.headless {
+            let (cols, rows) = args.size.split_once('x').ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
+            tui::headless(driver, args.app.as_deref(), available, &network, (cols.parse()?, rows.parse()?), &args.keys).await?
+        } else {
+            tui::interactive(driver, args.app.as_deref(), available, &network).await?
+        };
+        match outcome {
+            tui::Outcome::Quit => return Ok(()),
+            tui::Outcome::Switch(Some(account)) => {
+                // The terminal is the user's again here: the passphrase is
+                // asked on it, as `clpsi login` asks.
+                sign_in(&mut context, &account, &account).await?;
+                eprintln!("signed in as {account}");
+            }
+            tui::Outcome::Switch(None) => {
+                context.session.user = None;
+                context.session.token = None;
+                context.session.key = None;
+                context.session.save(&context.home)?;
+                context.args.token = None;
+                eprintln!("signed out");
+            }
+        }
+        if args.headless {
+            // A script's keys were for the session that ended.
+            return Ok(());
+        }
     }
 }
 

@@ -1,0 +1,11 @@
+[package]
+name = "profiles-client-api"
+description = "The interface of the profiles service's client plugin: a profile for other apps (with the user's permission), and the user's own"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

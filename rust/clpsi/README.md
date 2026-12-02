@@ -10,6 +10,8 @@ network, the user's keys and the terminal.
 ```sh
 clpsi -a https://psibase.example key import alice.pem --name alice   # into the vault, under a passphrase
 clpsi -a https://psibase.example login alice                         # the node gives a token; remembered
+clpsi                                                                # the home screen: your apps; open one, F1 comes back
+clpsi apps                                                           # which apps have a client plugin, a terminal view
 clpsi tokens2                                                        # the wallet, full screen
 clpsi describe tokens2                                               # methods, events, tables (from the module's schema)
 clpsi call tokens2 balances '{"page":{"first":10}}'                  # JSON in, JSON out
@@ -37,7 +39,7 @@ what modules log.
 | `driver.rs` | the host's services behind the broker: GraphQL of the plugin's own service, subscriptions on the event socket, transactions, questions, persistent tables, the screen |
 | `events.rs` | the one event socket (`x-events`): queries answered at a block and followed by events; reset, gap, 1013, 1008 and reconnecting; the chain's head for tapos |
 | `node.rs` | HTTP (sign-in, queries, push, an app's files) and the WebSocket, over TLS or a unix socket |
-| `vault.rs` | the vault: a narrow trait, one back end (passphrase-encrypted key files) |
+| `vaultd.rs` | the vault as its own security domain: `clpsi vault serve`, a process that runs `vault.wasm` (`../psibase_vault`: no imports at all) and keeps the key files; and clpsi's side of the unix socket to it |
 | `screen.rs` | what is on the terminal: clpsi's frame around the view's region, questions, the reserved colour |
 | `tui.rs` | the terminal itself (crossterm), and the headless mode |
 | `reflect.rs` | `call`, `describe` (`--typescript`: the types a web view is checked with), `session`: a plugin with no view, by its schema |
@@ -72,6 +74,122 @@ wallet through the headless mode. It is not wired into ctest.
 now, then a line `----`), `colours` (write where the reserved colour is).
 The final screen is always written.
 
+## Every message crosses the broker
+
+Views, client plugins, the host's services and the vault are all
+addressees of the broker (`psibase_broker`); clpsi only instantiates
+modules, carries bytes, and does the I/O the broker hands it:
+
+| From | To | How it crosses the broker |
+|---|---|---|
+| a view | its own app's plugin | an envelope the view sent; routed, stamped, refused for any other app |
+| a plugin | another plugin, its views | the same |
+| a plugin or view | a host service | comes out of `Broker::pump` as a `HostCall`; clpsi answers with `host_reply`. Transactions (`submit`, `tx_*`), `present` and `dismiss` are decided in the broker before clpsi sees them |
+| the terminal | a view (keys, mouse, size, `present`) | `Broker::notify` |
+| `clpsi call` | a plugin | `Broker::request_as`, as the app's own view |
+| a plugin's events | clpsi (JSON for `session`, a notice for the frame) | `Broker::take_outside` |
+| clpsi | the vault | only a digest `Broker::sign` released: for a transaction the broker handed out, once |
+
+There is no path that carries a message to a module or between modules
+outside it. What clpsi does WITHOUT the broker is its own, with no module
+involved: signing in (`clpsi login`: one signature of a `loginSys` that is
+never broadcast, asked of the vault directly), the `key` commands, fetching
+modules, and drawing its frame, its home screen and its own questions.
+
+## The vault
+
+`rust/psibase_vault` is `vault.wasm`: generate, import, export, public
+key, unlock, sign a digest. It has NO imports; what it needs of the world
+(a key file's bytes, randomness) its host hands it in each request. clpsi
+runs it in a separate process (`clpsi vault serve`, started when a key is
+first needed, found beside the binary or by `$CLPSI_VAULT_WASM`) that owns
+the key files and listens on `~/.clpsi/vault.sock` (0600; the peer's user
+is checked). The process stays, like an agent, until it has been idle for
+`$CLPSI_VAULT_IDLE` seconds (900) or `clpsi vault stop`: a key is unlocked
+once and signs for every clpsi of the user after that. The passphrase is
+typed into clpsi's own question (or given in `$CLPSI_PASSPHRASE`) and goes
+over that socket; no plugin and no view is on its way. If the process ends
+the keys are locked: the next one starts locked and the passphrase is
+asked for again. A key's file is as before (PBKDF2-HMAC-SHA256,
+AES-256-GCM, JSON), so keys stay exportable and old files open. Keys are
+P-256 PEM; a secp256k1 WIF key is not taken by `vault.wasm` yet.
+
+No module can address the vault (`to: "vault"` is refused by the broker,
+for a plugin and for a view). A plugin's transaction reaches it as a
+digest, by `Broker::sign`.
+
+## One app asks another for the user's data
+
+Shown by the OTHER app's own view, not by clpsi: see `host::present` in
+`psibase_client_plugin` and "Asking the user about another app's data" in
+the design. clpsi's part: on the broker's `present` it brings that app's
+view to the front (starting it if need be), tells it which request, and
+turns its title bar to its reserved colour: "tokens2 is asking profiles for
+something of yours. You are now in profiles: it explains, you decide
+there." Keys go to that view. On `dismiss` it goes back to what was in
+front; `F1` leaves undecided. Where no terminal is open (`call`, `session`)
+nothing can be presented: the caller is told `needs-user` at once and the
+request waits in the other app.
+
+## A shell for all of a user's apps
+
+`clpsi` with no app opens its home screen: the apps that have a terminal
+view (asked of each candidate's site: those named with `--dev`, and
+tokens2, symbol, nft, sites; the chain keeps no list of such apps yet), and
+the accounts whose keys the vault holds. An app is opened by its row or
+its number; `F1` comes back to the home screen. Every app that was opened
+stays live behind the one in front: its plugin keeps its tables current,
+its view keeps its place. When a plugin in the background emits the event
+`notice(text)` (the convention for "the user would want to know": the
+wallet says "bob sent you 5.0000 PSI"), clpsi shows it on its title bar
+until that app is in front again.
+
+`u` on the home screen signs in as the next account of the vault, `o` signs
+out. One session is one user: the session ends, and another begins with a
+new broker and new instances of every plugin and view. A view asks for the
+same with the client's services (`term::ask_client()`): `identity()` (who,
+where, who else could be), `switch_to(account)`, `sign_out()`; and
+`file(path)`, the bytes of a file the user named (a view has no file
+system; at most 512 KiB, plain files only).
+
+## What a failure is
+
+A failure crosses every boundary as one text; where it has a kind the text
+begins with it (`psibase_client_plugin::kind`, `Error::kind()`,
+`Error::text()`): `declined` (the user said no), `chain` (the chain refused
+the transaction: the service's sentence), `unknown-outcome` (no word came
+back: it may still happen; the Request and the next reads say),
+`instance-ended`, `not-signed-in`, `host`. A subscription's end has one too:
+`no-place` (the node answered and sends no events: it is at its limit),
+`lost`, `too-slow`, `reset`. After `no-place` the wait before the node is
+asked again (30 to 60 s, spread) is clpsi's, for every plugin; a plugin
+subscribes again at once and is answered when the node can be asked.
+
+## JSON (`call`, `session`, `describe --typescript`)
+
+psio's interoperable form: bytes are one string of hex digits, a 64-bit
+integer is a string of digits (a number is accepted where it fits), an
+absent optional is `null`. A file goes in as hex (an icon: at most 32 KiB,
+the method's own limit); in the terminal view the user names a path and
+clpsi reads it.
+
+## Two clpsi at once, modules that change
+
+Two clpsi processes of one user on one machine are two brokers: two
+sockets, two instances of each plugin. What they share is the plugins'
+persistent tables: one file per chain, user and service, read again at
+each use and written whole, atomically, under a file lock, so a
+conditional write in one sees the other's. (The design's answer is one
+broker per user that other clpsi attach to; not built.)
+
+A module is fetched when an app is first opened in a run; what arrived
+must be a wasm module (a site that is a single-page app answers a missing
+`/client-plugin.wasm` with its index page: "this app's site has no ..."),
+and is kept by its hash. A running instance does not learn that its file
+changed on the chain: the next start of clpsi has the new one. (Asking the
+node for the hash at a notice, and starting the instance again, which
+rebuilds from the node, is what is needed.)
+
 ## When the user is asked
 
 Being signed in is the approval for what the user's own view asks its own
@@ -98,10 +216,16 @@ the request the opener was serving.
   with the `psibase` library). In the design that is the `transact` and
   `auth-sig` client plugins' work; a plugin can only name actions of its own
   service, so the rule "a plugin adds actions of its own service only" holds.
-- **The vault is in this process.** A separate process (and the OS keychain,
-  hardware) comes behind the same trait.
-- **What is signed is shown as `service.method` and the size of its
-  arguments**, not decoded by the service's schema.
+- **`host.ask` still carries two decisions about an app's data**: tokens2's
+  `request_permission` and `balances_of_user`. They are to become the same
+  redirect to the wallet's own view that profiles uses.
+- **Fuel is not refilled.** The legacy `transact` path tops up the user's
+  fuel before a transaction when it is low (`virtual-server`'s
+  `auto_fill_gas_tank`: a tokens2 transfer into `vserver.<user>`, type 2,
+  and `vserver.refresh_res`). clpsi adds nothing, so an account that only
+  ever uses clpsi runs dry in the end. It needs a `vserver` client plugin
+  that the broker asks to add to every transaction before it is signed
+  (and tokens2's `deposit_into` for the transfer).
 - **No hash to ask the node for**: a module is fetched each start; `cache/`
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.

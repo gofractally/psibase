@@ -52,7 +52,11 @@ impl Apps {
     fn bytes(&self, service: &str, file: &str) -> Result<Vec<u8>> {
         if let Some(dir) = self.dev.get(service) {
             let path = dir.join(file);
-            return std::fs::read(&path).with_context(|| format!("reading {}", path.display()));
+            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            if !bytes.starts_with(b"\0asm") {
+                anyhow::bail!("{} is not a wasm module", path.display());
+            }
+            return Ok(bytes);
         }
         let (args, service, path) = (self.node.clone(), service.to_string(), format!("/{file}"));
         let bytes = std::thread::spawn(move || -> Result<Vec<u8>> {
@@ -61,12 +65,41 @@ impl Apps {
         })
         .join()
         .map_err(|_| anyhow::anyhow!("the fetch failed"))??;
+        // A site that is a single-page app answers a path with no file
+        // with its index page and 200: what arrived must be a wasm module.
+        if !bytes.starts_with(b"\0asm") {
+            anyhow::bail!("the app's site has no /{file} (what it answered is not a wasm module)");
+        }
         let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         let cached = self.home.path(format!("cache/{hash}.wasm"));
         if !cached.exists() {
             let _ = write_private(&cached, &bytes);
         }
         Ok(bytes)
+    }
+
+    /// Whether the app has a terminal view (its site serves one, or
+    /// `--dev` has one).
+    pub fn has_view(&self, service: &str) -> bool {
+        self.bytes(service, VIEW_FILE).is_ok()
+    }
+
+    pub fn has_plugin(&self, service: &str) -> bool {
+        self.bytes(service, PLUGIN_FILE).is_ok()
+    }
+
+    /// The apps to look at for the home screen: those named with `--dev`,
+    /// and the ones clpsi knows to have a client side. (The chain keeps no
+    /// list of apps with a terminal view yet: each candidate's site is
+    /// asked for the file.)
+    pub fn candidates(&self) -> Vec<String> {
+        let mut names: Vec<String> = ["tokens2", "profiles", "symbol", "nft", "sites"].iter().map(|s| s.to_string()).collect();
+        for name in self.dev.keys() {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
     }
 
     pub fn plugin(&self, service: &str) -> Result<Code> {

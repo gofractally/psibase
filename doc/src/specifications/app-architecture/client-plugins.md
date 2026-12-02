@@ -218,30 +218,76 @@ On `bytemaster/head` as of 1 December 2026:
   plugin and terminal view (`packages/user/Tokens2/client-plugin`, `cli-view`): live balances,
   paged lists, history, sending and settling transfers, tested against a node by
   `rust/clpsi/tests/wallet_test.py` (not in ctest).
+- `rust/psibase_broker`: the broker as its own crate, linked by `clpsi` and built as
+  `supervisor.wasm`; no question per transaction for a user's own view on its own service; one
+  transaction across plugins.
 
-- `rust/psibase_broker`: the broker's policy as its own crate, linked by `clpsi` and built
-  as `supervisor.wasm` (which nothing instantiates yet); one transaction across plugins; no
-  question per transaction for the user's own app.
+Also on head, terminal only (every item is covered by `wallet_test.py` against a node):
 
-In progress, not on head:
+- Client plugins for symbol, nft, sites and profiles, each in `packages/user/<App>/client-plugin`
+  (interface in `api/`), and terminal views for symbol and profiles (`cli-view`).
+- The tokens2 client plugin complete: the issuer's commands, a symbol bought in one transaction
+  with its payment (through symbol's plugin), an icon (through sites'), ownership (through
+  nft's), deposits and withdrawals, standing permissions for other apps with payments under
+  them, another app's read of balances; and its terminal view with a screen or a command for
+  each. `clpsi` shows a transaction that crosses apps with its arguments decoded by the
+  services' schemas.
+- `clpsi` as a shell: a home screen of the apps that have a terminal view, apps live in the
+  background, a notice on the frame, `clpsi apps`, switching account (a new session).
+- The vault as its own domain: `rust/psibase_vault` is `vault.wasm` (no imports), run by a
+  separate process (`clpsi vault serve`) behind a unix socket; no module can address it; a
+  plugin's transaction reaches it as a digest the broker released (`Broker::sign`).
+- A decision about another app's data is shown by that app's own view: `host.present` /
+  `host.dismiss`, the failure kind `needs-user`, the broker holding the caller's request and
+  delivering the call once more. Built for profiles (the wallet asking for a display name).
+- What a plugin asks its own service is opaque to the host and the broker: `host.query` and
+  `host.subscribe` take a content type and bytes and give the answer's bytes (today GraphQL
+  text and JSON; a compiled query with a packed answer is another content type). Query text
+  and answer parsing are in one module per plugin.
+- Failures carry a kind (`declined`, `chain`, `unknown-outcome`, `instance-ended`,
+  `not-signed-in`, `host`, `needs-user`); a subscription's end too (`no-place`, `lost`,
+  `too-slow`, `reset`), and the wait before a full node is asked again is the host's.
 
-- client plugins for symbol, nft, sites and profiles; the complete terminal wallet; `clpsi`
-  as a shell over several apps; the vault as a separate process running `vault.wasm`; the
-  redirect to the owning app's view for another app's data.
-- tokens2's node queries as connections: `holdings`, `heldForMe`, `waitingForMe`,
-  `waitingFromMe`, `ownedTokens`, with stored keys token-first and a view that knows how far
-  each list reaches (written; in its browser round). Until it lands, tokens2's `wallet` query
-  answers everything an account has and `ownedTokens` scans and answers anybody. After it
-  lands one bounded scan remains (`ownedTokens` finds its rows by asking nft), waiting for the
-  decision on how tokens2 learns who owns a token.
+- tokens2's node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `holdings`,
+  `heldForMe`, `waitingForMe`, `waitingFromMe` and `ownedTokens`, with stored keys token-first;
+  a view holds the first page of each list and knows how far it reaches. The client plugin's
+  subscription is that first page, kept current by events; what is beyond it is read with
+  `host.query` from the same connections. Two known shortcuts: a live view does not yet read
+  past its first page (rows beyond it are a read at a block, asked again when a movement is
+  taken, not folded with events), and `ownedTokens` still finds its rows by a bounded scan of
+  nft, awaiting the decision on how tokens2 learns who owns a token.
+
+Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
+(`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
+`end_presentation`. Written and not wired to anything: the view API for a web page
+(`client-plugin.ts`, on the side branch `claude/web-view-api`).
 
 Not started: the browser host; moving the web wallet onto the client plugin; serving the
-modules from packages; the passkey hand-off; `gupsi`.
+modules from packages (a script uploads them to a test chain: `tools/clpsi-demo`); the passkey
+hand-off; `gupsi`.
 
-Known shortcuts in the prototype: `clpsi` assembles and pushes transactions itself (the
-design gives that to client plugins for `transact` and `auth-sig`); the tokens2 client plugin
-is built for `wasm32-wasip1` with six inert WASI imports because the `psibase` crate needs
-them.
+Known shortcuts and gaps in the prototype:
+
+- `clpsi` assembles and pushes transactions itself (the design gives that to client plugins
+  for `transact` and `auth-sig`), and does not refill fuel as the legacy `transact` path does
+  (`virtual-server`'s auto-fill): an account that only uses `clpsi` runs dry in the end.
+- The client plugins that pack a service's actions are built for `wasm32-wasip1` with six
+  inert WASI imports because the `psibase` crate needs them.
+- tokens2's `request_permission` and `balances_of_user` still put their question through
+  `host.ask`; they are to become the same redirect to the wallet's own view. Standing
+  permissions have two stores while both kinds of plugin exist: the legacy plugin's (the
+  browser) and the client plugin's persistent table (`clpsi`).
+- `vault.wasm` takes P-256 keys (PEM); a secp256k1 WIF key is not taken yet. Signing in
+  (`clpsi login`) asks the vault directly: it is the host's own act, with no module in it.
+- The tokens2 client plugin keeps the first page of each list current by events; rows beyond
+  it are read from the node at a block and not folded with events. Its table of owned tokens
+  is read again on a token's change, a movement and the user's own commands, not on a change
+  of owner made elsewhere.
+- A caller's own wait (120 s between modules) is not extended while a presentation is open:
+  it is told nothing more and asks again.
+- Two `clpsi` of one user are two brokers; they share only the plugins' persistent tables
+  (a file, written whole under a lock). One broker per user that others attach to is not built.
+- A running instance does not learn that its module changed on the chain.
 
 ## Where legacy code departs from these principles
 

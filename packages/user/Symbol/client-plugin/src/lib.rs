@@ -1,0 +1,240 @@
+//! The symbol service's client plugin: `symbol`'s `/client-plugin.wasm`.
+//!
+//! It keeps nothing: a price and who holds a symbol are asked of the node
+//! when they are wanted. What it adds to a transaction are actions of the
+//! symbol service only (the broker writes the service), and where a step
+//! is another service's (accepting or offering the symbol's NFT, paying
+//! in) it hands the transaction on to that service's plugin.
+
+pub use symbol_client_api as api;
+
+use api::{ApiHandler, FreeSymbol, Quote};
+use psibase::services::symbol::Wrapper as Service;
+use psibase::services::tokens::Quantity;
+use psibase::{AccountNumber, ServiceWrapper};
+use psibase_client_plugin::page::page_of;
+use psibase_client_plugin::{envelope, host, Connection, Error, Page, Remote, Result};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+struct Symbol;
+
+/// The nft and tokens2 plugins' methods this one calls, declared here so
+/// that this crate does not link theirs: a method is its name and its
+/// packed arguments.
+mod others {
+    use psibase_client_plugin::interface;
+    interface! {
+        pub trait Nft = "nft" {
+            fn accept(tx: u64, id: u32, memo: String);
+            fn offer(tx: u64, id: u32, to: String, memo: String);
+        }
+    }
+    interface! {
+        pub trait Wallet = "tokens2" {
+            fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
+        }
+    }
+}
+
+fn nft() -> others::nft::Proxy<Remote> {
+    others::nft::Proxy(Remote::new("nft"))
+}
+
+#[derive(Deserialize)]
+struct Answer<T> {
+    data: Option<T>,
+    errors: Option<serde_json::Value>,
+}
+
+async fn ask<T: for<'a> Deserialize<'a>>(query: String) -> Result<T> {
+    let text = host::query(query).await?;
+    let answer: Answer<T> = serde_json::from_str(&text).map_err(|e| Error::new(format!("the symbol service's answer: {e}")))?;
+    match (answer.data, answer.errors) {
+        (Some(data), _) => Ok(data),
+        (None, errors) => Err(Error::new(format!("the symbol service refused the query: {}", errors.unwrap_or_default()))),
+    }
+}
+
+/// A symbol as a person types it, as the chain names it. Only letters
+/// reach a query or an action.
+fn name(text: &str) -> Result<(String, AccountNumber)> {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.len() < 3 || lower.len() > 7 || !lower.chars().all(|c| c.is_ascii_lowercase()) {
+        return Err(Error::new("a symbol is 3 to 7 letters"));
+    }
+    let number = AccountNumber::from_exact(&lower).map_err(|_| Error::new("a symbol is 3 to 7 letters"))?;
+    Ok((lower, number))
+}
+
+fn units(text: &str) -> Result<u64> {
+    text.trim().parse().map_err(|_| Error::new("a price is digits: the smallest unit of the token symbols are sold for"))
+}
+
+fn signed_in() -> Result<String> {
+    let user = host::user();
+    if user.is_empty() {
+        return Err(Error::new("not-signed-in: sign in first"));
+    }
+    Ok(user)
+}
+
+/// A method that adds to a transaction is another plugin's to call, never
+/// a view's: a view of this app uses `buy`, and another app's view cannot
+/// reach this plugin at all.
+fn from_a_plugin() -> Result<String> {
+    let sender = host::sender();
+    if envelope::is_view(&sender) || sender == envelope::HOST {
+        return Err(Error::new("this adds to a transaction another plugin opened: it is called by a plugin"));
+    }
+    Ok(sender)
+}
+
+#[derive(Deserialize)]
+struct HeldSymbol {
+    symbol: String,
+    nft: u32,
+    offered: bool,
+}
+
+async fn free_symbols_of(user: &str) -> Result<Vec<HeldSymbol>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data {
+        free_symbols: Vec<HeldSymbol>,
+    }
+    let user = AccountNumber::from_exact(user).map_err(|_| Error::new("not an account"))?;
+    Ok(ask::<Data>(format!(r#"query {{ freeSymbols(user: "{user}") {{ symbol nft offered }} }}"#)).await?.free_symbols)
+}
+
+async fn assigned_of(token: u32) -> Result<Option<HeldSymbol>> {
+    #[derive(Deserialize)]
+    struct Data {
+        assigned: Option<HeldSymbol>,
+    }
+    Ok(ask::<Data>(format!(r#"query {{ assigned(tokenId: {token}) {{ symbol nft offered }} }}"#)).await?.assigned)
+}
+
+async fn quote_of(text: &str) -> Result<Quote> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw {
+        taken: bool,
+        on_sale: bool,
+        price: String,
+        token: u32,
+        open: bool,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        quote: Raw,
+    }
+    let (symbol, _) = name(text)?;
+    let raw = ask::<Data>(format!(r#"query {{ quote(symbol: "{symbol}") {{ taken onSale price token open }} }}"#)).await?.quote;
+    Ok(Quote { symbol, taken: raw.taken, on_sale: raw.on_sale, price: raw.price, token_id: raw.token, open: raw.open })
+}
+
+impl ApiHandler for Symbol {
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        Ok(())
+    }
+
+    async fn quote(&self, name: String) -> Result<Quote> {
+        quote_of(&name).await
+    }
+
+    async fn free_symbols(&self, page: Page) -> Result<Connection<FreeSymbol>> {
+        page.size()?;
+        let user = host::user();
+        if user.is_empty() {
+            return Ok(Connection::default());
+        }
+        // The service lists at most 100; the page is cut here.
+        let rows: BTreeMap<String, FreeSymbol> = free_symbols_of(&user)
+            .await?
+            .into_iter()
+            .map(|h| (h.symbol.clone(), FreeSymbol { symbol: h.symbol, nft: h.nft, offered: h.offered }))
+            .collect();
+        let keyed: BTreeMap<Vec<u8>, FreeSymbol> = rows.into_iter().map(|(k, v)| (k.into_bytes(), v)).collect();
+        page_of(&keyed, &page, |_, row| row.clone())
+    }
+
+    async fn assigned(&self, token: u32) -> Result<Option<String>> {
+        Ok(assigned_of(token).await?.map(|held| held.symbol))
+    }
+
+    async fn buy_for(&self, tx: u64, token: u32, name_text: String, max_price: String) -> Result<()> {
+        from_a_plugin()?;
+        signed_in()?;
+        let (_, symbol) = name(&name_text)?;
+        let action = Service::pack().buyFor(token, symbol, Quantity::new(units(&max_price)?));
+        host::join_transaction(tx).add(action.method.to_string(), action.rawData.to_vec()).await
+    }
+
+    async fn assign(&self, tx: u64, token: u32, name_text: String) -> Result<()> {
+        from_a_plugin()?;
+        let user = signed_in()?;
+        let (lower, symbol) = name(&name_text)?;
+        let held = free_symbols_of(&user)
+            .await?
+            .into_iter()
+            .find(|held| held.symbol == lower)
+            .ok_or_else(|| Error::new(format!("you do not hold the symbol {lower}, or it is on a token already")))?;
+        // Offered and not yet accepted: accepting it is the user's own
+        // act, and this is them doing it. Both steps are the nft
+        // service's, so its plugin adds them.
+        if held.offered {
+            nft().accept(tx, held.nft, String::new()).await?;
+        }
+        nft().offer(tx, held.nft, host::service(), "symbol for a token".to_string()).await?;
+        let action = Service::pack().assign(token, symbol);
+        host::join_transaction(tx).add(action.method.to_string(), action.rawData.to_vec()).await
+    }
+
+    async fn unassign(&self, tx: u64, token: u32) -> Result<()> {
+        from_a_plugin()?;
+        signed_in()?;
+        let held = assigned_of(token).await?.ok_or_else(|| Error::new(format!("token {token} has no symbol")))?;
+        let action = Service::pack().unassign(token);
+        host::join_transaction(tx).add(action.method.to_string(), action.rawData.to_vec()).await?;
+        // The symbol service offers the NFT back; the user takes it.
+        nft().accept(tx, held.nft, String::new()).await
+    }
+
+    async fn buy(&self, token: u32, name_text: String, max_price: String) -> Result<String> {
+        // This app's own view only: it starts a payment.
+        if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+            return Err(Error::new("only the symbol app's own view buys here; another app's plugin uses buy_for"));
+        }
+        signed_in()?;
+        let (lower, symbol) = name(&name_text)?;
+        let max = units(&max_price)?;
+        let quote = quote_of(&lower).await?;
+        if quote.taken {
+            return Err(Error::new(format!("{lower} is taken")));
+        }
+        if !quote.on_sale || !quote.open {
+            return Err(Error::new(format!("symbols of {} letters are not for sale now", lower.len())));
+        }
+        if units(&quote.price)? > max {
+            return Err(Error::new(format!("{lower} costs {} now, more than the {max} you allowed", quote.price)));
+        }
+        let tx = host::open_transaction().await?;
+        // The payment is the wallet's to add: a deposit from the user's
+        // balance into what this service holds for them.
+        others::wallet::Proxy(Remote::new("tokens2"))
+            .deposit_into(tx.handle(), quote.token_id, api::PAYMENT, max.to_string(), format!("symbol {lower}"))
+            .await?;
+        let action = Service::pack().buyFor(token, symbol, Quantity::new(max));
+        tx.add(action.method.to_string(), action.rawData.to_vec()).await?;
+        Ok(tx.submit().await?.id)
+    }
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::api::Tag],
+    tables: [],
+    dispatch: |m: psibase_client_plugin::Incoming| async move {
+        api::api_dispatch(&Symbol, &m.method, &m.body).await
+    },
+}

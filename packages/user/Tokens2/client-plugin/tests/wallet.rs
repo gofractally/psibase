@@ -63,13 +63,13 @@ fn start() -> u64 {
     broker::reply(plugin, range.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default()));
     // Then one subscription: the wallet query.
     let subscribe = one(sent(), "subscribe");
-    let query = psio::from_pssz::<args::subscribe>(&subscribe.body).unwrap().query;
+    let query = String::from_utf8(psio::from_pssz::<args::subscribe>(&subscribe.body).unwrap().request.body).unwrap();
     assert!(query.contains("holdings(user: \"alice\", first: 100)"), "{query}");
     subscribe.request
 }
 
 fn answer(subscription: u64, block: u32) -> Vec<Envelope> {
-    let update = host::Update { block, answer: Some(SNAPSHOT.to_string()), events: vec![] };
+    let update = host::Update { block, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     sent()
 }
@@ -136,7 +136,10 @@ fn events_change_the_tables_and_say_so() {
         data: vec![],
     };
     let out = block(subscription, 42, vec![paid]);
-    assert_eq!(events_of(&out), ["balance_changed", "synced"]);
+    // In words for the client's frame, that the history moved, the line.
+    assert_eq!(events_of(&out), ["notice", "history_changed", "balance_changed", "synced"]);
+    let told = psio::from_pssz::<api::events::api::args::notice>(&one(out.clone(), "notice").body).unwrap().text;
+    assert_eq!(told, "You received 2.5000 PSI from bob: hi");
     let changed = one(out, "balance_changed");
     let line = psio::from_pssz::<api::events::api::args::balance_changed>(&changed.body).unwrap().balance;
     assert_eq!(line.amount, "102.5000");
@@ -158,7 +161,7 @@ fn events_change_the_tables_and_say_so() {
         data: vec![],
     };
     let out = block(subscription, 43, vec![waits]);
-    assert_eq!(events_of(&out), ["balance_changed", "escrow_changed", "synced"]);
+    assert_eq!(events_of(&out), ["history_changed", "balance_changed", "escrow_changed", "synced"]);
     let waiting: Connection<api::PendingTransfer> = call("waiting", psio::to_pssz(&(Page::first(10),))).unwrap();
     assert_eq!(waiting.edges.len(), 1);
     let transfer = &waiting.edges[0].node;
@@ -184,8 +187,9 @@ fn when_the_subscription_ends_the_plugin_says_stale_and_asks_again() {
     broker::reply(plugin, range.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default()));
     let again = one(sent(), "subscribe");
     let out = answer(again.request, 50);
-    // Nothing changed meanwhile: only that it is current again.
-    assert_eq!(events_of(&out), ["synced"]);
+    // No figure changed meanwhile. The wallet was read anew, so a page of
+    // history a view shows is to be read again; and it is current again.
+    assert_eq!(events_of(&out), ["history_changed", "synced"]);
     let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
     assert_eq!((summary.status.as_str(), summary.block), (sync::LIVE, 50));
 }
@@ -247,4 +251,51 @@ fn another_apps_plugin_may_not_give_the_wallets_commands() {
     let reply = out.iter().find(|e| e.in_reply_to == Some(21)).unwrap();
     assert_eq!(reply.method, ERROR);
     assert!(psio::from_pssz::<String>(&reply.body).unwrap().contains("shop may not"));
+}
+
+#[test]
+fn a_list_goes_on_at_the_node_past_the_first_page() {
+    // The service says alice holds more than the page it answered.
+    let subscription = start();
+    let first_page = SNAPSHOT.replacen(r#""pageInfo":{"hasNextPage":false}"#, r#""pageInfo":{"hasNextPage":true}"#, 1);
+    let update = host::Update { block: 40, answer: Some(first_page.into_bytes()), events: vec![] };
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
+    sent();
+    let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
+    assert!(summary.more_balances && summary.balances == 1, "the count is of the first page, and says there are more");
+    // The table's page ends where the table does, and says where to go on.
+    let page = balances();
+    assert_eq!(page.edges.len(), 1);
+    assert!(page.page_info.has_next_page);
+    assert_eq!(page.page_info.end_cursor, "n:0:");
+
+    // Going on: where the node's first page ends is the node's to say...
+    let next = Page::after(10, page.page_info.end_cursor.clone());
+    broker::request(plugin, VIEW, 901, "balances", psio::to_pssz(&(next,)));
+    let query = |envelope: &Envelope| String::from_utf8(psio::from_pssz::<args::query>(&envelope.body).unwrap().request.body).unwrap();
+    let asked = one(sent(), "query");
+    assert_eq!(query(&asked), r#"query { holdings(user: "alice", first: 100) { pageInfo { hasNextPage endCursor } } }"#);
+    let end = br#"{"data":{"holdings":{"pageInfo":{"hasNextPage":true,"endCursor":"1"}}}}"#.to_vec();
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&end));
+    // ...then the rows after it, from the same connection.
+    let asked = one(sent(), "query");
+    assert!(query(&asked).starts_with(r#"query { holdings(user: "alice", first: 10, after: "1") { edges { node { tokenId own "#), "{}", query(&asked));
+    let rows = br#"{"data":{"holdings":{"edges":[{"node":{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],
+        "token":{"id":7,"precision":2,"flags":0,"nft":9,"issued":"1000","burned":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}}}],
+        "pageInfo":{"hasNextPage":false,"endCursor":"7"}},"tokens":[]}}"#
+        .to_vec();
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows));
+    let reply = sent().into_iter().find(|e| e.in_reply_to == Some(901)).expect("the page");
+    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+    let page: Connection<api::BalanceLine> = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(page.edges.len(), 1);
+    assert_eq!((page.edges[0].node.amount.as_str(), page.edges[0].node.token.symbol.as_str()), ("2.50", "cat"));
+    assert!(!page.page_info.has_next_page);
+    // What was read there is not kept: the tables hold the first page.
+    assert_eq!(balances().edges.len(), 1);
+    // Such a list is read forward only, and a cursor that is not the node's is not put in a query.
+    let back: Result<Connection<api::BalanceLine>, String> = call("balances", psio::to_pssz(&(Page::before(10, "n:0:1"),)));
+    assert!(back.unwrap_err().contains("forward"));
+    let bad: Result<Connection<api::BalanceLine>, String> = call("balances", psio::to_pssz(&(Page::after(10, "n:0:1\") { x }"),)));
+    assert!(bad.unwrap_err().contains("not a cursor"));
 }

@@ -1,0 +1,282 @@
+//! The profiles service's client plugin: `profiles`'s `/client-plugin.wasm`.
+//!
+//! It owns the user's decisions about who reads profiles: the persistent
+//! table `Permission` (kept by the host, for this device and this user),
+//! and the question that fills it. What it reads of the chain it asks of
+//! its own service and keeps for a while.
+
+pub use profiles_client_api as api;
+
+use api::{events, ApiHandler, Asking, Granted, Profile};
+use psibase::AccountNumber;
+use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table};
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+/// An app the user let read profiles. Kept by the host: it outlives the
+/// program, and no other app's plugin can read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Permission {
+    pub app: String,
+    pub what: String,
+    pub since: u64,
+}
+table!(Permission, persistent, String, |row| row.app.clone());
+
+/// A request that waits for the user's decision. Kept by the host, so
+/// that it is still there if the program (or a browser's page) is not the
+/// same when the user decides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Asked {
+    pub id: String,
+    pub app: String,
+    pub origin: String,
+    pub what: String,
+    pub account: String,
+    pub asked_at: u64,
+}
+table!(Asked, persistent, String, |row| row.id.clone());
+
+/// A profile as last read from the node, and when (ms): a mirror, asked
+/// for again when it is older than [`FRESH_MS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Mirror {
+    pub account: String,
+    pub found: bool,
+    pub profile: Profile,
+    pub read_at: u64,
+}
+table!(Mirror as "Profile", transient, String, |row| row.account.clone());
+
+const FRESH_MS: u64 = 60_000;
+
+#[derive(Default)]
+struct State {
+    /// Apps the user refused, until this instance ends.
+    refused: BTreeSet<String>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+struct Profiles;
+
+fn emit() -> events::api::Proxy<Notify> {
+    events::api::Proxy(Notify::views())
+}
+
+fn own_view() -> bool {
+    host::origin() == host::service() && envelope::is_view(&host::sender())
+}
+
+fn own_view_only() -> Result<()> {
+    if !own_view() {
+        return Err(Error::new("this is for the Profiles app's own view"));
+    }
+    Ok(())
+}
+
+fn signed_in() -> Result<String> {
+    let user = host::user();
+    if user.is_empty() {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    Ok(user)
+}
+
+/// The account's profile, from the mirror or from the node.
+async fn read(account: &str) -> Result<Option<Profile>> {
+    let name = AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string();
+    let now = pcp::now_ms();
+    if let Some(held) = Table::<Mirror>::new().get(&name).await? {
+        if now.saturating_sub(held.read_at) < FRESH_MS {
+            return Ok(held.found.then_some(held.profile));
+        }
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Row {
+        display_name: String,
+        bio: String,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        profile: Option<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        data: Option<Data>,
+        errors: Option<serde_json::Value>,
+    }
+    let text = host::query(format!(r#"query {{ profile(account: "{name}") {{ displayName bio }} }}"#)).await?;
+    let answer: Answer = serde_json::from_str(&text).map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
+    let data = match (answer.data, answer.errors) {
+        (Some(data), _) => data,
+        (None, errors) => return Err(Error::new(format!("the profiles service refused the query: {}", errors.unwrap_or_default()))),
+    };
+    let profile = data.profile.map(|row| Profile {
+        account: name.clone(),
+        display_name: row.display_name,
+        bio: row.bio,
+        avatar: format!("/avatar/{name}"),
+    });
+    let mirror = Mirror { account: name, found: profile.is_some(), profile: profile.clone().unwrap_or_default(), read_at: now };
+    Table::<Mirror>::new().put(&mirror).await?;
+    Ok(profile)
+}
+
+fn asking(row: Asked) -> Asking {
+    Asking { id: row.id, app: row.app, origin: row.origin, what: row.what, account: row.account, asked_at: row.asked_at }
+}
+
+/// Whether `app` (another app's plugin: the broker's word for who is
+/// calling) may read profiles. If the table does not say, the user has to
+/// decide, in Profiles' own view: the request is written down, the client
+/// is asked to present that view, and the caller is told `needs-user` at
+/// once. Nothing waits here.
+async fn allowed(app: &str, origin: &str, account: &str) -> Result<()> {
+    if Table::<Permission>::new().get(&app.to_string()).await?.is_some() {
+        return Ok(());
+    }
+    if STATE.with(|s| s.borrow().refused.contains(app)) {
+        return Err(Error::of(kind::DECLINED, format!("you did not let {app} read profiles")));
+    }
+    // One request for an app, however often it asks before the user decided.
+    let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
+    let id = match waiting.nodes().find(|row| row.app == app) {
+        Some(row) => row.id.clone(),
+        None => {
+            let id = format!("{app}-{}", pcp::now_ms());
+            Table::<Asked>::new()
+                .put(&Asked {
+                    id: id.clone(),
+                    app: app.to_string(),
+                    origin: origin.to_string(),
+                    what: api::what::PROFILES.to_string(),
+                    account: account.to_string(),
+                    asked_at: pcp::now_ms() / 1000,
+                })
+                .await?;
+            emit().requests_changed();
+            id
+        }
+    };
+    // Shown now, or not (nobody is there; a client that cannot switch
+    // views now): the request is on record either way.
+    let _ = host::present("request", id.clone()).await;
+    let service = host::service();
+    Err(Error::needs_user(&service, &id, format!("whether {app} may read profiles is yours to decide, in {service}")))
+}
+
+impl ApiHandler for Profiles {
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        Ok(())
+    }
+
+    async fn profile(&self, account: String) -> Result<Option<Profile>> {
+        let sender = host::sender();
+        if own_view() {
+            return read(&account).await;
+        }
+        // Another app's plugin. (A view reaches only its own app's plugin,
+        // so a sender that is a view here is this app's own, handled above.)
+        if envelope::is_view(&sender) || sender == envelope::HOST {
+            return Err(Error::new("a profile is asked for by an app's plugin"));
+        }
+        signed_in()?;
+        allowed(&sender, &host::origin(), &account).await?;
+        read(&account).await
+    }
+
+    async fn my_profile(&self) -> Result<Profile> {
+        own_view_only()?;
+        let user = signed_in()?;
+        Ok(read(&user).await?.unwrap_or_else(|| Profile { account: user, ..Profile::default() }))
+    }
+
+    async fn set_profile(&self, display_name: String, bio: String) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
+        if display_name.chars().count() > 50 || bio.chars().count() > 300 {
+            return Err(Error::new("a display name is at most 50 characters, the words about yourself 300"));
+        }
+        let mut transaction = host::transaction();
+        // The service's `setProfile(display_name, bio)`.
+        transaction.add("setProfile", psio::to_pssz(&(display_name, bio)));
+        let applied = transaction.submit().await?;
+        // What is held of the user's own profile is old now.
+        Table::<Mirror>::new().erase(&user).await?;
+        emit().profile_changed();
+        Ok(applied.id)
+    }
+
+    async fn permissions(&self, page: Page) -> Result<Connection<Granted>> {
+        own_view_only()?;
+        Ok(Table::<Permission>::new().range(page).await?.map(|row| Granted { app: row.app, what: row.what, since: row.since }))
+    }
+
+    async fn revoke(&self, app: String) -> Result<()> {
+        own_view_only()?;
+        Table::<Permission>::new().erase(&app).await?;
+        // Taken back on purpose: the app is asked about again, also in
+        // this session.
+        STATE.with(|s| s.borrow_mut().refused.remove(&app));
+        emit().permission_changed(app);
+        Ok(())
+    }
+
+    async fn grant(&self, app: String) -> Result<()> {
+        own_view_only()?;
+        let app = AccountNumber::from_exact(&app).map_err(|_| Error::new(format!("{app} is not an app's name")))?.to_string();
+        Table::<Permission>::new()
+            .put(&Permission { app: app.clone(), what: api::what::PROFILES.to_string(), since: pcp::now_ms() / 1000 })
+            .await?;
+        STATE.with(|s| s.borrow_mut().refused.remove(&app));
+        emit().permission_changed(app);
+        Ok(())
+    }
+
+    async fn requests(&self, page: Page) -> Result<Connection<Asking>> {
+        own_view_only()?;
+        Ok(Table::<Asked>::new().range(page).await?.map(asking))
+    }
+
+    async fn pending_request(&self, id: String) -> Result<Option<Asking>> {
+        own_view_only()?;
+        Ok(Table::<Asked>::new().get(&id).await?.map(asking))
+    }
+
+    async fn answer_request(&self, id: String, allow: bool) -> Result<()> {
+        // The decision is the user's, made in this app's own view: no
+        // other app's plugin, and no other app's view, can give it.
+        own_view_only()?;
+        let Some(row) = Table::<Asked>::new().get(&id).await? else {
+            return Err(Error::new("that request is not waiting any more"));
+        };
+        if allow {
+            Table::<Permission>::new()
+                .put(&Permission { app: row.app.clone(), what: row.what.clone(), since: pcp::now_ms() / 1000 })
+                .await?;
+        } else {
+            // Refused: nothing is saved; not asked about again in this session.
+            STATE.with(|s| s.borrow_mut().refused.insert(row.app.clone()));
+        }
+        Table::<Asked>::new().erase(&id).await?;
+        emit().permission_changed(row.app);
+        emit().requests_changed();
+        // Done: the client goes back to where the user was, and the call
+        // that needed this is delivered once more.
+        host::dismiss(id).await
+    }
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::api::Tag, api::events::api::Tag],
+    tables: [Permission, Asked, Mirror],
+    dispatch: |m: psibase_client_plugin::Incoming| async move {
+        api::api_dispatch(&Profiles, &m.method, &m.body).await
+    },
+}

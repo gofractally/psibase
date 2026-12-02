@@ -229,6 +229,15 @@ pub struct Chrome<'a> {
     pub connection: &'a Connection,
     pub block: Option<u32>,
     pub hint: &'a str,
+    /// What an app in the background said: shown on the title bar.
+    pub notice: &'a str,
+    /// The view in front is there because its own plugin asked, for a
+    /// decision that another app's call needs: (the app that asked, the
+    /// app whose view this is). clpsi says so on its title bar, in its
+    /// own colour: the one thing on screen no view can have drawn.
+    pub presenting: Option<(&'a str, &'a str)>,
+    /// How to leave, for the corner of the status bar.
+    pub leave: &'a str,
     pub question: Option<&'a Question>,
     /// Which choice of the question is marked, and what is typed into it.
     pub selected: usize,
@@ -270,7 +279,7 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
     let mut x = grid.text(1, 0, cols, "clpsi", BAR_FG, BAR_BG, term::style::BOLD);
     x = grid.text(x + 2, 0, cols, chrome.app, 15, BAR_BG, term::style::BOLD);
     let who = if chrome.user.is_empty() { "not signed in".to_string() } else { chrome.user.to_string() };
-    grid.text(x + 1, 0, cols, &format!("│ {who} @ {}", chrome.network), BAR_FG, BAR_BG, 0);
+    let x = grid.text(x + 1, 0, cols, &format!("│ {who} @ {}", chrome.network), BAR_FG, BAR_BG, 0);
     let (symbol, state, colour) = match chrome.connection {
         Connection::Live => ("●", "live".to_string(), 11),
         Connection::Connecting => ("○", "connecting".to_string(), 12),
@@ -281,8 +290,27 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
     let right = format!("{symbol} {state}{block} ");
     let start = cols.saturating_sub(right.chars().count() as u16);
     grid.text(start, 0, cols, &right, colour, BAR_BG, 0);
+    // A view presented for another app's request: the whole title bar is
+    // clpsi's colour and names both apps. The view below draws the
+    // request and takes the answer; that it is THIS app's view, and who
+    // asked, is said here, where no view can draw.
+    if let Some((asker, app)) = chrome.presenting {
+        grid.fill(0, 0, cols, 1, 1, RESERVED);
+        let text = format!(" clpsi  ⚠ {asker} is asking {app} for something of yours. You are now in {app}: it explains, you decide there.");
+        grid.text(0, 0, cols, &text, 1, RESERVED, term::style::BOLD);
+        return finish(grid, chrome, cols, rows);
+    }
+    // What an app in the background said (clpsi's bar, not a view's
+    // region; a named colour, never the reserved one).
+    if !chrome.notice.is_empty() && start > x + 6 {
+        grid.text(x + 2, 0, start.saturating_sub(1), &format!("✉ {}", chrome.notice), 12, BAR_BG, term::style::BOLD);
+    }
 
-    // The status bar: the view's hint, or who is asking.
+    finish(grid, chrome, cols, rows)
+}
+
+/// The status bar: the view's hint, or who is asking; and the question.
+fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
     let last = rows - 1;
     match chrome.question {
         None => {
@@ -291,8 +319,9 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
                 Connection::Reconnecting(why) | Connection::NotLive(why) if chrome.hint.is_empty() => why.as_str(),
                 _ => chrome.hint,
             };
-            grid.text(1, last, cols.saturating_sub(16), hint, BAR_FG, BAR_BG, 0);
-            grid.text(cols.saturating_sub(15), last, cols, "Ctrl-C leaves", 9, BAR_BG, 0);
+            let leave = chrome.leave.chars().count() as u16 + 2;
+            grid.text(1, last, cols.saturating_sub(leave + 1), hint, BAR_FG, BAR_BG, 0);
+            grid.text(cols.saturating_sub(leave), last, cols, chrome.leave, 9, BAR_BG, 0);
         }
         Some(question) => {
             grid.fill(0, last, cols, last + 1, 1, RESERVED);
@@ -375,6 +404,9 @@ mod tests {
             user: "alice",
             network: "psibase.example",
             connection,
+            notice: "",
+            presenting: None,
+            leave: "Ctrl-C leaves",
             block: Some(42),
             hint: "q quit",
             question,

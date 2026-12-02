@@ -89,6 +89,11 @@ pub mod view {
             fn resize(cols: u16, rows: u16);
             fn key(key: Key);
             fn mouse(mouse: Mouse);
+            /// The view was brought to the front because its own plugin
+            /// asked (`host::present`): show `route` for the request
+            /// `request` (ask the plugin what it is). Who asked is in the
+            /// client's frame, and in what the plugin recorded.
+            fn present(route: String, request: String);
         }
     }
 }
@@ -104,13 +109,48 @@ pub mod screen {
             fn hint(text: String);
             /// The view is done; the client leaves it.
             fn quit();
+
+            // ---- requests: use [`ask_client`] ----
+            /// The bytes of a file the user named (a path as they typed
+            /// it): how a terminal view gets an image or a document, since
+            /// a view has no file system. At most [`MAX_FILE`] bytes; the
+            /// client refuses more, and anything that is not a plain file.
+            fn file(path: String) -> Vec<u8>;
+            /// Who is signed in, where, and who else could be.
+            fn identity() -> Identity;
+            /// Starts the client's own sign-in as `account` (one of
+            /// `Identity::accounts`). One user per broker: the client ends
+            /// this session and starts another, with new instances of every
+            /// plugin and view. Nothing comes back to this instance.
+            fn switch_to(account: String);
+            /// Signs out: as `switch_to`, to nobody.
+            fn sign_out();
         }
     }
+}
+
+/// The most bytes of a file a view may be given.
+pub const MAX_FILE: usize = 512 * 1024;
+
+/// Who is signed in at this client, as a view may know it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Identity {
+    /// The signed-in account; empty: nobody.
+    pub user: String,
+    /// The network: the node's host.
+    pub network: String,
+    /// The accounts this client could sign in as (it holds their keys).
+    pub accounts: Vec<String>,
 }
 
 /// The client's screen, for a view: `term::client().frame(frame)`.
 pub fn client() -> screen::api::Proxy<Notify> {
     screen::api::Proxy(Notify::new(HOST))
+}
+
+/// The client's services that answer: `term::ask_client().file(path).await`.
+pub fn ask_client() -> screen::api::Proxy<crate::call::Remote> {
+    screen::api::Proxy(crate::call::Remote::new(HOST))
 }
 
 #[cfg(feature = "view")]

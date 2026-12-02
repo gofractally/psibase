@@ -1,0 +1,452 @@
+//! The vault as its own security domain: `vault.wasm` in a process of its
+//! own, and clpsi's side of the channel to it.
+//!
+//! ```text
+//!   clpsi ── unix socket (~/.clpsi/vault.sock, 0600, same user only) ── clpsi vault serve
+//!   the host; asks only what the                                        wasmtime running vault.wasm,
+//!   broker decided (a digest to sign)                                   which has no imports at all
+//! ```
+//!
+//! The vault process is started when a key is first needed and stays, like
+//! an agent, until it has been idle for a while (`$CLPSI_VAULT_IDLE`
+//! seconds, 900) or is told to stop: a key is unlocked once, with its
+//! passphrase, and signs for every clpsi of the user after that. The
+//! passphrase goes from the user to this channel and nowhere else: it is
+//! typed into clpsi's own question (never a view's) or given in
+//! `$CLPSI_PASSPHRASE`; no plugin and no view is on the way.
+//!
+//! The process owns the key files (`~/.clpsi/keys/<name>.key`, as before)
+//! and the randomness; the module in it owns the private keys once they
+//! are unlocked, and gives out signatures. If the process ends, the keys
+//! are locked: the next one is started locked and the passphrase is asked
+//! for again.
+
+use crate::config::{write_private, Home};
+use anyhow::{anyhow, bail, Context, Result};
+use psibase_vault::{method, Reply, Request};
+use psio::{PsszPack, PsszUnpack};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// What clpsi asks the vault process. The process adds what the module
+/// needs of the world (the key's file, randomness) and stores what comes
+/// back.
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
+struct Ask {
+    /// `names`, `generate`, `import`, `export`, `public`, `unlock`,
+    /// `unlocked`, `spki`, `sign`, `stop`.
+    op: String,
+    name: String,
+    passphrase: String,
+    text: String,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
+struct Answer {
+    error: Option<String>,
+    text: String,
+    bytes: Vec<u8>,
+    names: Vec<String>,
+    flag: bool,
+}
+
+fn socket_path(home: &Home) -> PathBuf {
+    home.path("vault.sock")
+}
+
+fn write_frame(stream: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
+    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    stream.write_all(bytes)?;
+    stream.flush()
+}
+
+fn read_frame(stream: &mut impl Read) -> std::io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    stream.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > 1 << 20 {
+        return Err(std::io::Error::other("a frame too large"));
+    }
+    let mut bytes = vec![0u8; len];
+    stream.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+// ---------------------------------------------------------------------
+// The vault process
+
+/// `vault.wasm`: `$CLPSI_VAULT_WASM`, or beside the clpsi binary.
+fn module_path() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("CLPSI_VAULT_WASM") {
+        return Ok(PathBuf::from(path));
+    }
+    let beside = std::env::current_exe()?.with_file_name("vault.wasm");
+    if beside.exists() {
+        return Ok(beside);
+    }
+    bail!("no vault.wasm beside clpsi ({}): rust/clpsi/dev-build.sh makes it; or set CLPSI_VAULT_WASM", beside.display())
+}
+
+/// The module, instantiated: one packed request in, one packed reply out.
+struct Module {
+    store: wasmtime::Store<()>,
+    memory: wasmtime::Memory,
+    alloc: wasmtime::TypedFunc<u32, u32>,
+    call: wasmtime::TypedFunc<(u32, u32), u64>,
+}
+
+impl Module {
+    fn load() -> Result<Module> {
+        let path = module_path()?;
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let engine = wasmtime::Engine::new(&wasmtime::Config::new())?;
+        let module = wasmtime::Module::new(&engine, &bytes).context("vault.wasm is not a wasm module")?;
+        // Its own domain: it is given nothing. A vault that imports
+        // anything is not run.
+        if let Some(import) = module.imports().next() {
+            bail!("vault.wasm imports {}.{}: a vault has no imports", import.module(), import.name());
+        }
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[])?;
+        Ok(Module {
+            memory: instance.get_memory(&mut store, "memory").ok_or_else(|| anyhow!("vault.wasm exports no memory"))?,
+            alloc: instance.get_typed_func(&mut store, "alloc")?,
+            call: instance.get_typed_func(&mut store, "call")?,
+            store,
+        })
+    }
+
+    fn ask(&mut self, request: &Request) -> Result<Reply> {
+        let packed = psio::to_pssz(request);
+        let ptr = self.alloc.call(&mut self.store, packed.len() as u32)?;
+        self.memory.write(&mut self.store, ptr as usize, &packed)?;
+        let out = self.call.call(&mut self.store, (ptr, packed.len() as u32))?;
+        let (ptr, len) = ((out >> 32) as usize, (out & 0xffff_ffff) as usize);
+        let data = self.memory.data(&self.store).get(ptr..ptr + len).ok_or_else(|| anyhow!("vault.wasm answered out of its memory"))?;
+        psio::from_pssz::<Reply>(data).map_err(|e| anyhow!("vault.wasm answered what is not a reply: {e}"))
+    }
+}
+
+struct Server {
+    home: Home,
+    module: Module,
+}
+
+impl Server {
+    fn key_path(&self, name: &str) -> Result<PathBuf> {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            bail!("a key's name is letters, digits, - and _: {name}");
+        }
+        Ok(self.home.path(format!("keys/{name}.key")))
+    }
+
+    fn file(&self, name: &str) -> Result<Vec<u8>> {
+        std::fs::read(self.key_path(name)?).with_context(|| format!("the vault has no key `{name}`"))
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.home.path("keys")) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str().and_then(|n| n.strip_suffix(".key")) {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        names.sort();
+        names
+    }
+
+    fn module(&mut self, request: Request) -> Result<Reply> {
+        let reply = self.module.ask(&request)?;
+        match reply.error {
+            Some(error) => bail!("{error}"),
+            None => Ok(reply),
+        }
+    }
+
+    fn handle(&mut self, ask: Ask) -> Result<Answer> {
+        let request = |m: &str| Request { method: m.to_string(), name: ask.name.clone(), ..Request::default() };
+        Ok(match ask.op.as_str() {
+            "names" => Answer { names: self.names(), ..Answer::default() },
+            "generate" | "import" => {
+                let path = self.key_path(&ask.name)?;
+                if ask.op == "import" && ask.text.trim().is_empty() {
+                    bail!("no key to take in");
+                }
+                let mut entropy = vec![0u8; 60];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
+                let reply = self.module(Request {
+                    passphrase: ask.passphrase.clone(),
+                    text: if ask.op == "import" { ask.text.clone() } else { String::new() },
+                    entropy,
+                    ..request(method::SEAL)
+                })?;
+                write_private(&path, &reply.file)?;
+                Answer { text: reply.text, ..Answer::default() }
+            }
+            "unlock" => {
+                let file = self.file(&ask.name)?;
+                let reply = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::OPEN) })?;
+                Answer { text: reply.text, ..Answer::default() }
+            }
+            "export" => {
+                let file = self.file(&ask.name)?;
+                let reply = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::EXPORT) })?;
+                Answer { text: reply.text, ..Answer::default() }
+            }
+            "public" => {
+                let file = self.file(&ask.name)?;
+                Answer { text: self.module(Request { file, ..request(method::PUBLIC) })?.text, ..Answer::default() }
+            }
+            "unlocked" => Answer { flag: self.module(request(method::UNLOCKED))?.flag, ..Answer::default() },
+            "spki" => Answer { bytes: self.module(request(method::SPKI))?.bytes, ..Answer::default() },
+            "sign" => Answer { bytes: self.module(Request { bytes: ask.bytes.clone(), ..request(method::SIGN) })?.bytes, ..Answer::default() },
+            other => bail!("the vault process has no `{other}`"),
+        })
+    }
+}
+
+/// `clpsi vault serve`: the vault process. Runs until it is told to stop
+/// or nobody has asked it anything for the idle time.
+pub async fn serve(home: Home) -> Result<()> {
+    let path = socket_path(&home);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // One vault for a home: if another answers, this one is not needed.
+    if UnixStream::connect(&path).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&path);
+    let module = Module::load()?;
+    let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    write_private(&home.path("vault.pid"), std::process::id().to_string().as_bytes())?;
+    let idle = Duration::from_secs(std::env::var("CLPSI_VAULT_IDLE").ok().and_then(|s| s.parse().ok()).unwrap_or(900));
+    let me = unsafe { libc_getuid() };
+    let mut server = Server { home, module };
+    loop {
+        let accepted = tokio::time::timeout(idle, listener.accept()).await;
+        let stream = match accepted {
+            // Idle: the keys are locked by ending.
+            Err(_) => break,
+            Ok(Err(_)) => continue,
+            Ok(Ok((stream, _))) => stream,
+        };
+        // The socket's file is the user's alone; the peer is checked too.
+        match stream.peer_cred() {
+            Ok(peer) if peer.uid() == me => {}
+            _ => continue,
+        }
+        let mut stream = stream.into_std()?;
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        // One connection, one or more requests, one at a time.
+        let mut stop = false;
+        while let Ok(frame) = read_frame(&mut stream) {
+            let answer = match psio::from_pssz::<Ask>(&frame) {
+                Ok(ask) if ask.op == "stop" => {
+                    stop = true;
+                    Answer::default()
+                }
+                Ok(ask) => server.handle(ask).unwrap_or_else(|error| Answer { error: Some(format!("{error:#}")), ..Answer::default() }),
+                Err(error) => Answer { error: Some(format!("not a request: {error}")), ..Answer::default() },
+            };
+            if write_frame(&mut stream, &psio::to_pssz(&answer)).is_err() || stop {
+                break;
+            }
+        }
+        if stop {
+            break;
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(server.home.path("vault.pid"));
+    Ok(())
+}
+
+extern "C" {
+    #[link_name = "getuid"]
+    fn libc_getuid() -> u32;
+}
+
+// ---------------------------------------------------------------------
+// clpsi's side
+
+/// The channel to the vault process. Every call is one request and its
+/// answer; nothing of a key but its public half and signatures comes back
+/// (and, to `export`, the key the user asked to take out).
+#[derive(Clone)]
+pub struct VaultClient {
+    home: Home,
+}
+
+impl VaultClient {
+    pub fn new(home: &Home) -> VaultClient {
+        VaultClient { home: home.clone() }
+    }
+
+    fn connect(&self) -> Result<UnixStream> {
+        let path = socket_path(&self.home);
+        if let Ok(stream) = UnixStream::connect(&path) {
+            return Ok(stream);
+        }
+        // Not running: start it, as its own process, detached from this
+        // one's terminal, and wait for its socket.
+        let exe = std::env::current_exe()?;
+        std::process::Command::new(exe)
+            .args(["vault", "serve"])
+            .env("CLPSI_HOME", &self.home.0)
+            .env_remove("CLPSI_PASSPHRASE")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .context("starting the vault process")?;
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(50));
+            if let Ok(stream) = UnixStream::connect(&path) {
+                return Ok(stream);
+            }
+        }
+        bail!("the vault process did not start (is vault.wasm beside clpsi? see CLPSI_VAULT_WASM)")
+    }
+
+    fn ask(&self, ask: Ask) -> Result<Answer> {
+        let mut stream = self.connect()?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let gone = |_| anyhow!("host: the vault process ended: its keys are locked again");
+        write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(gone)?;
+        let frame = read_frame(&mut stream).map_err(gone)?;
+        let answer = psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))?;
+        match answer.error {
+            Some(error) => bail!("{error}"),
+            None => Ok(answer),
+        }
+    }
+
+    fn named(op: &str, name: &str) -> Ask {
+        Ask { op: op.to_string(), name: name.to_string(), ..Ask::default() }
+    }
+
+    /// The names of the keys the vault has.
+    pub fn names(&self) -> Result<Vec<String>> {
+        Ok(self.ask(Self::named("names", ""))?.names)
+    }
+    /// Makes a key. Its public key (PEM).
+    pub fn generate(&self, name: &str, passphrase: &str) -> Result<String> {
+        Ok(self.ask(Ask { passphrase: passphrase.to_string(), ..Self::named("generate", name) })?.text)
+    }
+    /// Takes in a key (the text of a PEM key file). Its public key.
+    pub fn import(&self, name: &str, key: &str, passphrase: &str) -> Result<String> {
+        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: key.to_string(), ..Self::named("import", name) })?.text)
+    }
+    /// Gives a key out, as the text that was taken in.
+    pub fn export(&self, name: &str, passphrase: &str) -> Result<String> {
+        Ok(self.ask(Ask { passphrase: passphrase.to_string(), ..Self::named("export", name) })?.text)
+    }
+    pub fn public_key(&self, name: &str) -> Result<String> {
+        Ok(self.ask(Self::named("public", name))?.text)
+    }
+    /// Makes a key usable for signing for as long as the vault process lives.
+    pub fn unlock(&self, name: &str, passphrase: &str) -> Result<()> {
+        self.ask(Ask { passphrase: passphrase.to_string(), ..Self::named("unlock", name) }).map(|_| ())
+    }
+    pub fn is_unlocked(&self, name: &str) -> bool {
+        self.ask(Self::named("unlocked", name)).map_or(false, |a| a.flag)
+    }
+    /// The unlocked key's public key (DER): what a transaction's claim holds.
+    pub fn spki(&self, name: &str) -> Result<Vec<u8>> {
+        Ok(self.ask(Self::named("spki", name))?.bytes)
+    }
+    /// The signature of a transaction's digest.
+    pub fn sign_digest(&self, name: &str, digest: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.ask(Ask { bytes: digest.to_vec(), ..Self::named("sign", name) })?.bytes)
+    }
+    /// Ends the vault process, if one runs: every key is locked.
+    pub fn stop(&self) -> bool {
+        let Ok(mut stream) = UnixStream::connect(socket_path(&self.home)) else { return false };
+        let sent = write_frame(&mut stream, &psio::to_pssz(&Self::named("stop", ""))).is_ok();
+        let _ = read_frame(&mut stream);
+        sent
+    }
+    pub fn is_running(&self) -> bool {
+        UnixStream::connect(socket_path(&self.home)).is_ok()
+    }
+
+    /// A transaction with this key's claim, packed, and its digest: what
+    /// the vault is asked to sign.
+    pub fn prepare(&self, name: &str, mut transaction: psibase::Transaction) -> Result<(Vec<u8>, [u8; 32])> {
+        let spki = self.spki(name)?;
+        let service = psibase::verifier_for(&spki).ok_or_else(|| anyhow!("no verifier accepts this key"))?;
+        transaction.claims = vec![psibase::Claim { service, rawData: spki.into() }];
+        let packed = psio::to_pssz(&transaction);
+        let digest = psibase::sha256(&packed);
+        Ok((packed, digest))
+    }
+
+    /// The signed transaction, packed: for the node.
+    pub fn assemble(packed: Vec<u8>, signature: Vec<u8>) -> Vec<u8> {
+        psio::to_pssz(&psibase::SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(packed),
+            proofs: vec![signature.into()],
+            subjectiveData: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use psibase_vault::{method, Request, Vault};
+    use ring::{aead, pbkdf2, rand::SecureRandom};
+    use std::num::NonZeroU32;
+
+    /// A key file as clpsi wrote it before the vault was a module of its
+    /// own (ring: PBKDF2-HMAC-SHA256, AES-256-GCM, the name authenticated)
+    /// opens in the module, and signs.
+    #[test]
+    fn a_key_file_made_before_the_vault_was_a_module_opens_in_it() {
+        let mut maker = Vault::new();
+        let made = maker.handle(&Request {
+            method: method::SEAL.into(),
+            name: "old".into(),
+            passphrase: "x".into(),
+            entropy: vec![3; 60],
+            ..Request::default()
+        });
+        let text = maker
+            .handle(&Request { method: method::EXPORT.into(), name: "old".into(), passphrase: "x".into(), file: made.file, ..Request::default() })
+            .text;
+        // The old writer.
+        let random = ring::rand::SystemRandom::new();
+        let (mut salt, mut nonce) = ([0u8; 16], [0u8; 12]);
+        random.fill(&mut salt).unwrap();
+        random.fill(&mut nonce).unwrap();
+        let mut key = [0u8; 32];
+        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(200_000).unwrap(), &salt, b"correct horse", &mut key);
+        let sealing = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key).unwrap());
+        let mut data = text.as_bytes().to_vec();
+        sealing.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(b"alice"), &mut data).unwrap();
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let file = serde_json::json!({
+            "public_key": made.text, "kdf": "pbkdf2-hmac-sha256/aes-256-gcm", "iterations": 200_000,
+            "salt": hex(&salt), "nonce": hex(&nonce), "ciphertext": hex(&data),
+        });
+        let mut vault = Vault::new();
+        let opened = vault.handle(&Request {
+            method: method::OPEN.into(),
+            name: "alice".into(),
+            passphrase: "correct horse".into(),
+            file: serde_json::to_vec(&file).unwrap(),
+            ..Request::default()
+        });
+        assert_eq!((opened.error, opened.text), (None, made.text));
+        let signed = vault.handle(&Request { method: method::SIGN.into(), name: "alice".into(), bytes: vec![1; 32], ..Request::default() });
+        assert_eq!(signed.bytes.len(), 64);
+    }
+}

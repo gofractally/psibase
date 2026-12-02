@@ -5,6 +5,10 @@
 #   <out>/tokens2/client-plugin.wasm   packages/user/Tokens2/client-plugin  (wasm32-wasip1)
 #   <out>/tokens2/cli.view.wasm        packages/user/Tokens2/cli-view       (wasm32-unknown-unknown)
 #   <out>/echo/client-plugin.wasm      rust/clpsi/tests/echo-plugin         (wasm32-unknown-unknown)
+#   <out>/symbol|nft|sites|profiles/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
+#   <out>/symbol|profiles/cli.view.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
+#   <out>/supervisor.wasm              rust/psibase_broker                  (wasm32-unknown-unknown)
+#   <out>/vault.wasm                   rust/psibase_vault                   (wasm32-unknown-unknown; also beside clpsi)
 #
 #   dev-build.sh [out]        (default /tmp/clpsi-dev)
 #
@@ -23,18 +27,27 @@ OUT=${1:-/tmp/clpsi-dev}
 (cd "$ROOT/rust" && CARGO_TARGET_DIR="$TARGET/rust" cargo build --release -p clpsi)
 # The broker as `supervisor.wasm`, for a host that is not Rust.
 (cd "$ROOT/rust" && CARGO_TARGET_DIR="$TARGET/rust" \
-    cargo build --release -p psibase_broker --target wasm32-unknown-unknown)
+    cargo build --release -p psibase_broker -p psibase_vault --target wasm32-unknown-unknown)
+# The vault's module goes beside clpsi: that is where its process finds it.
+cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rust/release/vault.wasm"
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
-    cargo build --release -p tokens2-client-plugin --target wasm32-wasip1)
+    cargo build --release -p tokens2-client-plugin -p symbol-client-plugin -p nft-client-plugin \
+        -p sites-client-plugin -p profiles-client-plugin --target wasm32-wasip1)
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
-    cargo build --release -p tokens2-cli-view --target wasm32-unknown-unknown)
+    cargo build --release -p tokens2-cli-view -p symbol-cli-view -p profiles-cli-view --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-plugin" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
 
-mkdir -p "$OUT/tokens2" "$OUT/echo"
+mkdir -p "$OUT/tokens2" "$OUT/echo" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles"
+for app in symbol nft sites profiles; do
+    cp "$TARGET/user/wasm32-wasip1/release/${app}_client_plugin.wasm" "$OUT/$app/client-plugin.wasm"
+done
 cp "$TARGET/user/wasm32-wasip1/release/tokens2_client_plugin.wasm" "$OUT/tokens2/client-plugin.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/tokens2_cli_view.wasm" "$OUT/tokens2/cli.view.wasm"
+cp "$TARGET/user/wasm32-unknown-unknown/release/symbol_cli_view.wasm" "$OUT/symbol/cli.view.wasm"
+cp "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/profiles/cli.view.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/client-plugin.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_broker.wasm" "$OUT/supervisor.wasm"
+cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$OUT/vault.wasm"
 ls -l "$OUT"/*/*.wasm "$OUT"/*.wasm
 echo "clpsi: $TARGET/rust/release/clpsi"
