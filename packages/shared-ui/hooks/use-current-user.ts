@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 
+import { hostSession } from "../lib/host-session";
 import { queryClient as defaultQueryClient } from "../lib/query-client";
 import QueryKey from "../lib/query-keys";
 import { Account, zAccount } from "../lib/schemas/account";
@@ -11,8 +12,14 @@ import { supervisor } from "../lib/supervisor";
 
 export type GetCurrentUserRes = string | null;
 
-/** Asks the supervisor which account this app is entered as, now. */
+/**
+ * Which account this app is entered as, now: from the host in a page that
+ * uses only the host, from the legacy supervisor in every other page and
+ * wherever the host cannot say (../lib/host-session.ts).
+ */
 export const fetchCurrentUser = async (): Promise<GetCurrentUserRes> => {
+    const session = await hostSession();
+    if (session) return session.user ? zAccount.parse(session.user) : null;
     const res = await supervisor.functionCall({
         method: "getCurrentUser",
         params: [],
