@@ -293,6 +293,14 @@ pub struct Asking {
     pub days: u32,
     /// Seconds since 1970.
     pub asked_at: u64,
+    // (The members below were added later: trailing optionals.)
+    /// The account the request was asked of.
+    pub asked_of: Option<String>,
+    /// Until when it can be decided, seconds since 1970. After that its
+    /// state is `expired`.
+    pub decide_by: Option<u64>,
+    /// For the kinds with one amount (`deposit`, `payment`): decimal text.
+    pub amount: Option<String>,
 }
 
 pub mod what {
@@ -300,13 +308,48 @@ pub mod what {
     pub const PERMISSION: &str = "permission";
     /// To read which tokens the user holds and how much of each.
     pub const BALANCES: &str = "balances";
+    /// Reserved names: a deposit into an app's custody, and one payment.
+    /// No request of these kinds is recorded today (a deposit is consented
+    /// to with the transaction it is in, a payment by its standing
+    /// permission); a view that knows them shows `amount`.
+    pub const DEPOSIT: &str = "deposit";
+    pub const PAYMENT: &str = "payment";
 }
 
 pub mod decision {
     pub const WAITING: &str = "waiting";
     pub const ALLOWED: &str = "allowed";
     pub const DECLINED: &str = "declined";
+    /// Not decided before `Asking::decide_by`: it can no longer be.
+    pub const EXPIRED: &str = "expired";
+    /// The app that asked withdrew it: it can no longer be allowed.
+    pub const OVERTAKEN: &str = "overtaken";
+    /// What `decision(id)` says of a request that was asked of another
+    /// account than the one the wallet is entered as: `asked_of` names
+    /// that account, and nothing else of the request is given.
+    pub const ASKED_OF_ANOTHER: &str = "asked-of-another";
 }
+
+/// The kinds of failure of `decide`, `decide_standing` and
+/// `cancel_request` that are theirs alone (the text after the kind is
+/// the sentence).
+pub mod decide_failure {
+    /// Decided already (or withdrawn by its asker, or never asked): a
+    /// request is decided at most once.
+    pub const DECIDED: &str = "decided";
+    /// Its time to be decided has passed.
+    pub const EXPIRED: &str = "expired";
+    /// Limits wider than the app asked for: the user may narrow what was
+    /// asked, not widen it.
+    pub const WIDER: &str = "wider-than-asked";
+    /// Asked of another account than the one the wallet is entered as.
+    pub const ANOTHER_ACCOUNT: &str = "another-account";
+    /// Only the app that asked withdraws a request.
+    pub const NOT_THE_ASKER: &str = "not-the-asker";
+}
+
+/// How long a request waits for the user's decision, in seconds.
+pub const DECIDE_WITHIN: u64 = 86_400;
 
 /// An app the user decided about reading their balances.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -505,6 +548,17 @@ interface! {
         /// The user's decision of a request, given in the wallet's own
         /// view and nowhere else.
         fn decide(id: String, allow: bool);
+        /// Allows a request for a standing permission with limits of the
+        /// user's own: no wider than the app asked (`each` and `total` no
+        /// more; `days`, the span the total is counted over, no fewer),
+        /// and within the wallet's own limits for any permission. Wider
+        /// is the failure `wider-than-asked`. Decided at most once, as
+        /// `decide`. From the wallet's own view only.
+        fn decide_standing(id: String, each: String, total: String, days: u32);
+        /// For the app that asked: withdraws its own request that still
+        /// waits. Its state is `overtaken`; it can no longer be allowed.
+        /// Anybody else is refused (`not-the-asker`).
+        fn cancel_request(id: String);
         /// The apps the user decided about reading their balances, and
         /// forgetting one (it is asked about again).
         fn readers(page: Page) -> Connection<BalanceReader>;

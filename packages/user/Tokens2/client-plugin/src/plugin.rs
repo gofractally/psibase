@@ -244,6 +244,8 @@ fn calling_app() -> Result<String> {
 }
 
 thread_local! {
+    /// The number in the id of the last request this instance recorded.
+    static LAST_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// (app, token): the user declined that app a standing permission for
     /// that token; until this instance ends it is not asked about again.
     static REFUSED: std::cell::RefCell<std::collections::BTreeSet<(String, u32)>> = Default::default();
@@ -346,8 +348,9 @@ async fn to_the_user(mut request: Asked, about: &str) -> Error {
     let recorded = async {
         let rows = table.range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
         let mut id = None;
-        for row in rows.nodes().filter(|row| row.app == request.app && row.what == request.what) {
-            if same_request(row, &request) && row.status == api::decision::WAITING {
+        let (user, now) = (host::user(), now_seconds());
+        for row in rows.nodes().filter(|row| row.app == request.app && row.what == request.what && asked_of_me(row, &user)) {
+            if same_request(row, &request) && row.status == api::decision::WAITING && !past(row, now) {
                 id = Some(row.id.clone());
             } else {
                 table.erase(&row.id).await?;
@@ -356,10 +359,20 @@ async fn to_the_user(mut request: Asked, about: &str) -> Error {
         if let Some(id) = id {
             return Ok::<String, Error>(id);
         }
-        request.id = format!("{}-{}", request.app, psibase_client_plugin::now_ms());
+        // An id is never given twice, also not to a request that takes
+        // the place of one within the same millisecond: a screen that
+        // shows the older one must not decide the newer under its id.
+        let mut stamp = psibase_client_plugin::now_ms();
+        while table.get(&format!("{}-{stamp}", request.app)).await?.is_some() || LAST_ID.with(|last| last.get() >= stamp) {
+            stamp += 1;
+        }
+        LAST_ID.with(|last| last.set(stamp));
+        request.id = format!("{}-{stamp}", request.app);
         request.origin = host::origin();
         request.status = api::decision::WAITING.to_string();
-        request.asked_at = now_seconds();
+        request.asked_at = now;
+        request.user = Some(user);
+        request.decide_by = Some(now + api::DECIDE_WITHIN);
         table.put(&request).await?;
         state::decisions_changed();
         Ok(request.id.clone())
@@ -389,7 +402,66 @@ fn asking(row: Asked, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Asking {
         total: row.total,
         days: row.days,
         asked_at: row.asked_at,
+        asked_of: row.user,
+        decide_by: row.decide_by,
+        amount: None,
     }
+}
+
+/// Whether a request is of the account the wallet is entered as. (A row
+/// written before the account was recorded is of whoever's storage it is
+/// in.)
+fn asked_of_me(row: &Asked, user: &str) -> bool {
+    row.user.as_deref().map_or(true, |asked| asked == user)
+}
+
+fn past(row: &Asked, now: u64) -> bool {
+    row.decide_by.map_or(false, |by| now > by)
+}
+
+/// A request as it stands now: one that waited past its time is expired,
+/// and is written down so (once; whoever shows requests is told).
+async fn current(mut row: Asked) -> Result<Asked> {
+    if row.status == api::decision::WAITING && past(&row, now_seconds()) {
+        row.status = api::decision::EXPIRED.to_string();
+        Table::<Asked>::new().put(&row).await?;
+        state::decisions_changed();
+    }
+    Ok(row)
+}
+
+/// The request `id`, for the wallet's own view to decide: of this account,
+/// and still waiting. Anything else is a failure of its own kind.
+async fn to_decide(id: &str) -> Result<Asked> {
+    use api::decide_failure as kind;
+    // The decision is the user's, made in the wallet's own view: no other
+    // app's plugin, and no other app's view, can give it.
+    if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+        return Err(Error::new("a decision is given in the wallet's own view"));
+    }
+    signed_in()?;
+    let Some(row) = Table::<Asked>::new().get(&id.to_string()).await? else {
+        return Err(Error::of(kind::DECIDED, "nothing is waiting under this id: it was decided already, or never asked"));
+    };
+    if !asked_of_me(&row, &host::user()) {
+        return Err(Error::of(kind::ANOTHER_ACCOUNT, format!("that was asked of {}", row.user.clone().unwrap_or_default())));
+    }
+    let row = current(row).await?;
+    match row.status.as_str() {
+        api::decision::WAITING => Ok(row),
+        api::decision::EXPIRED => Err(Error::of(kind::EXPIRED, "that request was not decided in time: the app may ask again")),
+        api::decision::OVERTAKEN => Err(Error::of(kind::DECIDED, format!("{} withdrew that request", row.app))),
+        _ => Err(Error::of(kind::DECIDED, "that request was decided already")),
+    }
+}
+
+/// Writes a permission request's decision down (kept until the app that
+/// asked has heard it), and has the client go back to where the user was.
+async fn decided(mut row: Asked, allow: bool) -> Result<()> {
+    row.status = if allow { api::decision::ALLOWED } else { api::decision::DECLINED }.to_string();
+    Table::<Asked>::new().put(&row).await?;
+    state::decisions_changed();
+    host::dismiss(row.id).await
 }
 
 /// A token as the service has it (with the NFT that carries its ownership).
@@ -1402,7 +1474,13 @@ impl ApiHandler for Tokens2 {
         // in another run of the program): the app hears it, once. An
         // allowed permission was given when the user decided.
         let waiting = Table::<Asked>::new().range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
-        if let Some(row) = waiting.nodes().find(|row| same_request(row, &request) && row.status != api::decision::WAITING) {
+        let user = host::user();
+        let heard = |row: &&Asked| {
+            same_request(row, &request)
+                && asked_of_me(row, &user)
+                && matches!(row.status.as_str(), api::decision::ALLOWED | api::decision::DECLINED)
+        };
+        if let Some(row) = waiting.nodes().find(heard) {
             Table::<Asked>::new().erase(&row.id).await?;
             state::decisions_changed();
             let allowed = row.status == api::decision::ALLOWED;
@@ -1416,43 +1494,94 @@ impl ApiHandler for Tokens2 {
 
     async fn decisions(&self, page: Page) -> Result<Connection<api::Asking>> {
         own_view_only()?;
-        let rows = Table::<Asked>::new().range(page).await?;
+        let user = host::user();
+        let mut rows = Table::<Asked>::new().range(page).await?;
+        // Nothing of a request that was asked of another account.
+        rows.edges.retain(|edge| asked_of_me(&edge.node, &user));
+        for edge in rows.edges.iter_mut() {
+            edge.node = current(edge.node.clone()).await?;
+        }
         let tokens = tokens_of(rows.nodes().filter(|row| row.what == api::what::PERMISSION).map(|row| row.token_id)).await?;
         Ok(rows.map(|row| asking(row, &tokens)))
     }
 
     async fn decision(&self, id: String) -> Result<Option<api::Asking>> {
         own_view_only()?;
+        // An id nothing is under: said as a value.
         let Some(row) = Table::<Asked>::new().get(&id).await? else { return Ok(None) };
+        if !asked_of_me(&row, &host::user()) {
+            // Whom it was asked of, and none of the request.
+            return Ok(Some(api::Asking {
+                id: row.id,
+                status: api::decision::ASKED_OF_ANOTHER.to_string(),
+                asked_of: row.user,
+                ..api::Asking::default()
+            }));
+        }
+        let row = current(row).await?;
         let tokens = tokens_of(Some(row.token_id).into_iter().filter(|_| row.what == api::what::PERMISSION)).await?;
         Ok(Some(asking(row, &tokens)))
     }
 
     async fn decide(&self, id: String, allow: bool) -> Result<()> {
-        // The decision is the user's, made in the wallet's own view: no
-        // other app's plugin, and no other app's view, can give it.
-        if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
-            return Err(Error::new("a decision is given in the wallet's own view"));
-        }
-        signed_in()?;
-        let Some(mut row) = Table::<Asked>::new().get(&id).await?.filter(|row| row.status == api::decision::WAITING) else {
-            return Err(Error::new("that request is not waiting any more"));
-        };
+        let row = to_decide(&id).await?;
         if row.what == api::what::BALANCES {
             Table::<Reader>::new().put(&Reader { app: row.app.clone(), allowed: allow }).await?;
             Table::<Asked>::new().erase(&id).await?;
-        } else {
-            if allow {
-                give_permission(&row.app, row.token_id, &row.each, &row.total, row.days).await?;
-            }
-            // Kept until the app that asked has heard it.
-            row.status = if allow { api::decision::ALLOWED } else { api::decision::DECLINED }.to_string();
-            Table::<Asked>::new().put(&row).await?;
+            state::decisions_changed();
+            // Done: the client goes back to where the user was, and the
+            // call that needed this is delivered once more.
+            return host::dismiss(id).await;
         }
+        if allow {
+            give_permission(&row.app, row.token_id, &row.each, &row.total, row.days).await?;
+        }
+        decided(row, allow).await
+    }
+
+    async fn decide_standing(&self, id: String, each: String, total: String, days: u32) -> Result<()> {
+        let row = to_decide(&id).await?;
+        if row.what != api::what::PERMISSION {
+            return Err(Error::new("that request is not for a standing permission"));
+        }
+        // Nothing but the id is believed: what was asked is the row's.
+        let info = known_token(row.token_id).await?;
+        let units = |text: &str| logic::parse_amount(text, info.precision);
+        let wider = units(&each)? > units(&row.each)? || units(&total)? > units(&row.total)? || days < row.days;
+        if wider {
+            return Err(Error::of(
+                api::decide_failure::WIDER,
+                format!(
+                    "{} asked for at most {} a payment and {} in any {} days: you may give less (a smaller amount, or the total over more days), not more",
+                    row.app, row.each, row.total, row.days
+                ),
+            ));
+        }
+        // (The wallet's own limits for any permission are checked here.)
+        give_permission(&row.app, row.token_id, &each, &total, days).await?;
+        decided(row, true).await
+    }
+
+    async fn cancel_request(&self, id: String) -> Result<()> {
+        use api::decide_failure as kind;
+        let app = calling_app()?;
+        signed_in()?;
+        let row = match Table::<Asked>::new().get(&id).await? {
+            Some(row) if row.app == app && asked_of_me(&row, &host::user()) => current(row).await?,
+            // Another app's, another account's, or nothing: one answer,
+            // which says nothing of what is there.
+            _ => return Err(Error::of(kind::NOT_THE_ASKER, "only the app that asked withdraws a request, and this is not one of yours")),
+        };
+        match row.status.as_str() {
+            api::decision::WAITING => {}
+            api::decision::EXPIRED => return Err(Error::of(kind::EXPIRED, "that request was not decided in time")),
+            _ => return Err(Error::of(kind::DECIDED, "that request is not waiting any more")),
+        }
+        let mut row = row;
+        row.status = api::decision::OVERTAKEN.to_string();
+        Table::<Asked>::new().put(&row).await?;
         state::decisions_changed();
-        // Done: the client goes back to where the user was, and the call
-        // that needed this is delivered once more.
-        host::dismiss(id).await
+        Ok(())
     }
 
     async fn readers(&self, page: Page) -> Result<Connection<api::BalanceReader>> {

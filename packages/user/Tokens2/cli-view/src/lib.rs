@@ -1375,6 +1375,26 @@ impl EventsHandler for View {
     }
 
     async fn decisions_changed(&self) -> Result<()> {
+        // A request this screen shows that is no longer waiting was
+        // decided elsewhere (another terminal, a browser's tab), withdrawn
+        // by its asker, or ran out of time: the screen says so and is left.
+        let shown = with(|w| match &w.mode {
+            Mode::Asking(asking) => Some(asking.id.clone()),
+            _ => None,
+        });
+        if let Some(id) = shown {
+            let state = plugin().decision(id).await?.map(|asking| asking.status);
+            if state.as_deref() != Some(api::decision::WAITING) {
+                let what = match state.as_deref() {
+                    Some(api::decision::EXPIRED) => "That request was not decided in time.",
+                    Some(api::decision::OVERTAKEN) => "The app withdrew that request.",
+                    _ => "That request was decided elsewhere.",
+                };
+                with(|w| w.mode = Mode::Normal);
+                say(&Ok(what.to_string()));
+                term::client().hint(with(|w| w.hint()).to_string());
+            }
+        }
         load_decisions().await?;
         redraw();
         Ok(())

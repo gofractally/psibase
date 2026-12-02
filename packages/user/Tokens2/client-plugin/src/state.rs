@@ -173,6 +173,11 @@ pub struct Asked {
     pub total: String,
     pub days: u32,
     pub asked_at: u64,
+    // (Added later: trailing optionals. A row written before has neither.)
+    /// The account it was asked of.
+    pub user: Option<String>,
+    /// Until when it can be decided, seconds since 1970.
+    pub decide_by: Option<u64>,
 }
 table!(Asked, persistent, String, |row| row.id.clone());
 

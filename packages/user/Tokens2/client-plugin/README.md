@@ -87,6 +87,37 @@ view's `decisions`, `decision`, `decide`, `readers`, `forget_reader`), `pay`,
 `my_permission`, `give_up`,
 `to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `balance_of_user`.
 
+`withdraw_from` and `balance_of_user` have NATIVE TESTS ONLY (`tests/wallet.rs`): no
+second app calls them end to end yet, and they are not reachable from a browser page
+until the host's consent work lands. `withdraw_from` leaves the whole-only rule to the
+service (a part leaves an escrow only under an offer with the partial bit); the plugin
+checks only the caller, the kind (16 or more) and the amount.
+
+### Requests another app made that the user decides
+
+One persistent table (`Asked`), and what a view may show of it and nothing else:
+
+| Method | Who | What |
+|---|---|---|
+| `decisions(page)` | the wallet's own view | the requests asked of the account the wallet is entered as |
+| `decision(id)` | the wallet's own view | one; `None` for an id nothing is under; for a request asked of ANOTHER account, `status: "asked-of-another"` with `asked_of` and nothing else |
+| `decide(id, allow)` | the wallet's own view | allow as asked, or decline |
+| `decide_standing(id, each, total, days)` | the wallet's own view | allow a standing permission with limits no wider than asked (`each`, `total` no more; `days` no fewer) |
+| `cancel_request(id)` | the plugin of the app that asked | withdraws its own waiting request (`overtaken`) |
+
+An `Asking` says: `app` and `origin` (as the broker gave them when it was asked), `what`
+(`permission`, `balances`; `deposit` and `payment` are reserved names that nothing
+records today), `token_id` and `token` (its label), `each` / `total` / `days` as asked,
+`amount` (for the reserved kinds), `asked_of`, `asked_at`, `decide_by` (asked +
+`DECIDE_WITHIN`, one day) and `status`: `waiting`, `allowed`, `declined`, `expired`,
+`overtaken`. Nothing a view passes but the id is believed. A request is decided at most
+once; the failures have kinds of their own (`decide_failure`): `decided`, `expired`,
+`wider-than-asked`, `another-account`, `not-the-asker`. The event `decisions_changed`
+comes when a request appears or changes state (also when it is found expired), so a
+screen left open says "decided elsewhere". A decided `balances` request is taken off the
+record at once (the answer is in `readers`); a decided `permission` request stays until
+its asker has heard it. Each rule has a native test in `tests/wallet.rs`.
+
 What is another service's is done by that service's plugin, in ONE
 transaction this plugin opens and hands over (`host::open_transaction`):
 `buy_symbol` (this service's payment, then `symbol.buy_for`), `name_token`
