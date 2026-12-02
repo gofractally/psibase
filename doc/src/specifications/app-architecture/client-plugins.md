@@ -267,6 +267,13 @@ key is in a cookie). For the page's own app the legacy key store is asked instea
 works; for the app that keeps a standing permission nothing can establish its session, so
 STANDING is REFUSED on WebKit until signing and these records are at the vault's origin.
 
+*A limit where there is no SharedWorker:* each tab's frame then has a host of its own, so a
+write in one tab is not a floor for a host ALREADY running in another tab: that tab may be
+answered, for about a block, as of the block before the other tab's write. A host started
+or joined after the write is covered (the signing frame's record of the receipt's block,
+below: "The floor outlives the host"), and with a SharedWorker the user's tabs share one
+host and one floor.
+
 *The vouch.* A plugin's word alone (`submit_under`) is not enough: the host must have seen
 the grant pass. A plugin that keeps standing permissions tells the host when the user gave
 one, `vouch(app)`, and when none remains for an app, `unvouch(app)` (host services; the
