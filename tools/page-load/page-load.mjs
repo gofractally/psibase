@@ -193,6 +193,20 @@ const PAGES = [
         what: "the account's balances (a row per token, or the empty state)",
     },
     {
+        // The same first content as `tokens2`, drawn from tokens2's CLIENT
+        // PLUGIN through the host in the supervisor's frame (the fixture
+        // fixtures/host-balances.html, uploaded to the measurement chain by
+        // hand; a chain without it records a failure). It is the data path
+        // that is compared, not the two pages' frameworks.
+        id: "tokens2-host",
+        title: "Tokens2 balances from the client plugin (fixture)",
+        signedIn: true,
+        app: "tokens2",
+        path: () => "/host-balances.html",
+        marker: { selector: "main", text: "Your tokens[\\s\\S]*?(Token #\\d+|You have no tokens yet)" },
+        what: "the account's balances (a row per token, or the empty state), from the client plugin",
+    },
+    {
         id: "tokens2-history",
         title: "Tokens2 history (first page of 25)",
         signedIn: true,
