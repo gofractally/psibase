@@ -116,7 +116,10 @@ async fn main() -> anyhow::Result<()> {
         .post(
             services::transact::SERVICE
                 .url(&base)?
-                .join("/push_transaction")?,
+                // `wait_for=applied`: answered when it is applied, or at once
+                // with the failure of a transaction that cannot be (without
+                // it a failing transaction is held until it expires).
+                .join("/push_transaction?wait_for=applied")?,
         )
         .header("Content-Type", "application/octet-stream")
         .header("Accept", "application/json")
