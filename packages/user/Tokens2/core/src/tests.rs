@@ -943,6 +943,59 @@ fn mine_of(emitted: &[(Audience, Event)], reader: Account) -> Vec<Event> {
     emitted.iter().filter(|(audience, _)| audience.includes(Some(reader))).map(|(_, e)| e.clone()).collect()
 }
 
+// ---- an account's own pockets ----
+
+/// What the earlier service called sub-accounts: escrows an account
+/// holds for itself under a type of its own, told apart by a tag. With
+/// no offer for the type they open with the default settings and empty
+/// only whole; the account's own offer for the type is the settings of
+/// the pockets it opens from then on, and while that offer takes no
+/// deposits nobody else can open one or add to one.
+#[test]
+fn an_account_keeps_pockets_of_its_own_under_a_type_and_a_tag() {
+    let (mut l, t) = world();
+    const POCKET: u8 = 20;
+    let rent = Addr::tagged(ALICE, ALICE, POCKET, 1);
+    let trip = Addr::tagged(ALICE, ALICE, POCKET, 2);
+    // No offer: she alone opens one (she is its trustee), with the
+    // default settings. It counts on both sides of her totals, since she
+    // holds it and it is held for her; and it leaves only whole.
+    send(&mut l, ALICE, t, own(ALICE), rent, 300).unwrap();
+    assert_eq!(l.row(t, &rent).unwrap().settings, 0);
+    assert_eq!(totals(&l, ALICE, t), (700, 300, 300));
+    assert_eq!(send(&mut l, ALICE, t, rent, own(ALICE), 100), Err(Error::WholeOnly));
+    assert_eq!(send(&mut l, BOB, t, rent, own(BOB), 300), Err(Error::Unauthorized));
+    send(&mut l, ALICE, t, rent, own(ALICE), 300).unwrap();
+    assert!(l.row(t, &rent).is_none(), "emptied, it is gone");
+    assert_eq!(totals(&l, ALICE, t), (1000, 0, 0));
+
+    // Her own offer for the type: in part, and kept when empty.
+    let settings = setting::PARTIAL | setting::KEEP_ZERO;
+    l.push(ALICE, &Action::SetOffer { token: t, kind: POCKET, settings: Some(settings) }).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), rent, 300).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), trip, 50).unwrap();
+    assert_eq!((l.row(t, &rent).unwrap().settings, l.row(t, &trip).unwrap().settings), (settings, settings));
+    // The offer takes no deposits, so it is hers alone to use: bob, who
+    // has funds, can neither add to a pocket of hers nor have her hold
+    // one for him.
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 10).unwrap();
+    let waiting = rested(&l);
+    send(&mut l, BOB, t, waiting, own(BOB), 10).unwrap();
+    assert_eq!(send(&mut l, BOB, t, own(BOB), rent, 1), Err(Error::NoDeposits));
+    assert_eq!(send(&mut l, BOB, t, own(BOB), Addr::tagged(ALICE, BOB, POCKET, 9), 1), Err(Error::NoDeposits));
+    // From pocket to pocket, out in part, and down to nothing: the
+    // pocket stays, empty.
+    send(&mut l, ALICE, t, rent, trip, 120).unwrap();
+    send(&mut l, ALICE, t, trip, own(ALICE), 170).unwrap();
+    assert_eq!((l.row(t, &rent).unwrap().amount, l.row(t, &trip).unwrap().amount), (180, 0));
+    assert_eq!(totals(&l, ALICE, t), (810, 180, 180));
+    // Both are in her list of what is held for her: by herself.
+    let held: Vec<crate::ledger::HeldKey> =
+        l.held_for(ALICE, &Slice::first(10)).rows.into_iter().map(|(key, _)| key).collect();
+    assert_eq!(held, [(t, ALICE, POCKET, 1), (t, ALICE, POCKET, 2)]);
+    l.check(t);
+}
+
 // ---- who controls which token ----
 
 /// `account`'s list, whole: each token and whether it is only offered.
