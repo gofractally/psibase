@@ -182,15 +182,17 @@ await step("a send the chain refuses rejects with the reason, and nothing change
     return r.slice(0, 120);
 });
 
-await step("loaded again, the page is answered without one legacy plugin being fetched", async () => {
+await step("loaded again, the page is live as the user and answered (the token is read from the key store each start: nothing of it is at rest)", async () => {
     requests.length = 0;
     await harness("tokens2");
     const state = await page.evaluate(() => window.live());
     expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
     await page.evaluate(() => window.plugin.call("balances", window.page1));
-    const legacy = legacyPluginRequests();
-    expect(legacy.length === 0, `legacy plugin files were fetched: ${legacy.slice(0, 4).join(" ")}`);
-    return `${requests.length} requests in all`;
+    const atRest = await page.frames().find((f) => f.url().startsWith(`https://supervisor.${root}`))?.evaluate(() =>
+        Object.keys(window.localStorage).filter((k) => k.includes("client-host")),
+    );
+    expect(atRest && atRest.length === 0, `the supervisor's localStorage holds ${atRest}`);
+    return `${requests.length} requests in all, ${legacyPluginRequests().length} of them legacy plugin files`;
 });
 
 await step("a page of another app reaches that app's plugin, not tokens2's", async () => {

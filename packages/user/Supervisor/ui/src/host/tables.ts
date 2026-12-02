@@ -21,6 +21,8 @@
 // hosts (two tabs under plan B, a tab and a worker) never interleave a
 // read-modify-write.
 
+import { HOST_TABLES_DB } from "./storage-keys";
+
 export type Page = { first: number | null; after: string | null; last: number | null; before: string | null };
 export type Write = { table: string; key: string; value: string | null; check: boolean; expect: string | null };
 export type Edge = { node: string; cursor: string };
@@ -154,19 +156,19 @@ export const memoryBackend = () => {
     };
 };
 
-const DB = "psibase-client-plugin-tables";
 const ROWS = "rows";
 
 /**
- * Tables in IndexedDB (database `psibase-client-plugin-tables` of the
- * supervisor's origin): a row's key is [user, app, table, key hex]. Rows of
- * one user are never read as another's: the user is part of every key.
+ * Tables in IndexedDB (database `HOST_TABLES_DB` of the supervisor's
+ * origin): a row's key is [chain id, user, app, table, key hex]. Rows of one
+ * user or one network are never read as another's: both are part of every
+ * key. `clearHostState()` (storage-keys.ts) removes the database.
  */
-export const indexedDbBackend = (user: string, idb: IDBFactory = indexedDB) => {
+export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = indexedDB) => {
     let opened: Promise<IDBDatabase> | undefined;
     const db = () =>
         (opened ??= new Promise<IDBDatabase>((resolve, reject) => {
-            const request = idb.open(DB, 1);
+            const request = idb.open(HOST_TABLES_DB, 1);
             request.onupgradeneeded = () => request.result.createObjectStore(ROWS);
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
@@ -179,20 +181,20 @@ export const indexedDbBackend = (user: string, idb: IDBFactory = indexedDB) => {
     return (app: string, table: string): TableBackend => ({
         rows: async () => {
             const store = (await db()).transaction(ROWS, "readonly").objectStore(ROWS);
-            const range = IDBKeyRange.bound([user, app, table, ""], [user, app, table, "￿"]);
+            const range = IDBKeyRange.bound([chain, user, app, table, ""], [chain, user, app, table, "￿"]);
             const [keys, values] = await Promise.all([done(store.getAllKeys(range)), done(store.getAll(range))]);
-            return keys.map((k, i) => [(k as string[])[3], values[i] as string]);
+            return keys.map((k, i) => [(k as string[])[4], values[i] as string]);
         },
         get: async (key) => {
             const store = (await db()).transaction(ROWS, "readonly").objectStore(ROWS);
-            return ((await done(store.get([user, app, table, key]))) as string | undefined) ?? null;
+            return ((await done(store.get([chain, user, app, table, key]))) as string | undefined) ?? null;
         },
         put: async (changes) => {
             const tx = (await db()).transaction(ROWS, "readwrite");
             const store = tx.objectStore(ROWS);
             for (const [k, v] of changes) {
-                if (v === null) store.delete([user, app, table, k]);
-                else store.put(v, [user, app, table, k]);
+                if (v === null) store.delete([chain, user, app, table, k]);
+                else store.put(v, [chain, user, app, table, k]);
             }
             await new Promise<void>((resolve, reject) => {
                 tx.oncomplete = () => resolve();

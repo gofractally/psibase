@@ -12,17 +12,16 @@
 //   - ONE USER PER HOST: an app entered as another account is another host
 //     (and so another start of every plugin, with nothing carried over).
 //
-// WHO IS SIGNED IN, without loading a legacy plugin
+// WHO IS SIGNED IN
 //   The account an app is entered as is public device state the sign-in
-//   pages keep (`accountFor`, sign-in/device.ts). The user's query token is
-//   kept by the legacy plugin `host:auth`, and reading it means loading
-//   that plugin and its dependencies, which is most of what a page load
-//   costs today. So the token an app was last given is remembered here
-//   (`psibase.client-host.identity.v1`, this origin's localStorage: where
-//   the legacy store keeps it too) with the account it was for, and used
-//   again while the device still says that account. It is read from the
-//   legacy store only when there is none remembered, when the account
-//   changed, or when the node refuses it.
+//   pages keep (`accountFor`, sign-in/device.ts): nobody there means a
+//   guest, and no legacy plugin is loaded to learn it. The user's query
+//   token is kept by the legacy plugin `host:auth`, sealed in its store,
+//   and it is READ FROM THERE each time a host starts
+//   (`Supervisor.hostIdentity`): the host keeps no token at rest, in any
+//   form. It holds it in memory, sends it to the node, and gives it to no
+//   page and no plugin. (An earlier form kept it in localStorage under
+//   `HOST_IDENTITY_KEY`; that item is removed when this file loads.)
 //
 // SIGNING stays where it is: the user's keys are in the legacy key store
 // behind `transact`, and a client plugin's transaction is handed to it
@@ -42,6 +41,7 @@ import { accountFor } from "../sign-in/device";
 import { chainIdPromise, serviceFromOrigin } from "../utils";
 import { failure } from "./events";
 import { type Channel, ClientHost, type Payload, type SubmitRequest } from "./host";
+import { HOST_IDENTITY_KEY } from "./storage-keys";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { compileResponse } from "./wasm-module";
 
@@ -51,26 +51,6 @@ export type Legacy = {
     identity(origin: string): Promise<{ user: string | undefined; token: string | undefined }>;
     /** One transaction of these actions as `user`, signed by the key store; resolves when the node has it in a block. */
     submit(origin: string, user: string, actions: { service: string; method: string; data: Uint8Array }[]): Promise<void>;
-};
-
-const IDENTITY_KEY = "psibase.client-host.identity.v1";
-type Remembered = Record<string, { user: string; token: string }>;
-const remembered = (): Remembered => {
-    try {
-        return JSON.parse(window.localStorage.getItem(IDENTITY_KEY) ?? "{}") as Remembered;
-    } catch {
-        return {};
-    }
-};
-const remember = (app: string, entry: { user: string; token: string } | undefined) => {
-    const all = remembered();
-    if (entry) all[app] = entry;
-    else delete all[app];
-    try {
-        window.localStorage.setItem(IDENTITY_KEY, JSON.stringify(all));
-    } catch {
-        /* storage is full or refused: it is asked for again next time */
-    }
 };
 
 type Identity = { user: string; token: string | undefined };
@@ -91,14 +71,16 @@ export const createClientPluginHost = (legacy: Legacy) => {
     let session = 0;
     let broker: Promise<WebAssembly.Module> | undefined;
 
-    const identityOf = async (app: string, origin: string, refused = false): Promise<Identity> => {
-        const device = accountFor(app) || "";
-        const kept = remembered()[app];
-        if (!refused && kept && kept.user === device && device) return kept;
-        if (!refused && !device) return { user: "", token: loadGuestSession()?.token };
+    // Left by an earlier form of this file: a token is not kept at rest.
+    try {
+        window.localStorage.removeItem(HOST_IDENTITY_KEY);
+    } catch {
+        /* storage refused: there is nothing to remove then */
+    }
+
+    const identityOf = async (app: string, origin: string): Promise<Identity> => {
+        if (!accountFor(app)) return { user: "", token: loadGuestSession()?.token };
         const { user, token } = await legacy.identity(origin);
-        if (user && token) remember(app, { user, token });
-        else remember(app, undefined);
         return user ? { user, token } : { user: "", token: loadGuestSession()?.token };
     };
 
@@ -106,12 +88,6 @@ export const createClientPluginHost = (legacy: Legacy) => {
         const existing = hosts.get(identity.user);
         if (existing) return existing;
         const { user, token } = identity;
-        let tables;
-        try {
-            tables = createTableStore(user, indexedDbBackend(user));
-        } catch {
-            tables = createTableStore(user, memoryBackend());
-        }
         const [chain, codec, module] = await Promise.all([
             chainIdPromise,
             liveCodec(),
@@ -120,6 +96,12 @@ export const createClientPluginHost = (legacy: Legacy) => {
         // Made while this one waited.
         const raced = hosts.get(user);
         if (raced) return raced;
+        let tables;
+        try {
+            tables = createTableStore(user, indexedDbBackend(chain, user));
+        } catch {
+            tables = createTableStore(user, memoryBackend());
+        }
         const host = new ClientHost({
             user,
             chain,
@@ -192,13 +174,13 @@ export const createClientPluginHost = (legacy: Legacy) => {
         host.end();
         for (const page of mine) {
             page.host = undefined;
-            await enter(page, true).catch(() => undefined);
+            await enter(page).catch(() => undefined);
         }
         void origin;
     };
 
-    const enter = async (page: Page, refused = false) => {
-        const identity = await identityOf(page.channel.app, page.origin, refused);
+    const enter = async (page: Page) => {
+        const identity = await identityOf(page.channel.app, page.origin);
         const host = await hostFor(identity, page.origin);
         if (page.closed) return;
         page.host = host;
