@@ -19,7 +19,10 @@
 //   menu and the legacy supervisor show the same account. Where that
 //   record cannot be read (WebKit, a store of another form) it is the
 //   public device state the sign-in pages keep (`accountFor`,
-//   sign-in/device.ts), as before. Neither loads a legacy plugin. The
+//   sign-in/device.ts), as before. Where both can be read and differ, the
+//   sealed record is the answer, the difference is logged once (the app,
+//   not the accounts) and nothing is repaired (./entered-as.ts). Neither
+//   loads a legacy plugin. The
 //   frame hears of a change by the `storage` event of either (the writers
 //   are the sign-in pages and the legacy frame, other documents than this
 //   one) and enters its page again as who it now is. The user's query
@@ -43,6 +46,7 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { loadGuestSession } from "../guest-session";
 import { accountFor } from "../sign-in/device";
+import { enteredAs } from "./entered-as";
 import { failure } from "./failure";
 import { serviceFromOrigin } from "./origin";
 import { type SessionRead, readSession } from "./session-reader";
@@ -253,8 +257,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     const who = async (page: Page): Promise<string> => {
         const read = await sessionOf(page.channel.app);
         page.seen = sight(read);
-        return read.ok ? (read.session.user ?? "") : accountFor(page.channel.app) || "";
+        return entered(page.channel.app, read);
     };
+    // (The device's record is read beside a readable sealed one only to say, once, that they differ: ./entered-as.ts. Nothing is repaired.)
+    const entered = enteredAs(accountFor, (line) => console.debug(`client host: ${line}`));
 
     // The token is read only if the host asks for it.
     const enter = async (page: Page, user?: string) => {
