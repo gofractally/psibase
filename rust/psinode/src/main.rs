@@ -1,35 +1,97 @@
-//! `psinode-rs`: see `psinode::options` for the command line and
-//! `NOTES.md` beside this crate for everything else.
+//! `psinode-rs <database> [options]`: the command line and the config file
+//! of the C++ `psinode` (`psinode-options`), then the node (`psinode::run`).
+//!
+//! As in the C++: `--help` and `--version` print to standard error and
+//! exit with status 1; so does an error in the options. After the loggers
+//! are configured an error is logged and the status is 1; a consensus
+//! failure is status 1; a signal is status 0.
+//!
+//! Environment of this binary only (the C++ has none of them):
+//! `PSINODE_RS_PRINT_CONFIG=1` prints the effective configuration as JSON
+//! and exits 0 without opening anything (the differential check of the
+//! options uses it); `PSINODE_RS_HELP=1` adds the options of `psinode-rs`
+//! only to `--help`; `PSINODE_RS_TRACE=1` lets trace records through.
 
-use psinode::options::{parse, Parsed, USAGE};
+use psinode::options::{self, Environment, Outcome};
+use psinode::settings::Settings;
+use std::process::ExitCode;
 
-fn main() {
-    let options = match parse(std::env::args().skip(1)) {
-        Ok(Parsed::Help) => {
-            print!("{USAGE}");
-            return;
-        }
-        Ok(Parsed::Version) => {
-            println!("psinode-rs {}", env!("CARGO_PKG_VERSION"));
-            return;
-        }
-        Ok(Parsed::Run(options)) => options.0,
+fn set(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let env = match Environment::of_process() {
+        Ok(env) => env,
         Err(e) => {
-            eprintln!("psinode-rs: {e}");
-            std::process::exit(2);
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
         }
     };
-    psinode::logger::install(options.log_level);
-    let result = match &options.dump_state {
-        Some(path) => psinode::run::run_dump(&options, path).map(|()| 0),
-        None => psinode::run::run(&options),
-    };
-    match result {
-        Ok(code) => std::process::exit(code),
-        Err(e) => {
-            log::error!(target: "chain", "{e}");
-            eprintln!("psinode-rs: {e}");
-            std::process::exit(1);
+    // Must run before the config file is read: it may use these (C++ main).
+    std::env::set_var("PREFIX", &env.prefix);
+    std::env::set_var("PSIBASE_DATADIR", env.prefix.join("share").join("psibase"));
+    let options = match options::parse(&args, &env) {
+        Outcome::Help => {
+            eprint!("{}", options::help_text());
+            if set("PSINODE_RS_HELP") {
+                eprint!("{}\n", options::rust_only_help());
+            }
+            return ExitCode::FAILURE;
         }
+        Outcome::Version => {
+            eprint!("{}", options::version_text());
+            return ExitCode::FAILURE;
+        }
+        Outcome::Error(message) => {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+        Outcome::Run(options) => options,
+    };
+    let vm_engine = std::env::var("PSIBASE_VM_ENGINE").ok();
+    let debug = std::env::var("PSIBASE_DEBUG_SERVICES").ok();
+    let startup = match psinode::startup::prepare(&options, &env.current_dir, vm_engine.as_deref(), debug.as_deref()) {
+        Ok(startup) => startup,
+        Err(message) => {
+            // The C++ logs this as an error (if a logger is configured by
+            // then) and exits with status 1.
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if set("PSINODE_RS_PRINT_CONFIG") {
+        println!("{}", psinode::startup::effective_configuration_text(&options, &startup));
+        return ExitCode::SUCCESS;
     }
+    // C++ `loggers::set_path(db_path); loggers::configure(vm);`
+    if let Err(e) = psinode::logging::configure(&startup.config.host.loggers, &startup.root) {
+        eprintln!("{}", e.0);
+        return ExitCode::FAILURE;
+    }
+    let result = Settings::new(&options, &startup).and_then(|settings| match &options.rust.dump_state {
+        Some(path) => {
+            psinode::run::run_dump(&settings, &startup.current_dir_join(path), &options.rust.dump_dbs).map(|()| 0)
+        }
+        None => {
+            let subsystems: Vec<Box<dyn psinode::run::Subsystem>> = vec![Box::new(psinode::status::StatusEndpoint {
+                paths: settings.local_sockets.clone(),
+            })];
+            psinode::run::run(&options, &settings, &env.config_template_path(), subsystems)
+        }
+    });
+    let code = match result {
+        Ok(code) => code,
+        Err(message) => {
+            // C++ `catch (std::exception& e) { PSIBASE_LOG(generic, error) << e.what(); } return 1;`
+            log::error!(target: "psinode", "{message}");
+            1
+        }
+    };
+    psinode::logging::shutdown();
+    ExitCode::from(code as u8)
 }

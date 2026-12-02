@@ -1,5 +1,7 @@
-//! The psibase node in Rust, first milestone (plan M1): a node that connects
-//! out to C++ nodes, syncs their chain, follows it and verifies every block.
+//! The psibase node in Rust (`programs/psinode`): a node that reads the
+//! C++ node's command line and config file, connects out to C++ nodes,
+//! syncs their chain, follows it and verifies every block (plan milestone
+//! M1, with the configuration of T22).
 //!
 //! One module per C++ header of `libraries/net`, each an `impl Node` block:
 //! the C++ composes the node from CRTP mixins over one object
@@ -14,18 +16,22 @@
 //! | [`blocknet`] | `blocknet.hpp` (no production, no snapshot transfer) |
 //! | [`cft`] | `cft.hpp`, what a node that does not vote runs |
 //! | [`bft`] | `bft.hpp`, what a node that does not vote runs |
-//! | [`run`] | the event loop: the peer link, signals, the status endpoint |
-//! | [`options`] | the command line (C++ option names) |
-//! | [`status`] | the status report, the state dump |
+//! | [`run`] | `main.cpp` `run`: the database, the loop, the subsystems |
+//! | [`settings`] | what the node does with its options, and which it does not act on yet |
+//! | [`logging`] | the node's log through the configured loggers (`log.cpp`, in `psinode-config`) |
+//! | [`status`] | the status report, the status endpoint, the state dump |
+//! | [`options`], [`program_options`], [`listen`], [`ip`], [`config`], [`startup`] | the command line, the config file, the host configuration: the crate `psinode-options`, under the names they had when they were modules here |
 //!
 //! See `NOTES.md`.
 
 pub mod bft;
 pub mod blocknet;
 pub mod cft;
-pub mod logger;
+pub mod logging;
 pub mod node;
-pub mod options;
 pub mod run;
+pub mod settings;
 pub mod shortest_path_routing;
 pub mod status;
+
+pub use psinode_options::{config, ip, listen, options, program_options, startup};

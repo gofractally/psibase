@@ -168,6 +168,14 @@ pub struct UsageInfo {
     pub blocks_reserved: bool,
 }
 
+/// Whether the store at `path` (the engine's directory, `<database>/state`
+/// for a node) exists and was not closed by its last writer: the next
+/// read-write open recovers it. Not in the C++ interface (the C++ node
+/// recovers without saying so); the Rust node uses it to log the recovery.
+pub fn needs_recovery(path: &Path) -> bool {
+    path.join(FORMAT_FILE).exists() && !engine::Database::closed_cleanly(path)
+}
+
 /// C++ `open_mode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMode {
@@ -1226,8 +1234,8 @@ impl Database {
         // A store whose last writer never closed it (killed, crashed,
         // fail-stopped) is recovered by the C++ engine on the next read-write
         // open. Recovery writes, so a read-only open cannot do it and must
-        // not read through what was left behind. (The Rust engine has no
-        // recovery: its read-write open of such a store fails too, below.)
+        // not read through what was left behind. (So does the Rust engine,
+        // from psitri e52df935 on.)
         let unclean = !fresh && !engine::Database::closed_cleanly(path);
         if unclean && readonly {
             return Err(Error::runtime(

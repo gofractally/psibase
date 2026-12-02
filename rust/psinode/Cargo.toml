@@ -6,7 +6,7 @@ repository = "https://github.com/gofractally/psibase"
 homepage = "https://psibase.io"
 edition = "2021"
 publish = false
-description = "The psibase node in Rust (programs/psinode): a node that syncs a chain from C++ nodes, follows it and verifies every block (plan milestone M1)"
+description = "The psibase node in Rust (programs/psinode): reads the C++ node's command line and config file, syncs a chain from C++ nodes, follows it and verifies every block (plan milestone M1)"
 license = "MIT"
 # A member of the node workspace (root: the engine crate). See
 # ../psinode-native/NOTES.md, "Workspaces".
@@ -29,6 +29,14 @@ psinode-native = { path = "../psinode-native" }
 psinode-storage = { path = "../psinode-storage" }
 psinode-vm = { path = "../psinode-vm" }
 psinode-net = { path = "../psinode-net" }
+# The command line, the config file and the host configuration (members of
+# rust/, used from here as path dependencies like the others), the loggers,
+# and the keys of --key. psinode-prover brings its pinned crypto crates
+# (k256, p256, aes-gcm, scrypt) into this workspace's lock file, at the
+# versions rust/Cargo.lock has.
+psinode-options = { path = "../psinode-options" }
+psinode-config = { path = "../psinode-config" }
+psinode-prover = { path = "../psinode-prover" }
 # All of these are in the node workspace's lock file already (through
 # psinode-net and psibase); nothing new is downloaded. `signal`: SIGINT and
 # SIGTERM (its one dependency, signal-hook-registry, is in the lock file).
@@ -42,3 +50,5 @@ rand = "0.9"
 # Reads the recordings and snapshot files of the C++ captures.
 psinode-difftest = { path = "../psinode-difftest" }
 tempfile = "3.10"
+# The record of psinode-options/capture/config_check.py is JSON (tests/cli.rs).
+serde_json = "1.0"

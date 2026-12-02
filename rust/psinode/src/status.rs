@@ -233,3 +233,130 @@ pub fn dump_state(
     out.flush().map_err(io)?;
     Ok(counts)
 }
+
+// ---- the status endpoint --------------------------------------------------
+
+use crate::run::{NodeHandle, Running, Subsystem};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// A minimal HTTP/1.1 responder on the unix sockets of `--listen`: one
+/// request per connection, `GET` only, two targets. Not the node's HTTP
+/// server (plan T19); it exists so that a harness can see the node. It is
+/// also the model of a subsystem (`run`, module text): its listeners and
+/// connections are tasks on the runtime's workers, and each request is
+/// answered by a closure the node thread runs ([`NodeHandle::call`]).
+pub struct StatusEndpoint {
+    pub paths: Vec<PathBuf>,
+}
+
+struct RunningStatusEndpoint {
+    paths: Vec<PathBuf>,
+    listeners: Vec<tokio::task::JoinHandle<()>>,
+}
+
+fn answer(node: &Node, target: &str) -> (u16, String) {
+    let path = target.split('?').next().unwrap_or("");
+    match path {
+        "/native/admin/status" => (200, Status::of(node).json()),
+        "/native/admin/state-checksum" => match state_checksum_json(node) {
+            Ok(json) => (200, json),
+            Err(e) => (503, format!("{{\"error\":{e:?}}}")),
+        },
+        _ => (404, "{\"error\":\"not found\"}".to_string()),
+    }
+}
+
+async fn serve(listener: tokio::net::UnixListener, node: NodeHandle) {
+    loop {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let node = node.clone();
+        tokio::spawn(async move {
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let read = async {
+                loop {
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return false,
+                        Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                    }
+                    if buffer.windows(4).any(|w| w == b"\r\n\r\n") {
+                        return true;
+                    }
+                    if buffer.len() > 8192 {
+                        return false;
+                    }
+                }
+            };
+            if !matches!(tokio::time::timeout(Duration::from_secs(5), read).await, Ok(true)) {
+                return;
+            }
+            let text = String::from_utf8_lossy(&buffer);
+            let mut parts = text.lines().next().unwrap_or("").split(' ');
+            let method = parts.next().unwrap_or("");
+            let target = parts.next().unwrap_or("").to_string();
+            let (status, body) = if method != "GET" {
+                (405, "{\"error\":\"only GET\"}".to_string())
+            } else {
+                // The node answers between two events: not while a block
+                // executes.
+                let call = node.call(move |node| answer(node, &target));
+                match tokio::time::timeout(Duration::from_secs(120), call).await {
+                    Ok(Some(answer)) => answer,
+                    _ => (503, "{\"error\":\"no answer\"}".to_string()),
+                }
+            };
+            let reason = match status {
+                200 => "OK",
+                404 => "Not Found",
+                405 => "Method Not Allowed",
+                _ => "Service Unavailable",
+            };
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        });
+    }
+}
+
+impl Subsystem for StatusEndpoint {
+    fn name(&self) -> &'static str {
+        "status endpoint"
+    }
+
+    fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String> {
+        let mut listeners = Vec::new();
+        for path in &self.paths {
+            // A socket file left by a node that was killed
+            let _ = std::fs::remove_file(path);
+            let listener = tokio::net::UnixListener::bind(path)
+                .map_err(|e| format!("listen {}: {e}", path.display()))?;
+            listeners.push(tokio::spawn(serve(listener, node.clone())));
+        }
+        Ok(Box::new(RunningStatusEndpoint {
+            paths: self.paths,
+            listeners,
+        }))
+    }
+}
+
+impl Running for RunningStatusEndpoint {
+    fn stop(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            for listener in &self.listeners {
+                listener.abort();
+            }
+            for path in &self.paths {
+                let _ = std::fs::remove_file(path);
+            }
+        })
+    }
+}

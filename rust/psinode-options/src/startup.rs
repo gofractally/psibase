@@ -12,6 +12,8 @@ use std::path::Path;
 /// What a node started with these options runs with, beyond the options
 /// themselves
 pub struct Startup {
+    /// Where relative paths of options start: the working directory
+    pub current_dir: std::path::PathBuf,
     /// The directory logger file names are relative to: the database
     /// directory (C++ `loggers::set_path`)
     pub root: std::path::PathBuf,
@@ -54,11 +56,19 @@ pub fn prepare(
         return Err("json: string is not valid UTF-8".into());
     }
     Ok(Startup {
+        current_dir: current_dir.to_path_buf(),
         root,
         vm_engine,
         debug_services,
         config,
     })
+}
+
+impl Startup {
+    /// A path of an option as the process would open it
+    pub fn current_dir_join(&self, path: &str) -> std::path::PathBuf {
+        self.current_dir.join(path)
+    }
 }
 
 fn number(value: u64) -> JsonValue {

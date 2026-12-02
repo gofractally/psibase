@@ -1,0 +1,169 @@
+//! What the node does with its options: the part of `main` and `run`
+//! (`programs/psinode/main.cpp:1588-1760`, `:2740-2760`) between reading
+//! the options (`psinode-options`) and running.
+//!
+//! Every option of the C++ `psinode` is read as the C++ reads it. Those
+//! whose subsystem `psinode-rs` does not have yet are listed by
+//! [`Settings::not_implemented`] and reported in the log when the node
+//! starts ("not implemented in psinode-rs yet: <option>"); none is ignored
+//! silently. The table of which is which is in `NOTES.md`, "The options".
+
+use psinode_options::listen::ListenSpec;
+use psinode_options::options::{AdminOptions, Options};
+use psinode_options::startup::Startup;
+use psinode_storage::{DatabaseConfig, Durability};
+use std::path::PathBuf;
+
+/// The phrase the log uses for an option that is read and not acted on.
+pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
+
+/// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
+/// else that is given is reported.
+pub const IMPLEMENTED: [&str; 8] = [
+    "database-cache-policy",
+    "database-max-size",
+    "database-min-free-space",
+    "database-sync",
+    "help",
+    "version",
+    // One engine exists (`options::ENGINES`); naming it is all one can do.
+    "vm-engine",
+    // Per value: see `Settings::new`.
+    "listen",
+];
+
+/// The options of `psinode-rs` only (`options::rust_only_options`).
+const RUST_ONLY: [&str; 6] = [
+    "artifacts",
+    "dump-dbs",
+    "dump-state",
+    "reconnect-seconds",
+    "status-interval",
+    "stop-at-block",
+];
+
+/// What a node runs with.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The database directory (C++ `db_path`), absolute. The store is in
+    /// `state` under it, the config file is `config`.
+    pub database: PathBuf,
+    /// C++ `DbConfig`
+    pub db: DatabaseConfig,
+    /// `database-sync` as it was written, for the log
+    pub sync_name: String,
+    /// Where compiled services are kept; `None`: not kept
+    pub artifacts: Option<PathBuf>,
+    /// The peers the node stays connected to: x-admin's `peers`
+    pub peers: Vec<String>,
+    /// The unix sockets of `listen`: the status endpoint
+    pub local_sockets: Vec<PathBuf>,
+    pub status_interval: u64,
+    pub reconnect_seconds: u64,
+    pub stop_at_block: Option<u32>,
+    /// The options that were given and are not acted on, each as the text
+    /// that follows [`NOT_IMPLEMENTED`] in the log
+    pub not_implemented: Vec<String>,
+}
+
+/// C++ `parseSync`. The option reader has refused anything else.
+pub fn parse_sync(name: &str) -> Result<Durability, String> {
+    match name {
+        "none" => Ok(Durability::None),
+        "flush" => Ok(Durability::Flush),
+        "full" => Ok(Durability::Full),
+        _ => Err("Unsupported database-sync; expected none, flush, or full".to_string()),
+    }
+}
+
+impl Settings {
+    /// `Err` is a message the node logs as an error before it exits with
+    /// status 1.
+    pub fn new(options: &Options, startup: &Startup) -> Result<Settings, String> {
+        // x-admin reads these when the C++ node starts and stops the node on
+        // one it does not know; so does this.
+        let admin = AdminOptions::of(&options.service)?;
+
+        // C++ `DbConfig`: the sizing hints "do not reserve RAM or configure
+        // independent psitri storage tiers".
+        let mut db = DatabaseConfig::with_sizes(32 * 1024 * 1024);
+        db.sync = parse_sync(&options.database_sync)?;
+        db.max_bytes = options.database_max_size;
+        db.min_free_bytes = options.database_min_free_space;
+
+        let mut not_implemented = Vec::new();
+        let mut local_sockets = Vec::new();
+        for name in &options.given {
+            let name = name.as_str();
+            match name {
+                "listen" => {
+                    for spec in &options.listen {
+                        match spec {
+                            ListenSpec::Local(path) => local_sockets.push(startup.current_dir_join(path)),
+                            other => not_implemented.push(format!(
+                                "listen = {other} (TCP and TLS listeners; a unix socket serves GET /native/admin/status)"
+                            )),
+                        }
+                    }
+                }
+                "key" => not_implemented.push(
+                    "key (the keys are read and checked; the node does not sign)".to_string(),
+                ),
+                // A name that is no account name is no producer, as in the C++.
+                "producer" => {
+                    if startup.config.host.producer != psibase::AccountNumber::new(0) {
+                        not_implemented.push(format!(
+                            "producer = {} (the node does not produce blocks)",
+                            options.producer
+                        ));
+                    }
+                }
+                "passphrase-file" | "database-template" => {
+                    let value = if name == "passphrase-file" {
+                        &options.passphrase_file
+                    } else {
+                        &options.database_template
+                    };
+                    if !value.is_empty() {
+                        not_implemented.push(name.to_string());
+                    }
+                }
+                "debug-services" => {}
+                _ if IMPLEMENTED.contains(&name) || RUST_ONLY.contains(&name) => {}
+                _ => not_implemented.push(name.to_string()),
+            }
+        }
+        if startup.debug_services {
+            not_implemented.push("debug-services".to_string());
+        }
+        // The service options x-admin knows.
+        if !admin.hosts.is_empty() {
+            not_implemented.push(format!(
+                "host = {} (no HTTP server: no virtual hosts)",
+                admin.hosts.join(", ")
+            ));
+        }
+        if admin.p2p {
+            not_implemented.push("p2p = on (incoming peer connections; the node connects out)".to_string());
+        }
+
+        let database = startup.root.clone();
+        let artifacts = match options.rust.artifacts.as_deref() {
+            Some("none") => None,
+            Some(dir) => Some(startup.current_dir_join(dir)),
+            None => Some(database.join("native-aot-rs")),
+        };
+        Ok(Settings {
+            database,
+            db,
+            sync_name: options.database_sync.clone(),
+            artifacts,
+            peers: admin.peers,
+            local_sockets,
+            status_interval: options.rust.status_interval,
+            reconnect_seconds: options.rust.reconnect_seconds,
+            stop_at_block: options.rust.stop_at_block,
+            not_implemented,
+        })
+    }
+}

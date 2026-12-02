@@ -85,6 +85,12 @@ pub struct OptionDescription {
     pub short_name: &'static str,
     pub description: String,
     pub semantic: Semantic,
+    /// Not Boost's: an option that is found only by its whole long name,
+    /// never by a prefix, and that does not make a prefix ambiguous. The
+    /// options `psinode-rs` has and the C++ `psinode` does not are these,
+    /// so that every command line the C++ takes is read the same with them
+    /// in the table (`options::rust_only_options`).
+    pub exact_only: bool,
 }
 
 #[derive(PartialEq)]
@@ -97,6 +103,9 @@ enum Match {
 impl OptionDescription {
     fn matches(&self, option: &str, approx: bool) -> Match {
         let mut result = Match::No;
+        if self.exact_only {
+            return if self.long_name == option { Match::Full } else { Match::No };
+        }
         if !self.long_name.is_empty() {
             if let Some(prefix) = self.long_name.strip_suffix('*') {
                 // The name ends with '*'. Any specified name with the given
@@ -875,6 +884,7 @@ mod tests {
             short_name: short,
             description: String::new(),
             semantic,
+            exact_only: false,
         };
         d.add(opt("producer", "-p", sem(false, false)));
         d.add(opt("proof-timeout-ms", "", sem(false, false)));

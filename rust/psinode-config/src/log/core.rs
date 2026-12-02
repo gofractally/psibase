@@ -105,6 +105,12 @@ fn make_sink(config: &SinkConfig, root: &Path) -> Result<Box<dyn Sink>, LogError
                     "file logger: file name patterns are not supported yet: {name}"
                 )));
             }
+            // Boost's text_file_backend makes the directories of the file
+            // when it opens it; a node's first start configures its loggers
+            // before its database directory exists.
+            if let Some(parent) = file.filename.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             let opened = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)

@@ -1,19 +1,38 @@
-//! The event loop of the binary (the subset of `programs/psinode/main.cpp`
-//! a node without services needs): open or create the database, build the
-//! fork database and the node, connect to the peers, and run until a
-//! signal.
+//! The run loop of the binary (`programs/psinode/main.cpp:1588`, `run`, as
+//! far as a node without services goes): open or create the database
+//! (recovering it if its last writer was killed), build the fork database
+//! and the node, start the subsystems, connect to the peers, and run until
+//! a signal.
 //!
-//! One thread for the node: the event loop below runs on the main thread,
-//! and the node, so every block's execution, runs inside it between two
-//! awaits. The peer link (the reads, writes and reconnects of
-//! `psinode-net`) runs on two worker threads of the same tokio runtime and
-//! talks to the loop through queues, so a block being executed does not
-//! hold up reads and writes; it does hold up everything the node decides.
-//! See NOTES.md, "Threads".
+//! # Threads, and how a subsystem joins the loop
+//!
+//! **One thread owns the chain.** The loop below runs on the main thread
+//! inside `block_on`; the [`Node`], and with it every block's execution,
+//! runs inside it between two awaits. Everything else is a *subsystem*: it
+//! runs on other threads (tasks of the runtime's workers, or threads of
+//! its own) and reaches the node only through queues.
+//!
+//! * The **peer link** (`psinode-net`): its connections run on the
+//!   runtime's workers; the loop takes its events and gives it frames
+//!   (`Node::actions`).
+//! * A [`Subsystem`] is started once the node exists and is given a
+//!   [`NodeHandle`]: a `Send + Clone` handle whose [`NodeHandle::call`]
+//!   runs a closure on the node thread between two events and returns its
+//!   result. The status endpoint (`status::StatusEndpoint`) is one. An HTTP
+//!   server with service threads is the next: its listener and its
+//!   connections are tasks or threads of its own; a request that needs the
+//!   node's state as the node thread sees it (head, peers, a transaction to
+//!   queue) goes through `call`; a query that only reads the chain's state
+//!   should not (see `NOTES.md`, "Threads", for what that needs from
+//!   `psinode-native`). Adding it is one more entry in the list `main`
+//!   passes to [`run`]; the loop does not change.
+//! * When the loop ends, each subsystem is stopped (`Running::stop`) while
+//!   the peer connections close, and all of it is bounded by
+//!   [`SHUTDOWN_LIMIT`].
 
 use crate::node::{Action, Node};
-use crate::options::Options;
-use crate::status::{dump_state, state_checksum_json, Status};
+use crate::settings::{Settings, NOT_IMPLEMENTED};
+use crate::status::{dump_state, Status};
 use psinode_native::db::SharedDatabase;
 use psinode_native::fork_db::{ForkDb, ForkError};
 use psinode_native::system_context::SystemContext;
@@ -22,22 +41,30 @@ use psinode_net::{
     CloseCode, ConnectorConfig, LinkConfig, NetEvent, PeerId, PeerManager, PeerManagerConfig,
     ReconnectConfig, RoutingBase, SendError,
 };
-use psinode_storage::{DatabaseConfig, OpenMode};
+use psinode_options::options::Options;
+use psinode_prover::{ProofVerifier, Prover};
+use psinode_storage::OpenMode;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
 /// How many framed messages may wait for one peer. The C++ queue has no
 /// bound; a peer that falls this far behind is disconnected instead.
 pub const OUTBOX_CAPACITY: usize = 4096;
 
-/// The threads of the peer link. The node itself has one: the main thread.
+/// The worker threads of the runtime: the peer link and the tasks of the
+/// subsystems. The node itself has one thread: the main thread.
 pub const LINK_THREADS: usize = 2;
 
-/// How long the node waits for its connections to close when it stops.
+/// How long the node waits for its connections to close and its subsystems
+/// to stop when it stops.
 pub const SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
+
+/// How many calls of subsystems may wait for the node thread.
+pub const NODE_CALLS: usize = 64;
 
 /// Why the loop ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -48,16 +75,96 @@ pub enum Exit {
     LinkGone,
 }
 
-pub fn open_database(options: &Options) -> Result<(Rc<SystemContext>, SharedDatabase), String> {
-    let mut config = DatabaseConfig::with_sizes(1 << 30);
-    config.sync = options.database_sync;
-    config.max_bytes = options.database_max_size;
-    config.min_free_bytes = options.database_min_free_space;
-    std::fs::create_dir_all(&options.database)
-        .map_err(|e| format!("{}: {e}", options.database.display()))?;
-    let shared = SharedDatabase::open(&options.database, &config, OpenMode::Create)
-        .map_err(|e| format!("{}: {e}", options.database.display()))?;
-    let artifacts = options
+/// Something the node thread runs between two events.
+pub type NodeTask = Box<dyn FnOnce(&mut Node) + Send>;
+
+/// How a subsystem on another thread reaches the node. `Send` and `Clone`.
+#[derive(Clone)]
+pub struct NodeHandle {
+    tasks: mpsc::Sender<NodeTask>,
+}
+
+impl NodeHandle {
+    /// Runs `f` on the node thread between two events (so never while a
+    /// block executes) and returns what it returns. `None`: the node has
+    /// stopped. The closure must be short: the node handles nothing else
+    /// while it runs.
+    pub async fn call<R, F>(&self, f: F) -> Option<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Node) -> R + Send + 'static,
+    {
+        let (reply, answer) = oneshot::channel();
+        let task: NodeTask = Box::new(move |node| {
+            let _ = reply.send(f(node));
+        });
+        self.tasks.send(task).await.ok()?;
+        answer.await.ok()
+    }
+
+    /// [`call`](Self::call) for a thread that is not a task of the runtime
+    /// (a service thread).
+    pub fn blocking_call<R, F>(&self, f: F) -> Option<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Node) -> R + Send + 'static,
+    {
+        let (reply, answer) = oneshot::channel();
+        let task: NodeTask = Box::new(move |node| {
+            let _ = reply.send(f(node));
+        });
+        self.tasks.blocking_send(task).ok()?;
+        answer.blocking_recv().ok()
+    }
+}
+
+/// A part of the node that runs beside the loop: see the module text.
+pub trait Subsystem {
+    fn name(&self) -> &'static str;
+    /// Called on the node thread, inside the runtime (so `tokio::spawn`
+    /// works), after the database is open and before the first event. An
+    /// `Err` stops the node before it starts.
+    fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String>;
+}
+
+/// A started [`Subsystem`].
+pub trait Running {
+    /// Stops it: no new work is accepted, what is in progress ends. The
+    /// loop waits for the future for at most [`SHUTDOWN_LIMIT`], while it
+    /// still answers [`NodeHandle::call`].
+    fn stop(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+}
+
+/// Opens (or creates) the database of the node as the C++ does
+/// (`SharedDatabase database{db_path, {...}, open_mode::resize}`), and says
+/// what the C++ says about it. A store whose last writer did not close it
+/// is recovered by this open.
+pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDatabase), String> {
+    let dir = &settings.database;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let recovering = psinode_storage::needs_recovery(&dir.join("state"));
+    if recovering {
+        // The C++ node recovers without a word; this line is the Rust node's.
+        log::info!(target: "psinode", "The database was not shut down cleanly; recovering it");
+    }
+    let shared = SharedDatabase::open(dir, &settings.db, OpenMode::Resize)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    if recovering {
+        log::info!(target: "psinode", "The database is recovered");
+    }
+    let usage = shared.storage_usage();
+    log::info!(target: "psinode",
+        "Storage size {} MiB, may grow to {} MiB ({})",
+        usage.size_bytes >> 20,
+        usage.limit_bytes >> 20,
+        if usage.disk_bound { "the disk's free space less database-min-free-space" } else { "database-max-size" });
+    if !usage.blocks_reserved {
+        log::warn!(target: "psinode", "This filesystem does not reserve blocks for the database: a full disk can end the node abruptly instead of stopping it");
+    }
+    log::info!(target: "psinode",
+        "Storage engine=psitri.big sync={} read-cache=false pinned-cache-MiB=0 cache-policy=disabled (performance qualification pending)",
+        settings.sync_name);
+    let artifacts = settings
         .artifacts
         .as_ref()
         .map(psinode_vm::ArtifactCache::in_directory);
@@ -66,12 +173,38 @@ pub fn open_database(options: &Options) -> Result<(Rc<SystemContext>, SharedData
     Ok((system_context, shared))
 }
 
+/// "If the server's config file doesn't exist yet, create it"
+/// (`main.cpp:1702-1713`): a copy of the installation's template.
+pub fn create_config_file(database: &Path, template: &Path) {
+    let config = database.join("config");
+    if !config.exists() && template.is_file() {
+        if let Err(e) = std::fs::copy(template, &config) {
+            log::warn!(target: "psinode", "{}: {e}", config.display());
+        }
+    }
+}
+
+/// The keys of `--key`: each must prove its own claim. The node does not
+/// sign yet, so this is all it does with them; a key whose proof its own
+/// claim does not accept would never produce a valid block.
+pub fn check_keys(options: &Options) -> Result<usize, String> {
+    let data = b"psinode-rs key check";
+    let claims = options.key_claims();
+    for claim in &claims {
+        let proof = options.keys.prove(data, claim).map_err(|e| e.to_string())?;
+        psinode_prover::NativeEcdsaVerifier
+            .exec_verify_proof(&psibase::sha256(data), claim, &proof)
+            .map_err(|e| format!("key {}: {e}", psio::hex::to_hex(&psinode_prover::fingerprint(&claim.rawData))))?;
+    }
+    Ok(claims.len())
+}
+
 /// `--dump-state`: the state at the stored head, then exit.
-pub fn run_dump(options: &Options, path: &Path) -> Result<(), String> {
-    let (system_context, shared) = open_database(options)?;
+pub fn run_dump(settings: &Settings, path: &Path, dbs: &[u32]) -> Result<(), String> {
+    let (system_context, shared) = open_database(settings)?;
     let chain = ForkDb::new(system_context).map_err(|e| e.to_string())?;
     let head = chain.get_head_state();
-    let counts = dump_state(&shared, &chain.get_head_revision(), &options.dump_dbs, path)?;
+    let counts = dump_state(&shared, &chain.get_head_revision(), dbs, path)?;
     println!(
         "dump head={} {} file={} rows={}",
         head.block_num(),
@@ -84,86 +217,6 @@ pub fn run_dump(options: &Options, path: &Path) -> Result<(), String> {
             .join(",")
     );
     Ok(())
-}
-
-enum StatusRequest {
-    Get {
-        target: String,
-        reply: oneshot::Sender<(u16, String)>,
-    },
-}
-
-/// A minimal HTTP/1.1 responder on a unix socket: one request per
-/// connection, `GET` only. Not the node's HTTP server (plan T19); it exists
-/// so that a harness can see the node.
-async fn serve_status(listener: tokio::net::UnixListener, requests: mpsc::Sender<StatusRequest>) {
-    loop {
-        let Ok((mut stream, _)) = listener.accept().await else {
-            return;
-        };
-        let requests = requests.clone();
-        tokio::spawn(async move {
-            let mut buffer = Vec::new();
-            let mut chunk = [0u8; 1024];
-            let read = async {
-                loop {
-                    match stream.read(&mut chunk).await {
-                        Ok(0) | Err(_) => return false,
-                        Ok(n) => buffer.extend_from_slice(&chunk[..n]),
-                    }
-                    if buffer.windows(4).any(|w| w == b"\r\n\r\n") {
-                        return true;
-                    }
-                    if buffer.len() > 8192 {
-                        return false;
-                    }
-                }
-            };
-            if !matches!(tokio::time::timeout(Duration::from_secs(5), read).await, Ok(true)) {
-                return;
-            }
-            let text = String::from_utf8_lossy(&buffer);
-            let mut parts = text.lines().next().unwrap_or("").split(' ');
-            let method = parts.next().unwrap_or("");
-            let target = parts.next().unwrap_or("").to_string();
-            let (status, body) = if method != "GET" {
-                (405, "{\"error\":\"only GET\"}".to_string())
-            } else {
-                let (reply, answer) = oneshot::channel();
-                if requests.send(StatusRequest::Get { target, reply }).await.is_err() {
-                    return;
-                }
-                match tokio::time::timeout(Duration::from_secs(120), answer).await {
-                    Ok(Ok(answer)) => answer,
-                    _ => (503, "{\"error\":\"no answer\"}".to_string()),
-                }
-            };
-            let reason = match status {
-                200 => "OK",
-                404 => "Not Found",
-                405 => "Method Not Allowed",
-                _ => "Service Unavailable",
-            };
-            let response = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes()).await;
-            let _ = stream.shutdown().await;
-        });
-    }
-}
-
-fn answer(node: &Node, target: &str) -> (u16, String) {
-    let path = target.split('?').next().unwrap_or("");
-    match path {
-        "/native/admin/status" => (200, Status::of(node).json()),
-        "/native/admin/state-checksum" => match state_checksum_json(node) {
-            Ok(json) => (200, json),
-            Err(e) => (503, format!("{{\"error\":{e:?}}}")),
-        },
-        _ => (404, "{\"error\":\"not found\"}".to_string()),
-    }
 }
 
 /// Does what the node queued: frames to the link, peers to close.
@@ -198,7 +251,11 @@ fn drain_actions(node: &mut Node, peers: &PeerManager, sent: &mpsc::UnboundedSen
     }
 }
 
-async fn event_loop(node: &mut Node, options: &Options) -> Result<Exit, String> {
+async fn event_loop(
+    node: &mut Node,
+    settings: &Settings,
+    subsystems: Vec<Box<dyn Subsystem>>,
+) -> Result<Exit, String> {
     let config = PeerManagerConfig {
         connector: ConnectorConfig {
             hosts: vec!["psinode-rs".to_string()],
@@ -209,32 +266,34 @@ async fn event_loop(node: &mut Node, options: &Options) -> Result<Exit, String> 
             ..ConnectorConfig::default()
         },
         reconnect: ReconnectConfig {
-            base: Duration::from_secs(options.reconnect_seconds.max(1)),
-            delta: Duration::from_secs(options.reconnect_seconds.max(1)),
+            base: Duration::from_secs(settings.reconnect_seconds.max(1)),
+            delta: Duration::from_secs(settings.reconnect_seconds.max(1)),
             ..ReconnectConfig::default()
         },
         ..PeerManagerConfig::default()
     };
     let (peers, events) = PeerManager::new(config);
     let mut net = RoutingBase::new(peers.clone(), events);
-    for url in &options.peers {
-        peers.add_url(url).map_err(|e| format!("--peer {url}: {e}"))?;
+    for url in &settings.peers {
+        peers.add_url(url).map_err(|e| format!("peer {url}: {e}"))?;
     }
 
-    let (status_tx, mut status_rx) = mpsc::channel::<StatusRequest>(8);
-    if let Some(path) = &options.listen {
-        let _ = std::fs::remove_file(path);
-        let listener = tokio::net::UnixListener::bind(path)
-            .map_err(|e| format!("--listen {}: {e}", path.display()))?;
-        tokio::spawn(serve_status(listener, status_tx.clone()));
+    // The subsystems, and the queue through which they reach the node.
+    let (tasks_tx, mut tasks_rx) = mpsc::channel::<NodeTask>(NODE_CALLS);
+    let handle = NodeHandle { tasks: tasks_tx };
+    let mut running: Vec<(&'static str, Box<dyn Running>)> = Vec::new();
+    for subsystem in subsystems {
+        let name = subsystem.name();
+        running.push((name, subsystem.start(handle.clone()).map_err(|e| format!("{name}: {e}"))?));
     }
+    drop(handle);
 
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|e| e.to_string())?;
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| e.to_string())?;
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<(PeerId, bool)>();
-    let mut ticker = tokio::time::interval(Duration::from_secs(options.status_interval.max(1)));
+    let mut ticker = tokio::time::interval(Duration::from_secs(settings.status_interval.max(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_line = String::new();
     // The node's own timers (`Node::poll_timers`).
@@ -247,16 +306,15 @@ async fn event_loop(node: &mut Node, options: &Options) -> Result<Exit, String> 
             _ = sigint.recv() => Ok(Some(Exit::Signal)),
             _ = sigterm.recv() => Ok(Some(Exit::Signal)),
             Some((peer, ok)) = sent_rx.recv() => node.on_sent(peer, ok).map(|()| None),
-            Some(request) = status_rx.recv() => {
-                let StatusRequest::Get { target, reply } = request;
-                let _ = reply.send(answer(node, &target));
+            Some(task) = tasks_rx.recv() => {
+                task(node);
                 Ok(None)
             }
             _ = timers.tick(), if node.next_timer().is_some() => {
                 node.poll_timers();
                 Ok(None)
             }
-            _ = ticker.tick(), if options.status_interval != 0 => {
+            _ = ticker.tick(), if settings.status_interval != 0 => {
                 let line = Status::of(node).line();
                 if line != last_line {
                     println!("{line}");
@@ -288,57 +346,84 @@ async fn event_loop(node: &mut Node, options: &Options) -> Result<Exit, String> 
                 log::error!(target: "chain", "{e}");
             }
         }
-        if options
+        if settings
             .stop_at_block
             .is_some_and(|n| node.chain.get_head().blockNum >= n)
         {
             break Exit::StopAtBlock;
         }
     };
-    if options.status_interval != 0 {
+    if settings.status_interval != 0 {
         println!("{}", Status::of(node).line());
     }
     // C++ `disconnect_all(false)`: close code `shutdown`. The link's tasks
     // report their end through the event queue, so it is drained while they
     // close (a full queue would hold them until the manager's own limit);
-    // and the node does not wait for a peer that does not answer.
+    // the subsystems stop at the same time and may still call the node; and
+    // the node waits for neither a peer nor a subsystem beyond the limit.
     {
+        let stops = running.into_iter().map(|(_, r)| r.stop()).collect::<Vec<_>>();
+        let stopping = async move {
+            for stop in stops {
+                stop.await;
+            }
+        };
+        tokio::pin!(stopping);
         let shutdown = peers.shutdown(false);
         tokio::pin!(shutdown);
         let limit = tokio::time::sleep(SHUTDOWN_LIMIT);
         tokio::pin!(limit);
-        loop {
+        let (mut link_closed, mut subsystems_stopped) = (false, false);
+        while !(link_closed && subsystems_stopped) {
             tokio::select! {
                 biased;
-                _ = &mut shutdown => break,
+                _ = &mut shutdown, if !link_closed => link_closed = true,
+                _ = &mut stopping, if !subsystems_stopped => subsystems_stopped = true,
                 _ = &mut limit => {
-                    log::warn!(target: "p2p", "the peer connections did not close in {:?}; dropping them", SHUTDOWN_LIMIT);
+                    if !link_closed {
+                        log::warn!(target: "p2p", "the peer connections did not close in {:?}; dropping them", SHUTDOWN_LIMIT);
+                    }
+                    if !subsystems_stopped {
+                        log::warn!(target: "psinode", "a subsystem did not stop in {:?}; dropping it", SHUTDOWN_LIMIT);
+                    }
                     break;
                 }
-                event = net.next_event() => if event.is_none() { break },
+                Some(task) = tasks_rx.recv() => task(node),
+                event = net.next_event(), if !link_closed => if event.is_none() { link_closed = true },
             }
         }
-    }
-    if let Some(path) = &options.listen {
-        let _ = std::fs::remove_file(path);
     }
     Ok(exit)
 }
 
 /// Runs the node until a signal. The process exit code: 0 after a signal,
 /// 1 after a consensus failure (as the C++).
-pub fn run(options: &Options) -> Result<i32, String> {
-    let (system_context, _shared) = open_database(options)?;
+pub fn run(
+    options: &Options,
+    settings: &Settings,
+    config_template: &Path,
+    subsystems: Vec<Box<dyn Subsystem>>,
+) -> Result<i32, String> {
+    for option in &settings.not_implemented {
+        log::warn!(target: "psinode", "{NOT_IMPLEMENTED}: {option}");
+    }
+    let keys = check_keys(options)?;
+    if keys != 0 {
+        log::info!(target: "psinode", "Checked {keys} keys");
+    }
+    let (system_context, _shared) = open_database(settings)?;
+    create_config_file(&settings.database, config_template);
     let chain = ForkDb::new(system_context).map_err(|e| e.to_string())?;
     {
         let head = chain.get_head_state();
-        log::info!(target: "chain", "block {} {}: Read head block; irreversible {}",
-            head.block_num(), psio::hex::to_hex(head.block_id()), chain.commit_index());
+        log::info!(target: "chain", "block {} {}: Read head block",
+            head.block_num(), psio::hex::to_hex(head.block_id()));
+        log::info!(target: "chain", "Last irreversible block: {}", chain.commit_index());
     }
     let mut node = Node::new(chain).map_err(|e| e.to_string())?;
-    // The event loop (and with it the node and every block's execution)
-    // runs on this thread, inside `block_on`. Everything that is spawned
-    // (the link's connections, write completions, the status listener)
+    // The loop (and with it the node and every block's execution) runs on
+    // this thread, inside `block_on`. Everything that is spawned (the
+    // link's connections, write completions, the tasks of the subsystems)
     // runs on the worker threads, so reads and writes go on while a block
     // executes. With a current-thread runtime they did not: a peer being
     // served a multi-megabyte block got one socket buffer of it per pass of
@@ -349,21 +434,26 @@ pub fn run(options: &Options) -> Result<i32, String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let exit = runtime.block_on(event_loop(&mut node, options))?;
-    // The runtime goes first (the link's tasks), then the node, which
-    // closes the store.
+    let exit = runtime.block_on(event_loop(&mut node, settings, subsystems))?;
+    // The runtime goes first (the link's tasks, the subsystems'), then the
+    // node, which closes the store.
     drop(runtime);
     let code = match exit {
         Exit::ConsensusFailure => {
-            log::error!(target: "chain", "Exiting because of consensus failure");
+            crate::logging::critical("psinode", "Exiting because of consensus failure");
             1
         }
-        Exit::Signal | Exit::StopAtBlock => {
-            log::info!(target: "chain", "Shutdown");
-            0
-        }
+        Exit::Signal | Exit::StopAtBlock => 0,
         Exit::LinkGone => 1,
     };
+    // C++ `reportModules`
+    let stats = node.chain.system_context().wasm_cache.stats();
     drop(node);
+    log::info!(target: "psinode",
+        "Service modules: {} compiled, {} loaded from the cache, {} cache entries discarded",
+        stats.compiled, stats.loaded, stats.discarded);
+    if code == 0 {
+        log::info!(target: "psinode", "Shutdown");
+    }
     Ok(code)
 }

@@ -252,6 +252,7 @@ fn option(long_name: &'static str, short_name: &'static str, semantic: Semantic,
         short_name,
         description: description.to_string(),
         semantic,
+        exact_only: false,
     }
 }
 
@@ -484,12 +485,78 @@ fn legacy_options() -> Vec<OptionDescription> {
     vec![option("database-cache-size", "", value("arg", any), "")]
 }
 
-/// Everything the command line knows (C++ `desc`)
+fn validate_dbs(s: &str) -> Result<(), Invalid> {
+    parse_dbs(s).map(|_| ()).ok_or_else(|| value_error(s))
+}
+
+fn parse_dbs(s: &str) -> Option<Vec<u32>> {
+    s.split(',').map(|n| n.parse::<u32>().ok()).collect()
+}
+
+/// The options `psinode-rs` has and the C++ `psinode` does not. They are
+/// on the command line only, are not in `--help` (so that the help stays
+/// the C++ text), and are found only by their whole name
+/// ([`OptionDescription::exact_only`]): the C++ would keep each of them as
+/// an argument for the services, where x-admin refuses it and the node
+/// does not come up, so no command line a C++ node runs with changes its
+/// meaning. [`rust_only_help`] is their help.
+///
+/// `--peer` is not here: the C++ takes it (it is x-admin's, see
+/// [`AdminOptions`]).
+pub fn rust_only_options() -> OptionsDescription {
+    let mut d = OptionsDescription::new("psinode-rs only");
+    let mut add = |name, semantic, description: &str| {
+        let mut o = option(name, "", semantic, description);
+        o.exact_only = true;
+        d.add(o);
+    };
+    add(
+        "status-interval",
+        with_default(value("seconds", validate_u64), "0", "0"),
+        "Print a status line on standard output when it changed, at most this often. 0: never",
+    );
+    add(
+        "dump-state",
+        value("file", any),
+        "Write the state at the stored head to a file (the format of psinode-difftest's state-dump) and exit",
+    );
+    add(
+        "dump-dbs",
+        with_default(value("n,n,...", validate_dbs), "0,2", "0,2"),
+        "The databases --dump-state writes: 0 service, 2 native, ...",
+    );
+    add(
+        "artifacts",
+        value("dir", any),
+        "Where compiled services are kept. Default: <database>/native-aot-rs. none: not kept",
+    );
+    add(
+        "reconnect-seconds",
+        with_default(value("n", validate_u64), "30", "30"),
+        "Base and step of the delay before a lost peer is tried again (30 in the C++ x-peers)",
+    );
+    add(
+        "stop-at-block",
+        value("n", validate_u32),
+        "For tests: stop cleanly when the head reaches this block",
+    );
+    d
+}
+
+/// The help of [`rust_only_options`]. `psinode-rs --help` does not print
+/// it; it is in `NOTES.md` and printed for `PSINODE_RS_HELP=1`.
+pub fn rust_only_help() -> String {
+    rust_only_options().print()
+}
+
+/// Everything the command line knows (C++ `desc`), and the options of
+/// `psinode-rs` only
 pub fn command_line_options() -> OptionsDescription {
     let mut d = common_options();
     d.options.extend(command_only_options());
     d.add_all(&engine_options());
     d.options.extend(legacy_options());
+    d.add_all(&rust_only_options());
     d
 }
 
@@ -604,6 +671,130 @@ pub struct Options {
     /// is not UTF-8. The C++ node reads such a file and then fails when it
     /// writes the document ("json: string is not valid UTF-8").
     pub not_utf8_in_document: bool,
+    /// The names of the options that were given, on the command line or in
+    /// the config file (not those that only have their default), in order
+    /// of name. `logger.*` options are not listed.
+    pub given: Vec<String>,
+    /// The options of `psinode-rs` only ([`rust_only_options`])
+    pub rust: RustOnly,
+}
+
+/// The values of [`rust_only_options`]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustOnly {
+    pub status_interval: u64,
+    pub dump_state: Option<String>,
+    pub dump_dbs: Vec<u32>,
+    /// `--artifacts` as it was given; `None`: the default
+    pub artifacts: Option<String>,
+    pub reconnect_seconds: u64,
+    pub stop_at_block: Option<u32>,
+}
+
+impl Default for RustOnly {
+    fn default() -> Self {
+        RustOnly {
+            status_interval: 0,
+            dump_state: None,
+            dump_dbs: vec![0, 2],
+            artifacts: None,
+            reconnect_seconds: 30,
+            stop_at_block: None,
+        }
+    }
+}
+
+/// What x-admin makes of the options the node does not know (C++
+/// `XAdmin::startSession`, `packages/local/XAdmin/src/XAdmin.cpp:636-700`):
+/// `--host` / `-o`, `--peer` and `--p2p` of the command line, `host`,
+/// `peer` and `p2p` of the config file. The command line's hosts and peers
+/// hide the file's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminOptions {
+    pub p2p: bool,
+    pub hosts: Vec<String>,
+    pub peers: Vec<String>,
+}
+
+impl AdminOptions {
+    /// `Err` is x-admin's message for an option it does not know ("Unknown
+    /// option: ..."), with which the C++ node does not come up.
+    pub fn of(service: &ServiceConfig) -> Result<AdminOptions, String> {
+        fn truth(value: &str, default: bool) -> bool {
+            match value {
+                "yes" | "true" | "on" | "1" => true,
+                "no" | "false" | "off" | "0" => false,
+                _ => default,
+            }
+        }
+        fn items(field: &ExtraConfigField) -> Option<&[String]> {
+            match field {
+                ExtraConfigField::List(list) => Some(list),
+                ExtraConfigField::String(_) => None,
+            }
+        }
+        // parseOption(name, iter, end, vector&): "--name value",
+        // "--name=value", and for a two-character name "-ovalue"
+        fn take_list(names: &[&str], argv: &[String], i: &mut usize, out: &mut Vec<String>) -> bool {
+            for name in names {
+                let Some(rest) = argv[*i].strip_prefix(name) else {
+                    continue;
+                };
+                if rest.is_empty() {
+                    if *i + 1 >= argv.len() {
+                        continue;
+                    }
+                    out.push(argv[*i + 1].clone());
+                    *i += 2;
+                    return true;
+                }
+                if name.len() == 2 {
+                    out.push(rest.to_string());
+                    *i += 1;
+                    return true;
+                }
+                if let Some(value) = rest.strip_prefix('=') {
+                    out.push(value.to_string());
+                    *i += 1;
+                    return true;
+                }
+            }
+            false
+        }
+        let mut result = AdminOptions::default();
+        for (key, field) in &service.config {
+            match key.as_str() {
+                // parseOptionList(value, false): the last one; a value that
+                // is no boolean is the default
+                "p2p" => result.p2p = items(field).and_then(|l| l.last()).is_some_and(|v| truth(v, false)),
+                "host" => result.hosts = items(field).map(<[String]>::to_vec).unwrap_or_default(),
+                "peer" => result.peers = items(field).map(<[String]>::to_vec).unwrap_or_default(),
+                _ => return Err(format!("Unknown option: {key}")),
+            }
+        }
+        let (mut hosts, mut peers) = (Vec::new(), Vec::new());
+        let argv = service.argv.as_deref().unwrap_or_default();
+        let mut i = 0;
+        while i < argv.len() {
+            if take_list(&["-o", "--host"], argv, &mut i, &mut hosts) || take_list(&["--peer"], argv, &mut i, &mut peers) {
+                continue;
+            }
+            // parseOption(name, arg, bool&)
+            match argv[i].strip_prefix("--p2p") {
+                Some("") => result.p2p = true,
+                Some(rest) if rest.starts_with('=') => result.p2p = truth(&rest[1..], false),
+                _ => return Err(format!("Unknown option: {}", argv[i])),
+            }
+            i += 1;
+        }
+        if !hosts.is_empty() {
+            result.hosts = hosts;
+        }
+        if !peers.is_empty() {
+            result.peers = peers;
+        }
+        Ok(result)
+    }
 }
 
 /// How reading the options ended
@@ -688,7 +879,16 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
     let list = |name: &str| vm.get(name).map(|v| v.values.clone()).unwrap_or_default();
     let boolean = |name: &str| vm.value(name).map_or(true, |v| parse_bool(v).unwrap_or(true));
     for (name, variable) in vm.iter() {
+        if !variable.defaulted && !name.starts_with("logger.") {
+            out.given.push(name.to_string());
+        }
         match name {
+            "artifacts" => out.rust.artifacts = Some(text(name)),
+            "dump-dbs" => out.rust.dump_dbs = parse_dbs(&text(name)).unwrap_or_default(),
+            "dump-state" => out.rust.dump_state = Some(text(name)),
+            "reconnect-seconds" => out.rust.reconnect_seconds = cast(name, 64),
+            "status-interval" => out.rust.status_interval = cast(name, 64),
+            "stop-at-block" => out.rust.stop_at_block = Some(cast(name, 32) as u32),
             "database-cache-policy" => {
                 out.database_cache_policy = text(name);
                 if out.database_cache_policy != "disabled" {
@@ -828,6 +1028,8 @@ fn new_options(database: String) -> Options {
         service: ServiceConfig::default(),
         command_line: Vec::new(),
         not_utf8_in_document: false,
+        given: Vec::new(),
+        rust: RustOnly::default(),
     }
 }
 
@@ -972,5 +1174,102 @@ mod tests {
             MountArg { host_path: "/a".into(), mount_path: "/b:c".into() }
         );
         assert_eq!(MountArg::parse("/a"), MountArg { host_path: "/a".into(), mount_path: "/a".into() });
+    }
+
+    fn read(args: &[&str]) -> Result<Box<Options>, String> {
+        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = Environment {
+            current_dir: dir.clone(),
+            prefix: dir.join("no-installation"),
+            passphrase: None,
+        };
+        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        match parse(&argv, &env) {
+            Outcome::Run(options) => Ok(options),
+            Outcome::Error(message) => Err(message),
+            Outcome::Help => Err("<help>".into()),
+            Outcome::Version => Err("<version>".into()),
+        }
+    }
+
+    #[test]
+    fn options_of_psinode_rs_only_leave_the_cpp_command_line_as_it_is() {
+        // By their whole name, with the value after them or after '='
+        let o = read(&["db", "--status-interval", "3", "--dump-dbs=0,1,2", "--stop-at-block", "7", "--artifacts", "none"]).unwrap();
+        assert_eq!(o.rust.status_interval, 3);
+        assert_eq!(o.rust.dump_dbs, vec![0, 1, 2]);
+        assert_eq!(o.rust.stop_at_block, Some(7));
+        assert_eq!(o.rust.artifacts.as_deref(), Some("none"));
+        assert_eq!(o.service.argv.as_deref(), Some(&[][..]));
+        assert_eq!(o.given, ["artifacts", "dump-dbs", "status-interval", "stop-at-block"]);
+        assert_eq!(read(&["db"]).unwrap().rust, RustOnly::default());
+        assert_eq!(
+            read(&["db", "--status-interval", "x"]).err().unwrap(),
+            "the argument ('x') for option '--status-interval' is invalid"
+        );
+        // Not by a prefix: the C++ keeps these for the services, and so
+        // does this (x-admin then refuses them)
+        let o = read(&["db", "--status", "3", "--dump", "--stop-at"]).unwrap();
+        assert_eq!(o.rust, RustOnly::default());
+        assert_eq!(o.service.argv.as_deref().unwrap(), ["--status", "3", "--dump", "--stop-at"]);
+        // And they do not make a prefix of a C++ option ambiguous, or
+        // change the text when it is: the C++ messages, word for word
+        assert_eq!(
+            read(&["db", "--s", "1"]).err().unwrap(),
+            "option '--s' is ambiguous and matches '--service-threads', and '--socket-lag-budget'"
+        );
+        assert_eq!(read(&["db", "--serv", "9"]).unwrap().service_threads, 9);
+        assert_eq!(
+            read(&["db", "--database-s", "flush"]).unwrap().database_sync,
+            "flush"
+        );
+        // Not in the help, not in the config file
+        assert!(!help_text().contains("status-interval"));
+        assert!(config_file_options().options.iter().all(|o| !o.exact_only));
+    }
+
+    #[test]
+    fn what_x_admin_makes_of_the_service_options() {
+        let o = read(&["db", "--peer", "/tmp/a/socket", "--peer=localhost:8080", "--host", "a.example", "-ob.example", "--p2p"]).unwrap();
+        assert_eq!(
+            AdminOptions::of(&o.service).unwrap(),
+            AdminOptions {
+                p2p: true,
+                hosts: vec!["a.example".into(), "b.example".into()],
+                peers: vec!["/tmp/a/socket".into(), "localhost:8080".into()],
+            }
+        );
+        let service = |argv: &[&str], config: &[(&str, &[&str])]| ServiceConfig {
+            argv: Some(argv.iter().map(|a| a.to_string()).collect()),
+            config: config
+                .iter()
+                .map(|(k, v)| (k.to_string(), ExtraConfigField::List(v.iter().map(|x| x.to_string()).collect())))
+                .collect(),
+        };
+        // The config file's, unless the command line has its own
+        let file: &[(&str, &[&str])] = &[("p2p", &["off", "on"]), ("host", &["h1", "h2"]), ("peer", &["p1"])];
+        assert_eq!(
+            AdminOptions::of(&service(&[], file)).unwrap(),
+            AdminOptions { p2p: true, hosts: vec!["h1".into(), "h2".into()], peers: vec!["p1".into()] }
+        );
+        assert_eq!(
+            AdminOptions::of(&service(&["--peer", "p2", "--p2p=no"], file)).unwrap(),
+            AdminOptions { p2p: false, hosts: vec!["h1".into(), "h2".into()], peers: vec!["p2".into()] }
+        );
+        // What it does not know stops the node
+        for (argv, text) in [
+            (&["--pear", "x"][..], "Unknown option: --pear"),
+            (&["stray"][..], "Unknown option: stray"),
+            (&["--peer"][..], "Unknown option: --peer"),
+            (&["--p2px"][..], "Unknown option: --p2px"),
+            (&["--hostname=x"][..], "Unknown option: --hostname=x"),
+        ] {
+            assert_eq!(AdminOptions::of(&service(argv, &[])).unwrap_err(), text);
+        }
+        assert_eq!(
+            AdminOptions::of(&service(&[], &[("Producer", &["x"])])).unwrap_err(),
+            "Unknown option: Producer"
+        );
     }
 }

@@ -89,8 +89,8 @@ and end up in `NOTES.md`.
 
 | # | Step | State |
 |---|---|---|
-| 1 | merge `rust-node-sync` (six add/add conflicts in `rust/psinode`) | files resolved, build running; not committed yet |
-| 2 | the binary reads the C++ command line and config file; ported logging; "not implemented" report | not started |
+| 1 | merge `rust-node-sync` (six add/add conflicts in `rust/psinode`) | done: commit `3e43914d9`; offline tests of both sides passed at it |
+| 2 | the binary reads the C++ command line and config file; ported logging; "not implemented" report | code done and committed; offline: psinode-options 17 tests, psinode 19 (3 new in `tests/cli.rs`: help bytes, the 301-entry corpus through the binary: 179 taken / 122 refused as the C++, 160 host configurations equal, 120 messages equal; a start on the stock config). `live/sync_live.py` NOT yet adapted to the new command line and log format: next |
 | 3 | crash recovery (SIGKILL), `database-sync` none and flush | not started |
 | 4 | threads: handles, notes, `run.rs` structure for a second subsystem | not started |
 | 5 | acceptance runs, notes, review notes | not started |
@@ -111,3 +111,47 @@ and end up in `NOTES.md`.
    `psinode::options` etc. still name them.
    `psinode::run::prepare` of the `rust/` side is now
    `psinode_options::startup::prepare`.
+2. **Options of `psinode-rs` only** (`--status-interval`, `--dump-state`,
+   `--dump-dbs`, `--artifacts`, `--reconnect-seconds`, `--stop-at-block`)
+   are in the Boost-port table as *exact-only* options: found by their
+   whole name only, never by prefix, not in `--help`, not in the config
+   file. So the C++ help is byte-identical and the 301-entry corpus reads
+   the same with them present. `PSINODE_RS_HELP=1` appends them to
+   `--help`. `--status-interval` now defaults to 0 (off): a C++ node prints
+   nothing on stdout.
+3. **`--log-level` is gone**: the log is the config file's `[logger.*]`
+   sections, as in the C++; no logger, no log. `PSINODE_RS_TRACE=1` lets
+   trace records (the link's write timing) through as `debug`.
+4. **`--peer` is not Rust-only after all**: the C++ takes `--peer URL` /
+   `--peer=URL` on the command line and `peer = URL` in the config file;
+   they are service options that x-admin reads
+   (`XAdmin.cpp:636-700`). `psinode_options::options::AdminOptions` ports
+   that reading (hosts, peers, p2p; "Unknown option: X" for anything else,
+   which stops the node as it stops the C++ node). The peers go to the
+   outgoing connector.
+5. **Log bridge**: the node crates keep logging through the `log` crate;
+   `psinode::logging` turns each record into a C++-kind record (Channel =
+   target; a leading `block <num> <id>: ` becomes the `BlockId` attribute,
+   a leading `[peer N] ` the `PeerId` attribute) for the configured
+   loggers. Chosen over rewriting ~90 call sites; the replay tests read the
+   raw texts and are unchanged.
+6. **"Not implemented" report**: every option that was *given* (command
+   line or config file) and has no subsystem is logged at `warning` as
+   `not implemented in psinode-rs yet: <option>` when the node starts
+   (`psinode::settings`). Defaults are not reported. `producer`,
+   `passphrase-file`, `database-template` only when not empty; `p2p` only
+   when on.
+7. **Keys**: `--key` values are loaded by `psinode-prover` (as the option
+   reader already did) and each is checked at start by proving and
+   natively verifying its own claim; the node does not sign. Block
+   signatures are still verified by the chain's verify services (a
+   consensus rule), not natively.
+8. **`PSINODE_RS_PRINT_CONFIG=1`** makes the binary print the effective
+   configuration as JSON and exit 0 (what `psinode-rs` of the `rust/` side
+   did always); the differential check uses it.
+9. `psinode-config`'s file logger now creates the directories of its file
+   (Boost does); a first start configures loggers before the database
+   directory exists.
+10. The database is opened with the C++ arguments: `open_mode::resize`,
+   32 MiB sizing hints (the sync side used `Create` and 1 GiB hints; the
+   hints reserve nothing).
