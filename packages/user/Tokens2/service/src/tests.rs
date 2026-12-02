@@ -807,3 +807,70 @@ fn waiting_tag(chain: &Chain, amount: u64) -> u128 {
     let row = chain.open::<_, PendingTable>().get_index_pk().iter().find(|row| row.amount == amount).unwrap();
     whole(row.tag_hi, row.tag_lo)
 }
+
+/// An order, as an app might put it in a transfer's `data`, and the bytes
+/// of its canonical pjson. The wallet's browser script sends these bytes
+/// (`ui/e2e/wallet.mjs`, `ORDER_PJSON`): keep the two the same.
+const ORDER: &str = r#"{"order":7,"items":[1,2,3],"note":"two of each"}"#;
+const ORDER_PJSON: &str = "c0006f72646572276974656d73b501020303006e6f74659074776f206f66206561636879f88e0005060511040300";
+
+/// A transfer's `data` is canonical pjson: each value has one form, and
+/// only that form is taken. (Since the psio pin of 2026-12-01. Before it
+/// the check took other forms of the same value too, among them what that
+/// psio's own encoders wrote for some values. So whatever writes `data`
+/// has to be built with the psio the node has, and nodes built on either
+/// side of that pin disagree about such a transfer.)
+#[psibase::test_case(packages("Tokens2"))]
+fn a_transfers_data_is_canonical_pjson(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 10_000.into(), "".into()).get()?;
+    Wrapper::push_from(&chain, bob).setState(token, State::Accept as u8).get()?;
+    let send = |data: Vec<u8>| a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), data, false);
+    let bytes = |hex: &str| -> Vec<u8> { (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect() };
+
+    // Another form of a value, each of which the check took before: refused.
+    for (other, what) in [
+        ("b0002122230001020300", "[1,2,3] as the older from_json wrote it"),
+        ("b70000", "an empty list of u32 as the older to_pjson wrote it"),
+        ("70020c", "1e6 as the older to_pjson wrote an f64"),
+        ("b000212200010200", "[1, 2] of u128 as the older to_pjson wrote it"),
+        ("4007", "the number 7 in two bytes"),
+        ("01", "null with its low bits set"),
+    ] {
+        assert!(psio::pjson::validate(&bytes(other)).is_err(), "{what} ({other}) passes for canonical");
+        let refused = send(bytes(other));
+        assert!(
+            refused.trace.error_text().is_some_and(|e| e.contains("not valid pjson")),
+            "{what} ({other}): {:?}",
+            refused.trace.error_text()
+        );
+    }
+
+    // The one form of each value is taken, and it is what the encoders write.
+    let order = psio::pjson_json::from_json(ORDER).unwrap();
+    assert_eq!(order, bytes(ORDER_PJSON), "the order's bytes: the browser script sends these");
+    assert_eq!(psio::pjson_json::from_json("[1,2,3]").unwrap(), bytes("b50102030300"));
+    let taken = [
+        bytes("b50102030300"),
+        bytes("b0000000"),
+        psio::pjson::to_pjson(&7u32),
+        psio::pjson::to_pjson(&vec![1u8, 2, 3]),
+        psio::pjson::to_pjson(&Vec::<u32>::new()),
+        order,
+    ];
+    for data in &taken {
+        assert!(psio::pjson::validate(data).is_ok(), "{} is refused", psio::to_hex(data));
+        let sent = send(data.to_vec());
+        assert!(sent.trace.error_text().is_none(), "{}: {:?}", psio::to_hex(data), sent.trace.error_text());
+    }
+    assert_eq!(Wrapper::push(&chain).getBalance(token, bob).get()?.value, taken.len() as u64);
+    Ok(())
+}
