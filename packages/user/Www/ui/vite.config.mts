@@ -1,5 +1,7 @@
+import { createHash } from "crypto";
+import fs from "fs";
 import path from "path";
-import { defineConfig } from "vite";
+import { type Plugin, defineConfig } from "vite";
 
 import {
     createPsibaseConfig,
@@ -10,13 +12,66 @@ import {
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
 
+// What index.html says before any script has run (gofractally/psibase#2315).
+//
+// Every script either view goes on to load is named in the page as a module
+// preload, so that the browser asks for all of them with the page's first
+// script and not one after another as each is found: the chunks of this
+// build (the home page is a dynamic import of the landing page's script)
+// and the supervisor's library, which is the node's own file and not part
+// of the build. Vite's own preloading is off (below): it names only the
+// entry's static imports in the page, and reaches the rest through a
+// helper that runs after the entry has loaded, which is one round trip
+// later.
+//
+// The page has one inline script, and its content policy allows scripts
+// from its own host and that one script by its hash (../postinstall.json).
+// A change to the script that is not carried to the policy would be
+// refused by the browser, silently, on a deployed page: the build stops
+// instead and says what the policy must name.
+const COMMON_LIB = "/common/common-lib.js";
+
+const declaredUpFront = (appDirectory: string): Plugin => ({
+    name: "www-declared-up-front",
+    apply: "build",
+    transformIndexHtml: {
+        order: "post",
+        handler(html, { bundle }) {
+            const inline = [
+                ...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g),
+            ].map((m) => m[1]);
+            const policy = fs.readFileSync(
+                path.resolve(appDirectory, "../postinstall.json"),
+                "utf8",
+            );
+            for (const script of inline) {
+                const hash = `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
+                if (!policy.includes(hash))
+                    throw new Error(
+                        `index.html's inline script is not the one the page's content policy allows. ` +
+                            `script-src in packages/user/Www/postinstall.json must name ${hash}`,
+                    );
+            }
+            const chunks = Object.values(bundle ?? {})
+                .filter((file) => file.type === "chunk" && !file.isEntry)
+                .map((file) => `/${file.fileName}`);
+            return [...chunks, COMMON_LIB].map((href) => ({
+                tag: "link",
+                attrs: { rel: "modulepreload", crossorigin: true, href },
+                injectTo: "head" as const,
+            }));
+        },
+    },
+});
+
 // A static page: no framework and no shared UI, so none of the shared
 // plugins (React, Tailwind) and no vendor chunk. The supervisor's library
-// stays the node's own /common/common-lib.js, imported when the page asks.
+// stays the node's own /common/common-lib.js.
 export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
+        declaredUpFront(appDirectory),
     ],
     build: {
         minify: true,

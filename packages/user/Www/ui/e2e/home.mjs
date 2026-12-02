@@ -488,7 +488,8 @@ await step("0d", "B opens the wallet in another tab and is in it as the account 
 const home = await b.newPage();
 b.page = home;
 let release;
-const gate = new Promise((r) => (release = r));
+let released = false;
+const gate = new Promise((r) => (release = () => ((released = true), r())));
 const held = [];
 const holdSupervisor = async (route) => {
     held.push({ url: route.request().url(), at: Date.now() });
@@ -499,8 +500,9 @@ await home.route((url) => url.host === SUPERVISOR_HOST, holdSupervisor);
 
 await step("a", "the shell is painted BEFORE the supervisor's frame has loaded: header, status strip saying Connecting, the three sections, placeholders, Featured", b, async (page) => {
     await visit(page, `${HOME}/`, { waitUntil: "domcontentloaded" });
-    // The page asks for the supervisor's frame only after it has painted;
-    // the request is held here and not answered.
+    // The page asks for the supervisor's frame as soon as its scripts and
+    // the node's answer are in (gofractally/psibase#2315); the request is
+    // held here and not answered.
     const end = Date.now() + 20000;
     while (!held.length && Date.now() < end) await page.waitForTimeout(50);
     check(held.length, "the page never asked for the supervisor's frame");
@@ -524,8 +526,11 @@ await step("a", "the shell is painted BEFORE the supervisor's frame has loaded: 
             frames: [...document.querySelectorAll("iframe")].map((f) => f.src),
         };
     });
+    // Painted with the supervisor still unanswered: the paint waits for
+    // nothing of it. (The frame is asked for as early as it can be, so
+    // which came first, the asking or the paint, says nothing.)
     check(seen.paintedAt !== null, "the browser reports no first contentful paint");
-    check(seen.paintedAt <= held[0].at, `the first paint (${seen.paintMs} ms) came after the supervisor's frame was asked for`);
+    check(held.every((h) => new URL(h.url).host === SUPERVISOR_HOST) && !released, "the supervisor was not held while the page painted");
     check(/^Connecting/.test(seen.status) && seen.connection === "connecting", `the status strip says "${seen.status}"`);
     // "Home", not the root domain: the page is not served from it.
     check(seen.network === "Home", `the header says "${seen.network}"`);
@@ -664,7 +669,7 @@ await step("e", "the page itself opened no WebSocket and asked for nothing but i
     check(own.length >= 3, `only ${own.length} requests were seen`);
     const allowed = (r) => {
         const u = new URL(r.url);
-        return u.origin === HOME && r.method === "GET" && (u.pathname === "/" || u.pathname === "/boot.js" || u.pathname === "/common/whoami" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js") && !u.search;
+        return u.origin === HOME && r.method === "GET" && (u.pathname === "/" || u.pathname === "/common/whoami" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js") && !u.search;
     };
     const other = own.filter((r) => !allowed(r));
     check(other.length === 0, `the page asked for ${other.map((r) => `${r.method} ${r.url}`).join(", ")}`);

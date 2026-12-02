@@ -7,7 +7,9 @@
 // their home page (home.ts), which is loaded only then.
 //
 // A page cannot read its session cookie, so it asks its own host who the
-// session is for.
+// session is for. The question is put by the inline script in index.html,
+// before this file has been fetched, so that the answer and the scripts
+// are on their way together (gofractally/psibase#2315).
 
 const ROOT = location.host.slice(location.host.indexOf(".") + 1);
 const SELF = location.hostname.split(".")[0];
@@ -31,7 +33,8 @@ const LANDING_TITLE = document.title;
 /** The account this host's session is for; none for a visitor. */
 const signedInAs = async (): Promise<string | null | undefined> => {
     try {
-        const res = await fetch("/common/whoami", { cache: "no-store" });
+        const res = await (window.__whoami ??
+            fetch("/common/whoami", { cache: "no-store" }));
         if (!res.ok) return undefined;
         return ((await res.json()) as { account: string | null }).account;
     } catch {
@@ -128,20 +131,28 @@ const enterIfSignedIn = () => {
     document.body.append(frame);
 };
 
-let homeLoaded = false;
-const home = () => {
-    if (homeLoaded) return;
-    homeLoaded = true;
-    void import("./home");
-};
+let homePage: Promise<typeof import("./home")> | undefined;
+/** The home page's script: it draws the placeholders and waits to be told. */
+const home = () => (homePage ??= import("./home"));
+/** Has the home page reach the supervisor: only for someone signed in. */
+const connect = () => void home().then((page) => page.connect());
 
-// What boot.js showed is a guess from the last visit. The home page is
-// started on that guess, so it is not held up by the question; the answer
-// corrects the view either way.
-if (document.documentElement.dataset.view === "home") home();
+// What the script in index.html showed is a guess from the last visit. The
+// home page's own drawing is started on that guess, so it is not held up
+// by the question. The supervisor is not: its frame sends a visitor to
+// sign in, so it is made only once the node has said someone is signed in
+// (the answer was asked for before this file was, and is here by now or
+// nearly). The answer corrects the view either way.
+const guessedHome = document.documentElement.dataset.view === "home";
+if (guessedHome) void home();
 
 void signedInAs().then((account) => {
-    if (account === undefined) return;
+    if (account === undefined) {
+        // Not known. Someone who was signed in last time most likely
+        // still is, and the supervisor says so if they are not.
+        if (guessedHome) connect();
+        return;
+    }
     if (account) {
         try {
             sessionStorage.removeItem(ENTERED_KEY);
@@ -149,14 +160,13 @@ void signedInAs().then((account) => {
             // Nothing was kept.
         }
         show("home");
-        home();
+        connect();
     } else {
         // Signed out since the last visit. The home page, if it was
-        // started, has the supervisor in it, which sends a visitor to sign
-        // in; a fresh load of the landing page has none.
-        const wasHome = homeLoaded;
+        // started, has drawn itself and listens; a fresh load of the
+        // landing page has none of it.
         show("landing");
-        if (wasHome) location.reload();
+        if (homePage) location.reload();
         else enterIfSignedIn();
     }
 });

@@ -2,13 +2,16 @@
 <!--
     The network's front page, served at www.<root>: the landing page for a
     visitor who is not signed in, and the home page of an account
-    (gofractally/psibase#2329). Which of the two shows is decided by boot.js
-    before the first paint and confirmed by main.ts.
+    (gofractally/psibase#2329). Which of the two shows is decided by the
+    inline script in <head> before the first paint and confirmed by main.ts.
 
-    Everything needed for the first paint is in this file: both views and
-    their styles. The module script never holds up the paint; the home page
-    loads the supervisor's library only once someone is signed in, and
-    until the supervisor answers it stays on its placeholders and says
+    Everything needed for the first paint is in this file: both views, their
+    styles and that script; nothing else is waited for. Everything the page
+    goes on to need is named in this file too, so that it is all asked for
+    at once (gofractally/psibase#2315): the scripts of both views and the
+    supervisor's library as module preloads (written by vite.config.mts),
+    and whose session this is, asked by the inline script. Until the
+    supervisor answers the home page stays on its placeholders and says
     "Connecting".
 -->
 <html lang="en">
@@ -17,6 +20,50 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="referrer" content="no-referrer" />
         <meta name="color-scheme" content="light dark" />
+        <!--
+            Runs before the first paint, and before any other file has been
+            asked for. It is inline so that neither waits for it; the page's
+            content policy names it by its hash (../postinstall.json), and
+            the build fails if the two differ (vite.config.mts).
+
+            It shows the view this browser last had, so someone who is
+            signed in does not see the landing page flash by on every visit.
+            What is kept is one word, "home" or "landing"; it says nothing of
+            who was here. The chosen theme is applied here for the same
+            reason. It asks the node whose session this is (a page cannot
+            read its session cookie), for main.ts to hear: the answer is on
+            its way while the scripts are. And where the last view was the
+            home page it has the browser open a connection to the
+            supervisor's host, which the home page will frame once the node
+            has said someone is signed in: nothing is asked of that host
+            here, and no frame is made.
+        -->
+        <script>
+            (function () {
+                var root = document.documentElement;
+                root.classList.add("js");
+                try {
+                    window.__whoami = fetch("/common/whoami", { cache: "no-store" });
+                } catch (e) {
+                    // main.ts asks.
+                }
+                try {
+                    // The theme chosen in the account menu (home.ts), under the
+                    // key the other apps' theme switch uses on their own origins.
+                    var theme = localStorage.getItem("vite-ui-theme");
+                    if (theme === "light" || theme === "dark") root.dataset.theme = theme;
+                    if (localStorage.getItem("www.view") !== "home") return;
+                    root.dataset.view = "home";
+                    var ahead = document.createElement("link");
+                    ahead.rel = "preconnect";
+                    ahead.href =
+                        location.protocol + "//supervisor." + location.host.slice(location.host.indexOf(".") + 1);
+                    document.head.appendChild(ahead);
+                } catch (e) {
+                    // No storage: the landing page, until the node says otherwise.
+                }
+            })();
+        </script>
         <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E" />
         <title>Psinet · The interface is the smart contract</title>
         <style>
@@ -731,7 +778,7 @@
 
             /* ---------------------------------------------------------
                Two views in one file: the landing page for a visitor, the
-               home page for an account (main.ts, boot.js).            */
+               home page for an account (main.ts, the script in <head>). */
             html[data-view="home"] #landing,
             html:not([data-view="home"]) #home {
                 display: none;
@@ -1369,7 +1416,6 @@
                 }
             }
         </style>
-        <script src="/boot.js"></script>
         <script type="module" src="/src/main.ts"></script>
     </head>
     <body>

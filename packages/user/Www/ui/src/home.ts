@@ -6,8 +6,8 @@
 // (common-lib, messaging/live-apps.ts). The page makes no request of its
 // own, opens no socket, runs no plugin and holds no credential; the
 // supervisor does all of that and tells the page what to show, at most
-// once per block. The library that reaches the supervisor is imported only
-// after the first paint.
+// once per block. The page's first paint waits for none of this: the
+// scripts are modules, run once the document has been read.
 import type { LiveApp, LiveFeed, LiveNotice } from "@psibase/common-lib";
 
 type Supervisor = ReturnType<
@@ -301,7 +301,7 @@ const ICON = {
 type Theme = "light" | "dark" | "system";
 
 // The key the other apps' theme switch uses (shared-ui theme-provider), on
-// this page's own origin. boot.js applies it before the first paint.
+// this page's own origin. index.html applies it before the first paint.
 const THEME_KEY = "vite-ui-theme";
 
 const theme = (): Theme => {
@@ -865,34 +865,27 @@ setInterval(renderClock, 1000);
 // it. The network's real name will come from the branding service, through
 // the supervisor; the page fetches nothing for it.
 
-/** Runs `go` once the shell has been painted (or cannot be: a hidden tab). */
-const afterFirstPaint = (go: () => void) => {
-    let gone = false;
-    const once = () => {
-        if (gone) return;
-        gone = true;
-        go();
-    };
-    // The browser says when it has put the shell on screen.
-    try {
-        new PerformanceObserver((list, observer) => {
-            if (!list.getEntriesByName("first-contentful-paint").length) return;
-            observer.disconnect();
-            once();
-        }).observe({ type: "paint", buffered: true });
-    } catch {
-        // No paint timing: the frame after the next one has been drawn.
-        requestAnimationFrame(() => requestAnimationFrame(once));
-    }
-    setTimeout(once, 2000);
-};
+// The library that reaches the supervisor is asked for as this file runs
+// (index.html names it as a module preload, so it is here already or on
+// its way); nothing below waits for it to draw the placeholders.
+const library = import("@psibase/common-lib");
+// It may not load: the rejection is handled in `connect`.
+library.catch(() => {});
 
-afterFirstPaint(() => {
+let connected = false;
+/**
+ * Reaches the supervisor and subscribes to the feed. Called by main.ts once
+ * the node has said someone is signed in: the supervisor's frame sends a
+ * visitor to sign in, so it is never made for one.
+ */
+export const connect = () => {
+    if (connected) return;
+    connected = true;
     setTimeout(() => {
         slow = true;
         renderStatus();
     }, 10000);
-    import("@psibase/common-lib")
+    library
         .then(({ getSupervisor, LIVE_APPS_NOT_GRANTED }) => {
             notGranted = LIVE_APPS_NOT_GRANTED;
             supervisor = getSupervisor();
@@ -904,4 +897,4 @@ afterFirstPaint(() => {
             slow = true;
             renderStatus();
         });
-});
+};
