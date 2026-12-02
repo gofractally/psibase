@@ -1,0 +1,58 @@
+#[allow(warnings)]
+mod bindings;
+
+use bindings::exports::{{ident}}::plugin::api::Guest as Api;
+use bindings::exports::{{ident}}::plugin::queries::Guest as Queries;
+use bindings::host::client::api as client;
+use bindings::host::http::api as server;
+use bindings::host::types::types::{Error, PluginId};
+use bindings::transact::plugin::api::add_action_to_transaction;
+use psibase::fracpack::Pack;
+use psibase::AccountNumber;
+
+use {{ident}}::action_structs as actions;
+
+fn error(message: impl Into<String>) -> Error {
+    Error {
+        code: 0,
+        producer: PluginId {
+            service: client::get_receiver(),
+            plugin: "plugin".to_string(),
+        },
+        message: message.into(),
+    }
+}
+
+struct Plugin;
+
+impl Api for Plugin {
+    fn increment() -> Result<(), Error> {
+        // Adding actions to the user's transaction is only allowed for this app's own UI.
+        if client::get_sender() != client::get_receiver() {
+            return Err(error("increment may only be called by this app"));
+        }
+
+        add_action_to_transaction(
+            actions::increment::ACTION_NAME,
+            &actions::increment {}.packed(),
+        )
+    }
+}
+
+impl Queries for Plugin {
+    fn get_count(account: String) -> Result<u32, Error> {
+        AccountNumber::from_exact(&account).map_err(|e| error(e.to_string()))?;
+
+        let body = server::post_graphql_get_json(&format!(
+            "query {{ count(account: \"{account}\") }}"
+        ))?;
+        let json: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| error(e.to_string()))?;
+        json.pointer("/data/count")
+            .and_then(|count| count.as_u64())
+            .map(|count| count as u32)
+            .ok_or_else(|| error(format!("unexpected response: {body}")))
+    }
+}
+
+bindings::export!(Plugin with_types_in bindings);

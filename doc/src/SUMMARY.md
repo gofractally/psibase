@@ -35,6 +35,8 @@
 
 - [Development guides](development/README.md)
 
+  - [Creating an app](development/new-app.md)
+
   - [Services](development/services/README.md)
     - [Action scripts](development/services/action-scripts.md)
     - [Standards](development/services/standards.md)

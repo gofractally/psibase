@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>{{package}}</title>
+        <link rel="stylesheet" href="./style.css" />
+    </head>
+    <body>
+        <main>
+            <h1>{{package}}</h1>
+            <p>
+                <span id="user">Loading…</span>
+                <button id="login" hidden>Log in</button>
+                <button id="logout" hidden>Log out</button>
+            </p>
+            <section id="counter" hidden>
+                <p>Count: <strong id="count">–</strong></p>
+                <button id="increment">Increment</button>
+            </section>
+            <p id="status"></p>
+        </main>
+        <script type="module" src="./main.js"></script>
+    </body>
+</html>

@@ -1,0 +1,67 @@
+#[psibase::service_tables]
+pub mod tables {
+    use async_graphql::SimpleObject;
+    use psibase::{AccountNumber, Pack, ToSchema, Unpack};
+    use serde::{Deserialize, Serialize};
+
+    /// How many times each account has called `increment`.
+    #[table(name = "CounterTable", index = 0)]
+    #[derive(Pack, Unpack, ToSchema, SimpleObject, Serialize, Deserialize, Debug, Clone)]
+    pub struct Counter {
+        #[primary_key]
+        pub account: AccountNumber,
+        pub count: u32,
+    }
+}
+
+#[psibase::service(name = "{{service}}", tables = "tables")]
+pub mod service {
+    use crate::tables::*;
+    use async_graphql::Object;
+    use psibase::*;
+
+    /// Increments the sender's counter and returns the new value.
+    #[action]
+    fn increment() -> u32 {
+        let sender = get_sender();
+        let table = CounterTable::new();
+        let mut row = table.get_index_pk().get(&sender).unwrap_or(Counter {
+            account: sender,
+            count: 0,
+        });
+        row.count += 1;
+        table.put(&row).unwrap();
+
+        Wrapper::emit().history().incremented(sender, row.count);
+        row.count
+    }
+
+    #[event(history)]
+    pub fn incremented(account: AccountNumber, count: u32) {}
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        /// The counter for `account` (0 if it has never incremented).
+        async fn count(&self, account: AccountNumber) -> u32 {
+            CounterTable::read()
+                .get_index_pk()
+                .get(&account)
+                .map(|row| row.count)
+                .unwrap_or(0)
+        }
+    }
+
+    /// Serves `/graphql` on this app's subdomain. Static UI files are served by
+    /// the sites service from the package's `data`.
+    #[action]
+    #[allow(non_snake_case)]
+    fn serveSys(
+        request: HttpRequest,
+        _socket: Option<i32>,
+        _user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        None.or_else(|| serve_graphql(&request, Query))
+    }
+}

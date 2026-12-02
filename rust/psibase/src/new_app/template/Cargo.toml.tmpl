@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = ["service", "plugin"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+# The psibase crates must come from the same source as the cargo-psibase that
+# builds this app. `psibase new` used: {{psibase_source}}
+psibase = {{psibase_dep}}
+psibase_service = {{psibase_service_dep}}
+async-graphql = "7.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+wit-bindgen-rt = { version = "0.30.0", features = ["bitflags"] }
+
+# The package crate: `cargo psibase package` builds {{package}}.psi from here.
+[package]
+name = "{{service}}-pkg"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "{{package}}"
+services = ["{{service}}"]
+
+# Packages that must be installed on the chain before this one.
+[package.metadata.psibase.dependencies]
+Accounts = "{{psibase_version}}"
+Host = "{{psibase_version}}"
+HttpServer = "{{psibase_version}}"
+Sites = "{{psibase_version}}"
+Transact = "{{psibase_version}}"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+{{service}} = { path = "service" }
+{{service}}-plugin = { path = "plugin" }
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"
+debug = false
+strip = true
+lto = true

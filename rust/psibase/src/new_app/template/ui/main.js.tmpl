@@ -1,0 +1,95 @@
+// common-lib is served by every psibase node, so this UI needs no build step.
+// See https://docs.psibase.io/development/front-ends/reference/js-libraries.html
+import { getSupervisor } from "/common/common-lib.js";
+
+const SERVICE = "{{service}}";
+const supervisor = getSupervisor();
+
+const $ = (id) => document.getElementById(id);
+
+function setStatus(message) {
+    $("status").textContent = message;
+}
+
+function show(id, visible) {
+    $(id).hidden = !visible;
+}
+
+// Calls a function on the host's accounts plugin (login, logout, current user)
+function accounts(intf, method, params = [], autoRedirectConfig) {
+    return supervisor.functionCall(
+        { service: "host", plugin: "accounts", intf, method, params },
+        autoRedirectConfig,
+    );
+}
+
+async function refreshCount(user) {
+    const count = await supervisor.functionCall({
+        service: SERVICE,
+        intf: "queries",
+        method: "getCount",
+        params: [user],
+    });
+    $("count").textContent = count;
+}
+
+async function run(action) {
+    setStatus("");
+    try {
+        await action();
+    } catch (e) {
+        setStatus(e?.message ?? String(e));
+    }
+}
+
+async function login() {
+    // Opens the account-connection prompt, then returns to this page
+    await accounts("activeApp", "connectAccount", [], {
+        enabled: true,
+        returnPath: window.location.pathname,
+    });
+    await render();
+}
+
+async function logout() {
+    await accounts("activeApp", "logout");
+    await render();
+}
+
+async function increment(user) {
+    $("increment").disabled = true;
+    setStatus("Submitting…");
+    try {
+        await supervisor.functionCall({
+            service: SERVICE,
+            intf: "api",
+            method: "increment",
+            params: [],
+        });
+        await refreshCount(user);
+        setStatus("");
+    } finally {
+        $("increment").disabled = false;
+    }
+}
+
+let currentUser = null;
+
+async function render() {
+    currentUser = await accounts("api", "getCurrentUser");
+    $("user").textContent = currentUser
+        ? `Logged in as ${currentUser}`
+        : "Not logged in.";
+    show("login", !currentUser);
+    show("logout", !!currentUser);
+    show("counter", !!currentUser);
+    if (currentUser) {
+        await refreshCount(currentUser);
+    }
+}
+
+$("login").addEventListener("click", () => run(login));
+$("logout").addEventListener("click", () => run(logout));
+$("increment").addEventListener("click", () => run(() => increment(currentUser)));
+
+run(render);

@@ -1,0 +1,19 @@
+[package]
+name = "{{service}}"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+# This service answers HTTP requests (GraphQL) for its own subdomain.
+server = "{{service}}"
+plugins = ["{{service}}-plugin"]
+# Static files uploaded to the app's subdomain.
+data = [{ src = "../ui", dst = "/" }]
+
+[dependencies]
+psibase.workspace = true
+# Runtime support code that #[psibase::service] expands to
+psibase_service.workspace = true
+async-graphql.workspace = true
+serde.workspace = true

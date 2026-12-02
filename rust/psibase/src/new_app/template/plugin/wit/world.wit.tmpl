@@ -1,0 +1,21 @@
+package {{service}}:plugin;
+
+interface api {
+    use host:types/types.{error};
+
+    /// Adds an `increment` action to the current transaction.
+    /// Only this app's own UI may call it.
+    increment: func() -> result<_, error>;
+}
+
+interface queries {
+    use host:types/types.{error};
+
+    /// Gets the counter for `account`.
+    get-count: func(account: string) -> result<u32, error>;
+}
+
+world imports {
+    import api;
+    import queries;
+}

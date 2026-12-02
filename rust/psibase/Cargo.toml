@@ -7,7 +7,7 @@ homepage.workspace = true
 edition.workspace = true
 description = "Library and command-line tool for interacting with psibase networks"
 license.workspace = true
-include = ["src/**/*", "boot-image/**/*", "Cargo.toml"]
+include = ["src/**/*", "boot-image/**/*", "build.rs", "Cargo.toml"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

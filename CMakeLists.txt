@@ -320,6 +320,23 @@ include(libraries/psibase/sdk/pack_service.cmake)
 
 set(SERVICE_DIR ${CMAKE_CURRENT_BINARY_DIR}/share/psibase/packages)
 
+# Plugin interfaces for apps built outside this repo. `psibase new` copies
+# these into new projects. Each entry is <file name>:<source>.
+set(SDK_WIT_DIR ${CMAKE_CURRENT_BINARY_DIR}/share/psibase/wit)
+set(SDK_WIT
+    host-client:packages/user/Host/plugin/client/wit/world.wit
+    host-http:packages/user/Host/plugin/http/wit/world.wit
+    host-types:packages/user/Host/plugin/types/wit/world.wit
+    transact-plugin:packages/system/Transact/plugin/transact/wit/world.wit
+)
+foreach(entry IN LISTS SDK_WIT)
+    string(REPLACE ":" ";" entry ${entry})
+    list(GET entry 0 wit_name)
+    list(GET entry 1 wit_src)
+    configure_file(${CMAKE_CURRENT_SOURCE_DIR}/${wit_src} ${SDK_WIT_DIR}/${wit_name}.wit COPYONLY)
+endforeach()
+install(DIRECTORY ${SDK_WIT_DIR}/ DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase/wit COMPONENT ServerData)
+
 set(PSIBASE_VERSION 0.29)
 
 psibase_package(

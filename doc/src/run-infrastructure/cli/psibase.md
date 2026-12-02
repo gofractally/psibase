@@ -14,6 +14,7 @@ psibase - The psibase blockchain command line client
 `psibase` `list` [`-a` *url*] [`--all` | `--available` | `--installed` | `--updates`]  
 `psibase` `login` [`-a` *url*] *account*  
 `psibase` `modify` [`-a` *url*] [`-i` | `-k` *public-key* | `-o` *account*] *account*  
+`psibase` `new` [`--path` *dir*] [`--package-name` *name*] [`--psibase-src` *dir* | `--git-rev` *rev* [`--git-url` *url*] | `--crates-io`] *name*  
 `psibase` `publish` [`-a` *url*] `-S` *sender* *files*\.\.\.  
 `psibase` `push` [`-a` *url*] *files*\.\.\.  
 `psibase` `search` [`-a` *url*] *regex*\.\.\.  
@@ -282,6 +283,42 @@ Modify an account
 - `-S`, `--sender` *sender*
 
   Requires `--create`. Sender to use when creating the account [default: root]
+
+### new
+
+`psibase` `new` [`--path` *dir*] [`--package-name` *name*] [`--psibase-src` *dir* | `--git-rev` *rev* [`--git-url` *url*] | `--crates-io`] *name*  
+
+Create a new app in its own directory: a package crate, a Rust service, a plugin, and a static UI. Build and install it with `cargo psibase install`. See [Creating an app](../../development/new-app.md).
+
+- *name*
+
+  Account name of the app's service, e.g. `my-app`. Lowercase letters and digits, with `-` between words; each word starts with a letter
+
+- `--path` *dir*
+
+  Directory to create [default: *name*]
+
+- `--package-name` *name*
+
+  Name of the psibase package [default: *name* in PascalCase]
+
+- `--psibase-src` *dir*
+
+  Use path dependencies on the psibase crates in this psibase source tree
+
+- `--git-rev` *rev*
+
+  Use git dependencies on the psibase crates at this commit or tag
+
+- `--git-url` *url*
+
+  Repository for `--git-rev` [default: the remote of the source tree this `psibase` was built from, else `https://github.com/avelsi-io/psibase`]
+
+- `--crates-io`
+
+  Use the psibase crates from crates.io
+
+  With none of these, `psibase new` uses git dependencies on the commit of the source tree this `psibase` was built from, if that tree's `rust/` is committed and pushed. Otherwise it uses path dependencies on that tree, or crates.io if there is no tree. See [Creating an app](../../development/new-app.md#where-the-psibase-crates-come-from).
 
 ### publish
 

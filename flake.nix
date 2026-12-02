@@ -329,7 +329,11 @@
 
             # Discover psibase repo root and add built binaries to PATH so
             # tools like psinode / psibase are runnable from anywhere.
-            if command -v git >/dev/null 2>&1; then
+            # Set PSIBASE_ROOT to use this shell from outside the repo (e.g. an app
+            # made with `psibase new`).
+            if [ -n "''${PSIBASE_ROOT:-}" ]; then
+              :
+            elif command -v git >/dev/null 2>&1; then
               PSIBASE_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
             else
               PSIBASE_ROOT="$(pwd)"

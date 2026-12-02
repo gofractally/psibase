@@ -1,0 +1,42 @@
+# {{package}}
+
+A psibase app created with `psibase new`. It has three parts:
+
+| Path       | What it is                                                                 |
+| ---------- | -------------------------------------------------------------------------- |
+| `service/` | The on-chain service `{{service}}`: a per-account counter, plus `/graphql`. |
+| `plugin/`  | The `{{service}}:plugin` WebAssembly plugin that the UI calls.             |
+| `ui/`      | A static page served on the `{{service}}` subdomain. No build step.        |
+
+The root `Cargo.toml` is the package crate. It turns the service, plugin and UI into
+`{{package}}.psi`.
+
+## Requirements
+
+- Rust with the `wasm32-wasip1` target: `rustup target add wasm32-wasip1`
+- `cargo-psibase` and `cargo-component` (0.15) on your `PATH`
+- A running psibase chain, e.g. `psinode db -p myprod -l 8080` then `psibase boot -p myprod`
+
+## Develop
+
+```sh
+# Build {{package}}.psi into target/wasm32-wasip1/release/packages/
+cargo psibase package
+
+# Build and install it on the chain at http://psibase.localhost:8080/
+cargo psibase install
+
+# After changing code, reinstall
+cargo psibase install --reinstall
+```
+
+Then open `http://{{service}}.psibase.localhost:8080/`, log in, and press **Increment**.
+
+Use `-a <url>` with `cargo psibase install` to target another chain.
+
+## Using other apps' plugins
+
+The plugin imports WIT interfaces from other apps (`plugin/wit/deps/`). More are
+available in the psibase SDK under `share/psibase/wit/`. To use one, copy it into
+`plugin/wit/deps/` and add it to `[package.metadata.component.target.dependencies]`
+in `plugin/Cargo.toml`.

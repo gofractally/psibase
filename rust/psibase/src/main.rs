@@ -46,6 +46,8 @@ use tower::Service;
 
 use psibase::cli::config::{handle_cli_config_cmd, read_host_url, ConfigCommand};
 
+mod new_app;
+
 /// Basic commands
 #[derive(Parser, Debug)]
 #[clap(author, version, about, long_about = None)]
@@ -538,6 +540,9 @@ enum Command {
     /// Setup the psibase local config file
     #[command(subcommand)]
     Config(ConfigCommand),
+
+    /// Create a new app (package, service, plugin, and UI) in a new directory
+    New(new_app::NewArgs),
 
     /// Print help for the subcommands
     Help { command: Vec<OsString> },
@@ -2783,6 +2788,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::Info(args) => package_info(&args).await?,
         Command::Login(args) => handle_login(&args).await?,
         Command::Config(config) => handle_cli_config_cmd(&config)?,
+        Command::New(args) => new_app::new_app(&args, &data_directory()?)?,
         Command::Help { command } => print_help(&command)?,
         Command::External(argv) => handle_external(&argv)?,
     }
