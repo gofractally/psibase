@@ -116,7 +116,10 @@ async fn main() -> anyhow::Result<()> {
         .post(
             services::transact::SERVICE
                 .url(&base)?
-                .join("/push_transaction")?,
+                // `wait_for=applied`: answered when it is applied, or at once
+                // with the failure of a transaction that cannot be (without
+                // it a failing transaction is held until it expires).
+                .join("/push_transaction?wait_for=applied")?,
         )
         .header("Content-Type", "application/octet-stream")
         .header("Accept", "application/json")
@@ -124,6 +127,11 @@ async fn main() -> anyhow::Result<()> {
         .send()
         .await?;
     let status = response.status();
+    // The block the transaction is in, where the node says: for whoever
+    // reads next from another process (`clpsi call --at-least-block N`).
+    if let Some(block) = response.headers().get("Psibase-In-Block").and_then(|v| v.to_str().ok()) {
+        eprintln!("ethbridge-relayer: applied in block {block}");
+    }
     let body = response.text().await?;
     println!("{body}");
     anyhow::ensure!(status.is_success(), "Transaction rejected: {status}");
