@@ -20,19 +20,25 @@ headless terminal) and what does not is said in each phase:
       vault, the chain, the fees, the three signers; as of a block
   E2  the deposit is DESCRIBED for the user's own Ethereum wallet: to, value,
       data (the signed-in account's number), a command line; nothing is sent
-  E3  a deposit proved on the chain (by the relayer, with a proof: a client
-      plugin cannot attach evidence yet) is in the user's deposits, by owner
-  E4  withdrawals (asked for with the `psibase` tool: the plugin's money path
-      waits for the port to tokens2): the user's own, by owner, a page at a
-      time; one cancelled THROUGH THE PLUGIN; nobody else's can be
+  E3  LIVE: a deposit proved on the chain (by the relayer, with a proof: a
+      client plugin cannot attach evidence yet) reaches a session that was
+      already open BY THE BRIDGE'S EVENTS, with a notice in words; it is in
+      the user's deposits, by owner; the credit is HELD FOR THE USER BY THE
+      BRIDGE (`ethbridge.<user>.16` at tokens2), not in their balance
+  E4  withdraw THROUGH THE PLUGIN: taken from what the bridge holds (one
+      action of this service, nobody asked); and, when that is not enough,
+      ONE transaction across two apps: the wallet's plugin deposits exactly
+      what is missing, then withdraw (the user is shown it); paged by owner;
+      cancel THROUGH THE PLUGIN puts the allowance back
   E5  a batch made, the providers' signatures gathered, THROUGH THE PLUGIN;
       the call that executes it is the fixture's calldata, byte for byte;
       the call that collects an allocation
-  E6  the batch finalized by its proof (the relayer): the plugin's state and
-      lists say so after `refresh` (the services emit no event: nothing here
-      is live, and the test says where it had to ask again)
+  E6  the batch finalized by its proof (the relayer): the open session
+      learns it by the bridge's events, with no read; what no event of the
+      bridge's says (Ethereum's finality, a provider's signature) is read
+      on `refresh`
   E7  the terminal view: six screens, keys and the pointer, a call shown,
-      a batch opened
+      a withdrawal typed, a batch opened
 
 Usage:
   bridge_test.py [--keep] [--watchdog-only]
@@ -43,7 +49,8 @@ Environment (defaults in brackets):
   BRIDGE_TARGET  where the bridge packages and tools were built   [~/psibase-bridges-target]
                    wasm32-wasip1/release/packages/{EthBridge,Signing}.psi
                    tools/<host>/debug/{ethbridge-relayer,signing-daemon,examples/dev_beacon}
-  BRIDGE_DEV     a directory with ethbridge/client-plugin.wasm and cli.view.wasm   [/tmp/bridge-dev]
+  BRIDGE_DEV     a directory with ethbridge/client-plugin.wasm and cli.view.wasm, and
+                 tokens2/client-plugin.wasm (the wallet's plugin adds the deposit)   [/tmp/bridge-dev]
   CLPSI_PORT     [8763] (and the next one, plain HTTP on loopback, for the tools)
   CLPSI_CHAIN    [/tmp/bridge-chain]
   BRIDGE_PROOF_MS  a proof watchdog other than psinode's default (200), if a
@@ -155,7 +162,16 @@ def submit(actions, proofs, signer='publisher', ok=True):
     error = trace.get('error') or (result.returncode and (result.stderr.strip()[-800:] or result.stdout.strip()[-800:])) or None
     if ok and error:
         raise AssertionError('a transaction with evidence was refused: %s' % error)
+    # The block it is in, as the relayer says it (the node's Psibase-In-Block):
+    # what a process started next passes as --at-least-block.
+    global APPLIED
+    said = [line for line in result.stderr.splitlines() if line.startswith('ethbridge-relayer: applied in block ')]
+    if said:
+        APPLIED = int(said[-1].split()[-1])
     return error
+
+
+APPLIED = 0
 
 
 def packages():
@@ -269,7 +285,7 @@ class Alice(w.User):
 
     def __init__(self, name):
         super().__init__(name)
-        self.dev = ['--dev', 'ethbridge=' + DEV + '/ethbridge']
+        self.dev = ['--dev', 'ethbridge=' + DEV + '/ethbridge', '--dev', 'tokens2=' + DEV + '/tokens2']
 
     def create(self):
         private = account(self.name)
@@ -343,6 +359,15 @@ def get(path, service='ethbridge'):
         return reply.read().decode()
 
 
+def get_status(path, service='ethbridge'):
+    import urllib.error
+    try:
+        get(path, service)
+        return 200
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
 def signing_keys_ready():
     try:
         state = json.loads(get('/snapshot', 'signhash'))
@@ -353,9 +378,13 @@ def signing_keys_ready():
 
 
 def e1_summary(alice, initialized):
-    s = alice.call('ethbridge', 'summary')
+    # A new process, right after the relayer's transaction: it reads no
+    # earlier than the block that transaction is in.
+    s = alice.call('ethbridge', 'summary', at_least=APPLIED if initialized else 0)
+    if initialized:
+        check(APPLIED > 0 and s['block'] >= APPLIED, 'E1 a new process reads no earlier than the block the relayer\'s transaction is in (%d): block %d' % (APPLIED, s['block']))
     if not initialized:
-        check(s['sync'] == 'read' and not s['initialized'] and s['block'] > 0, 'E1 a bridge that is not set up says so, as of a block (%d)' % s['block'])
+        check(s['sync'] == 'live' and not s['initialized'] and s['block'] > 0, 'E1 a bridge that is not set up says so, as of a block (%d)' % s['block'])
         card = alice.call('ethbridge', 'card')
         check('not set up' in ' '.join(card['lines']), 'E1 its card says so')
         return
@@ -365,7 +394,7 @@ def e1_summary(alice, initialized):
           'E1 the fees and the batch size')
     check([x['address'] for x in s['signers']] == ['0x' + a for a in EVM['signer_addresses']] and [x['provider'] for x in s['signers']] == PROVIDERS,
           'E1 the three custody signers are the fixture vault\'s, each with its provider')
-    card = alice.call('ethbridge', 'card')
+    card = alice.call('ethbridge', 'card', at_least=APPLIED)
     check(card['title'] == 'ETH Bridge' and 'Ethereum chain 1337' in card['lines'][0], 'E1 the card: %s' % card['lines'][0])
 
 
@@ -384,48 +413,89 @@ def e2_deposit_request(alice):
     return recipient
 
 
-def e3_deposit(alice, network, updated):
-    """The fixture's deposit, finalized and proved by the relayer."""
+def e3_deposit(alice, bob, network, updated):
+    """The fixture's deposit, finalized and proved by the relayer, while a
+    session of the plugin is open: its owner's, and somebody else's."""
+    other = bob.session('ethbridge')
+    check(other.call('summary')['sync'] == 'live', 'E3 bob, who has nothing to do with it, has a live session too')
+    other.drain()
+    session = alice.session('ethbridge')
+    before = session.call('summary')
+    check(before['sync'] == 'live' and before['reserve_text'] == '0.00000000 ETH', 'E3 a signed-in session is live, as of block %d' % before['block'])
+    session.drain()
     if not updated:
         finalized = int(json.loads(get('/snapshot'))['relay']['finalized_slot'])
         until('the next beacon slot', lambda: slot_now(network) > finalized, 30)
         update = beacon(EVM['deposit']['block'], slot_now(network), network)
         submit([act('publisher', 'ethrelay', 'update', {'fact_json': json.dumps(update['fact'])})], [update])
-    slot = int(json.loads(get('/snapshot'))['relay']['finalized_slot'])
     submit([act('publisher', 'ethbridge', 'deposit', {'block': EVM['deposit']['block']['hash'], 'fact_json': json.dumps(FIXTURE['proofs']['deposit']['fact'])})],
            [FIXTURE['proofs']['deposit']])
-    s = alice.call('ethbridge', 'summary')
-    check(s['reserve_text'] == '0.01000000 ETH' and int(s['finalized_slot']) == slot,
-          'E3 a new process reads the state at its start: the vault holds %s, finalized slot %s' % (s['reserve_text'], s['finalized_slot']))
-    mine = alice.call('ethbridge', 'deposits', {'mine': True, 'page': {'last': 10}})
+    told = session.wait('notice')
+    check('was credited' in told['text'] and '0.00999000 ETH' in told['text'] and 'holds' in told['text'],
+          'E3 LIVE: the open session is told by the bridge\'s event, in words: %s' % told['text'])
+    session.wait('state_changed')
+    s = session.call('summary')
+    check(s['reserve_text'] == '0.01000000 ETH' and s['sync'] == 'live' and s['block'] > before['block'],
+          'E3 LIVE: its state moved with the event, no read: the vault holds %s, block %d' % (s['reserve_text'], s['block']))
+    # PUBLIC events reach a session that sent no transaction and owns nothing here; the owner's do not.
+    other.wait('state_changed')
+    theirs = other.call('summary')
+    check(theirs['reserve_text'] == '0.01000000 ETH' and theirs['sync'] == 'live',
+          'E3 LIVE for everybody: bob\'s session, which sent nothing, got the public stateChanged: %s' % theirs['reserve_text'])
+    told_bob = other.line('wait notice 3', timeout=15)
+    check('error' in told_bob, 'E3 the owner\'s event (depositCredited, to alice only) did NOT reach bob')
+    check(other.fails('held') is None and other.call('held')['units'] == '0', 'E3 bob is told what the bridge holds for BOB: nothing')
+    other.close()
+    held = session.call('held')
+    check(held['units'] == '999000', 'E3 the credit is HELD FOR THE USER BY THE BRIDGE: %s (as of block %d)' % (held['text'], held['block']))
+    mine = session.call('deposits', {'mine': True, 'page': {'last': 10}})
     check(len(mine['edges']) == 1 and mine['block'] > 0, 'E3 the user\'s deposits, by owner, read at block %d' % mine['block'])
     d = mine['edges'][0]['node']
     check(d['owner'] == 'alice' and d['amount_text'] == '0.01000000 ETH' and d['credited_text'] == '0.00999000 ETH' and d['publisher'] == 'publisher'
           and d['bounty_text'] == '0.00000500 ETH', 'E3 deposit %s: %s, %s credited, %s to its publisher %s' % (d['id'], d['amount_text'], d['credited_text'], d['bounty_text'], d['publisher']))
-    one = alice.call('ethbridge', 'deposit', {'id': d['id']})
-    check(one == d, 'E3 one deposit by its id is the same row')
-    bob = alice.call('ethbridge', 'deposits', {'mine': False, 'page': {'first': 1}})
-    check(len(bob['edges']) == 1 and not bob['pageInfo']['hasNextPage'], 'E3 everybody\'s deposits: a page says whether there is more')
+    check(session.call('deposit', {'id': d['id']}) == d, 'E3 one deposit by its id is the same row')
+    everybody = session.call('deposits', {'mine': False, 'page': {'first': 1}})
+    check(len(everybody['edges']) == 1 and not everybody['pageInfo']['hasNextPage'], 'E3 everybody\'s deposits: a page says whether there is more')
+    session.close()
+    # What the bridge holds for somebody is told to that account only.
+    refused = get_status('/held')
+    check(refused == 401, 'E3 what the bridge holds for an account is not told to somebody who is not signed in (HTTP %d)' % refused)
 
 
 def e4_withdrawals(alice):
-    """Asking for a withdrawal moves tokens (legacy `tokens`): not the
-    plugin's yet. The requests are made with the `psibase` tool."""
     token = alice.call('ethbridge', 'summary')['token']
-    address = EVM['payments'][0]['address']
-    # What was credited waits as a pending credit: taken, then lent to the bridge.
-    push_as('alice', [act('alice', 'tokens', 'debit', {'token_id': token, 'creditor': 'ethbridge', 'amount': {'value': 999000}, 'memo': 'take the deposit'})])
-    for amount in [800000, 50000]:
-        push_as('alice', [act('alice', 'tokens', 'credit', {'token_id': token, 'debitor': 'ethbridge', 'amount': {'value': amount + 1000}, 'memo': 'authorize'}),
-                          act('alice', 'ethbridge', 'withdraw', {'address': address, 'amount': amount})])
+    address = '0x' + EVM['payments'][0]['address']
+    # No --yes: a transaction of the user's own view on its own service is not asked about.
     session = alice.session('ethbridge')
+    session.drain()
+    receipt = session.call('withdraw', {'address': address, 'amount': '0.008'})
+    check(receipt['block'] > 0, 'E4 withdraw THROUGH THE PLUGIN, from what the bridge holds: one action, nobody asked, applied in block %d' % receipt['block'])
+    session.wait('state_changed')
+    s = session.call('summary')
+    check(s['escrow_text'] == '0.00801000 ETH', 'E4 LIVE: the amount and the fee are locked: %s' % s['escrow_text'])
+    check(session.call('held')['units'] == '198000', 'E4 and left what the bridge holds for the user: 0.00198000 ETH remain')
+    session.close()
+    # The user takes the rest into their own balance: the WALLET's command
+    # (what is held for an account is the account's to withdraw).
+    alice.call('tokens2', 'withdraw', {'token': token, 'custodian': 'ethbridge', 'kind': 16, 'tag': '', 'amount': '0.00198'})
+    session = alice.session('ethbridge', yes=True)
+    until('the bridge holds nothing for the user', lambda: session.call('held')['units'] == '0', 20)
+    check(True, 'E4 the user took the rest into their balance with the wallet: the bridge holds 0 for them')
+    session.drain()
+    # Now nothing is held: the wallet's plugin adds a deposit of exactly
+    # what is missing, in the same transaction (shown to the user: --yes).
+    receipt = session.call('withdraw', {'address': address, 'amount': '0.0005'})
+    check(receipt['block'] > 0, 'E4 withdraw with nothing held: ONE transaction across two apps (the wallet\'s deposit, then withdraw), block %d' % receipt['block'])
+    session.wait('state_changed')
+    check(session.call('summary')['escrow_text'] == '0.00852000 ETH' and session.call('held')['units'] == '0',
+          'E4 exactly what was missing was put in and locked (0.00051000 ETH more); nothing is left held')
     page = session.call('withdrawals', {'mine': True, 'page': {'last': 1}})
     check(len(page['edges']) == 1 and page['pageInfo']['hasPreviousPage'] and page['edges'][0]['node']['amount_text'] == '0.00050000 ETH',
           'E4 the newest of the user\'s withdrawals, one row a page, and "more"')
     newest = page['edges'][0]['node']
     older = session.call('withdrawals', {'mine': True, 'page': {'last': 1, 'before': page['pageInfo']['startCursor']}})
     first = older['edges'][0]['node']
-    check(first['amount_text'] == '0.00800000 ETH' and not older['pageInfo']['hasPreviousPage'] and first['address'] == '0x' + address,
+    check(first['amount_text'] == '0.00800000 ETH' and not older['pageInfo']['hasPreviousPage'] and first['address'] == address,
           'E4 the page before it: the first withdrawal, and nothing older')
     check(newest['can_cancel'] and newest['status_text'] == 'queued', 'E4 a queued withdrawal of one\'s own can be cancelled')
     session.drain()
@@ -433,10 +503,12 @@ def e4_withdrawals(alice):
     check(len(receipt['transaction']) == 64 and receipt['block'] > 0, 'E4 cancel THROUGH THE PLUGIN: one transaction, applied in block %d' % receipt['block'])
     session.wait('activity_changed')
     again = session.call('withdrawals', {'mine': True, 'page': {'last': 1}})['edges'][0]['node']
-    check(again['status_text'] == 'cancelled' and not again['can_cancel'] and session.call('summary')['block'] >= receipt['block'],
-          'E4 the same session then reads it cancelled, at a block not before the transaction\'s')
+    check(again['status_text'] == 'cancelled' and not again['can_cancel'], 'E4 LIVE: the session then reads it cancelled')
+    check(session.call('held')['units'] == '51000', 'E4 the cancelled allowance is held for the user again: 0.00051000 ETH')
     error = session.fails('cancel', {'request': newest['id']})
-    check(error and 'cannot be cancelled' in error, 'E4 cancelling it twice is the chain\'s refusal, in the service\'s words: %s' % error)
+    check(error and 'cannot be cancelled' in error, 'E4 cancelling it twice is the chain\'s refusal, in the service\'s words: %s' % error.splitlines()[0])
+    error = session.fails('withdraw', {'address': address, 'amount': '5'})
+    check(error is not None, 'E4 a withdrawal the user cannot pay for is refused: %s' % (error or '').splitlines()[0][:90])
     session.close()
     return first['id']
 
@@ -479,6 +551,7 @@ def e5_batch(alice):
 def e6_complete(alice, network, request):
     session = alice.session('ethbridge')
     before = session.call('summary')
+    session.drain()
     finalized = int(session.call('summary')['finalized_slot'])
     until('the next beacon slot', lambda: slot_now(network) > finalized, 30)
     update = beacon(EVM['completed']['block'], slot_now(network), network)
@@ -486,13 +559,18 @@ def e6_complete(alice, network, request):
     submit([act('publisher', 'ethbridge', 'complete', {'batch': 0, 'block': EVM['completed']['block']['hash'],
                                                          'fact_json': json.dumps(FIXTURE['proofs']['completed']['fact'])})],
            [FIXTURE['proofs']['completed']])
-    held = session.call('summary')
-    check(held['block'] == before['block'] and held['active_batch'] == '0',
-          'E6 NOT LIVE: the session still holds block %d (the services emit no event; this is the gap)' % held['block'])
-    session.drain()
-    now = session.call('refresh')
-    check(now['block'] > before['block'] and now['active_batch'] == '' and now['reserve_text'] == '0.00200000 ETH',
-          'E6 after refresh: no batch outstanding, %s left in the vault, as of block %d' % (now['reserve_text'], now['block']))
+    # The open session learns it by the bridge's events: no read.
+    def settled():
+        session.wait('state_changed')
+        return session.call('summary')['active_batch'] == ''
+    until('the completion reaches the session by events', settled, 60)
+    now = session.call('summary')
+    check(now['sync'] == 'live' and now['active_batch'] == '' and now['reserve_text'] == '0.00200000 ETH' and now['block'] > before['block'],
+          'E6 LIVE: no batch outstanding, %s left in the vault, block %d: by events, with no read' % (now['reserve_text'], now['block']))
+    check(now['finalized_slot'] == before['finalized_slot'],
+          'E6 NOT in any event of the bridge\'s: Ethereum\'s finality (ethrelay\'s): the session still says slot %s' % now['finalized_slot'])
+    after = session.call('refresh')
+    check(int(after['finalized_slot']) > int(before['finalized_slot']), 'E6 refresh reads it: slot %s' % after['finalized_slot'])
     batch = session.call('batch', {'nonce': '0'})
     check(batch['finalized'] and batch['block'] == EVM['completed']['block']['hash'], 'E6 the batch is finalized by the Ethereum block of its proof')
     mine = session.call('withdrawals', {'mine': True, 'page': {'first': 10}})
@@ -504,8 +582,8 @@ def e6_complete(alice, network, request):
 def e7_terminal(alice):
     screen = alice.headless('until:Custody dump', app='ethbridge')
     w.show('E7 the Bridge screen', screen)
-    check('ETH Bridge' in screen and '0x' + EVM['vault'] in screen and 'not live' in screen and 'as of block' in screen,
-          'E7 the Bridge screen: the vault, and that it is as of a block and not live')
+    check('ETH Bridge' in screen and '0x' + EVM['vault'] in screen and 'live  ·  block' in screen,
+          'E7 the Bridge screen: the vault, and that it is live as of a block')
     screen = alice.headless('until:Custody 2 until:Say_how_much d text:0.01 Enter until:Nothing_was_sent dump', app='ethbridge')
     w.show('E7 a deposit, described', screen)
     check('Nothing was sent' in screen and 'value   0.01000000 ETH' in screen and 'cast send 0x' + EVM['vault'] in screen,
@@ -518,12 +596,16 @@ def e7_terminal(alice):
     w.show('E7 Explorer and Relay', screen)
     check('Batch 0' in screen and 'gathered' in screen and 'finalized' in screen and 'Make a batch' in screen,
           'E7 Explorer: a batch opened with Enter, its signers; Esc back; Relay')
-    screen = alice.headless('until:Custody 3 until:NOT_BUILT dump', app='ethbridge')
-    check('NOT BUILT HERE YET' in screen, 'E7 Withdraw says plainly that it is not built here yet')
+    address = '0x' + EVM['payments'][0]['address']
+    screen = alice.headless('until:Custody 3 until:0.00051000_ETH dump w text:%s Enter text:0.0002 Enter until:asked_for dump' % address, app='ethbridge')
+    w.show('E7 a withdrawal, typed', screen)
+    check('The bridge holds for you   0.00051000 ETH' in screen and 'Withdrawal of 0.00020000 ETH to ' + address + ' asked for' in screen,
+          'E7 Withdraw: what the bridge holds for the user; w, an address, an amount: asked for (taken from what is held)')
 
 
 def main():
     for path in [w.CLPSI, w.PSIBASE, RELAYER, DAEMON, BEACON, DEV + '/ethbridge/client-plugin.wasm', DEV + '/ethbridge/cli.view.wasm',
+                 DEV + '/tokens2/client-plugin.wasm',
                  TARGET + '/wasm32-wasip1/release/packages/EthBridge.psi', TARGET + '/wasm32-wasip1/release/packages/Signing.psi']:
         if not os.path.exists(path):
             sys.exit('missing: %s (see the head of this file)' % path)
@@ -540,13 +622,14 @@ def main():
         init, proof, error, updated = e0_watchdog(network)
         if '--watchdog-only' in sys.argv:
             return
-        alice = Alice('alice')
+        alice, bob = Alice('alice'), Alice('bob')
         alice.create()
+        bob.create()
         e1_summary(alice, initialized=False)
         setup(network, init, proof, applied=error is None)
         e1_summary(alice, initialized=True)
         e2_deposit_request(alice)
-        e3_deposit(alice, network, updated)
+        e3_deposit(alice, bob, network, updated)
         request = e4_withdrawals(alice)
         e5_batch(alice)
         e6_complete(alice, network, request)
