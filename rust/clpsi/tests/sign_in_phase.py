@@ -10,6 +10,12 @@ import urllib.error
 import cli_login_page as page
 
 
+def spki_hex(pem):
+    """A public key's DER (SubjectPublicKeyInfo) as hex, which is how an action's JSON writes it."""
+    import base64
+    return base64.b64decode(''.join(line for line in pem.strip().splitlines() if not line.startswith('-----'))).hex()
+
+
 def c10_browser_sign_in(t, alice):
     check, show, User = t.check, t.show, t.User
     print('C10: signing in through the browser: the link, the code, the page\'s POST to 127.0.0.1; the paste only when that fails')
@@ -19,8 +25,21 @@ def c10_browser_sign_in(t, alice):
     open(maker.home + '/dora.wif', 'w').write(wif + '\n')
     public = maker.clpsi('key', 'import', maker.home + '/dora.wif', '--name', 'dora')
     open(maker.home + '/dora.pub', 'w').write(public.strip() + '\n')
-    t.psibase('create', '-k', maker.home + '/dora.pub', 'dora')
+    # As with a passkey: the owner key stays in the "browser" (here: a file
+    # of the test's); what is handed off is the account's ACTIVE key.
+    owner_file = maker.home + '/owner.wif'
+    open(owner_file, 'w').write(t.wif_key() + '\n')
+    owner_public = maker.clpsi('key', 'import', owner_file, '--name', 'owner')
+    open(maker.home + '/owner.pub', 'w').write(owner_public.strip() + '\n')
+    t.psibase('create', '-k', maker.home + '/owner.pub', 'dora')
     t.push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'dora'}}])
+
+    def set_active(public_pem):
+        action = [{'sender': 'dora', 'service': 'auth-sig', 'method': 'setActive',
+                   'data': {'active': {'key': spki_hex(public_pem), 'seq': 0, 'verifier': None}}}]
+        return subprocess.run([t.PSIBASE, 'push', '-s', owner_file, '-', *t.API], input=json.dumps(action), capture_output=True, text=True)
+    made = set_active(public)
+    check(made.returncode == 0, 'dora: an account whose owner key stays in the browser; her active key is the one handed off ' + made.stderr.strip()[-120:])
     subprocess.run([t.CLPSI, 'vault', 'stop'], env=maker.env, capture_output=True)
     dora = User('dora')
     dora.dev = dora.dev + ['--dev', 'www=' + t.APPS + '/www']
@@ -140,11 +159,12 @@ def c10_browser_sign_in(t, alice):
     new_public = holder.clpsi('key', 'import', holder.home + '/new.wif', '--name', 'new')
     open(holder.home + '/new.pub', 'w').write(new_public.strip() + '\n')
     subprocess.run([t.CLPSI, 'vault', 'stop'], env=holder.env, capture_output=True)
-    open(dora.home + '/dora.wif', 'w').write(wif + '\n')
-    t.psibase('modify', '-s', dora.home + '/dora.wif', '-k', holder.home + '/new.pub', 'dora')
-    os.remove(dora.home + '/dora.wif')
+    replaced = set_active(new_public)
+    check(replaced.returncode == 0, 'the account\'s active key is replaced, with the owner key, as the browser does it ' + replaced.stderr.strip()[-200:])
     args = json.dumps({'token': 1, 'to': 'alice', 'amount': '1', 'memo': '', 'require_ack': False})
     told = dora.clpsi('call', 'tokens2', 'send', args, ok=False)
     check(told.returncode != 0 and "this account's key was replaced; sign in again" in told.stderr,
           'the account\'s key was replaced: the terminal says so, in those words: ' + told.stderr.strip()[:120])
+    again = dora.clpsi('login', 'dora', ok=False)
+    check(again.returncode != 0 and 'the key was replaced; sign in again' in again.stderr, 'and so does signing in again with the old key')
     subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
