@@ -1,71 +1,127 @@
-# psinode (Rust): a node that syncs, follows and verifies (notes)
+# psinode (Rust): the node, its configuration, and how both were checked (notes)
 
-Tasks T14, T16 and T17 of `doc/rust-node-port-plan.md`, the plan's first
-milestone (M1): a Rust node that connects out to C++ nodes, syncs their
-chain from genesis or from its stored head, follows it live, verifies every
-block, and tracks irreversibility as a C++ node that does not produce does.
+One document for the crate `rust/psinode` (the node, binary `psinode-rs`)
+and for what it reads before it starts, `rust/psinode-options`. It replaces
+the two `NOTES.md` that the branches `rust-node` (configuration, plan task
+T22) and `rust-node-sync` (the node, plan tasks T14, T16, T17: milestone M1)
+each had for a crate named `rust/psinode`, and adds what integrating them
+did (branch `rust-node-integrate`): the binary runs with the real
+configuration, recovers after SIGKILL, and is laid out for a second
+subsystem. The logger and config file notes are `../psinode-config/NOTES.md`,
+the keys' `../psinode-prover/NOTES.md`, the storage layer's
+`../psinode-storage/NOTES.md`, the execution layer's and the fork
+database's `../psinode-native/NOTES.md`, the peer link's
+`../psinode-net/NOTES.md`.
 
-"Verified" below means compared with the C++ `psinode` 0.29.0 of
+"Verified" means compared with the C++ `psinode` 0.29.0 of
 `/Users/dlarimer/psibase-tokens2-build` (run in place, never written to),
-live or through recordings of its peer traffic. Where something rests only
-on reading the C++ sources it says so. Everything ran on arm64 macOS, rustc
-1.100.0, one machine, nodes on unix sockets.
+live or through recordings of what it did. Where something rests only on
+reading the C++ sources it says so. Everything ran on arm64 macOS, rustc
+1.100.0, one machine, nodes on unix sockets. `PROGRESS.md` has the order in
+which things were done and every run.
+
+## The crates
+
+| Crate | Workspace | What |
+|---|---|---|
+| `rust/psinode` | node (`rust/psinode-vm`) | the node: `Node`, routing, blocknet, CFT, BFT, the run loop, settings, the log bridge, the status endpoint; binary `psinode-rs` |
+| `rust/psinode-options` | `rust/` | the port of the part of `boost::program_options` psinode uses, the option table, listen specs, the host configuration JSON, config file rewriting, `psinode-config-tool`, the differential check and its record. A library; `psinode` re-exports its modules (`psinode::options`, `::program_options`, `::listen`, `::ip`, `::config`, `::startup`) |
+| `rust/psinode-config` | `rust/` | the config file reader and editor, the logger filter and format languages, the logger configuration, a logging core |
+| `rust/psinode-prover` | `rust/` | keys and provers |
+| `rust/psinode-native` | node | execution, `ForkDb` |
+| `rust/psinode-storage`, `rust/psinode-net`, `rust/psinode-difftest`, `rust/psinode-admission` | `rust/` | storage over psitri (git revision `e52df935`), the peer link, test tooling, admission |
+
+Why the option code is a crate of its own and not modules of `rust/psinode`
+(the brief allowed either): the node needs the execution layer, so it is in
+the node workspace; the HTTP server crate that is being written
+(`rust/psinode-http`, branch `rust-node-http`) reads the same command line
+and listen specs and the node will depend on it, so the option code has to
+be below both; and its 301-entry check then builds in seconds without
+wasmtime. What changes for code written against the `rust-node` branch:
+`psinode::run::prepare` is `psinode_options::startup::prepare` (also
+`psinode::startup::prepare`), and a crate that the node will depend on must
+name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 
 ## What exists
 
 | Where | What | Ports |
 |---|---|---|
-| `../psinode-native/src/fork_db.rs` (extended) | `ForkDb`: blocks and header states by id, head, irreversible block, fork choice, `insert`, `erase`, `set_subtree`, `blacklist_subtree`, `async_switch_fork`, `trySetHead`, `execute_fork`, `execute_block`, `commit` with the commit callback, `gc`, `get_common_ancestor`, `is_ancestor`, `in_best_chain`, block data rows, `getProducers`, the three `verify` overloads, `on_state_checksum`, `on_state_signature`, `should_make_snapshot`, `verify_state_checksum`, reload of `[irreversible, head]` from the store | `ForkDb.hpp:824-1305`, `:1502-1731`, `:1749-1967`, `:2163-2374` |
+| `src/main.rs` | `psinode-rs`: options, loggers, settings, then the dump or the node | `main.cpp:2401-2830` |
+| `src/settings.rs` | what the node does with its options; the list of options it reads and does not act on | `main.cpp:1588-1760` (the parts about options), `DbConfig` |
+| `src/logging.rs` | the `log` crate's records as C++ log records, to the configured loggers | the use of `log.cpp` by the node |
+| `src/run.rs` | the database (opened as the C++ opens it; recovered if it was not closed), the config file made from the template, the keys check, the loop: the peer link, signals, timers, the subsystems (`Subsystem`, `NodeHandle`) | `main.cpp:1588-1716`, `:1948-1960` |
+| `src/status.rs` | the status report, the status endpoint (a `Subsystem`), the state dump | (new) |
 | `src/node.rs` | `Node`: the one object the C++ composes from mixins; the receive path of `routing_base` (dispatch, signature verification, "an error disconnects the peer") | `node.hpp`, `routing_base.hpp:102-219`, `peer_manager.hpp` as seen from above |
 | `src/shortest_path_routing.rs` | the whole class: neighbour, route, source and selected tables, feasibility, retraction, seqno requests and their cache, `RequestRoutes`, envelopes (to this node; forwarded, with `validate_message`), deferred delivery, the broadcast forms, `incrementSeqno` and its timer | `shortest_path_routing.hpp` |
 | `src/blocknet.rs` | connection states *start* and *ready*: the hello exchange, receiving blocks, sending blocks, `update_last_received`, `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`, `peer_has_block`, state checksum messages | `blocknet.hpp:382-533`, `:1007-1191` |
 | `src/cft.rs` | what a node that does not vote runs: `set_producers`, `update_term`, `on_accept_block_header`, `on_accept_block`, the checks of the three message handlers | `cft.hpp:122-221`, `:259-305`, `:344-368`, `:486-586` |
 | `src/bft.rs` | what a node that does not vote runs: `set_producers`, the leader rule, irreversibility proofs, prepare / commit bookkeeping, views, `set_root`, `post_send_block`, the four message handlers | `bft.hpp` except signing, timers and leadership |
-| `src/run.rs` | the event loop: the peer link (`psinode-net`), SIGINT / SIGTERM, the status endpoint, the status line | the subset of `programs/psinode/main.cpp:1588-1700`, `:1948-1960` a node without services needs |
-| `src/options.rs` | the command line | `main.cpp:2440-2630` (names) |
-| `src/status.rs` | the status report and the state dump | (new) |
-| `src/logger.rs` | a logger with the C++ channels and phrases | (new) |
-| `src/main.rs` | the binary `psinode-rs` | |
+| `../psinode-native/src/fork_db.rs` | `ForkDb`: blocks and header states by id, head, irreversible block, fork choice, `insert`, `erase`, `set_subtree`, `blacklist_subtree`, `async_switch_fork`, `trySetHead`, `execute_fork`, `execute_block`, `commit` with the commit callback, `gc`, `get_common_ancestor`, `is_ancestor`, `in_best_chain`, block data rows, `getProducers`, the three `verify` overloads, `on_state_checksum`, `on_state_signature`, `should_make_snapshot`, `verify_state_checksum`, reload of `[irreversible, head]` from the store | `ForkDb.hpp:824-1305`, `:1502-1731`, `:1749-1967`, `:2163-2374` |
+| `../psinode-options/src/program_options.rs` | the command line reader, the variables map, the help formatter, the error texts | `boost::program_options` (`cmdline.cpp`, `options_description.cpp`, `value_semantic.cpp`, `variables_map.cpp`) |
+| `../psinode-options/src/options.rs` | the options of psinode with their defaults and checks; `byte_size`, `Timeout`, `MountArg`; `parse` (C++ `parse_args` and the code around it); the options of `psinode-rs` only; `AdminOptions` (x-admin's reading of `host`, `peer`, `p2p`) | `main.cpp:54-300`, `:2401-2700`; `packages/local/XAdmin/src/XAdmin.cpp:230-310`, `:636-700` |
+| `../psinode-options/src/listen.rs`, `ip.rs` | `ListenSpec`: `--listen` values, their config file text, their JSON; `usage-trusted-proxy` prefixes | `libraries/psibase_http/http.cpp:260-423`; `common/src/SocketInfo.cpp:123-460` |
+| `../psinode-options/src/config.rs` | `PsinodeConfig`, the configuration document, `to_config`, rewriting the config file for a new host configuration and for new keys | `main.cpp:1308-1540`, `:2013-2028`, `:2222-2240` |
+| `../psinode-options/src/startup.rs` | `prepare` (engine, the document), the effective configuration as JSON | `main.cpp:1588` up to the database |
+| `../psinode-options/src/bin/config_tool.rs` | `psinode-config-tool`, for the check | (new) |
+| `tests/cli.rs` | the binary against the C++ record: help bytes, the 301-entry corpus, a start on the stock config | plan T22 acceptance |
 | `tests/replay_capture.rs` | recordings of C++ peer traffic fed to the node (needs a capture) | plan T14 / T16 acceptance |
 | `tests/routing.rs`, unit tests in `shortest_path_routing.rs` | `test_shortest_path_routing.cpp`, ported | plan T16 acceptance |
 | `../psinode-native/tests/fork_db.rs` | fork choice, commit, pruning | plan T14 acceptance |
-| `live/sync_live.py` | the M1 gate against live C++ nodes | plan T17 acceptance |
+| `../psinode-options/tests/cpp_corpus.rs`, `cpp_help.rs` | the corpus and the help through the library | plan T22 acceptance |
+| `live/sync_live.py` | the M1 gate against live C++ nodes, and SIGKILL recovery | plan T17 acceptance |
+| `../psinode-options/capture/config_check.py`, `config_corpus.py`, `../psinode-options/fixtures/` | the differential check of the options against a running C++ node, its corpus, what one run recorded | plan T22 acceptance |
 | `../psinode-difftest/src/bin/ws_relay.rs` (extended) | mutate mode: `--corrupt KIND@N` | plan T17 acceptance 6 |
 
 ## How to run
 
-From `rust/psinode-vm` (the node workspace). `external/psio` must exist (see
-`../psinode-difftest/NOTES.md`).
+`external/psio` must exist (see `../psinode-difftest/NOTES.md`). Every
+command under a time limit.
 
 ```sh
-# Offline (about 15 s after the first build): fork choice, routing, options.
-perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode -p psinode-native
+# ---- offline, from rust/ (about a minute after the first build) ----
+perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-options -p psinode-config \
+    -p psinode-prover -p psinode-net -p psinode-storage -p psinode-difftest -p psinode-admission
+perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets \
+    -p psinode-options -p psinode-config -p psinode-storage -- -D warnings
+
+# ---- offline, from rust/psinode-vm (the node workspace) ----
+perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode -p psinode-native -p psinode-replay -p psinode-vm
 perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode -- -D warnings
 perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode-native -- -D warnings
 
-# With a full capture of the C++ nodes' peer traffic (about 3 minutes; the
+# With a full capture of the C++ nodes' peer traffic (about 4 minutes; the
 # capture is made as ../psinode-difftest/NOTES.md says). The second variable
 # keeps compiled services between runs.
 PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
-PSINODE_RS_TEST_ARTIFACTS=/tmp/psinode-rs-sync-build/artifacts \
+PSINODE_RS_TEST_ARTIFACTS=/tmp/psinode-rs-integ-build/artifacts \
   perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode --test replay_capture -- --nocapture --test-threads 1
 
-# The binary and the relay.
+# ---- the binary and the relay (two commands: cargo cannot select a
+# member and a path dependency of it together) ----
 cargo build --offline -p psinode
 cargo build --offline -p psinode-difftest --bins
 
-# Live, against C++ nodes booted from an existing build. From the repository
-# root; each phase is one chain in a new /tmp/psinode-rs-sync-* directory.
-# state-dump.wasm is built as ../psinode-difftest/NOTES.md says (I used the
-# copy another worktree of this commit had built).
+# ---- live, against C++ nodes booted from an existing build. From the
+# repository root; each phase is one chain in a new /tmp/psinode-rs-integ-*
+# directory. state-dump.wasm is built as ../psinode-difftest/NOTES.md says
+# (I used the copy another worktree of this commit had built). ----
 SD=<...>/psinode-difftest/state-dump/target/wasm32-wasip1/release/state-dump.wasm
 B=/Users/dlarimer/psibase-tokens2-build
-perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase single  --time-limit 1450
-perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase bad     --time-limit 1450
-perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase cluster --time-limit 1450
-# not required for M1: a C++ node whose only peer is the Rust node
-perl -e 'alarm 900; exec @ARGV' python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --phase through --time-limit 850 \
-     --through-blocks 120 --rs-extra '--log-level trace'
+L="python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --time-limit 1450"
+perl -e 'alarm 1500; exec @ARGV' $L --phase single  --no-through
+perl -e 'alarm 1500; exec @ARGV' $L --phase bad
+perl -e 'alarm 1500; exec @ARGV' $L --phase cluster
+perl -e 'alarm 1500; exec @ARGV' $L --phase through --through-blocks 120 --rs-trace
+perl -e 'alarm 1500; exec @ARGV' $L --phase kill    --before-seconds 90 --seed 20261202
+
+# ---- the differential check of the options against the C++ binary (about
+# 20 minutes: it starts the C++ node some 400 times). From rust/. ----
+cargo build --offline -p psinode-options -p psinode-prover        # psinode-config-tool
+(cd psinode-vm && cargo build --offline -p psinode)                # psinode-rs
+perl -e 'alarm 1700; exec @ARGV' python3 psinode-options/capture/config_check.py \
+    --build $B --out /tmp/psinode-rs-integ-cfgout --time-limit 1680
+# One entry, with everything it did:
+python3 psinode-options/capture/config_check.py --build $B --out /tmp/x --only 'syntax: escapes' --verbose
 ```
 
 The live script kills every child by PID however it ends, lists any process
@@ -79,65 +135,893 @@ one), and on success deletes the node databases and keeps `out/` (logs,
 psinode-rs <database> [options]
 ```
 
-Options the C++ `psinode` has keep its names (so that the configuration
-crate of branch `rust-node-cli` can take this parser's place); the others
-are marked. This is everything that is parsed (`src/options.rs`):
+**It takes the command line and the config file of the C++ `psinode`.**
+Every option is read as the C++ reads it (the next section); the node acts
+on those it has a subsystem for, and names every other one that was given
+in its log, at `warning`, once, when it starts:
 
-| Option | In the C++ | Here |
-|---|---|---|
-| `<database>` | positional `database` | the database directory; created if missing, opened if it exists |
-| `-p`, `--producer <name>` | yes | accepted only if empty: the node does not produce |
-| `-l`, `--listen <path>` | yes (`endpoint`) | a unix socket path for the status endpoint; anything without a `/` is refused |
-| `--peer <url>` | no option of this name: peers are the URL table of the `x-peers` service (`POST /connect`, the `peers` key it stores); the plan's T17 names the option | a peer to stay connected to; may be repeated. A unix socket path, `host:port`, `http://host:port` (`psinode_net::PeerUrl`). `https` has no TLS connector plugged in and fails to connect |
-| `--database-sync none\|flush\|full` | yes | passed to the store |
-| `--database-max-size <bytes>`, `--database-min-free-space <bytes>` | yes (with size suffixes) | plain numbers of bytes |
-| `-h`, `--help`, `-V`, `--version` | yes | |
-| `--log-level <level>` | no (`[logger.*]` sections of the config file) | Rust only. `error`, `warning`, `info` (default), `debug`, `trace`; to stderr |
-| `--status-interval <seconds>` | no | Rust only. A status line on stdout when it changed, at most this often (default 1; 0: none) |
-| `--dump-state <file>`, `--dump-dbs <n,n,...>` | no | Rust only. Writes the databases (default `0,2`: `service`, `native`) at the stored head and exits |
-| `--artifacts <dir>` | no (the C++ uses `PSIBASE_NATIVE_AOT_CACHE`) | Rust only. Compiled services; default `<database>/native-aot-rs`; `none`: not kept |
-| `--reconnect-seconds <n>` | no (30 in `x-peers`) | Rust only. Base and step of the reconnect delay |
-| `--stop-at-block <n>` | no | Rust only, for tests |
+```
+[2026-12-02T12:30:35.268Z] [warning]: not implemented in psinode-rs yet: mount
+```
 
-No configuration file is read, and nothing else of the C++ command line is
-accepted (keys, TLS, mounts, HTTP, usage metering, service threads, the
-database template): an unknown option is an error, exit status 2.
+Nothing is ignored silently, and nothing the C++ takes is refused. An
+option that only has its default is not reported.
 
-**Status interface** (my choice of the three the brief offers: all three,
-because each costs a few lines and tests want different ones):
+### The options, and what `psinode-rs` does with each
 
-* a line on stdout, `status head=<num> <id> irreversible=<num> <id> term=..
-  peers=<ready>/<all> received=.. executed=.. checksums=<verified>/<computed>
-  signatures=.. rejected=<id or ->`, printed when it changes, at most every
-  `--status-interval` seconds, and once more when the node stops;
-* `GET /native/admin/status` on the `--listen` socket: the same as JSON,
-  with counters and the last rejected block and its reason
-  (`src/status.rs`). `GET /native/admin/state-checksum`: the `KvMerkle`
-  roots of `service` and `native` at the head, computed on request. This is
-  not the node's HTTP server (plan T19): one request per connection, `GET`
-  only, nothing else is served;
+| Option | `psinode-rs` |
+|---|---|
+| `<database>` | the database directory, created if missing. The store is `<database>/state`, the config file `<database>/config`; if there is no config file it is made as a copy of `<prefix>/share/psibase/config.in` when the node starts, as in the C++ |
+| `database-sync` | `none`, `flush`, `full` with the C++ meaning: "Crash recovery and durability" below |
+| `database-cache-policy` | `disabled` or an error, as in the C++ |
+| `database-max-size`, `database-min-free-space` | given to the store with the C++ value forms (`1 GiB`, `500MB`, ...). **Not ported**: what the C++ node does when the store is full (`storage_full_stop`, "Stopped because the database is full"); what `psinode-rs` does then was not tried |
+| `database-cache-size` | refused with the C++ text (a removed control) |
+| `logger.<name>.*` (config file) | the node's log: `psinode-config`'s loggers (console, file, local socket, pipe; filters; formats). What those do not do that the C++ sinks do (file name patterns, rotation) is in `../psinode-config/NOTES.md` |
+| `-l`, `--listen` | **a unix socket path**: the status endpoint (`GET /native/admin/status`, `GET /native/admin/state-checksum`), nothing else. **TCP and TLS endpoints: reported**, not opened |
+| `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options in the C++ too: x-admin reads them and gives them to x-peers. Here the same reading (`options::AdminOptions`: the command line's peers hide the file's) feeds the outgoing connector. A unix socket path, `host:port`, `http://host:port` (`psinode_net::PeerUrl`, C++ `XPeers::connect`); `https` has no TLS connector plugged in and fails to connect |
+| `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
+| `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
+| `-k`, `--key` | read by `psinode-prover` (a `ClaimKey` JSON object or a WIF string; a bad one is the C++ error). Each key is checked when the node starts: it must prove its own claim (`run::check_keys`: the prover signs, the native verifier of `psinode-prover` checks). Then **reported**: the node does not sign. Block and state signatures of *other* nodes are verified by the chain's verify services, as in the C++ (a consensus rule), not by `psinode-prover` |
+| `-p`, `--producer` | **reported** if it is an account name (a text that is not one is no producer, silently, as in the C++): the node does not produce |
+| `--host` / `-o`, `host =` | **reported**: no HTTP server, no virtual hosts |
+| `--p2p`, `p2p = on` | **reported** when on: no incoming peer connections |
+| `mount`, `database-template`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `tls-cert`, `tls-key`, `http-timeout`, `service-threads`, `proof-timeout-ms`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`database-template` and `passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
+| any other `--option`, positional argument or config file key | a service option. x-admin stops the C++ node on one it does not know ("Unknown option: ..."), and so does `psinode-rs`, with the same line at `error` and exit status 1 |
+
+So **accepted and not implemented**, complete list: `producer`, `key` (beyond
+loading and checking), `passphrase-file`, TCP and TLS `listen`, `mount`,
+`database-template`, `tls-trustfile`, `tls-cert`, `tls-key`,
+`pkcs11-module`, `http-timeout`, `service-threads`, `proof-timeout-ms`,
+`max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`,
+`usage-metering`, `usage-trusted-proxy`, `usage-max-records`,
+`usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`,
+`usage-window`, `usage-flush-interval`, `debug-services`, and the service
+options `host` and `p2p`. The rule is in `src/settings.rs`
+(`IMPLEMENTED` lists what is acted on; everything else that is given is
+reported), so an option cannot be forgotten: it is reported until someone
+adds it to that list.
+
+Also not done at start, though no option asks for it: the secrets file
+(`<database>/secrets`), the copy of the environment into `EnvRow`s, the
+publication of the host configuration to services (`HostConfigRow`; the
+document is built, `startup.config`, and nothing reads it), the restart
+logic (`main.cpp:2760-2810`).
+
+### Options of `psinode-rs` only
+
+Not in `--help` (so that it stays the C++ text, byte for byte; they are
+printed after it for `PSINODE_RS_HELP=1`), not in the config file, and found
+only by their **whole** name: they take no part in the prefix matching of
+the C++ options, so `--s` is still ambiguous between exactly
+`--service-threads` and `--socket-lag-budget`, and `--stat` is still an
+unknown option that goes to the services. The C++ `psinode` would keep each
+of these names as a service option, where x-admin refuses it and the node
+does not come up; so no command line that a C++ node runs with changes its
+meaning.
+
+| Option | Meaning |
+|---|---|
+| `--status-interval <seconds>` | a status line on stdout when it changed, at most this often. Default 0: none (a C++ node prints nothing on stdout) |
+| `--dump-state <file>`, `--dump-dbs <n,n,...>` | writes the databases (default `0,2`: `service`, `native`) at the stored head and exits |
+| `--artifacts <dir>` | compiled services; default `<database>/native-aot-rs`; `none`: not kept. (The C++ keeps them under a root of the database, and reads `PSIBASE_NATIVE_AOT_CACHE`) |
+| `--reconnect-seconds <n>` | base and step of the reconnect delay (default 30, as `x-peers`) |
+| `--stop-at-block <n>` | for tests: stop cleanly when the head reaches the block |
+
+And three environment variables: `PSINODE_RS_PRINT_CONFIG=1` prints the
+effective configuration as one JSON object (`database`, `hostVersion`,
+`config`: the document, `options`: every option by name with the value the
+node runs with; never a private key or the passphrase) and exits 0 without
+opening anything, which is what the differential check compares;
+`PSINODE_RS_HELP=1`; `PSINODE_RS_TRACE=1` lets `trace` records (the link's
+write timing) through as `debug`.
+
+Gone with the integration: `--log-level` (the log is the config file's
+loggers), the refusal of a non-empty `--producer` and of TCP `--listen`
+(now read and reported), "unknown option is exit status 2" (now the C++
+rules), plain byte counts only for the database sizes.
+
+### Status, stopping, logs
+
+**Status interface.** Three, because each costs a few lines and tests want
+different ones:
+
+* `GET /native/admin/status` on the `--listen` unix socket: JSON with head,
+  irreversible block, term, producers, peers, counters, the last rejected
+  block and its reason (`src/status.rs`). `GET
+  /native/admin/state-checksum`: the `KvMerkle` roots of `service` and
+  `native` at the head, computed on request. This is not the node's HTTP
+  server (plan T19): one request per connection, `GET` only;
+* with `--status-interval`, a line on stdout, `status head=<num> <id>
+  irreversible=<num> <id> term=.. peers=<ready>/<all> received=..
+  executed=.. checksums=<verified>/<computed> signatures=.. rejected=<id or
+  ->`, and once more when the node stops;
 * `--dump-state <file>`: the state at the stored head in the file format of
   `psinode-difftest`'s `state-dump` tool, so that a dump of a C++ node's
   directory (made by the C++ `psitest`) and a dump by this binary are equal
   byte for byte exactly when the states are equal row for row.
 
 **Stopping.** SIGINT and SIGTERM end the loop after the message being
-handled (so after the block being executed): the connections are closed
-with close code 1001 (the node waits at most 2 s for the peers to answer,
-`run::SHUTDOWN_LIMIT`), the store is closed, exit status 0. A consensus
-failure ends it with "Exiting because of consensus failure" and status 1,
-as the C++. The next start reads the stored head and goes on from there.
+handled (so after the block being executed): the subsystems are stopped and
+the connections are closed with close code 1001 (the node waits at most 2 s
+for both, `run::SHUTDOWN_LIMIT`), the store is closed, "Shutdown" is logged,
+exit status 0. A consensus failure ends it with "Exiting because of
+consensus failure" at `critical` and status 1, as the C++. An error before
+the loop (the database does not open, a key does not check, an unknown
+service option) is logged at `error`, status 1. The next start reads the
+stored head and goes on from there.
 
-**Logs** go to stderr: `<UTC time> [<level>] [<channel>] <text>`, with the
-C++ channels (`chain`, `block`, `consensus`, `p2p`) and phrases: "Accepted
-block", "New head block", "Committing block N", "Validated block: ...",
-"Calculating state checksum", "Verified state checksum", "Active producers:
-...", "Switching consensus: BFT", "view change: term=...", "Consensus
-failure: ...", "Sending message: ...", "Received message: ...". A block is
-named `block <num> <id>` in front of the phrase, where the C++ appends the
-id.
+**Logs.** The node logs through the loggers of its config file, in the
+format each logger names: with the stock `config.in` a line is
 
-## Results, by acceptance item
+```
+[2026-12-02T12:30:35.313Z] [info]: Accepted block 000000628D7F289CD72490019AE15749559FCCE249B7134911DF899FE67AF047
+```
+
+which is the C++ node's line for the same event. No `[logger.*]` section, no
+log (as in the C++; and a `psinode-rs` that is run from a cargo target
+directory has no `share/psibase/config.in` beside it, so give its database
+a config file). The node crates log through the `log` crate with the C++
+channels as targets (`chain`, `block`, `consensus`, `p2p`) and the C++
+phrases ("Accepted block", "New head block", "Committing block N",
+"Validated block: ...", "Calculating state checksum", "Verified state
+checksum", "Active producers: ...", "Switching consensus: BFT", "view
+change: term=...", "Consensus failure: ...", "Sending message: ...",
+"Received message: ..."); `src/logging.rs` turns each record into a record
+of the C++ kind: `Channel`, `Severity`, `TimeStamp`, `Host`, `Process`,
+`ProcessId`, and `BlockId` and `PeerId` where the text names a block or a
+peer (the code writes `block <num> <id>: text` and `[peer <n>] text`; the
+bridge takes the prefix off and sets the attribute, so `{BlockId}` in a
+format and `BlockId` in a filter work as for the C++ node). Storage, start
+and stop are logged without a channel, like the C++ `loggers::generic`.
+What the Rust node does not attach: `BlockHeader` (so the JSON format has no
+block header), `Service`, `TransactionId`, `Trace`, `RemoteEndpoint`. The
+`Process` attribute is the executable's name (`psinode-rs`).
+
+A logger configuration that is refused is reported on standard error as the
+bare message (the C++: through Boost.Log's default sink, on standard
+output); both exit with status 1.
+
+## How the options are read: the interface, as the C++ has it
+
+All of this is `psinode-options`, and is what `psinode-rs` does.
+
+### Command line
+
+`psinode <database> [options]`. The first argument is the database if it
+does not start with `-`; without one, "database is required". The options
+are those of `psinode --help`; the help text of `psinode-rs` is the same
+8,587 bytes.
+
+How a command line is read is Boost's default style and is ported, not
+approximated (`program_options.rs`):
+
+* `--name value`, `--name=value` (an empty value after `=` is an error),
+  `-n value`, `-nvalue`, switches grouped (`-hV`).
+* **A long option may be shortened to any prefix that only one option
+  has**: `--prod` is `--producer`; `--pro` is an error naming `--producer`
+  and `--proof-timeout-ms`.
+* A value that follows an option is taken even if it starts with `-`,
+  unless it is exactly a short option the program has (`-p -l` is "the
+  required argument for option '--producer' is missing"; `-p --listen`
+  makes the producer `--listen`).
+* **Options the program does not know are kept**, with the positional
+  arguments, in order, as the command line of the services (`service.argv`
+  of the configuration document): `--host psibase.localhost --p2p`. An
+  unknown option does not take the next argument as its value; that
+  argument is positional. (x-admin then reads them. It refuses what it does
+  not know and the node does not come up: "Unknown option: ...". That is
+  the service's rule, not the node's.)
+* A prefix of a known option is tried before "unknown": `--p` is ambiguous,
+  not a service option.
+* Values are checked when they are stored, the command line first and then
+  the config file; the program's own checks (ranges, known values, files
+  that must be readable) run afterwards **in order of the option's name**.
+  So of two bad options the one whose name sorts first is reported, and a
+  bad value in the config file is not an error if the command line gives
+  the option.
+* The command line wins over the config file, except for the options that
+  add up: `mount`, `pkcs11-module`, `usage-trusted-proxy` (command line
+  first, then the file). `listen`, `key` and `tls-trustfile` do **not** add
+  up: any on the command line hide all of the file's.
+* `--help` and `--version` print to standard error and exit with status 1.
+  They win over any error that comes after they were read.
+
+Numbers are read by `boost::lexical_cast`: a leading `+` is accepted, and
+for unsigned options so is `-`, which wraps (`--max-websockets -1` is
+4294967295; `--service-threads -1` is 2^64 − 1, with which the C++ node
+dies making threads). Kept: it is what is accepted.
+
+### Options
+
+The table is `psinode-options/src/options.rs`, `common_options()`; names,
+value names, defaults and descriptions are the C++ ones (the help text is
+the test). What each means is in the help. Four are not in the config file
+(`--help`, `--version`, and the two of one node only, `--vm-engine`,
+`--debug-services`); `logger.*` is only in the config file;
+`database-cache-size` is read to say that it was removed.
+
+| Value type | Form |
+|---|---|
+| size (`database-max-size`, `database-min-free-space`) | digits and an optional unit: `B`, `KiB` `MiB` `GiB` `TiB` or `K` `M` `G` `T` (powers of 1024), `KB` `MB` `GB` `TB` (powers of 1000) |
+| `http-timeout` | digits with an optional fraction and unit `s` `ms` `us` `µs` `ns` (seconds without one); `inf`, `off`, `no`, `false` or nothing: none. Written back as `N s`, `N ms` or `N us` |
+| boolean (`ui-events`, `transaction-traces`, `usage-metering`) | `on yes 1 true` / `off no 0 false`, any case; empty is on |
+| `listen` | `port`; `address[:port]`; `[v6][:port]`; `http://...[/]`; `https://...[/]`; anything with a `/` is a unix socket path |
+| `mount` | `hostpath[:mountpath]` |
+| `key` | a `ClaimKey` JSON object or a WIF string (`rust/psinode-prover`) |
+| `usage-trusted-proxy` | an address or `address/length` |
+| `producer` | any text; a text that is not an account name is no producer |
+
+### Environment
+
+| Variable | Read by | Meaning |
+|---|---|---|
+| `PSIBASE_PASSPHRASE` | `options.rs` (the `passphrase-file` check); read, not used: no secrets file yet | the passphrase of the secrets file when `--passphrase-file` is not given |
+| `PSIBASE_VM_ENGINE` | `startup.rs`, `prepare` | the engine, unless `--vm-engine`; one that is not built is an error when the node starts |
+| `PSIBASE_DEBUG_SERVICES` | `startup.rs`, `prepare`; reported as not implemented | service debugging, unless `0` or empty |
+| `PREFIX`, `PSIBASE_DATADIR` | set by `main` before the config file is read | the installation and its `share/psibase`, for `$PSIBASE_DATADIR` in the file |
+| any | the config file | `$NAME` in a value |
+
+Not here because what reads them is not ported yet: `PSIBASE_WASMTIME_POOL`,
+`PSIBASE_NATIVE_AOT_CACHE*`, `PSIBASE_SPECULATIVE_COMPILE_*`,
+`PSIBASE_CALL_PROFILE` (the VM, plan T04/T10), and the copy of the whole
+environment into `EnvRow`s (`load_environment`, the node's start).
+
+### Files
+
+`<database>/config` is the config file. If it does not exist, the options
+are read from `<prefix>/share/psibase/config.in` (and the node copies that
+file there when it starts; so does `psinode-rs`). The
+prefix is the directory of the executable, or its parent if that is `bin`
+(`psinode-config::prefix`). `<database>/secrets` and `<database>/state` are
+the node's (`rust/psinode-prover`, the storage task).
+
+### The configuration document
+
+`CombinedConfig::to_json_text()` is the `config` of the `HostConfigRow` the
+node publishes: `{"host": {producer, pkcs11_modules, listen, tls,
+http_timeout, service_threads, loggers}, "service": {argv, config}}`.
+`service.config` has every config file key the node does not know, without
+a leading `service.`, each as a list of its values.
+
+Reading a document (`CombinedConfig::parse`, C++ `parseCombinedConfig`) is
+PSIO's typed reader over structs named as in the C++, so the same members
+are required (all but `http_timeout`, `argv` and the optional members of a
+listen entry), unknown members are skipped, and the errors are PSIO's:
+`host config: json: missing required member "listen" of PsinodeConfigJson`.
+
+### Rewriting the config file
+
+When a service writes the host configuration the node rewrites its file
+(`CombinedConfig::rewrite_config_file`): `producer` (if any),
+`pkcs11-module`, `listen`, `tls-*`, `http-timeout` (if any),
+`service-threads` and every logger are set; `key`, `mount`,
+`passphrase-file` and the `database-*` options keep their lines; service
+options are set, in a `[service]` section if their name is one of the
+node's; **every other key that was enabled is commented out** (the
+`usage-*` options, `proof-timeout-ms`, `max-websockets`, `ui-events`, ...:
+after the first change through x-admin they are back to their defaults at
+the next start). A new key gets a comment line; an edit keeps the spelling
+of a line whose value did not change.
+
+When a key is added through the admin API the node writes all its keys as
+`key = <ClaimKey JSON>` lines and leaves everything else as it is
+(`rewrite_keys`).
+
+## Crash recovery and durability
+
+**What the C++ does** (`psitriStorage.cpp:1136-1215`, `:880-930`;
+`main.cpp:2506-2512`, `:1260-1270`). `database-sync` is "what a block's
+state publication waits for". The unit is one **publication of the store's
+top root** (`write_session::set_top_root`): the node makes one when it
+stores a block's state under its id (`writeRevision`), when it moves the
+head (`setHead`), and when it prunes (`removeRevisions`). The head pointer
+is a key of that root, so head and state change together or not at all.
+
+| `database-sync` | Engine | A publication returns | Survives SIGKILL / a process crash | Survives power loss / a kernel crash |
+|---|---|---|---|---|
+| `none` (default) | `sync_mode::none`, no commit checksums | at once; nothing is ever flushed | everything published: the pages are the kernel's | not promised ("recovered from peers") |
+| `flush` | `sync_mode::fsync`, `checksum_on_commit` | after `fsync` | everything published | everything published: the engine rebuilds from the last flushed commit whose checksum holds |
+| `full` | `sync_mode::full`, `checksum_on_commit` | after the drive cache is flushed too (`F_FULLFSYNC`) | the same | the same, also against a drive that lies about `fsync` |
+
+A store whose last writer did not close it is recovered by the engine on
+the next read-write open (`open_mode::resize` is one); a read-only open
+refuses it ("database was not shut down cleanly; open it read-write once to
+recover it"). The C++ node says nothing when it recovers. Subjective (node
+local) state is "published, never flushed": it becomes durable with the next
+flushed publication of the top root.
+
+So **the durable head after a process is killed is, in every mode, the head
+of the last top-root publication that returned**: the last block whose
+`setHead` completed. A block that was being executed is gone and is fetched
+again from a peer; blocks that were received and not yet executed were only
+in memory (both nodes). The modes differ only in what a power loss can take,
+which a test on one machine cannot show.
+
+**What the Rust node does.** The same calls on the same engine
+(`psinode-storage`, psitri `e52df935`): `settings::parse_sync` maps the
+three names to `Durability::{None, Flush, Full}`, which the adapter maps to
+the engine's sync mode with `checksum_on_commit` for the two flushed modes,
+as the C++; the database is opened with `OpenMode::Resize` and the C++
+sizing hints; the fork database reads the head back as the C++ constructor
+does (`ForkDb::new`). Two lines in the log are the Rust node's own: "The
+database was not shut down cleanly; recovering it" before the open and "The
+database is recovered" after it (`psinode_storage::needs_recovery`).
+
+Compiled services are files under `<database>/native-aot-rs` (or
+`--artifacts`), written beside the store, not in it; a file that a kill cut
+short is discarded by its integrity check when it is next read
+(`psinode-vm`), and the service is compiled again.
+
+**Tested** (`live/sync_live.py --phase kill`, results below): SIGKILL at
+random moments, mid-sync and mid-follow, `database-sync` none and flush.
+After every kill the restarted node must say that it recovers, must read a
+head **not behind any head it had reported on its status endpoint** (that
+is the claim of the table's fourth column, for both modes), and must go on;
+at the end it must equal the C++ chain. **Not tested**: `full` (it is
+`flush` with one more system call); a power loss or kernel crash in any
+mode; a kill of the C++ node side by side (the C++ recovery is the same
+engine's C++ implementation; that the two recover to the same state from
+the same torn file was not compared); a store that is full.
+
+## Threads
+
+**One thread decides and executes; the others move bytes.** `psinode-rs`
+runs a tokio runtime with two worker threads (`run::LINK_THREADS`). The
+loop runs on the main thread inside `block_on`, and the node (every block's
+execution, signature check and state checksum, every decision about a peer)
+runs inside that loop between two awaits. Everything spawned runs on the
+workers: the connections of `psinode-net` (reads, writes, reconnects), the
+completions of writes, the status endpoint's listener and connections. The
+two sides meet in queues: the link's event queue (8 messages for all peers
+together; full, it stops the reads), each peer's outbox (4,096 messages),
+`Node::actions`, and the queue of calls for the node thread (64,
+`run::NODE_CALLS`).
+
+Consequences:
+
+* while a block executes the node handles no message, the status endpoint
+  does not answer, and a signal waits; reads and writes in progress go on.
+  A block of the captured chains takes 2 to 40 ms; the genesis block and
+  package installs take seconds (they compile services);
+* a state checksum is computed on the main thread when the commit index
+  passes its block (the C++ does the same in `onCommit`);
+* there is no watchdog and no time limit on a block (as in
+  `psinode-native`).
+
+Why the link is not on the main thread too (it was, at first): a
+current-thread runtime looks at its sockets only when it has no task ready,
+or every 61 task polls. A node that is syncing always has a task ready, so
+a peer it was serving got one socket buffer of a block per pass (8 KB on a
+macOS unix socket). Traced: 81 s to write a 2.3 MB block, 45 s for 4.1 MB;
+in one live run a C++ node behind the Rust node got 6 blocks in 5 minutes.
+The blocks were right (`blocks_served_from_the_block_log_are_the_blocks_received`);
+the bytes just did not move.
+
+### The store's handles after psitri `e52df935`
+
+psitri's handles can cross threads now (its `engines/big.rs`: `Database`
+and `SharedTree` are `Send + Sync + Clone`; `WriteSession` and
+`ReadSession` are `Send`, one per thread that uses it; `Tree` and `Cursor`
+are `Send + Sync`; a `Transaction` is **not** `Send`: the thread that
+started it commits it, and a thread that asks for a root it is itself
+writing gets an error at once).
+
+(a) *Nothing in the node holds a store handle in a way that breaks with the
+new types.* Every handle is owned, through `Node` → `ForkDb` →
+`SystemContext` → `SharedDatabase`, by the main thread, and those types are
+`Rc`, so the compiler refuses to let one reach a worker: the link's tasks
+and the subsystems' tasks get `Send` things only (frames, the closures of
+`NodeHandle::call`, which run back on the main thread). No transaction is
+held across an await: the node is synchronous between two awaits of the
+loop. That it also *runs* with the new engine: every offline test, the
+capture replays and the live phases below are on `e52df935`.
+
+(b) *What is still single-threaded, exactly.*
+
+* `psinode-storage` (the adapter, `psitri_storage.rs`): `Database`,
+  `WriteSession`, `ReadSession`, `SharedRoot`, `OwnedWriter`, `CacheRoot`
+  hold `Rc` and `RefCell` / `Cell` where the C++ has `shared_ptr` and
+  mutexes: the view's mutex, the writer's gate (`access.invoke`), the pool
+  of per-thread read sessions (`threadReaders`, 32) and the cache root's
+  writer thread are not there. Its `NOTES.md` ("What psitri's Rust port
+  lacks", gap 1) was written when psitri could not cross threads; that gap
+  is closed in psitri and still open in the adapter.
+* `psinode-native`: `SharedDatabase` (`Rc<SharedDatabaseImpl>` with
+  `RefCell`s for the top root, the head revision, the subjective revision
+  and the callbacks; `WriteLock` is a `Cell<bool>`), `ConstRevisionPtr`
+  (`Rc<Revision>`), `Database` (`RefCell<DatabaseImpl>`, sessions as
+  `Rc<Self>`), `SystemContext` (shared as `Rc`, a `Cell` counter),
+  `BlockContext`, `TransactionContext`, `ExecutionContext`
+  (`Rc` / `Cell` / `RefCell` throughout, and a raw pointer to the suspended
+  host context), `VerifyProver`, and `ForkDb` (`Rc<ProducerSet>`,
+  `RefCell<Option<Rc<BlockAuthState>>>`, `Rc` blocks and transactions).
+  Process-wide and thread-safe already: the engines
+  (`vm_engine::runtimes`), `WasmCache` (internally locked), the artifact
+  store.
+* `psinode`: `Node` is not `Send` (it owns the `ForkDb`).
+
+(c) *What serving HTTP queries on other threads needs.* The C++ gives each
+service thread its own `SystemContext` over the one `SharedDatabase`
+(`SharedState::getSystemContext`), reads the head revision under a mutex,
+and runs the query in a `BlockContext` on that revision with a read session
+of the thread's own. For the Rust node that is, in order:
+
+1. `psinode-storage`: `Rc` → `Arc`; the cells of the shared state become
+   the C++ mutexes (the view's, the gate around the one writer); a read
+   session per reading thread (psitri's `ReadSession` is `Send`, one per
+   thread) instead of the single reader. `SharedRoot` over psitri's
+   `SharedTree` is then `Send + Sync`, which is what lets a revision cross
+   threads.
+2. `psinode-native` `db.rs`: `SharedDatabase` is `Arc` with a mutex around
+   `head` / `top_root` (C++ `headMutex`) and the subjective revision
+   (`subjectiveMutex`, which `WriteLock` stands for); `ConstRevisionPtr` is
+   `Arc<Revision>`. Then `SharedDatabase: Send + Sync + Clone`, and
+   `get_head()` on any thread is a consistent revision that stays alive
+   while the query runs (the writer never changes a published revision;
+   pruning must not drop one that is in use: the C++ keeps it alive by the
+   `shared_ptr`, here by the `Arc`).
+3. The context types **stay** thread-confined (`Rc`, `Cell`): the C++ rule
+   is that a `TransactionContext` never migrates (plan R11). Each service
+   thread builds its own `SystemContext` (a clone of the `SharedDatabase`
+   and of the `WasmCache`) and its own contexts per request. Nothing in
+   `block_context.rs`, `transaction_context.rs`, `execution_context.rs` or
+   `native_functions.rs` needs to change for read-only queries.
+4. Writes from a service thread (subjective state, sockets, the transaction
+   queue) go through the writer's gate of step 1 or, for anything that
+   concerns the chain, through `NodeHandle::call`.
+
+Until 1 and 2 are done, an HTTP subsystem can still run its listener and
+connections on other threads and execute each request on the node thread
+through `NodeHandle::call`, as the status endpoint does: correct, and
+serialized with block execution.
+
+### Adding a subsystem to the loop
+
+`run.rs` has the loop once; what runs beside it is a list.
+
+```rust
+pub trait Subsystem {
+    fn name(&self) -> &'static str;
+    fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String>;
+}
+pub trait Running {
+    fn stop(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+}
+```
+
+`main` builds the list (today: `status::StatusEndpoint`) and passes it to
+`run::run`. `start` is called on the node thread inside the runtime, after
+the database is open and the node exists, before the first event; it spawns
+what it needs (tasks on the runtime's workers with `tokio::spawn`, or
+threads of its own) and returns. A `NodeHandle` is `Send + Clone`;
+`handle.call(|node| ...)` (or `blocking_call` from a plain thread) runs the
+closure on the node thread between two events and gives back its result;
+that is the only way into the node. When the loop ends, every `stop` future
+is awaited while the peer connections close, and during that time calls are
+still answered, so a subsystem can finish requests in flight; all of it is
+cut off after `SHUTDOWN_LIMIT`.
+
+The HTTP server (`rust/psinode-http`) becomes one more entry: a struct that
+holds its listen specs (`settings.local_sockets` and the TCP specs that are
+reported as not implemented today), TLS files and service-thread count;
+`start` binds, spawns the acceptor and the service threads, and keeps the
+`NodeHandle` for what needs the node; `stop` closes the listeners and waits
+for the service threads. The status endpoint's two targets move into it and
+`StatusEndpoint` goes. What the HTTP server will also need from the loop
+and does not have yet: a way to be told about new heads (today it would
+poll through `call`; a `tokio::sync::watch` of the head that the loop
+updates after `drain_actions` is the obvious addition), and the store
+handles of "Threads" (c) for queries off the node thread.
+
+## Results of the integration (2026-12-02, branch `rust-node-integrate`)
+
+All with the integrated binary (the C++ command line and config file, the
+configured loggers, psitri `e52df935`), a debug build, on a machine that
+other sessions were loading heavily (load average 30 to 50 during the live
+runs). Logs: `/tmp/psinode-rs-integ-build/live-*.log`; each run's `out/`
+directory is named at the end of its log. `PROGRESS.md` has every run,
+including the ones before the last change to the binary.
+
+**1. Offline tests: all pass.**
+
+| Workspace | Crate | Tests |
+|---|---|---|
+| `rust/` | `psinode-options` | 17: 13 unit (2 new: the options of `psinode-rs` only leave the C++ command line as it is; x-admin's reading of host / peer / p2p), the corpus (301 entries: 179 taken by both with 160 host configurations equal, 122 refused by both, 120 with the same message; 83 rewritten config files identical, 40 documents refused by both), the help text |
+| | `psinode-config` | 28 (26 unit, 2 of recorded C++ log lines) |
+| | `psinode-prover` | 30 (18 + 5 + 2 + 5; the SoftHSM cases need the `pkcs11` feature) |
+| | `psinode-net` | 25, 3 ignored (live) |
+| | `psinode-storage` | 21 (1 + 3 + 1 + 16) |
+| | `psinode-difftest` | 18 (2 + 6 + 10) |
+| | `psinode-admission` | 20, 9 ignored (9 + 9 + 1 + 1 doc test) |
+| node | `psinode` | @@PSINODE_TESTS@@ |
+| | `psinode-native` | @@NATIVE_TESTS@@ |
+| | `psinode-replay` | @@REPLAY_TESTS@@ |
+| | `psinode-vm` | @@VM_TESTS@@ |
+
+`cargo clippy --no-deps --all-targets -- -D warnings`: clean for `psinode`,
+`psinode-native` (node workspace) and `psinode-options`, `psinode-config`,
+`psinode-storage` (`rust/`), the crates this work touched.
+(`rust/psibase` has 18 warnings of its own under plain `cargo build`; not
+touched.)
+
+**2. The capture replays** (`tests/replay_capture.rs` with
+`PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`): @@REPLAYS@@
+
+**3. The M1 gate with the integrated binary, started the C++ way.** Every
+Rust node of every phase has the C++ harness's config file in its database
+directory (`mount`, `http-timeout`, `usage-flush-interval`, a
+`[logger.stderr]` section with the format the script's C++ nodes use and
+`filter = Severity >= debug`) and the harness's command line (`-l
+<dir>/socket --host psibase.localhost --p2p`) with `--peer <socket>` for
+each peer, and logs the five options it does not implement; the script
+reads Rust and C++ logs with the same regular expressions.
+
+| Phase | Checks | What |
+|---|---|---|
+| `single --no-through` | 32 of 32 | catch-up: 188 blocks from an empty database in 24.0 s, the head has the C++ id; live follow: 130 samples in 130 s, at most 0 blocks behind (the C++ follower `b`: 0), irreversible within 2 of the head; SIGTERM mid-sync (block 65 of 187) and mid-follow (block 289), each resumed from the stored head with no block executed twice; at the end, for `rs1` and for `rs2`: 380 block ids equal to the producer's (blocks 2..381), 1,485 rows (1,005 `service` + 480 `native`) byte-identical to the producer's, the same when the Rust node's directory is read by the C++ `psitest`, and `psibase create-snapshot` of the directory byte-identical to the producer's (39,433,682 bytes, sha256 `c073593f...`); state checksums over the run: `rs1` 364 computed, 190 verified against the signed ones, `rs2` 690 and 211, no mismatch; no C++ node logged anything above info about a peer or consensus; 4 stops on a signal, the longest 0.13 s |
+| `bad` | 34 of 34 | five kinds of corrupted block behind a relay, a Rust node and a C++ node each: the same reason text and the same action (signature, header time, producer: the peer is disconnected and the genuine block comes on the next connection; a changed transaction and a changed `startblock`: both nodes stop with "Consensus failure: failed to switch forks, because there is no viable head block", exit status 1, and recover after a restart); 5 stops, the longest 0.07 s |
+| `cluster` | @@CLUSTER@@ |
+| `through --through-blocks 120 --rs-trace` | 7 of 7 | a C++ node with an empty database whose only peer is the Rust node: 328 blocks, all with the producer's ids, 1,375 rows byte-identical to the producer's, nothing above info in its log; the slowest of 735 writes 0.40 s (11 MB); SIGTERM to exit 0.04 s with both peers gone |
+
+SIGTERM: every stop in every phase is timed and must be under 5 s; the
+longest of all was @@LONGEST_STOP@@.
+
+**4. SIGKILL** (`--phase kill`, new; "Crash recovery and durability" says
+what is asserted). One C++ producer with signed state checkpoints every
+second and the capture's workload; one Rust node per `database-sync` mode.
+
+@@KILL@@
+
+**5. The configuration checks for the integrated binary.**
+
+* `--help`, `-h`: the bytes of the C++ `psinode --help` (8,587, recorded
+  in `psinode-options/fixtures/psinode-help.txt`), on standard error, exit
+  status 1; `-V`: `psinode 0.29.0`. No option of `psinode-rs` only is in
+  it: nothing to exclude from the comparison. They are printed after the
+  C++ text for `PSINODE_RS_HELP=1` (6 lines of options: `--status-interval`,
+  `--dump-state`, `--dump-dbs`, `--artifacts`, `--reconnect-seconds`,
+  `--stop-at-block`). `tests/cli.rs`, `help_and_version_are_the_cpp_nodes`.
+* The 301 command lines and config files of the corpus through the binary
+  (`PSINODE_RS_PRINT_CONFIG=1`, in an installation with the recorded
+  template): 179 taken as by the C++ node, 160 host configurations equal
+  as JSON values; 122 refused as by it with exit status 1, 120 with the
+  same message, 1 with OpenSSL's text, 1 help. `tests/cli.rs`,
+  `the_corpus_through_the_binary`. The same counts as the library's test.
+* A start on the stock `config.in` (`a_node_started_on_the_stock_config`):
+  the config file is created as a copy of the template; console and file
+  logger write the same lines in the C++ form; `listen = 0.0.0.0:8080`,
+  `mount`, `http-timeout`, `service-threads` and `host` are each reported
+  once; the C++ storage lines are there; SIGTERM gives "Shutdown" and
+  status 0; an unknown service option stops the node with "Unknown option:
+  ..." and status 1.
+* Against the live C++ node (`psinode-options/capture/config_check.py`
+  with the node's binary): @@CONFIG_CHECK@@
+
+**6. What regressed or changed for a user of the sync side's binary.**
+Nothing in what the node does with blocks. The command line changed, on
+purpose: `--log-level` is gone (loggers come from the config file; without
+one the node is silent); `--status-interval` defaults to 0; a non-empty
+`--producer` and a TCP `--listen` are accepted and reported instead of
+refused; an unknown option is no longer "exit status 2" at once but a
+service option that stops the node with "Unknown option" (status 1) after
+the loggers are up; the "Read head block" line no longer carries the
+irreversible block (a line of its own does); block ids in the log are upper
+case and follow the text, as in the C++. One timing-dependent check of the
+`cluster` phase failed once and was a race in the script, not in the node:
+item 3 and `PROGRESS.md`.
+
+## Fork choice and irreversibility, with their C++ sources
+
+All in `ForkDb` (`../psinode-native/src/fork_db.rs`); the consensus modules
+only decide the *term*, the *subtree root* and *when to commit*.
+
+1. **Order** (`ForkDb.hpp:530-533`, `BlockHeaderState::order`): `(term,
+   blockNum, blockId)`, lexicographic.
+2. **The head** (`async_switch_fork`, `:1051-1099`): the greatest block of
+   `byOrderIndex` with `term <= currentTerm` whose execution succeeds.
+   `byOrderIndex` holds the descendants of the current subtree root that are
+   not invalid (`insert`, `:857-872`; `set_subtree`, `:986-1025`). No viable
+   block: consensus failure.
+3. **Switching** (`trySetHead`, `:1100-1153`; `execute_fork`, `:1254-1277`):
+   the block-number index is rewritten down to the fork point, the blocks
+   from there up are executed in order (each on the revision of the one
+   before; a block executed before is not executed again), each becomes the
+   store's head as it succeeds. A switch that would cross the commit index
+   is a consensus failure ("multiple conflicting forks confirmed").
+4. **A block that fails** (`execute_block`, `:1191-1252`;
+   `blacklist_subtree`, `:1028-1049`): it and its descendants are invalid
+   and leave `byOrderIndex`; the head becomes the block before it on that
+   fork and the choice is made again. The reason is logged as a warning and
+   kept in `ForkDb::last_rejected`. Making an invalid block the subtree
+   root is a consensus failure.
+5. **Insertion** (`insert`, `:831-881`): ignored at or below the commit
+   index; ignored if known; dropped if the parent has no state; the block
+   signature is verified against the parent's next-producer claim and auth
+   state (an error here disconnects the peer); the header state is made
+   (producer schedule, auth state from `authCode`).
+6. **Commit** (`commit`, `:1526-1561`): `max(min(num, head), commitIndex)`.
+   For each block passed, the commit callback runs (below); fork choice is
+   confined to descendants of the committed block. Never back, never past
+   the head. Because `on_accept_block` runs while a fork is being executed,
+   when the head is still the old one, a block that commits itself is
+   committed when the *next* block is accepted: a follower's irreversible
+   block is one behind its head on a single-producer chain, in both nodes.
+7. **When to commit**:
+   * CFT (`cft.hpp:259-305`): the header's `commitNum`, when the block is
+     accepted. If the block named by `commitNum` is not in the best chain it
+     becomes the subtree root when the header is accepted.
+   * BFT (`bft.hpp:1468-1514`, `:1349-1373`, `:1420-1446`): the
+     `BlockConfirm` a block carries for the block named by its `commitNum`
+     (`validate_aux_consensus_data`: `verifyIrreversibleSignature`, then
+     `commit`), or the threshold-th `CommitMessage` this node has seen for a
+     block (`on_commit`). During joint consensus a threshold of each producer
+     set (`block_info::confirm`, `:267-300`). A committed block outside the
+     best chain becomes the subtree root or is marked to be committed when
+     it is applied. A single producer's block commits itself.
+   * The BFT leader rule (`:1516-1541`): the producer of a block is the
+     producer at index `term % n` in account order ("Wrong producer"); a
+     block that ends joint consensus carries a proof ("Missing
+     irreversibility proof").
+8. **Terms**: CFT adopts the term of any header it accepts (`update_term`,
+   `:344-368`). BFT moves to the term of a block that got a threshold of
+   prepares or commits, and to the term more than a third of the producers
+   are at or beyond (`set_view`, `check_view_change_threshold`,
+   `:1004-1018`, `:1168-1196`); the subtree root follows the leader's view
+   change if the term is ready, else the best prepared block (`set_root`,
+   `:804-859`).
+9. **Joint consensus** (`ForkDb.hpp:348-381`, `:441-472`): `newConsensus` in
+   a header starts it; it ends at the first block whose `commitNum` reaches
+   the block that started it; the signer of a block may be from the current
+   set or, once the change is pending, from the next. `get_producers` is the
+   pair the consensus modules run on.
+10. **Pruning** (`gc`, `:1583-1628`): blocks before the irreversible block,
+    blocks at its height that are not it, blocks whose parent is gone; then
+    the store's revisions before the irreversible one, except those that
+    have a snapshot row.
+11. **State checksums** (`blocknet.hpp:603-617`, `ForkDb.hpp:1755-1967`): a
+    block with a `ScheduledSnapshotRow` gets its `KvMerkle` roots computed
+    when the commit index passes it. Every `StateChecksumMessage` is
+    verified (the producer must be one of the block's, the signature is
+    checked by the verify service) and recorded in the block's
+    `SnapshotRow`; a weak threshold of producers on a checksum other than
+    this node's is a consensus failure ("state does not match producers").
+    This is the cross-check the plan calls the strongest differential test:
+    it ran for every checkpoint of every live run.
+12. **Restart** (`ForkDb::ForkDb`, `:2192-2288`): from the stored head back
+    through every stored revision. See "In the C++", 6: the irreversible
+    block after a restart is the oldest block of that run of revisions, not
+    the block that was irreversible when the node stopped.
+
+## The sync state machine, as implemented
+
+Per connection (`blocknet.rs`, `ConnectionState`):
+
+* **Start** `{hello, hello_sent, common}`. On connect the node queues a
+  hello for its head; each time a hello has been written the next one names
+  the block before, until one is at or below the commit index (`committed`),
+  which ends the stream. A hello from the peer: a zero id is "sync from
+  genesis"; a block this node has a state for gives its ancestor in the best
+  chain as the common block; a block of the block log gives itself; a
+  committed block that conflicts is "No common block found" (disconnect); a
+  committed block ahead of this node is remembered and the peer is waited
+  for; anything else is skipped. Own hellos the peer cannot have are
+  skipped. With a common block and the committed hello sent, the connection
+  is ready.
+* **Ready** `{last_sent, last_received}`. While `last_sent` is below the
+  head, the next block of the best chain is sent, one at a time (the next
+  when the write completed), followed by the prepares and commits held for
+  it and whatever was deferred until the peer had it. A block received sets
+  `last_received` (and `last_sent` if it is in the best chain), so nothing is
+  echoed. A first block received in *start* makes the connection ready.
+* A fork switch re-bases `hello`, `common`, `last_sent` on the new best
+  chain.
+* **Receiving a block**: `ForkDb::insert`; `on_accept_block_header` (BFT
+  then CFT; an error erases the block and disconnects);
+  `update_last_received`; `switch_fork`: `async_switch_fork` with
+  `on_accept_block` for each block executed, then, if the head changed,
+  `reset_producers` (the consensus modules get the new producer pair and
+  the routing layer purges and asks for routes), the peers are re-based,
+  `gc`.
+
+Not implemented: *SendFastForward*, *SendSnapshot*, *ReceiveFastForward*,
+*ReceiveSnapshot* (plan T26). A `BlockHeaderMessage`, `SnapshotPartMessage`
+or `SnapshotVerifyMessage` is logged and ignored. This node's block log is
+never truncated, so it never needs to send a snapshot; a peer whose log
+starts above this node's head would send one, and this node would not sync
+from it.
+
+## What a node that does not produce sends
+
+Observed equal, by message type and count, to what C++ node `b` (not a
+producer) sent in the recording of the same traffic
+(`follower_of_a_single_producer`):
+
+| Message | When |
+|---|---|
+| `InitMessage` | on connect (the link, `psinode-net`) |
+| the two `x-peers` service messages | on connect (the link) |
+| `HelloRequest` | the stream described above; one message when the head is committed |
+| `RequestRoutesMessage` | to every peer whenever the producer pair changes (`on_producer_change`) |
+| `RouteUpdateMessage` | to a new peer for every selected route; to every peer when a route is selected, changes or is lost (a retraction has an infinite metric). Never for itself |
+| `RouteSeqnoRequest` | to every peer when the last feasible route to a producer is lost; forwarded toward the producer otherwise |
+| `StateChecksumMessage` | every one received whose signature is new: to **every** peer, the sender included, after the block |
+| `RoutingEnvelope` | forwarded along the selected route if its content is a confirm, a vote request or response, a prepare, a commit (signature verified first; prepare and commit after the block), or a state checksum. Anything else in an envelope is not forwarded ("Wrong message type") |
+| `BlockMessage` | to a ready peer that is behind |
+| `PrepareMessage`, `CommitMessage` | those held for a block, to a peer when it gets or sends that block (`post_send_block`) |
+| `ViewChangeMessage` | each one received that is new or better: to every peer; all stored ones to a peer on connect (under BFT) and on `RequestViewMessage` |
+| `RequestViewMessage` | to every peer when BFT starts or the producer sets change |
+
+It never sends a confirm, a vote, a prepare, a commit or a view change of
+its own, a state checksum of its own, or a route to itself.
+
+## How the C++ configuration is observed
+
+(`psinode-options/capture/config_check.py`. "`psinode-rs` prints" is the
+binary with `PSINODE_RS_PRINT_CONFIG=1`.)
+
+There is no option of `psinode` that checks a configuration and exits. So:
+
+* **Refused**: the C++ prints a message and exits with status 1 before it
+  opens a database. A logger configuration that is refused is reported by
+  Boost.Log's default sink on standard output; the check takes the message
+  from there.
+* **Accepted**: the node starts. The check asks x-admin for `GET /config`
+  over the unix socket: the `host` object of the configuration document
+  with x-admin's own three members (`p2p`, `hosts`, `peers`) beside it,
+  which are compared with what x-admin's rules make of the `service`
+  object `psinode-rs` prints (the rules are in the check,
+  `xadmin_view`, from `packages/local/XAdmin/src/XAdmin.cpp:636-700`); the
+  same rules are `options::AdminOptions` now, which is what gives the node
+  its peers).
+  The options that are not in the document are compared where the node's
+  log shows them: `Mounting <host> at <mount>`, `Storage engine=psitri.big
+  sync=<database-sync>`, `may grow to <N> MiB (database-max-size)`.
+* **The node answers only for the host names it was given.** An entry that
+  gives none gets `--host psibase.localhost` (both programs do); `-l
+  db/sock` is added unless the entry lists the socket itself.
+* **Accepted, and then the node fails** (a mount path that is not rooted, a
+  TLS file that is not there, 2^64 − 1 service threads, `--debug-services`
+  in this build): the options were read; what fails is a later subsystem.
+  The entry names the text the C++ logs; `psinode-rs` reads the
+  options, has none of those subsystems, and reports the options as not
+  implemented.
+* **Rewrites**: `PUT /config` on x-admin (which turns its body into the
+  document and writes the `HostConfigRow`), or `POST /native/admin/keys`;
+  then the file the node wrote is read. `psinode-config-tool` is given the
+  same document (the check does x-admin's transformation,
+  `xadmin_document`) or the same keys, in the same directory, on the file
+  the node started with.
+
+Not observable this way, and so compared only by reading the code:
+`proof-timeout-ms`, `max-websockets`, `socket-lag-budget`, `ui-events`,
+`transaction-traces`, the `usage-*` options, `database-min-free-space`,
+`database-template`, `passphrase-file`, `key` (the keys are compared in
+`rust/psinode-prover`'s check through `/native/admin/keys`). For these the
+check shows that both programs accept and refuse the same values with the
+same messages; that the accepted value means the same is from the code.
+
+## Results of the option check against the C++ node (run of 2026-12-02, `../psinode-options/fixtures/config-check.json`)
+
+This run was made on branch `rust-node`, when `psinode-rs` was the program
+that printed its configuration. The code it ran is the library the node's
+binary now calls, and the binary prints the same object for
+`PSINODE_RS_PRINT_CONFIG=1`; what was run again after the integration is in
+"Results of the integration", item 5. "`psinode-rs` accepts" below means
+"reads the options without an error"; whether the node then acts on an
+option is "The binary", above.
+
+No check failed. The corpus (`capture/config_corpus.py`) has 301 command
+lines and config files and 125 changes of a running node's configuration.
+
+**`--help`, `-h`, `--version`, `-V`**: the same text, on the same stream
+(standard error), with the same exit status (1). 33 options, the same
+names, value names, defaults and descriptions; no difference.
+
+**Accepting and refusing**, 301 entries, the two programs agree on all:
+
+| Entries | | Outcome |
+|---|---|---|
+| 59 | every option on the command line with a value that is not its default, in the forms it takes | 160 accepted by both in all |
+| 28 | how a command line is read: prefixes, grouping, `=`, missing values, repeated options, unknown and positional arguments, `--` | |
+| 35 + 28 + 10 | every option in the config file; the file's syntax (comments, quotes, escapes, `$VAR`, sections, CRLF, no final newline, an empty file, bytes that are not UTF-8, a config path that is a directory); command line and file together | |
+| 61 | loggers: the documented examples, every sink type, every attribute, filters, formats, and 39 that are refused | |
+| 53 + 14 | values that are refused, on the command line and in the file | 122 refused by both in all |
+| 6 + 2 + 4 + 1 | the config files the repository uses (`config.in`, the Python harness's with its variations, the capture script's arguments); no config file (the template); environment variables; `--help` with an error | |
+
+Of the 179 that the C++ option reader takes, 160 start a node; 15 are then
+refused by x-admin because they carry a service option it does not know
+(an unknown `--option`, a positional argument, an unknown config key);
+4 fail in a subsystem when the node starts: a mount path that is not
+rooted (2), a TLS file that is not there (1), `--service-threads -1` (1,
+"vector": the node cannot make 2^64 − 1 threads). `psinode-rs` accepts
+those 19: it reads options and starts nothing.
+
+**The message**, when both refuse (122): the same text for 120. One is
+OpenSSL's text for a key that does not parse (`openssl error:
+error:1E08010C:DECODER routines::unsupported` against `invalid key:
+malformed DER`); one is `--help` together with an error, where both print
+the help.
+
+**The effective configuration**, when both run (160):
+
+| Compared | Equal |
+|---|---|
+| the `host` object of the configuration document (producer, PKCS #11 modules, every listen entry, TLS files, HTTP timeout, service threads, every logger with its type, filter, format and options) | 160 of 160 |
+| `p2p`, `hosts`, `peers` as x-admin derives them from `service.argv` and `service.config` | 160 of 160 |
+| mounts, from the node's log | 160 of 160 |
+| `database-sync`, from the node's log | 148 of 148 (the entries whose logger shows the line) |
+| `database-max-size`, from the node's log | 5 of 5 (the entries that set it) |
+
+**Config files rewritten by the C++ node**, compared byte for byte with
+`psinode-config-tool` on the same file and change: **83 of 83 identical**.
+
+| Started from | Changes | Identical |
+|---|---|---|
+| `share/psibase/config.in` | written back unchanged; producer set and removed; service threads; HTTP timeout set (seconds, milliseconds) and removed; a listener added; hosts, peers, p2p; a logger's filter and format; a file logger added; the console logger removed and another added; TLS files; several at once | 15 |
+| the Python harness's config | the same | 15 |
+| a file with comments, disabled keys, trailing comments, odd spacing, repeated keys and two loggers | the same, and: a listener removed, the file logger changed, the file logger removed | 18 |
+| the harness's config | 29 documents with unusual members: numbers as strings, an unknown member, IPv6 and HTTPS and several unix listeners, a negative and a zero timeout, logger names with dots, spaces and brackets, formats and filters with quotes, `#`, `$`, backslashes and a line break, hosts with such characters | 29 |
+| each of the three | one key added, three keys added (`POST /native/admin/keys`) | 6 |
+
+**Documents the C++ node refuses** (40: a member missing, a wrong type, a
+number out of range, a bad listen entry, a bad logger): refused by both;
+the text is the same for 35. The 5 others are refused by PSIO itself, whose
+C++ and Rust implementations word them differently (`integer is not a
+canonical in-range decimal` / `integer has a fraction or exponent`;
+`expected a number` / `expected an integer`, `expected a number, found a
+string`; `AccountNumber: not an account name` / `text form rejected the
+value`).
+
+Two changes are recorded as notes, not comparisons: `service_threads =
+2^60` is accepted by the C++ node, which then dies applying it and does
+not rewrite its file; a `hosts` list with a number is refused by x-admin
+before the node sees a document.
+
+**Offline**: the 301 entries and the 123 recorded changes are replayed
+through the library against what the C++ did, with the same counts
+(`cargo test -p psinode-options`, from `rust/`), and the 301 entries through
+the node's binary (`cargo test -p psinode --test cli`, from
+`rust/psinode-vm`).
+
+## What differs from the C++ in reading the configuration
+
+1. **`psinode-rs` has no subsystem for most options yet** ("The binary"),
+   so what a C++ node does with them after reading them is not there:
+   mounting, listening on TCP, loading TLS files and PKCS #11 modules, the
+   secrets file, service threads. The 4 "accepted, then the node fails"
+   entries are this: `psinode-rs` reads those options, reports them as not
+   implemented, and runs.
+2. **Error texts that are not the node's own**: OpenSSL's (keys); PSIO's
+   for a document, where its two implementations differ (5 cases above).
+   The node's own texts and Boost's are the same.
+3. **A logger configuration that is refused** is reported on standard error
+   as the bare message. The C++ reports it through Boost.Log's default
+   sink, on standard output, as `[time] [thread] [info]    message`. Both
+   exit with status 1.
+4. **Arguments that are not UTF-8** are read lossily (`U+FFFD`). The C++
+   passes bytes through and fails when it writes the configuration document
+   if one ends up there. For the config file this is reproduced (a value
+   that is not UTF-8 in a service option, a logger, `listen`,
+   `pkcs11-module` or a TLS option is "json: string is not valid UTF-8");
+   for the command line it is not.
+5. **Addresses** in `--listen` are read and written with the system's
+   `inet_pton` / `inet_ntop`, as Boost.Asio does on this platform.
+   Unverified on another platform, and for scoped IPv6 addresses.
+6. **`http-timeout` and sizes with values that wrap 64 bits** follow the
+   C++ arithmetic where it is defined (from reading the code; the corpus
+   has no such value). A timeout with so many fraction digits that the
+   divisor wraps to zero is refused here; the C++ would divide by zero.
+
+## Results of the M1 gate before the integration (branch `rust-node-sync`)
+
+Kept as they were written, for the detail of each item. The binary of
+these runs had its own small option parser and logger and was built on the
+psitri that could not recover; everything else is the code of today. The
+same phases with the integrated binary are in "Results of the
+integration". Where this text says `--log-level`, "No configuration file
+is read", "the configuration crate of branch `rust-node-cli`" or "SIGKILL
+does not recover", that was the state then; items 4 (SIGKILL) and 7.1 are
+overtaken.
 
 Live runs of 2026-12-02 (`live/sync_live.py`, psinode 0.29.0), each phase
 one chain in a new scratch directory; the outputs are in
@@ -359,189 +1243,77 @@ whole recording, for the one recording of a C++ node that does not produce.
 need the C++ test's mock chain); the capture replays cover the same paths
 with real signatures.
 
-## Fork choice and irreversibility, with their C++ sources
-
-All in `ForkDb` (`../psinode-native/src/fork_db.rs`); the consensus modules
-only decide the *term*, the *subtree root* and *when to commit*.
-
-1. **Order** (`ForkDb.hpp:530-533`, `BlockHeaderState::order`): `(term,
-   blockNum, blockId)`, lexicographic.
-2. **The head** (`async_switch_fork`, `:1051-1099`): the greatest block of
-   `byOrderIndex` with `term <= currentTerm` whose execution succeeds.
-   `byOrderIndex` holds the descendants of the current subtree root that are
-   not invalid (`insert`, `:857-872`; `set_subtree`, `:986-1025`). No viable
-   block: consensus failure.
-3. **Switching** (`trySetHead`, `:1100-1153`; `execute_fork`, `:1254-1277`):
-   the block-number index is rewritten down to the fork point, the blocks
-   from there up are executed in order (each on the revision of the one
-   before; a block executed before is not executed again), each becomes the
-   store's head as it succeeds. A switch that would cross the commit index
-   is a consensus failure ("multiple conflicting forks confirmed").
-4. **A block that fails** (`execute_block`, `:1191-1252`;
-   `blacklist_subtree`, `:1028-1049`): it and its descendants are invalid
-   and leave `byOrderIndex`; the head becomes the block before it on that
-   fork and the choice is made again. The reason is logged as a warning and
-   kept in `ForkDb::last_rejected`. Making an invalid block the subtree
-   root is a consensus failure.
-5. **Insertion** (`insert`, `:831-881`): ignored at or below the commit
-   index; ignored if known; dropped if the parent has no state; the block
-   signature is verified against the parent's next-producer claim and auth
-   state (an error here disconnects the peer); the header state is made
-   (producer schedule, auth state from `authCode`).
-6. **Commit** (`commit`, `:1526-1561`): `max(min(num, head), commitIndex)`.
-   For each block passed, the commit callback runs (below); fork choice is
-   confined to descendants of the committed block. Never back, never past
-   the head. Because `on_accept_block` runs while a fork is being executed,
-   when the head is still the old one, a block that commits itself is
-   committed when the *next* block is accepted: a follower's irreversible
-   block is one behind its head on a single-producer chain, in both nodes.
-7. **When to commit**:
-   * CFT (`cft.hpp:259-305`): the header's `commitNum`, when the block is
-     accepted. If the block named by `commitNum` is not in the best chain it
-     becomes the subtree root when the header is accepted.
-   * BFT (`bft.hpp:1468-1514`, `:1349-1373`, `:1420-1446`): the
-     `BlockConfirm` a block carries for the block named by its `commitNum`
-     (`validate_aux_consensus_data`: `verifyIrreversibleSignature`, then
-     `commit`), or the threshold-th `CommitMessage` this node has seen for a
-     block (`on_commit`). During joint consensus a threshold of each producer
-     set (`block_info::confirm`, `:267-300`). A committed block outside the
-     best chain becomes the subtree root or is marked to be committed when
-     it is applied. A single producer's block commits itself.
-   * The BFT leader rule (`:1516-1541`): the producer of a block is the
-     producer at index `term % n` in account order ("Wrong producer"); a
-     block that ends joint consensus carries a proof ("Missing
-     irreversibility proof").
-8. **Terms**: CFT adopts the term of any header it accepts (`update_term`,
-   `:344-368`). BFT moves to the term of a block that got a threshold of
-   prepares or commits, and to the term more than a third of the producers
-   are at or beyond (`set_view`, `check_view_change_threshold`,
-   `:1004-1018`, `:1168-1196`); the subtree root follows the leader's view
-   change if the term is ready, else the best prepared block (`set_root`,
-   `:804-859`).
-9. **Joint consensus** (`ForkDb.hpp:348-381`, `:441-472`): `newConsensus` in
-   a header starts it; it ends at the first block whose `commitNum` reaches
-   the block that started it; the signer of a block may be from the current
-   set or, once the change is pending, from the next. `get_producers` is the
-   pair the consensus modules run on.
-10. **Pruning** (`gc`, `:1583-1628`): blocks before the irreversible block,
-    blocks at its height that are not it, blocks whose parent is gone; then
-    the store's revisions before the irreversible one, except those that
-    have a snapshot row.
-11. **State checksums** (`blocknet.hpp:603-617`, `ForkDb.hpp:1755-1967`): a
-    block with a `ScheduledSnapshotRow` gets its `KvMerkle` roots computed
-    when the commit index passes it. Every `StateChecksumMessage` is
-    verified (the producer must be one of the block's, the signature is
-    checked by the verify service) and recorded in the block's
-    `SnapshotRow`; a weak threshold of producers on a checksum other than
-    this node's is a consensus failure ("state does not match producers").
-    This is the cross-check the plan calls the strongest differential test:
-    it ran for every checkpoint of every live run.
-12. **Restart** (`ForkDb::ForkDb`, `:2192-2288`): from the stored head back
-    through every stored revision. See "In the C++", 6: the irreversible
-    block after a restart is the oldest block of that run of revisions, not
-    the block that was irreversible when the node stopped.
-
-## The sync state machine, as implemented
-
-Per connection (`blocknet.rs`, `ConnectionState`):
-
-* **Start** `{hello, hello_sent, common}`. On connect the node queues a
-  hello for its head; each time a hello has been written the next one names
-  the block before, until one is at or below the commit index (`committed`),
-  which ends the stream. A hello from the peer: a zero id is "sync from
-  genesis"; a block this node has a state for gives its ancestor in the best
-  chain as the common block; a block of the block log gives itself; a
-  committed block that conflicts is "No common block found" (disconnect); a
-  committed block ahead of this node is remembered and the peer is waited
-  for; anything else is skipped. Own hellos the peer cannot have are
-  skipped. With a common block and the committed hello sent, the connection
-  is ready.
-* **Ready** `{last_sent, last_received}`. While `last_sent` is below the
-  head, the next block of the best chain is sent, one at a time (the next
-  when the write completed), followed by the prepares and commits held for
-  it and whatever was deferred until the peer had it. A block received sets
-  `last_received` (and `last_sent` if it is in the best chain), so nothing is
-  echoed. A first block received in *start* makes the connection ready.
-* A fork switch re-bases `hello`, `common`, `last_sent` on the new best
-  chain.
-* **Receiving a block**: `ForkDb::insert`; `on_accept_block_header` (BFT
-  then CFT; an error erases the block and disconnects);
-  `update_last_received`; `switch_fork`: `async_switch_fork` with
-  `on_accept_block` for each block executed, then, if the head changed,
-  `reset_producers` (the consensus modules get the new producer pair and
-  the routing layer purges and asks for routes), the peers are re-based,
-  `gc`.
-
-Not implemented: *SendFastForward*, *SendSnapshot*, *ReceiveFastForward*,
-*ReceiveSnapshot* (plan T26). A `BlockHeaderMessage`, `SnapshotPartMessage`
-or `SnapshotVerifyMessage` is logged and ignored. This node's block log is
-never truncated, so it never needs to send a snapshot; a peer whose log
-starts above this node's head would send one, and this node would not sync
-from it.
-
-## What a node that does not produce sends
-
-Observed equal, by message type and count, to what C++ node `b` (not a
-producer) sent in the recording of the same traffic
-(`follower_of_a_single_producer`):
-
-| Message | When |
-|---|---|
-| `InitMessage` | on connect (the link, `psinode-net`) |
-| the two `x-peers` service messages | on connect (the link) |
-| `HelloRequest` | the stream described above; one message when the head is committed |
-| `RequestRoutesMessage` | to every peer whenever the producer pair changes (`on_producer_change`) |
-| `RouteUpdateMessage` | to a new peer for every selected route; to every peer when a route is selected, changes or is lost (a retraction has an infinite metric). Never for itself |
-| `RouteSeqnoRequest` | to every peer when the last feasible route to a producer is lost; forwarded toward the producer otherwise |
-| `StateChecksumMessage` | every one received whose signature is new: to **every** peer, the sender included, after the block |
-| `RoutingEnvelope` | forwarded along the selected route if its content is a confirm, a vote request or response, a prepare, a commit (signature verified first; prepare and commit after the block), or a state checksum. Anything else in an envelope is not forwarded ("Wrong message type") |
-| `BlockMessage` | to a ready peer that is behind |
-| `PrepareMessage`, `CommitMessage` | those held for a block, to a peer when it gets or sends that block (`post_send_block`) |
-| `ViewChangeMessage` | each one received that is new or better: to every peer; all stored ones to a peer on connect (under BFT) and on `RequestViewMessage` |
-| `RequestViewMessage` | to every peer when BFT starts or the producer sets change |
-
-It never sends a confirm, a vote, a prepare, a commit or a view change of
-its own, a state checksum of its own, or a route to itself.
-
-## Threads
-
-**One thread decides and executes; two move bytes.** `psinode-rs` runs a
-tokio runtime with two worker threads (`run::LINK_THREADS`). The event loop
-runs on the main thread inside `block_on`, and the node (every block's
-execution, signature check and state checksum, every decision about a peer)
-runs inside that loop between two awaits. Everything spawned runs on the
-workers: the connections of `psinode-net` (reads, writes, reconnects), the
-completions of writes, the status listener. The two sides meet in queues:
-the link's event queue (8 messages for all peers together; full, it stops
-the reads), each peer's outbox (4,096 messages), `Node::actions`.
-
-Consequences:
-
-* while a block executes the node handles no message, the status endpoint
-  does not answer, and a signal waits; reads and writes in progress go on.
-  A block of the captured chains takes 2 to 40 ms; the genesis block and
-  package installs take seconds (they compile services);
-* a state checksum is computed on the main thread when the commit index
-  passes its block (the C++ does the same in `onCommit`);
-* there is no watchdog and no time limit on a block (as in
-  `psinode-native`).
-
-Why the link is not on the main thread too (it was, at first): a
-current-thread runtime looks at its sockets only when it has no task ready,
-or every 61 task polls. A node that is syncing always has a task ready, so
-a peer it was serving got one socket buffer of a block per pass (8 KB on a
-macOS unix socket). Traced: 81 s to write a 2.3 MB block, 45 s for 4.1 MB;
-in one live run a C++ node behind the Rust node got 6 blocks in 5 minutes.
-The blocks were right (`blocks_served_from_the_block_log_are_the_blocks_received`);
-the bytes just did not move.
-
-Where the single-thread assumption is made: `Rc` / `RefCell` in `ForkDb`,
-`Node` and everything of `psinode-native`; `Node` is not `Send`, so the
-compiler keeps it on the thread of `block_on`. Nothing the workers run
-touches the chain. Moving block execution to a thread of its own needs the
-storage layer's handles to be `Send` (another branch).
-
 ## Deviations from the plan, and judgment calls
+
+### Made by the integration (2026-12-02, nobody to ask)
+
+1. **`rust/psinode-options` is a crate**, not modules of `rust/psinode`:
+   see "The crates". The files moved with `git mv`, so their history
+   follows them.
+2. **The options of `psinode-rs` only are exact-only entries of the ported
+   option table** (`OptionDescription::exact_only`, which Boost does not
+   have): whole name, no prefix, not in the help, not in the config file.
+   The alternatives were a prefix of their own (`--rs-...`), which would
+   have renamed what the scripts use, or environment variables, which are
+   awkward for `--dump-state`. With this the C++ help is byte-identical and
+   the corpus reads the same (tested).
+3. **`--status-interval` defaults to 0** (it was 1): a C++ node prints
+   nothing on standard output.
+4. **`--log-level` is removed**; the log is the config file's loggers. A
+   node without a `[logger.*]` section logs nothing, as the C++.
+5. **`--peer` goes through a port of x-admin's option reading**
+   (`AdminOptions`) instead of being an option of the table, because that
+   is where the C++ reads it; so `peer =` in the config file works too, and
+   a service option x-admin does not know **stops the node**, as it stops
+   the C++ node. (A typo in an option of `psinode-rs` only therefore stops
+   the node with "Unknown option: ...", which is what one wants.)
+6. **"Not implemented" is a `warning`, one line per option, at start**, for
+   options that were given; defaults are not reported. `producer`,
+   `passphrase-file` and `database-template` are reported only when not
+   empty, `p2p` only when on: with their empty or off value the C++ node
+   does what the Rust node does.
+7. **The log bridge reads the block and the peer out of the text**
+   (`block <num> <id>: ` and `[peer <n>] ` at the start of a record's text
+   become the `BlockId` and `PeerId` attributes) instead of the ninety
+   logging calls of `psinode`, `psinode-native` and `psinode-net` being
+   rewritten to carry attributes. It is one function with a test; the
+   replay tests read the raw texts and did not change. If the `log` crate's
+   key-value feature is wanted later, the bridge is the only place that
+   reads them.
+8. **Keys**: checked natively at start (prove, then verify the own claim),
+   then unused. I read "keys through `psinode-prover` where the node needs
+   to verify" as this; the node's verification of *other* nodes' signatures
+   stays with the chain's verify services, which is the consensus rule.
+9. **Two log lines of its own about recovery** ("The database was not shut
+   down cleanly; recovering it", "The database is recovered"). The C++ says
+   nothing. `psinode-storage` got `needs_recovery(path)` for it.
+10. **The database is opened with the C++ arguments** (`resize`, 32 MiB
+    hints) instead of the sync side's (`Create`, 1 GiB hints).
+11. **`psinode-config`'s file logger creates the directories of its file**
+    (Boost does): the loggers are configured before the database directory
+    exists on a first start.
+12. **The live gate's Rust nodes are started as the C++ harness starts a
+    C++ node** (its config file with the script's logger section, `-l
+    <dir>/socket --host psibase.localhost --p2p`, `--peer`), so every run
+    also exercises the config file, the loggers and the "not implemented"
+    report (`mount`, `http-timeout`, `usage-flush-interval`, `host`, `p2p`
+    in every Rust node's log). The script's regular expressions read one
+    line format for both kinds of node.
+13. **SIGKILL test**: a new phase `kill` of `live/sync_live.py` instead of
+    the old one-kill trial; 5 kills mid-sync and 5 mid-follow per mode, at
+    seeded random moments (the seed is in the report), a random 0 to 80 ms
+    after a status answer. "Durable head" is asserted as "not behind any
+    head the node had reported", for both modes.
+14. **`single` is run with `--no-through`** and `through` as its own phase,
+    as the sync side's notes recommend (the combined run does not fit one
+    time limit on a busy machine).
+15. **No new third-party dependency.** `psinode` gained path dependencies on
+    `psinode-options`, `psinode-config`, `psinode-prover` (and `serde_json`
+    for a test); the node workspace's lock file gained the crates those
+    need (`k256`, `p256`, `aes-gcm`, `scrypt` and their dependencies, at the
+    versions `rust/Cargo.lock` has, resolved offline).
+
+### Made for the node (branch `rust-node-sync`)
 
 1. **The consensus and routing modules are in a new crate `rust/psinode`,
    not in `psinode-net`, and are not generic over a `Chain` trait.**
@@ -564,7 +1336,7 @@ storage layer's handles to be `Send` (another branch).
    chain; `gc` returns the ids it removed instead of calling back.
 4. **Blocks are named by id** between the modules (a `BlockHeaderState` is
    cloned out of the fork database where the C++ holds a pointer).
-5. **`--peer`**, and no configuration file: see "The binary".
+5. **`--peer`** is the C++ option after all (x-admin's): see "The binary".
 6. **Three status interfaces** instead of one: see "The binary".
 7. **A bounded outbox** (4,096 messages per peer; the C++ queue has no
    bound): a peer that falls that far behind is disconnected.
@@ -594,7 +1366,31 @@ storage layer's handles to be `Send` (another branch).
 15. **`ForkDb::get_block_id` caches** ids below the commit index ("In the
     C++", 10).
 
+
+### Made for the configuration (branch `rust-node`)
+
+
+* **Two crates** for the configuration: `psinode-options` (the options;
+  it was the program) and `psinode-config` (config file, loggers, prefix),
+  in the `rust/` workspace; no dependency on the VM.
+* **`boost::program_options` is ported**, about 700 lines, instead of using
+  `clap`: prefixes of option names, the handling of unknown options, the
+  order of checks and the texts are the interface, and `clap` has none of
+  them the same. No new dependency: `libc` (already in the lock file) for
+  `inet_pton` and friends.
+* **`psinode-rs` printed the effective configuration as JSON on standard
+  output and exited 0.** Nothing in the C++ corresponds to it; now that
+  `run` runs a node it is behind `PSINODE_RS_PRINT_CONFIG=1`.
+* **`psinode-config-tool`** is a binary of `psinode-options` for the check
+  (apply a document, add keys). It is not for installation.
+* **The crates' `rust-version` is 1.80**, above the workspace's 1.64.
+* **The mount path rule** ("Mounted paths must be rooted") and the other
+  start-up failures are left to the tasks that port those subsystems
+  instead of being copied into the option reader.
+
 ## In the C++ (reproduced as it is, not fixed)
+
+### The node
 
 Most serious first.
 
@@ -681,9 +1477,75 @@ Most serious first.
     `ForkDb` remembers the ids it read below the commit index (they cannot
     change). The answers are the same.
 
+
+### The configuration
+
+1. **A change through x-admin drops settings from the config file.**
+   `to_config` sets the options of the host configuration and keeps seven
+   others (`key`, `mount`, `passphrase-file`, `database-cache-policy`,
+   `database-sync`, `database-max-size`, `database-min-free-space`). Every
+   other enabled key is commented out: `usage-*`, `proof-timeout-ms`,
+   `max-websockets`, `socket-lag-budget`, `ui-events`,
+   `transaction-traces`, `database-template`. After any `PUT /config` the
+   node runs with them until it restarts and with their defaults from then
+   on. (Visible in the harness's file: `usage-flush-interval = 1` becomes
+   `# usage-flush-interval = 1`.) `main.cpp:1486-1494`.
+2. **`PUT /config` with `http_timeout: -1`** (any negative number other
+   than −1000000) is accepted and written as `http-timeout = -1 us`, which
+   `psinode` then refuses to read ("the argument ('-1 us') for option
+   'http-timeout' is invalid", checked): the node does not start again
+   until the line is fixed by hand. `timeoutFromJson`, `main.cpp:253-258`.
+3. **`PUT /config` with a huge `service_threads`** (2^60, as a string) is
+   answered with 200; the node then logs `[error]: vector` and exits,
+   without rewriting its file. One request by an administrator stops the
+   node.
+4. **Numbers wrap**: `--service-threads -1`, `--max-websockets -1`,
+   `--usage-max-records -1` are accepted (`boost::lexical_cast` to an
+   unsigned type); the first kills the node ("vector").
+5. **`listen`, `key` and `tls-trustfile` on the command line hide the
+   config file's** (they are not `composing()`), while `mount`,
+   `pkcs11-module` and `usage-trusted-proxy` add up. A node started with
+   `-l` for one more socket loses the listeners of its config file. This
+   may be intended for `listen`; it is not said anywhere.
+6. **A producer name that is not an account name is no producer**, silently
+   (`AccountNumber{producer}`); `-p Alice` runs a node that produces
+   nothing.
+7. **x-admin stops the node for any option it does not know**, including a
+   stray positional argument and a misspelt config key (`Producer = x`),
+   with "Unknown option: ..." in the log. So unknown keys in a config file
+   are never preserved by a rewrite: a node with one does not run.
+8. Quotes in config file values are dropped wherever they are (`a"b"c` is
+   `abc`), and a key in quotes (`"producer" = x`) is a service option named
+   `"producer"`.
+9. `--debug-services` on a new database failed once with "Invalid zip"
+   while the node installed its local packages, and did not in two later
+   runs of the same entry. Not investigated.
+
 ## Not verified
 
-* **x86-64, Linux.**
+### The integration
+
+* **x86-64, Linux.** Everything ran on arm64 macOS.
+* **A power loss or a kernel crash**, in any `database-sync` mode; `full`
+  at all; a full store (`database-max-size`, `database-min-free-space`).
+* **That the C++ node recovers the same torn store to the same state.** The
+  Rust node's store after 10 kills was read by the C++ `psitest` only after
+  the Rust node had recovered and closed it. A C++ node was not killed in
+  these runs.
+* **Kills at every point.** 20 kills per run land where chance puts them;
+  nothing steers one into a particular instruction of a publication. (psitri
+  has its own recovery tests, `rust/psitri/tests/recovery.rs` at the pinned
+  revision; they were not run here.)
+* **The logger sinks other than the console** in a running node: the file
+  logger is used by `tests/cli.rs`; the local socket and pipe loggers only
+  by `psinode-config`'s own tests.
+* **The differential check of the options against the live C++ node with
+  the integrated binary**: see "Results of the integration", item 5, for
+  how much of it was run again.
+* **TCP peers, TLS, more than two peers, long runs**: as before.
+
+### The node (branch `rust-node-sync`)
+
 * **TLS and TCP peers of the binary.** The link's TCP path is tested in
   `psinode-net`; the binary was only run over unix sockets, and has no TLS
   connector.
@@ -705,3 +1567,25 @@ Most serious first.
   recording, not per interval.
 * That the reference build is the commit the plan names (as in
   `../psinode-difftest/NOTES.md`).
+
+### The configuration (branch `rust-node`)
+
+* **The options whose value the C++ does not show** (list under "How the
+  C++ configuration is observed"): same acceptance and messages, meaning
+  from the code.
+* **The plan's acceptance through a Rust node**: `test_config.py`,
+  `test_shutdown.py`, and a change made through x-admin *of the Rust node*.
+  The Rust node has no HTTP server and runs no local service; the same
+  things were checked through the C++ node and the library.
+* **The raw `HostConfigRow`**: compared as x-admin shows it (the `host`
+  object, and x-admin's reading of `service`), not as the stored row. The
+  `service` object itself (`argv`, `config`) is therefore verified only
+  through what x-admin derives from it.
+* **Restart handling** (`main.cpp:2760-2810`: which command line arguments
+  are kept when the node restarts itself after a change): `Options::
+  command_line` keeps what is needed; the logic is not ported.
+* **A config file changed by hand between two rewrites**, and files larger
+  or stranger than the corpus's.
+* **`--listen` with a scoped IPv6 address**, a path longer than the
+  platform allows on Linux (the limit differs), and `https://` with a real
+  certificate.

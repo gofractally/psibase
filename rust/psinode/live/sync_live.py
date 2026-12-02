@@ -1353,6 +1353,15 @@ class Live(cc.Capture):
         self.step('bft with a, b, c, d', lambda: producers(auth, 'bft'), required=True)
         self.step('blocks (bft)', lambda: blocks(10, 'bft'))
         if aux:
+            # The pair behind the relays started when the chain was some
+            # fifty blocks long, and the Rust node (a debug build) takes
+            # about 25 s over the first nine, which install packages: it
+            # may still be catching up. Both are compared once the Rust
+            # node has every block the C++ one had at this moment.
+            try:
+                rs_aux.wait_head(self.head(g)['blockNum'], timeout=120)
+            except Exception as e:
+                self.note('rs-aux: %s' % str(e)[:200])
             self.aux_evidence(out, g, rs_aux)
             try:
                 g.shutdown()

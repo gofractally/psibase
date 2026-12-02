@@ -156,11 +156,29 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
   named after the C++ headers, not in `psinode-net` behind a `Chain` trait
   as the plan says: `psinode-net` cannot depend on the crate that executes
   blocks. The node is a synchronous state machine with an action queue; one
-  thread runs the link and executes blocks.
-- **`psinode-rs` takes `--peer <url>`** (the plan's name; the C++ has no
-  such option, peers are `x-peers`' table) and reads no config file. Its
-  other options have the C++ names. Status: a line on stdout, `GET
-  /native/admin/status` on the `--listen` unix socket, and `--dump-state`.
+  thread (the main thread) decides and executes blocks, the peer link's
+  reads and writes are on two worker threads.
+- **`psinode-rs` takes the C++ command line and config file** (integrated
+  2026-12-02, branch `rust-node-integrate`). Options it has no subsystem
+  for are read, checked and named in its log ("not implemented in
+  psinode-rs yet: <option>"); the list is in `rust/psinode/NOTES.md`, "The
+  binary". `--peer <url>` turned out to be a C++ option too (a service
+  option that x-admin reads), so the node reads it the way x-admin does,
+  from the command line and from `peer =` in the config file; a service
+  option x-admin does not know stops the node, as it stops the C++ node.
+  Its log goes through the config file's `[logger.*]` sections in the C++
+  formats. Six options are its own (`--status-interval`, `--dump-state`,
+  `--dump-dbs`, `--artifacts`, `--reconnect-seconds`, `--stop-at-block`):
+  not in `--help`, which stays byte-identical to the C++, and matched by
+  whole name only so that no C++ command line reads differently.
+- **The option code is a crate, `rust/psinode-options`** (it was
+  `rust/psinode` on branch `rust-node`), in the `rust/` workspace; the node
+  is `rust/psinode` in the node workspace and uses it. The HTTP server crate
+  will need it too and the node will depend on that crate, so it could not
+  stay inside the node's crate.
+- **Keys given with `--key` are checked and then unused** (the node does not
+  sign): each must prove its own claim at start. Other nodes' signatures are
+  still verified by the chain's verify services.
 - **Where the C++ behaviour is a defect (items 0, 0a above) the Rust node
   does the same**, so that both accept and reject the same blocks.
 
@@ -190,6 +208,11 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
 | T03 storage, T08 database layer | done | `rust/psinode-storage/NOTES.md` |
 | T15 peer link | done | `rust/psinode-net/NOTES.md` |
 | T09 native functions, T10 contexts, T11 block context, T12 auth and verify, T13 replay (milestone M0) | done | four C++ chains (383 blocks) replay to the C++ state: 291 signed state checksums, 8,200 rows, 173 transaction traces, 114 native-function cases equal; `rust/psinode-native/NOTES.md` |
-| T14 fork database, T16 sync and follower-side consensus, T17 the node binary (milestone M1) | done, with the limits below | `psinode-rs` syncs from live C++ nodes and follows them: 656 block ids and 1,665 rows equal to a C++ producer after catch-up, two SIGTERM restarts and 130 s of following (lag 0 blocks); `psibase create-snapshot` of its directory byte-identical to the producer's; through CFT, BFT, a view change, CFT and an election with the same 56 commits in the same order as a C++ follower; the same reason and the same action as a C++ node for five kinds of corrupted block; a C++ node synced through it. `rust/psinode/NOTES.md`, `rust/psinode/PROGRESS.md` |
-| M1 limits | open | SIGKILL: the store does not reopen (no recovery in the psitri the crates use; the newer port has it, not switched here); no listener (a C++ node cannot connect to it); no snapshot transfer; no fork occurred in any live run; the gate was run at the brief's size (hundreds of blocks, minutes), not the plan's (2,000 blocks, 30 minutes) |
-| T18 onward | not started | |
+| T14 fork database, T16 sync and follower-side consensus, T17 the node binary (**milestone M1: reached**) | done | `psinode-rs`, started with the C++ command line and config file, syncs from live C++ nodes and follows them. Last runs (2026-12-02, integrated binary): 380 block ids and 1,485 rows equal to a C++ producer after catch-up, two SIGTERM restarts and 130 s of following (lag 0 blocks); `psibase create-snapshot` of its directory byte-identical to the producer's; through CFT, BFT, a view change, CFT and an election with the same 55 commits in the same order as a C++ follower; the same reason and the same action as a C++ node for five kinds of corrupted block; a C++ node synced 328 blocks through it. **SIGKILL**: with psitri `e52df935` a killed node recovers its store on restart: 20 kills per run (5 mid-sync and 5 mid-follow, for `database-sync` none and for flush), two runs, every restart resumed from a head not behind the last it had reported and both nodes ended byte-identical to the C++ producer (362 block ids, 1,419 rows), their stores readable by the C++ `psitest`. `rust/psinode/NOTES.md`, `rust/psinode/PROGRESS.md` |
+| T21 provers and keys | done as a library (`rust/psinode-prover`) | signatures cross-verified with the C++; key files and the secrets file read both ways; the node loads and checks `--key` values and does not sign yet (T23) |
+| T22 logging, configuration, command line | done as libraries (`rust/psinode-options`, `rust/psinode-config`) and used by the node | `--help` byte-identical; 301 command lines and config files taken or refused as by the C++ (160 host configurations equal, 120 of 122 messages equal), also through the node's binary; 83 config files rewritten byte-identically; log lines identical. Not done: the plan's acceptance through a Rust node's own x-admin (`test_config.py`, `test_shutdown.py`), which needs T19; file name patterns and rotation of the file logger |
+| M1 limits | open | no listener (a C++ node cannot connect *to* it; it connects out to both sides); no snapshot transfer; no fork occurred in any live run; the gate was run at the brief's size (hundreds of blocks, minutes), not the plan's (2,000 blocks, 30 minutes); SIGKILL was tested as a process kill, not as a power loss, and only for `database-sync` none and flush; a full store was not tried; everything on arm64 macOS |
+| Integration of the node with the configuration (branch `rust-node-integrate`) | done | one `rust/psinode`; every C++ option read, those without a subsystem named in the log; the run loop takes subsystems (`run::Subsystem`, `NodeHandle`) |
+| **Next** | | 1. Merge `rust-node-http` (T18 to T20: sockets, local services, the HTTP server) as a subsystem of the run loop: `rust/psinode/NOTES.md`, "Adding a subsystem to the loop"; its crate must depend on `psinode-options`, not on `psinode`. 2. Make the storage adapter and `psinode-native`'s `SharedDatabase` thread-capable (`Rc` → `Arc`, the C++ mutexes, a read session per thread) so that queries run beside block execution: `rust/psinode/NOTES.md`, "Threads". 3. Then the options that are only reported today get their subsystems one by one (`listen` on TCP and TLS, `host`, `p2p`, `mount`, `service-threads`, `http-timeout`, the `usage-*` group), and `test_config.py` / `test_shutdown.py` can run against the Rust node. 4. T23 production (uses `psinode-prover`, `producer`, `key`, the secrets file), T24 / T25 voting, T26 snapshots |
+| T18 to T20 | in progress on branch `rust-node-http` (another worker; not merged, not reviewed here) | |
+| T23 onward | not started | |

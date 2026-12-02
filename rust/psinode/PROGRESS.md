@@ -175,3 +175,71 @@ and end up in `NOTES.md`.
   fixed in `run.rs` and `main.rs` after the two runs above (no behaviour
   change); all phases are rerun with the final binary: single, bad,
   cluster, through, kill, in that order (`live-*-final.log`).
+* single (final binary, `--no-through`): PASSED, 32 checks, 0 failed.
+  Catch-up 188 blocks in 24.0 s; follow 130 samples, lag 0; SIGTERM
+  mid-sync (block 65 of 187) and mid-follow (block 289), resumed from the
+  stored head; 380 ids equal for rs1 and rs2; 1,485 rows (1,005 + 480)
+  byte-identical, also read by the C++ psitest; `psibase create-snapshot`
+  of both Rust directories byte-identical to the producer's (39,433,682
+  bytes); 4 stops, longest 0.13 s.
+* bad (final binary): PASSED, 34 checks, 0 failed: for the five kinds of
+  corrupted block the same reason and the same action as the C++ node
+  (three disconnect the peer; a changed transaction and a changed
+  `startblock` end both nodes with a consensus failure, exit status 1);
+  both recover; 5 stops, the longest 0.07 s.
+* cluster (final binary, run 1): 17 checks, **1 failed**, and the failure
+  is the script's: "the Rust node behind the same kind of relay did the
+  same (8 proofs, last commit 59)". The pair of followers behind the
+  proof-rewriting relays starts when the chain is ~50 blocks long; the
+  script evaluated both right after the tenth BFT block, 24 s later, when
+  rs-aux (which needs ~22 s for the nine package-installing blocks in a
+  debug build, nothing compiled: "0 compiled, 23 loaded from the cache")
+  was at block 59 and 0.3 s short of the first rewritten proof. Its log
+  shows it then committed 62, 63, 65 ... 73, each on a rewritten proof, as
+  the C++ follower did (which had committed 62..69 by the evaluation). In
+  the sync branch's runs the BFT phase came at blocks 36..43 and the race
+  went the other way. Script fixed: it waits (at most 120 s) until rs-aux
+  has the block the C++ follower has before it compares. Everything else
+  in this run passed: 110 ids equal to the C++ follower's, the same 58
+  commits in the same order (worst +0.04 s), last irreversible 109 on
+  both, 1,014 rows byte-identical, view change and election followed.
+  Rerun pending (after through and kill).
+* through (final binary, `--through-blocks 120 --rs-trace`): PASSED, 7
+  checks, 0 failed. 328 blocks to the C++ node behind the Rust node, 1,375
+  rows byte-identical, slowest of 735 writes 0.40 s, SIGTERM 0.04 s. (The
+  machine's load average was 30 to 50 from other sessions' builds: the
+  first 130 blocks took 131 s where run 0 took 55 s.)
+* kill (final binary, seed 20261203, 0 to 80 ms between status and kill):
+  PASSED, 22 checks, 0 failed. 20 SIGKILLs (5 mid-sync + 5 mid-follow,
+  `database-sync` none and flush), 20 recoveries; head read after the
+  restart never behind the head last reported (equal 19 times, 4 blocks
+  ahead once); both nodes on the producer's last block 363, 362 ids equal,
+  none missing over 11 starts each, 1,419 rows (983 + 436) byte-identical,
+  also read by the C++ psitest; 694 and 520 state checksums verified, no
+  consensus failure.
+* next: cluster rerun (script fix), capture replays, node-workspace
+  offline tests, config_check.py against the live C++ node, notes.
+* cluster (final binary, run 2, with the script's wait): PASSED, 17 checks,
+  0 failed. 88 ids equal to the C++ follower's (blocks 2..89), the same 55
+  commits in the same order (worst +0.04 s), last irreversible 85 on both,
+  1,040 rows byte-identical; view change (term 1 to 2) and election (2 to
+  3) followed; both followers behind the proof-rewriting relays committed
+  on the 8 rewritten proofs (blocks 41..48); 2 stops, the longest 0.02 s.
+* offline, final code, node workspace: psinode 21 (the 7 replays skipped
+  without the capture variable), psinode-native 33, psinode-replay 5,
+  psinode-vm 37 (1 ignored): all pass. `rust/`: psinode-options 17,
+  psinode-config 28, psinode-prover 30, psinode-net 25 (3 ignored),
+  psinode-storage 21, psinode-difftest 18, psinode-admission 20 (9
+  ignored): all pass.
+* capture replays (`PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`):
+  7 of 7, 224 s.
+* running: `psinode-options/capture/config_check.py` against the live C++
+  node with the node's binary (`/tmp/psinode-rs-integ-build/config-check.log`).
+
+## Addition from the coordinator (arrived during the acceptance runs)
+
+Merge `rust-node-http` (`4452df94e`) and make `psinode-rs` sync and serve
+HTTP, AFTER the original scope is committed; allowed to stop after the
+original scope if it cannot be finished cleanly. State: not started. The
+original scope is committed first (see the last commit with "integration:
+notes" in its subject).
