@@ -291,6 +291,13 @@ transpiling in a browser. The typed interface is the psio schema.
     store, and a client plugin's transaction is handed to it (`Supervisor.hostSubmit`). The
     vault as its own origin (`vault.<network>`, running `vault.wasm`) is the design and is
     not built.
+  - *The token is the user's on every app's host.* The node accepts a login token whose
+    audience is the network's ROOT host (`RTransact.cpp`, `decoded.aud == rootHost`), not an
+    app's; which account an app is entered as is the device's record, not something the node
+    binds a token to. So one host uses one token for every app of its user, and takes the
+    newest token any of that user's frames states. If the node ever binds a token to an app
+    host, `host/deps.ts` is the one place that sends it (`sibling(app, ...)` with the
+    `Authorization` header) and would send each app its own.
   - *What stands between a page and the key* (`host/frame.ts`, then `Supervisor.hostSubmit`):
     the page's app is read from the origin of the window that posted, never from a message;
     the broker writes each action's service as the plugin's own that added it, and marks a
@@ -298,7 +305,11 @@ transpiling in a browser. The typed interface is the psio schema.
     transaction that needs confirmation (there is no surface to ask on yet) and every
     unconfirmed one with an action that is not the page's own app's; `hostSubmit` requires
     that the key store has the app entered as the same account the host was started for,
-    and has each action added by `transact` as its own service. A transaction an add fails in
+    and has each action added by `transact` as its own service. Before any of that the host
+    itself establishes WHICH PAGE asked (`pageThatAsked`, `host.ts`): a transaction is signed
+    only for a page that has a call of its own open, it goes to the frame that owns that
+    page and to no other frame, and if that frame is gone it is refused, not sent elsewhere.
+    A transaction a plugin starts of its own accord (from an event or a timer) is refused. A transaction an add fails in
     is not sent: nothing is finished, and the next call starts by emptying what is open.
 - **Signing in to `clpsi` with an account made by passkey in a browser** is a hand-off as
   `gh auth login` does: the terminal shows a link and a code; the sign-in page seals the
