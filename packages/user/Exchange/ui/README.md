@@ -122,8 +122,8 @@ for a chain whose Supervisor or node is older.)
   costs, measured by `e2e/page.mjs` (it prints every command's time): a
   command clicked within a quarter of a second of the receipt before it
   takes 0.66 to 1.0 s to its own receipt; one clicked a second later takes
-  0.05 to 0.2 s; either way consecutive receipts name consecutive blocks,
-  0.83 to 1.09 s apart. The page does nothing about it (no queue, no
+  0.05 to 0.25 s; either way consecutive receipts name consecutive blocks,
+  about a block apart (0.8 to 1.2 s from one receipt to the next). The page does nothing about it (no queue, no
   optimistic row): it shows "sending…" until the receipt.
   With a Supervisor BEFORE that (85b1026f0 itself), an action sent right
   after the receipt of the one it depends on can be refused: the host
