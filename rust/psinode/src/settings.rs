@@ -179,8 +179,10 @@ impl Settings {
                 admin.hosts.join(", ")
             ));
         }
-        if admin.p2p {
-            not_implemented.push("p2p = on (incoming peer connections; the node connects out)".to_string());
+        // `p2p` is x-peers': with it a peer may connect on `/p2p` without
+        // being a named user. Without node-local services nobody listens.
+        if admin.p2p && !http {
+            not_implemented.push("p2p = on (no HTTP server: no incoming peer connections)".to_string());
         }
 
         let database = startup.root.clone();

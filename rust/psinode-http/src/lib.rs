@@ -7,7 +7,8 @@
 //! | [`parser`] | the Beast request parser as the C++ configures it: limits and what is refused |
 //! | [`message`] | the Beast request and response types as the C++ uses them |
 //! | [`handle_request`] | `handle_request.cpp`, `close.cpp`: `x-http::serve`, `HttpSocket`, the native endpoints |
-//! | [`websocket`] | `websocket.{hpp,cpp}`: a WebSocket a service holds |
+//! | [`websocket`] | `websocket.{hpp,cpp}`: a WebSocket a service holds, and one that is a peer connection |
+//! | [`send_request`] | `send_request.cpp`: `socketOpen`, an outgoing request of a service |
 //! | [`init`] | `programs/psinode/init.cpp`: the node-local services of a new database |
 //! | [`node`] | the execution thread and the way onto it (`SharedState`, the wiring of `main.cpp`) |
 //!
@@ -23,6 +24,7 @@ pub mod init;
 pub mod message;
 pub mod node;
 pub mod parser;
+pub mod send_request;
 pub mod server;
 pub mod websocket;
 
@@ -96,6 +98,7 @@ pub fn start(
         },
         Arc::new(executor.clone()),
     )?;
+    node.set_client(server.client());
     node.config.status.borrow_mut().startup = false;
     Ok(Serving {
         node,
@@ -124,6 +127,7 @@ pub fn start_on(
         },
         executor,
     )?;
+    node.set_client(server.client());
     node.config.status.borrow_mut().startup = false;
     Ok(server)
 }

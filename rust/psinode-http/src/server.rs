@@ -108,6 +108,9 @@ enum Listener {
 
 pub struct Server {
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The I/O thread's runtime and what its connections share: outgoing
+    /// connections (`send_request`) run there too.
+    client: Client,
     stop: watch::Sender<u8>,
     pub bound: Vec<Bound>,
     pub stats: Arc<ServerStats>,
@@ -203,23 +206,34 @@ impl Server {
             stats: stats.clone(),
             stop: stop_rx,
         });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let client = Client {
+            runtime: runtime.handle().clone(),
+            shared: shared.clone(),
+        };
         let thread = std::thread::Builder::new()
             .name("http-0".into())
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("the http runtime starts");
                 runtime.block_on(serve(listeners, shared));
             })
             .map_err(|e| e.to_string())?;
         Ok(Server {
             thread: Some(thread),
+            client,
             stop,
             bound,
             stats,
             local_paths,
         })
+    }
+
+    /// The way onto the I/O thread for outgoing connections (C++
+    /// `server_service::get_connector`).
+    pub fn client(&self) -> Client {
+        self.client.clone()
     }
 
     /// C++ `server_service::async_close`: no new connections; a connection
@@ -253,10 +267,29 @@ impl Drop for Server {
     }
 }
 
-struct Shared {
-    limits: Arc<Limits>,
+/// Starts outgoing connections on the server's I/O thread.
+#[derive(Clone)]
+pub struct Client {
+    runtime: tokio::runtime::Handle,
+    shared: Arc<Shared>,
+}
+
+impl Client {
+    /// Runs `connection` on the I/O thread. It is dropped, wherever it is,
+    /// when the server stops.
+    pub(crate) fn spawn<F, Fut>(&self, connection: F)
+    where
+        F: FnOnce(Arc<Shared>) -> Fut,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.runtime.spawn(connection(self.shared.clone()));
+    }
+}
+
+pub(crate) struct Shared {
+    pub(crate) limits: Arc<Limits>,
     tls: Option<Arc<dyn TlsAcceptor>>,
-    executor: Arc<dyn Executor>,
+    pub(crate) executor: Arc<dyn Executor>,
     stats: Arc<ServerStats>,
     stop: watch::Receiver<u8>,
 }
@@ -272,7 +305,7 @@ async fn stopped(stop: &mut watch::Receiver<u8>, at_least: u8) {
     }
 }
 
-fn tcp_endpoint(addr: SocketAddr) -> SocketEndpoint {
+pub(crate) fn tcp_endpoint(addr: SocketAddr) -> SocketEndpoint {
     match addr {
         SocketAddr::V4(a) => SocketEndpoint::IPV4Endpoint(IPV4Endpoint {
             address: IPV4Address { bytes: a.ip().octets() },
@@ -490,7 +523,7 @@ async fn session(mut stream: BoxStream, peer: Peer, shared: Arc<Shared>) {
                     shared.executor.post(Box::new(move |node| websocket::on_closed(node, key)));
                     return;
                 }
-                return websocket_session(stream, reader.into_rest(), link, shared).await;
+                return websocket_session(stream, reader.into_rest(), link, shared, Role::Server).await;
             }
         }
     }
@@ -510,7 +543,15 @@ async fn write_response(stream: &mut BoxStream, response: &Response, deadline: O
 }
 
 /// The connection after a `101` (`WebSocketImpl::readLoop` / `writeLoop`).
-async fn websocket_session(stream: BoxStream, leftover: Vec<u8>, mut link: WsLink, shared: Arc<Shared>) {
+/// `role`: `Server` for a connection this node accepted, `Client` for one
+/// it opened (`send_request`).
+pub(crate) async fn websocket_session(
+    stream: BoxStream,
+    leftover: Vec<u8>,
+    mut link: WsLink,
+    shared: Arc<Shared>,
+    role: Role,
+) {
     let key = link.key;
     let post = |job: crate::node::Job| shared.executor.post(job);
     // Beast's defaults: messages up to 16 MiB.
@@ -518,7 +559,7 @@ async fn websocket_session(stream: BoxStream, leftover: Vec<u8>, mut link: WsLin
     config.max_message_size = Some(16 * 1024 * 1024);
     config.max_frame_size = Some(16 * 1024 * 1024);
     let mut ws =
-        WebSocketStream::from_partially_read(stream, leftover, Role::Server, Some(config)).await;
+        WebSocketStream::from_partially_read(stream, leftover, role, Some(config)).await;
     post(Box::new(move |node| websocket::on_ready(node, key)));
     let mut stop = shared.stop.clone();
     // Whether the execution side is ready for the next message.
@@ -526,7 +567,7 @@ async fn websocket_session(stream: BoxStream, leftover: Vec<u8>, mut link: WsLin
     loop {
         tokio::select! {
             command = link.commands.recv() => match command {
-                Some(WsCommand::Message { data, binary }) => {
+                Some(WsCommand::Message { data, binary, written }) => {
                     let message = if binary {
                         Message::Binary(data.into())
                     } else {
@@ -537,7 +578,12 @@ async fn websocket_session(stream: BoxStream, leftover: Vec<u8>, mut link: WsLin
                             Err(_) => continue,
                         }
                     };
-                    if ws.send(message).await.is_err() {
+                    let sent = ws.send(message).await.is_ok();
+                    // The peer manager's write handler.
+                    if let Some(written) = written {
+                        written.done(sent);
+                    }
+                    if !sent {
                         break;
                     }
                 }

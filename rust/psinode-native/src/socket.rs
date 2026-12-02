@@ -38,12 +38,20 @@
 //! threads, `Sockets` becomes `Arc` with its mutex back and `Socket`
 //! becomes `Send + Sync`; no caller changes shape.
 //!
+//! # Peer connections
+//!
+//! A socket that says so ([`Socket::supports_p2p`]: a WebSocket) can be
+//! handed to the peer manager: [`Sockets::enable_p2p`], called when a
+//! service rewrites the socket's row from `WebSocketInfo` to
+//! `P2PSocketInfo`. The socket then gives the node itself as a
+//! [`ConnectionBase`] (C++ `net::connection_base`) through the `socketP2P`
+//! callback of the database, and from then on carries the peer protocol's
+//! frames beside the service's.
+//!
 //! # Not here
 //!
-//! `enableP2P` (a WebSocket handed to the peer manager), the usage record
-//! of a socket and the UI event sink: their subsystems are other tasks of
-//! the plan (T20, T27, T28). [`Sockets::enable_p2p`] answers "not
-//! supported" for every socket.
+//! The usage record of a socket and the UI event sink: their subsystems
+//! are other tasks of the plan (T27, T28).
 
 use crate::db::{Database, SharedDatabase, Writer};
 use crate::error::{check, Error, Result};
@@ -69,6 +77,52 @@ pub mod socket_flags {
     /// it runs.
     pub const LOCK_CLOSE: u32 = 8;
 }
+
+/// C++ `net::connection_base::close_code`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseCode {
+    /// The connection was closed as a result of server configuration
+    Normal,
+    /// There was another connection to the same peer
+    Duplicate,
+    /// The connection was closed because the peer sent an invalid message
+    Error,
+    /// The server is shutting down
+    Shutdown,
+    /// The server is restarting
+    Restart,
+}
+
+/// C++ `connection_base::read_handler`: the next peer message (first byte
+/// below 64), or `None` when the connection has ended.
+pub type ReadHandler = Box<dyn FnOnce(Option<Vec<u8>>)>;
+/// C++ `connection_base::write_handler`: whether the message was written.
+/// Called on the thread that writes; it only tells the node.
+pub type WriteHandler = Box<dyn FnOnce(bool) + Send>;
+
+/// C++ `net::connection_base` (`peer_manager.hpp`): what the peer manager
+/// holds of a socket that was handed to it. Lives on the node's execution
+/// thread like the socket it is.
+pub trait ConnectionBase {
+    /// Queues a message. `callback`, if there is one, is told when it has
+    /// been written or that it will not be.
+    fn async_write(&self, data: Vec<u8>, callback: Option<WriteHandler>);
+    /// Asks for the next peer message. One read at a time: the connection
+    /// is not read further until the next call.
+    fn async_read(&self, callback: ReadHandler);
+    fn close(&self, code: CloseCode);
+    /// Information for display
+    fn endpoint(&self) -> String {
+        String::new()
+    }
+    /// The number of the socket this connection is (Rust only: for logs).
+    fn socket(&self) -> i32 {
+        -1
+    }
+}
+
+/// C++ `DatabaseCallbacks::socketP2P`.
+pub type SocketP2P = dyn Fn(Rc<dyn ConnectionBase>);
 
 /// The head block of a run: the block whose state the run reads
 /// (gofractally/psibase#2357).
@@ -169,6 +223,15 @@ pub trait Socket {
     }
     fn supports_p2p(&self) -> bool {
         false
+    }
+    /// The socket becomes a peer connection: it gives itself to `connect`
+    /// (the node's `socketP2P` callback) as a [`ConnectionBase`]. Only
+    /// called if [`supports_p2p`](Self::supports_p2p) is true.
+    fn enable_p2p(self: Rc<Self>, _connect: &SocketP2P) {
+        debug_assert!(
+            false,
+            "Internal error: enable_p2p must be implemented if supports_p2p() is true"
+        );
     }
     fn info(&self) -> SocketInfo;
     /// Called on shutdown. Drops whatever the socket holds of its
@@ -727,9 +790,15 @@ impl Sockets {
         0
     }
 
-    /// A WebSocket handed to the peer manager. No socket of this node
-    /// supports it yet.
-    pub fn enable_p2p(&self, fd: i32) -> i32 {
+    /// C++ `Sockets::enableP2P`: a WebSocket is handed to the peer
+    /// manager. `diff`: a section is open; the hand-over happens when the
+    /// section is published.
+    pub fn enable_p2p(
+        &self,
+        fd: i32,
+        diff: Option<&mut Vec<SocketChange>>,
+        connect: &SocketP2P,
+    ) -> i32 {
         let Some(socket) = self.get(fd) else {
             return WASI_ERRNO_BADF;
         };
@@ -739,7 +808,15 @@ impl Sockets {
         if is_closing(socket.base()) {
             return WASI_ERRNO_ACCES;
         }
-        WASI_ERRNO_NOTSUP
+        match diff {
+            Some(diff) => diff.push(SocketChange {
+                socket,
+                mask: SocketChange::SET_P2P_FLAG,
+                value: SocketChange::SET_P2P_FLAG,
+            }),
+            None => socket.enable_p2p(connect),
+        }
+        0
     }
 
     /// The socket with this id, if there is one.
@@ -801,7 +878,14 @@ impl Sockets {
 
     /// Applies the changes of a section that is being published. `false`:
     /// one of them cannot be applied any more and none was.
-    pub fn apply_changes(&self, mut diff: Vec<SocketChange>, owner: &SocketAutoCloseSet) -> bool {
+    /// `connect`: the `socketP2P` callback, for a change that hands a
+    /// socket to the peer manager.
+    pub fn apply_changes(
+        &self,
+        mut diff: Vec<SocketChange>,
+        owner: &SocketAutoCloseSet,
+        connect: Option<&SocketP2P>,
+    ) -> bool {
         for change in &diff {
             if check_socket_flags(change.socket.base()) != 0 {
                 return false;
@@ -826,6 +910,11 @@ impl Sockets {
             if change.value & socket_flags::RECV != 0 {
                 let lock = CloseLock::held(&self.rc(), change.socket.base());
                 change.socket.clone().on_lock(lock);
+            }
+            if change.value & SocketChange::SET_P2P_FLAG != 0 {
+                if let Some(connect) = connect {
+                    change.socket.clone().enable_p2p(connect);
+                }
             }
             if change.value & socket_flags::LOCK_CLOSE != 0 {
                 change.socket.on_close(None);

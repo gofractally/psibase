@@ -56,6 +56,9 @@ pub type Job = Box<dyn FnOnce(&Rc<Node>) + Send>;
 /// Work the execution thread gives itself (a socket's `on_close`).
 pub type LocalJob = Box<dyn FnOnce(&Rc<Node>)>;
 
+/// Starts an outgoing connection on the I/O thread.
+pub(crate) type ClientStart = Box<dyn FnOnce(&crate::server::Client)>;
+
 /// The way onto the execution layer. See the module documentation.
 pub trait Executor: Send + Sync {
     /// Queues `job`. `false`: the node has stopped and the job was dropped.
@@ -124,7 +127,14 @@ pub struct Node {
     /// When the run queue's timer is due, for [`Node::turn`].
     next_timer: Cell<Option<std::time::Instant>>,
     pub(crate) websockets: RefCell<HashMap<u64, Rc<crate::websocket::WebSocket>>>,
+    /// The outgoing requests that have not been answered (`send_request`).
+    pub(crate) clients: RefCell<HashMap<u64, Rc<crate::send_request::HttpClientSocket>>>,
+    /// Names WebSockets and outgoing requests to the I/O thread.
     pub(crate) next_websocket: Cell<u64>,
+    /// The way onto the I/O thread for outgoing connections, once the
+    /// server has started; until then they wait in `pending_clients`.
+    client: RefCell<Option<crate::server::Client>>,
+    pending_clients: RefCell<Vec<ClientStart>>,
     logger: Logger,
     this: Weak<Node>,
 }
@@ -158,22 +168,37 @@ impl Node {
         let run_queue_notified = Rc::new(Cell::new(true));
         let host_config_changed = Rc::new(Cell::new(false));
         let shutdown_changed = Rc::new(Cell::new(false));
-        system.shared_database.set_callbacks(Some(Rc::new(DatabaseCallbacks {
-            next_transaction: None,
-            run_queue: Some(Box::new({
-                let flag = run_queue_notified.clone();
-                move || flag.set(true)
-            })),
-            validate_host_config: None,
-            host_config: Some(Box::new({
-                let flag = host_config_changed.clone();
-                move || flag.set(true)
-            })),
-            shutdown: Some(Box::new({
-                let flag = shutdown_changed.clone();
-                move || flag.set(true)
-            })),
-        })));
+        let callbacks = {
+            let run_queue = run_queue_notified.clone();
+            let host_config = host_config_changed.clone();
+            let shutdown = shutdown_changed.clone();
+            move |node: &Node| DatabaseCallbacks {
+                next_transaction: None,
+                run_queue: Some(Box::new(move || run_queue.set(true))),
+                validate_host_config: None,
+                host_config: Some(Box::new(move || host_config.set(true))),
+                shutdown: Some(Box::new(move || shutdown.set(true))),
+                // C++ `node.chain().onSocketOpen(service.get_connector())`
+                socket_open: Some(Box::new({
+                    let node = node.this.clone();
+                    move |args, add| match node.upgrade() {
+                        Some(node) => crate::send_request::send_request(&node, args, add),
+                        None => Err(psinode_native::Error::msg("Shutting down")),
+                    }
+                })),
+                // C++ `node.chain().onSocketP2P(...)`
+                socket_p2p: node.config.socket_p2p.is_some().then(|| {
+                    let node = node.this.clone();
+                    Box::new(move |connection| {
+                        if let Some(node) = node.upgrade() {
+                            if let Some(socket_p2p) = &node.config.socket_p2p {
+                                socket_p2p(connection);
+                            }
+                        }
+                    }) as Box<psinode_native::socket::SocketP2P>
+                }),
+            }
+        };
         let node = Rc::new_cyclic(|this| Node {
             system,
             sockets,
@@ -188,10 +213,16 @@ impl Node {
             stop: Cell::new(false),
             next_timer: Cell::new(Some(std::time::Instant::now())),
             websockets: RefCell::new(HashMap::new()),
+            clients: RefCell::new(HashMap::new()),
             next_websocket: Cell::new(1),
+            client: RefCell::new(None),
+            pending_clients: RefCell::new(Vec::new()),
             logger,
             this: this.clone(),
         });
+        node.system
+            .shared_database
+            .set_callbacks(Some(Rc::new(callbacks(&node))));
         // The log socket (`main.cpp:1717`).
         if node.sockets.get(psibase::SocketRow::LOG).is_none() {
             let weak = node.this.clone();
@@ -268,6 +299,34 @@ impl Node {
                 None => break,
             }
         }
+    }
+
+    /// The server has started: outgoing connections can run (those a
+    /// service opened earlier, in `x-http::startSession`, start now).
+    pub fn set_client(&self, client: crate::server::Client) {
+        let pending = std::mem::take(&mut *self.pending_clients.borrow_mut());
+        for start in pending {
+            start(&client);
+        }
+        *self.client.borrow_mut() = Some(client);
+    }
+
+    pub(crate) fn spawn_client(&self, start: ClientStart) {
+        match &*self.client.borrow() {
+            Some(client) => start(client),
+            None => self.pending_clients.borrow_mut().push(start),
+        }
+    }
+
+    /// Rust only, for tests and the node's status: how many sockets the
+    /// socket set has, how many WebSockets (peer connections included) and
+    /// how many outgoing requests are open.
+    pub fn socket_counts(&self) -> (usize, usize, usize) {
+        (
+            self.sockets.count(),
+            self.websockets.borrow().len(),
+            self.clients.borrow().len(),
+        )
     }
 
     /// Asks [`Node::run`] to return.
@@ -462,6 +521,8 @@ impl Node {
     /// C++ `Sockets::shutdown` and the end of the session rows.
     pub fn shutdown_sockets(&self) {
         self.websockets.borrow_mut().clear();
+        self.clients.borrow_mut().clear();
+        self.pending_clients.borrow_mut().clear();
         self.sockets.shutdown();
         self.system.shared_database.set_callbacks(None);
     }

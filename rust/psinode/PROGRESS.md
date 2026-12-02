@@ -393,20 +393,46 @@ Runs after the snapshot merge (`/tmp/psinode-rs-integ-build/live3-*.log`):
 
 **State: both steps done and committed.** Nothing open from them. Missing from the frozen reference copy (not needed by anything that was run): `rust/release/cargo-psibase`, `_deps/simdjson-src/include`, `native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a`, `native/libraries/net/test/`, `share/psibase/services`.
 
-# T20 (peers through services): asked for, NOT STARTED
+# T20 (peers through services): branch `rust-node-peers`
 
-Asked after `9d554e53a` was accepted. **No code was changed for it; the
-tree is `9d554e53a` plus notes.** Reason: it replaces the peer path of the
-node (hand-over of a WebSocket from the HTTP server, an HTTP client for
-`socketOpen`, a second link in the run loop, then all eight live phases
-again), which is a piece of the size of the HTTP merge, at the end of a
-session that had already done the integration and two merges; started and
-not finished it would have left the peer path half moved in files the
-production worker is editing. Stopping point reached: none (not even 1).
-What was done instead: the C++ model, the hooks that already wait in
-`psinode-native` and `psinode-http`, the work per acceptance item and the
-files it will touch are written down in `NOTES.md`, "Peers through services
-(T20): not started; the design, from reading". Nothing in it was run.
+Worktree `/Users/dlarimer/psibase-rust-peers`, from `01d7d7f2e`. Updated
+after each step. Scratch `/tmp/psinode-rs-peers-*`; logs of the live runs
+`/tmp/psinode-rs-peers-build/live-*.log`. The live phase is
+`live/sync_live.py --phase peers [--peers-parts serve,connect,reconnect,duplicates,snapshot,robust]`:
+
+    perl -e 'alarm 1500; exec @ARGV' python3 rust/psinode/live/sync_live.py \
+      --build /Users/dlarimer/psibase-cpp-reference \
+      --state-dump /tmp/psinode-rs-peers-build/state-dump.wasm \
+      --phase peers --time-limit 1450 --work /tmp/psinode-rs-peers-runN
+
+What was built (details in `NOTES.md`, "Peers through services (T20)"):
+
+* `psinode-native`: `Socket::enable_p2p`, `ConnectionBase` (C++
+  `net::connection_base`), `Sockets::enable_p2p`, the `SET_P2P_FLAG` change
+  applied at publication, `Database::socket_enable_p2p`, the row rewrite
+  `WebSocketInfo` -> `P2PSocketInfo` in `verify_write_session`, the
+  `socket_open` / `socket_p2p` callbacks, the native function `socketOpen`.
+* `psinode-http`: `websocket.rs` (the P2P state, the two kinds of frame,
+  `ConnectionBase for WebSocket`), `send_request.rs` (new: the connector
+  behind `socketOpen`, `HttpClientSocket`, upgrade to a client WebSocket),
+  `server.rs` (`Client`: outgoing connections on the I/O thread; the
+  WebSocket loop in either role; write completions).
+* `psinode`: `peer_manager.rs` (new: C++ `peer_manager.hpp` over the
+  connections the services hand over), `run.rs` (the loop drains it),
+  `http.rs` (the peers are back in the configuration document; the
+  `socketP2P` callback; `/native/admin/rs/sockets`), `settings.rs` (`p2p`
+  no longer reported). The native connector of `psinode-net` is used only
+  by a node without node-local services.
+
+| Step | State | Numbers |
+|---|---|---|
+| reading (notes, plan, C++: XPeers, Socket, websocket, send_request, peer_manager) | done | |
+| hand-over + `socketOpen` + peer manager, compiles | done | |
+| **stopping point 1** (a C++ node dials the Rust node over unix and TCP and is served; `/peers` both ends) | **passed live**: `--peers-parts serve`, run 2: 33 checks, 1 failed, which was the script's (a failed dial after the producer stopped counted as a complaint; fixed) | c1 (unix) and c2 (TCP 127.0.0.1) synced through rs1 and ended on the producer's block 80 with 1,205 rows byte-identical; `GET /peers` on both ends of 4 connections with a Rust node equal to the C++ pair of the same kind; rs4 dials the C++ producer over TCP by name |
+| stopping point 2 (old phases through x-peers; `http` phase `/peers` count) | next | |
+| stopping point 3 (`/connect`, `/disconnect`, reconnect, duplicates) | script written, not run | |
+| stopping point 4 (snapshot to a C++ node that dials in) | script written, not run | |
+| stopping point 5 (robustness of `/p2p`) | not written | |
 
 # Progress of branch `rust-node-snapshot` (T26), as its worker wrote it
 

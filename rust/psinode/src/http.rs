@@ -20,8 +20,9 @@
 //! database from `<prefix>/share/psibase/packages`, as the C++ node
 //! installs them (`initialize_database`).
 //!
-//! The Rust node's own status report is two targets the C++ does not have,
-//! `/native/admin/rs/status` and `/native/admin/rs/state-checksum`
+//! The Rust node's own status report is three targets the C++ does not have,
+//! `/native/admin/rs/status`, `/native/admin/rs/state-checksum` and
+//! `/native/admin/rs/sockets`
 //! (`HttpConfig::extra_get`: looked at after every C++ target, and under
 //! `/native/`, which no service route can take).
 
@@ -42,6 +43,9 @@ use tokio::sync::mpsc;
 /// The Rust node's status targets.
 pub const STATUS_TARGET: &str = "/native/admin/rs/status";
 pub const STATE_CHECKSUM_TARGET: &str = "/native/admin/rs/state-checksum";
+/// How many sockets the node has (the socket set, WebSockets, outgoing
+/// requests): what a test looks at to see that nothing leaks.
+pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
 
 struct LoopExecutor {
     jobs: mpsc::UnboundedSender<Job>,
@@ -62,6 +66,9 @@ pub struct Http {
     server: Option<Server>,
     /// The status report as the loop last wrote it, for the status target.
     status: Rc<RefCell<String>>,
+    /// What the peer connections of the services tell the peer manager
+    /// (`crate::peer_manager`): the `socketP2P` callback fills it.
+    pub p2p_events: crate::peer_manager::Events,
 }
 
 fn log(level: Level, message: &str) {
@@ -112,15 +119,22 @@ impl Http {
                 .into_bytes()
             })
         }));
-        // The document the services read, without the peers: x-admin
-        // gives the peers it finds there to x-peers, which would open the
-        // connections with `socketOpen` (not ported; the node's own
-        // connector has them, `settings.peers`).
-        let mut document = startup.config.clone();
-        document.service = psinode_options::options::AdminOptions::without_peers(&document.service);
+        http.extra_get.push((SOCKETS_TARGET, {
+            Box::new(move |node: &HttpNode| {
+                let (sockets, websockets, clients) = node.socket_counts();
+                format!("{{\"sockets\":{sockets},\"webSockets\":{websockets},\"clients\":{clients}}}").into_bytes()
+            })
+        }));
+        // C++ `node.chain().onSocketP2P(...)` (`main.cpp:2358`): a
+        // WebSocket x-peers made a peer connection goes to the peer
+        // manager.
+        let p2p_events = crate::peer_manager::Events::new();
+        http.socket_p2p = Some(p2p_events.socket_p2p());
+        // The document the services read, as the C++ node writes it: with
+        // the peers, which x-admin gives to x-peers, which dials them.
         let host_config = psibase::HostConfigRow {
             hostVersion: psinode_options::config::host_version(),
-            config: document.to_json_text(),
+            config: startup.config.to_json_text(),
         };
         let node = psinode_http::prepare(
             system,
@@ -140,6 +154,7 @@ impl Http {
             jobs,
             server: None,
             status,
+            p2p_events,
         })
     }
 

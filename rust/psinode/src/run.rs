@@ -12,9 +12,14 @@
 //! runs on other threads (tasks of the runtime's workers, or threads of
 //! its own) and reaches the node only through queues.
 //!
-//! * The **peer link** (`psinode-net`): its connections run on the
-//!   runtime's workers; the loop takes its events and gives it frames
-//!   (`Node::actions`).
+//! * The **peer link**. With node-local services (the usual node) the
+//!   peers are `x-peers`': a peer connection is a WebSocket of the HTTP
+//!   server that the service hands over, and [`crate::peer_manager`] reads
+//!   and writes it for the node (C++ `peer_manager.hpp`). Without them (a
+//!   binary with no `share/psibase/packages`) the node dials its `--peer`s
+//!   itself with `psinode-net`'s connector, whose connections run on the
+//!   runtime's workers. Either way the loop takes the link's events and
+//!   gives it frames (`Node::actions`).
 //! * A [`Subsystem`] is started once the node exists and is given a
 //!   [`NodeHandle`]: a `Send + Clone` handle whose [`NodeHandle::call`]
 //!   runs a closure on the node thread between two events and returns its
@@ -220,8 +225,24 @@ pub fn run_dump(settings: &Settings, path: &Path, dbs: &[u32]) -> Result<(), Str
 }
 
 /// Does what the node queued: frames to the link, peers to close.
-fn drain_actions(node: &mut Node, peers: &PeerManager, sent: &mpsc::UnboundedSender<(PeerId, bool)>) {
+/// `service_peers`: the peers are the services' (`crate::peer_manager`);
+/// otherwise they are the native link's.
+fn drain_actions(
+    node: &mut Node,
+    peers: &PeerManager,
+    service_peers: &mut Option<crate::peer_manager::PeerManager>,
+    sent: &mpsc::UnboundedSender<(PeerId, bool)>,
+) {
     while let Some(action) = node.actions.pop_front() {
+        if let Some(service_peers) = service_peers {
+            match action {
+                Action::Send { peer, frame, notify } => service_peers.async_send(peer, frame, notify),
+                Action::Disconnect { peer } => {
+                    service_peers.close(peer, psinode_native::socket::CloseCode::Error);
+                }
+            }
+            continue;
+        }
         match action {
             Action::Send { peer, frame, notify } => match peers.async_send(peer, frame) {
                 Ok(ticket) => {
@@ -275,8 +296,15 @@ async fn event_loop(
     };
     let (peers, events) = PeerManager::new(config);
     let mut net = RoutingBase::new(peers.clone(), events);
-    for url in &settings.peers {
-        peers.add_url(url).map_err(|e| format!("peer {url}: {e}"))?;
+    // With node-local services the peers are x-peers': x-admin gives it
+    // the `peer` options of the configuration document, it dials them
+    // (`socketOpen`) and takes the ones that dial in (`/p2p`), and hands
+    // each connection to `service_peers`. Without services the node dials
+    // them itself, as before.
+    if http.is_none() {
+        for url in &settings.peers {
+            peers.add_url(url).map_err(|e| format!("peer {url}: {e}"))?;
+        }
     }
 
     // The subsystems, and the queue through which they reach the node.
@@ -302,6 +330,9 @@ async fn event_loop(
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| e.to_string())?;
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<(PeerId, bool)>();
+    let mut service_peers = http
+        .as_ref()
+        .map(|http| crate::peer_manager::PeerManager::new(http.p2p_events.clone(), sent_tx.clone()));
     let mut ticker = tokio::time::interval(Duration::from_secs(settings.status_interval.max(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_line = String::new();
@@ -362,7 +393,26 @@ async fn event_loop(
                 break Exit::Signal;
             }
         }
-        drain_actions(node, &peers, &sent_tx);
+        // What the peers of the services brought (connections, messages,
+        // their ends), until there is nothing more: a message's handling
+        // asks for the connection's next one.
+        let mut step = step;
+        if service_peers.is_some() {
+            loop {
+                drain_actions(node, &peers, &mut service_peers, &sent_tx);
+                match service_peers.as_mut().expect("checked").turn(node) {
+                    Ok(false) => break,
+                    // The services get a turn for what a block left them.
+                    Ok(true) => http_wake = Some(std::time::Instant::now()),
+                    Err(e) => {
+                        if matches!(step, Ok(None)) {
+                            step = Err(e);
+                        }
+                    }
+                }
+            }
+        }
+        drain_actions(node, &peers, &mut service_peers, &sent_tx);
         match step {
             Ok(Some(exit)) => break exit,
             Ok(None) => {}
@@ -387,9 +437,14 @@ async fn event_loop(
     // close (a full queue would hold them until the manager's own limit);
     // the subsystems stop at the same time and may still call the node; and
     // the node waits for neither a peer nor a subsystem beyond the limit.
+    if let Some(service_peers) = &mut service_peers {
+        service_peers.disconnect_all(node, false);
+        log::info!(target: "p2p", "Peer connections: {} made, {} ended", service_peers.stats.connected, service_peers.stats.disconnected);
+    }
     if let Some(http) = &mut http {
         http.stop(SHUTDOWN_LIMIT / 2).await;
     }
+    drop(service_peers);
     {
         let stops = running.into_iter().map(|(_, r)| r.stop()).collect::<Vec<_>>();
         let stopping = async move {
