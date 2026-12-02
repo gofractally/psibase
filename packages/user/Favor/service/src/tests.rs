@@ -11372,7 +11372,13 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, kwh, aud, Quantity::new(five_kwh), Quantity::new(0))
+            .convert(
+                john,
+                kwh,
+                aud,
+                Quantity::new(five_kwh),
+                Quantity::new(creditor_aud),
+            )
             .get()?;
 
         assert_eq!(exp(&chain, john, isabelle, kwh), five_kwh);

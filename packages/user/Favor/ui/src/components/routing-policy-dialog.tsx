@@ -61,7 +61,7 @@ const defaultFees = (assetId?: number): FeeFields => ({
 
     expiresAtSeconds: 0,
     // Off unless the user opts in: by default only people you already know
-    // (a line to them, or a debt to them) can be your next hop.
+    // (a line to them) can be your next hop.
     allowUnknown: false,
 });
 
@@ -474,7 +474,7 @@ export function RoutingPolicyDialog({
                                             children={(field) => (
                                                 <field.SwitchField
                                                     label="Allow unknown next hop"
-                                                    description="If off, you must already have a credit line to them in any currency (limit 0 is enough), or owe them in this one. If on, they can become your creditor without that."
+                                                    description="If off, you must already have a credit line to them in any currency (limit 0 is enough). If on, they can become your creditor without that."
                                                     disabled={locked}
                                                 />
                                             )}

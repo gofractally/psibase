@@ -88,7 +88,7 @@ The payer picks the route of any payment she signs. A repeating payment is diffe
 
 So when the payee runs a series, the first hop must be one of:
 - the payee, whom the payer named when creating the series,
-- an account the payer **knows**: she has a line to them in any asset (even at limit 0) or already owes them in this asset, or
+- an account the payer **knows**: she has a line to them in any asset (even at limit 0), or
 - an account that owes the payer at least the draw, so it only cancels their debt.
 
 This is the same test a forwarder with `allow_unknown` off applies to its next hop. The payer's own run is her own choice of route and has no such limit. The payee's quote only offers starts the chain will accept, so a payer who wants her payee able to collect through a hub should line that hub (limit 0 is enough). A hub that forwards to anyone (`allow_unknown` on) still lets a later hop be chosen by the payee, and `max_spend` remains the ceiling.
@@ -107,11 +107,11 @@ Until a key is set, every route action fails with `routing key is not set`. `dep
 
 ## Path-forward offers
 
-Posted by the **poster** (`st_fwd_ofr` / `st_glb_fwd`): poster is an intermediate; `next_hop` is the next creditor or global. Fees are Stripe-style: `out = in × (1 − percent) − fixed`. The fee is the only price of sitting in the middle: lines carry no interest. A specific offer can be posted before that hop knows the poster; the hop still needs a line or live claim at `path_pay` time. The named next hop must exist. `allow_unknown` (checked at pay time): if off, the poster must already know the next hop (a line to them in any asset, or existing debt to them in this asset); a hop that only unwinds a reverse claim is allowed without that. If on, anyone who lined the poster can become their creditor. `st_fwd_unk` is a flag-only update without re-posting fees.
+Posted by the **poster** (`st_fwd_ofr` / `st_glb_fwd`): poster is an intermediate; `next_hop` is the next creditor or global. Fees are Stripe-style: `out = in × (1 − percent) − fixed`. The fee is the only price of sitting in the middle: lines carry no interest. A specific offer can be posted before that hop knows the poster; the hop still needs a line or live claim at `path_pay` time. The named next hop must exist. `allow_unknown` (checked at pay time): if off, the poster must already know the next hop (a line to them in any asset, even at 0); a hop that only unwinds a reverse claim is allowed without that. If on, anyone who lined the poster can become their creditor. `st_fwd_unk` is a flag-only update without re-posting fees.
 
 ## Claim offers
 
-One table, `side` in the primary key (`1` buy, `2` sell). Spread ppm is signed (`10_000` = 1%). **Buy:** positive haircuts the seller, negative is a premium the buyer pays. **Sell:** positive is the seller’s profit (`+10_000` = 1% over face), negative is a discount. The debtor must know the buyer (a line to them in any asset, or a live claim in this asset) when the take creates new exposure. New exposure requires the buyer’s credit line to the debtor and is capped like a path hop (reverse claim + headroom). That line’s depleting budget is spent only on **new_draw**; a take that only unwinds a reverse claim needs no buyer line. The offer itself has a separate face budget, spent on every take and left at 0 so it can be topped up. The line is who and how much new exposure.
+One table, `side` in the primary key (`1` buy, `2` sell). Spread ppm is signed (`10_000` = 1%). **Buy:** positive haircuts the seller, negative is a premium the buyer pays. **Sell:** positive is the seller’s profit (`+10_000` = 1% over face), negative is a discount. The debtor must know the buyer (a line to them in any asset) when the take creates new exposure. New exposure requires the buyer’s credit line to the debtor and is capped like a path hop (reverse claim + headroom). That line’s depleting budget is spent only on **new_draw**; a take that only unwinds a reverse claim needs no buyer line. The offer itself has a separate face budget, spent on every take and left at 0 so it can be topped up. The line is who and how much new exposure.
 
 - **Buy** (`st_buy_clm` / `st_glb_buy`): poster’s bid. Taker calls `sell_claim`.
 - **Sell** (`st_sell_clm` / `st_glb_sell`): poster’s ask. Taker calls `buy_claim`.
