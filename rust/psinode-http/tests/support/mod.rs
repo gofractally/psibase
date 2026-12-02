@@ -30,7 +30,7 @@ pub const ROOT: &str = "psibase.localhost";
 pub fn prefix() -> Option<PathBuf> {
     let prefix = std::env::var_os("PSINODE_HTTP_PREFIX")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/Users/dlarimer/psibase-tokens2-build"));
+        .unwrap_or_else(|| PathBuf::from("/Users/dlarimer/psibase-cpp-reference"));
     prefix
         .join("share/psibase/packages/index.json")
         .exists()

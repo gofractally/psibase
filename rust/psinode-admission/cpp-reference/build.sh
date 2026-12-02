@@ -57,7 +57,7 @@ mkdir -p "$out"
 : "${CXX:=clang++}"
 : "${PSIZAM_DIR:=/Users/dlarimer/psizam-jit2-nan}"
 : "${PSIBASE_DEPS:=/Users/dlarimer/psibase-tokens2/external}"
-: "${SIMDJSON_INC:=/Users/dlarimer/psibase-tokens2-build/_deps/simdjson-src/include}"
+: "${SIMDJSON_INC:=/Users/dlarimer/psibase-cpp-reference/_deps/simdjson-src/include}"
 : "${BREW_INC:=/opt/homebrew/include}"
 : "${OPENSSL_INC:=/opt/homebrew/opt/openssl@3/include}"
 

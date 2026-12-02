@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinode-rs-storage-cap1 \
-//! PSINODE_CPP_BUILD=/Users/dlarimer/psibase-tokens2-build \
+//! PSINODE_CPP_BUILD=/Users/dlarimer/psibase-cpp-reference \
 //!   cargo test -p psinode-native --test cpp_database -- --nocapture
 //! ```
 //!

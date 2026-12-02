@@ -6,7 +6,7 @@ The message types and their framing (task T05) are described in
 ## The peer link (task T15 of `doc/rust-node-port-plan.md`)
 
 "Verified" below means checked against a running C++ `psinode` 0.29.0
-(`/Users/dlarimer/psibase-tokens2-build`, run in place, never written to) or
+(`/Users/dlarimer/psibase-cpp-reference`, run in place, never written to) or
 against bytes it produced. Where something rests only on reading the C++
 sources or on Rust tests against a scripted peer, it says so.
 
@@ -35,7 +35,7 @@ perl -e 'alarm 600; exec @ARGV' cargo clippy --no-deps -p psinode-net --all-targ
 # Live, against C++ nodes booted from an existing build (about 4 minutes).
 # Needs ws-relay: cargo build -p psinode-difftest
 perl -e 'alarm 570; exec @ARGV' python3 psinode-net/live/p2p_live.py \
-      --build /Users/dlarimer/psibase-tokens2-build --time-limit 540
+      --build /Users/dlarimer/psibase-cpp-reference --time-limit 540
 ```
 
 The live script makes a new `/tmp/psinode-rs-p2p-*` directory for

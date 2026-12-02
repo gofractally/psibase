@@ -6,7 +6,7 @@ and is described in a section of `../psinode-native/NOTES.md`; this file is
 T19 and the differential results of both.
 
 "Verified" means compared with the C++ `psinode` 0.29.0 of
-`/Users/dlarimer/psibase-tokens2-build`, run in place and never written to.
+`/Users/dlarimer/psibase-cpp-reference`, run in place and never written to.
 Everything ran on arm64 macOS, rustc 1.100.0, 2026-12-02.
 
 ## Result in one paragraph
@@ -217,7 +217,7 @@ cd rust/psinode-vm && cargo build --offline -p psinode-http     # the Rust node
 S=$(mktemp -d /tmp/psinode-rs-http-XXXXXX)
 # from the repository root
 perl -e 'alarm 1750; exec @ARGV' python3 rust/psinode-difftest/capture/capture_chain.py \
-    --build /Users/dlarimer/psibase-tokens2-build --out $S/cap/out --work $S/cap/work --keep \
+    --build /Users/dlarimer/psibase-cpp-reference --out $S/cap/out --work $S/cap/work --keep \
     --scenario single --time-limit 1650 --follow-seconds 5 --transfers 4 --no-conformance \
     --loop-service --follower-hook rust/psinode-http/live/http_diff.py \
     --tools <dir of p2p-tap and ws-relay> --state-dump <state-dump.wasm>
@@ -229,7 +229,7 @@ PSINODE_HTTP_LIVE=1 perl -e 'alarm 1500; exec @ARGV' \
 # sections: PSINODE_HTTP_SECTIONS=corpus,transactions,watchdog,websocket,limits,timeouts
 
 # the node-local databases (after the capture: the follower is stopped)
-perl -e 'alarm 200; exec @ARGV' /Users/dlarimer/psibase-tokens2-build/psitest <state-dump.wasm> \
+perl -e 'alarm 200; exec @ARGV' /Users/dlarimer/psibase-cpp-reference/psitest <state-dump.wasm> \
     $S/cap/work/single/1 $S/cap/out/single/b.local.statedump 1 64 65
 python3 rust/psinode-http/live/compare_subjective.py \
     $S/cap/out/single/b.local.statedump $S/cap/out/single/rust.subjective.dump.end

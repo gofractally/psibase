@@ -33,10 +33,10 @@ mkdir -p "$out"
 : "${CXX:=clang++}"
 : "${PSIZAM_DIR:=/Users/dlarimer/psizam-jit2-nan}"
 : "${PSIBASE_DEPS:=/Users/dlarimer/psibase-tokens2/external}"
-: "${SIMDJSON_INC:=/Users/dlarimer/psibase-tokens2-build/_deps/simdjson-src/include}"
+: "${SIMDJSON_INC:=/Users/dlarimer/psibase-cpp-reference/_deps/simdjson-src/include}"
 : "${BREW_INC:=/opt/homebrew/include}"
 : "${OPENSSL_INC:=/opt/homebrew/opt/openssl@3/include}"
-: "${SHIM_LIB:=/Users/dlarimer/psibase-tokens2-build/native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a}"
+: "${SHIM_LIB:=/Users/dlarimer/psibase-cpp-reference/native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a}"
 
 pinned="$(sed -n '/FetchContent_Declare(psizam/,/)/p' "$root/cmake/PsibaseDependencies.cmake" |
    sed -n 's/.*GIT_TAG \([0-9a-f]*\).*/\1/p')"

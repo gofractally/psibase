@@ -4,7 +4,7 @@ Status: plan only. Nothing here has been built or run. It was written by reading
 the tree at `bytemaster/head` (commit `6e2099fdc`), the pinned psizam checkout
 (`412cf0b0`, found at `/Users/dlarimer/psibase-tokens2/external/psizam`) and the
 PSIO key specification. The existing build tree at
-`/Users/dlarimer/psibase-tokens2-build` was built from the same commit
+`/Users/dlarimer/psibase-cpp-reference` was built from the same commit
 (`6e2099fdc`, with uncommitted changes to the Supervisor UI only), so its
 `psinode`, `psitest` and `psibase` binaries are the reference implementation of
 exactly what is described here.
@@ -2144,14 +2144,14 @@ Reuse the existing build; do not rebuild for fixtures.
 
 | Thing | Path |
 |---|---|
-| `psinode` 0.29.0, wasmtime engine | `/Users/dlarimer/psibase-tokens2-build/psinode` |
-| `psitest` | `/Users/dlarimer/psibase-tokens2-build/psitest` |
-| `psibase` CLI, `cargo-psibase` | `/Users/dlarimer/psibase-tokens2-build/rust/release/{psibase,cargo-psibase}` |
-| Packages (`.psi`) and `index.json` | `/Users/dlarimer/psibase-tokens2-build/share/psibase/packages/` |
-| Snapshot tools (wasm) | `/Users/dlarimer/psibase-tokens2-build/share/psibase/wasm/psibase-{create,load}-snapshot.wasm` |
-| Config template | `/Users/dlarimer/psibase-tokens2-build/share/psibase/config.in` |
-| Service wasms, test wasms, schemas | `/Users/dlarimer/psibase-tokens2-build/*.wasm`, `*-test.wasm`, `*-schema.json` |
-| Native test executables | `/Users/dlarimer/psibase-tokens2-build/native/libraries/net/test/test_*`, `psibase-common-tests`, `psibase-psio-tests` |
+| `psinode` 0.29.0, wasmtime engine | `/Users/dlarimer/psibase-cpp-reference/psinode` |
+| `psitest` | `/Users/dlarimer/psibase-cpp-reference/psitest` |
+| `psibase` CLI, `cargo-psibase` | `/Users/dlarimer/psibase-cpp-reference/rust/release/{psibase,cargo-psibase}` |
+| Packages (`.psi`) and `index.json` | `/Users/dlarimer/psibase-cpp-reference/share/psibase/packages/` |
+| Snapshot tools (wasm) | `/Users/dlarimer/psibase-cpp-reference/share/psibase/wasm/psibase-{create,load}-snapshot.wasm` |
+| Config template | `/Users/dlarimer/psibase-cpp-reference/share/psibase/config.in` |
+| Service wasms, test wasms, schemas | `/Users/dlarimer/psibase-cpp-reference/*.wasm`, `*-test.wasm`, `*-schema.json` |
+| Native test executables | `/Users/dlarimer/psibase-cpp-reference/native/libraries/net/test/test_*`, `psibase-common-tests`, `psibase-psio-tests` |
 | Source it was built from | `/Users/dlarimer/psibase-tokens2` at `6e2099fdc`; dependencies under its `external/` (`psio` `88cc025`, `psitri` `72b9e71`, `psizam` `412cf0b`) |
 
 The build tree is read-only for this work: copy `share/psibase` if a tool wants

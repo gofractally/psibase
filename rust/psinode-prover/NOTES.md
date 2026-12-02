@@ -4,7 +4,7 @@ Task T21 of `doc/rust-node-port-plan.md` (provers and keys). This file says
 what exists, the formats and rules with their C++ sources, how to rerun the
 checks, what was compared with the C++ and how, what differs, and what was
 not verified. "Verified" always means "compared with what the reference
-binaries did" (`/Users/dlarimer/psibase-tokens2-build`: `psinode` 0.29.0,
+binaries did" (`/Users/dlarimer/psibase-cpp-reference`: `psinode` 0.29.0,
 `rust/release/psibase`), run in place and never written to.
 
 ## What exists
@@ -173,7 +173,7 @@ PSINODE_PROVER_SOFTHSM_MODULE=/opt/homebrew/lib/softhsm/libsofthsm2.so \
 # (`softhsm2-util`, libsofthsm2.so) for the parts that use them.
 cargo build -p psinode-prover --features pkcs11 -p psinode-difftest
 perl -e 'alarm 880; exec @ARGV' python3 psinode-prover/capture/prover_check.py \
-    --build /Users/dlarimer/psibase-tokens2-build --out /tmp/psinode-rs-prover-out
+    --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-prover-out
 
 # Refresh the stored fixtures from that run:
 cp /tmp/psinode-rs-prover-out/{keys.json,prover-check.json} psinode-prover/fixtures/

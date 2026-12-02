@@ -417,7 +417,7 @@ the reason. "Scopes" are `module` (`admitNativeModule`), `service`
 | (b) spec testsuite `51279a9d`, all module binaries | 6,718 | module, service | 13,436 | 1,708 | 0 | 0 |
 | (a) + (b) + probes, every member at its ceiling | 14,988 | module, service | 29,976 | 4,276 | 0 | 0 |
 | the 4 service modules in `libraries/psibase/native/tests` | 4 | all three | 12 | 10 | 0 | 0 |
-| (c) every `.wasm` under `/Users/dlarimer/psibase-tokens2-build` (475 files, the copies of corpus (a) excluded) and psizam's `tests/fuzz` (879 files), 1,000 distinct | 1,000 | all three | 3,000 | 855 | 0 | 0 |
+| (c) every `.wasm` under `/Users/dlarimer/psibase-cpp-reference` (475 files, the copies of corpus (a) excluded) and psizam's `tests/fuzz` (879 files), 1,000 distinct | 1,000 | all three | 3,000 | 855 | 0 | 0 |
 | (d) limit probes (section 7) | 205 | module, service | 410 | 230 | 0 | 0 |
 | (d) mutations: 14 of each of 14,990 seeds ((a), (b), repo modules, small probes) | 209,860 | module, service | 419,720 | 11,610 | 0 | 0 |
 | (d) mutations: 48 of each of the 1,000 modules of (c) | 48,000 | module, local | 96,000 | 6,744 | 0 | 0 |
@@ -517,7 +517,7 @@ SANITIZE=1 SANITIZE_SKIP=enum perl -e 'alarm 900; exec @ARGV' cpp-reference/buil
 # live comparison against the C++ tool; add PSINODE_ADMISSION_RECORD=1 to
 # rewrite tests/data/recorded from what the C++ says
 PSINODE_ADMISSION_REFERENCE=$PWD/cpp-reference/build/admission-reference \
-PSINODE_ADMISSION_MODULES=/Users/dlarimer/psibase-tokens2-build:/Users/dlarimer/psizam-jit2-nan/tests/fuzz \
+PSINODE_ADMISSION_MODULES=/Users/dlarimer/psibase-cpp-reference:/Users/dlarimer/psizam-jit2-nan/tests/fuzz \
   perl -e 'alarm 1500; exec @ARGV' \
   cargo test --release -p psinode-admission --test differential -- --ignored live_ --nocapture
 

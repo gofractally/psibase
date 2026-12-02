@@ -374,3 +374,12 @@ execution thread; a configuration change through x-admin is not applied;
 subjective state not compared with a C++ node's. `NOTES.md`, "What the
 next tasks need", has T23, T20 and T26 (what the merge of
 `rust-node-snapshot` will touch).
+
+# Progress (frozen C++ reference; merge of `rust-node-snapshot`)
+
+Started from `5efda97e1` (accepted; `rust-node` on GitHub is that commit).
+
+| # | Step | State |
+|---|---|---|
+| F1 | every script default and NOTES.md names `/Users/dlarimer/psibase-cpp-reference` instead of the live build tree; fixtures that read the tree re-recorded; offline tests of both workspaces | done. 20 files changed path (the five recorded fixture files that *mention* the live tree as where they were recorded are left as records). `psinode-http/tests/data/recorded-unbooted.json` re-recorded against the frozen copy: 4 of 413 exchanges changed (x-admin's `/`, `/` as a browser, `/index.html`, `/common/common-lib.js`: the rebuilt XAdmin package). No other test reads the tree. `psinode --help` of the frozen copy equals the fixture. `cargo test --offline --no-fail-fast`: `rust/` (the seven node crates) 159 passed, 0 failed, 12 ignored; node workspace (`--workspace`) 138 passed, 0 failed, 1 ignored. Missing from the frozen copy: `rust/release/cargo-psibase`, `_deps/simdjson-src/include`, `native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a`, `native/libraries/net/test/`, `share/psibase/services` (none used by the gate, the HTTP differential or the option check; the two `cpp-reference/build.sh` need the second and third) |
+| F2 | merge `rust-node-snapshot` (`6782456b2`); the load-snapshot tool on the current option code; offline tests incl. its 8; `sync_live.py` snapshot, snapshot-cluster, single | not started |

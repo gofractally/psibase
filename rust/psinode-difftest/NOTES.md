@@ -7,7 +7,7 @@ C++ looks odd, and what was not verified. "Verified" below always means
 "checked against bytes, ids or signatures produced by the C++ binaries"; where
 something is only self-consistent Rust, it says so.
 
-Reference binaries: `/Users/dlarimer/psibase-tokens2-build` (`psinode`,
+Reference binaries: `/Users/dlarimer/psibase-cpp-reference` (`psinode`,
 `psitest`, `rust/release/psibase`, `share/psibase/packages`). They were run in
 place and never written to. The plan says this tree was built from
 `6e2099fdc`; that could not be confirmed from the tree itself (the source
@@ -54,10 +54,10 @@ cargo build -p psinode-difftest
 cargo build --manifest-path psinode-difftest/state-dump/Cargo.toml \
       --target wasm32-wasip1 --release
 perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
-      --build /Users/dlarimer/psibase-tokens2-build --out /tmp/psinode-rs-fixtures-full \
+      --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-fixtures-full \
       --scenario cluster --time-limit 820
 perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
-      --build /Users/dlarimer/psibase-tokens2-build --out /tmp/psinode-rs-fixtures-full \
+      --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-fixtures-full \
       --scenario single --time-limit 820 --follow-seconds 170
 
 # 3. The tests, against the full capture as well:
@@ -66,11 +66,11 @@ PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
 
 # 4. Regenerate the stored fixtures from a full capture:
 rm -rf psinode-difftest/fixtures/single psinode-difftest/fixtures/cluster
-python3 psinode-difftest/capture/capture_chain.py --build /Users/dlarimer/psibase-tokens2-build \
+python3 psinode-difftest/capture/capture_chain.py --build /Users/dlarimer/psibase-cpp-reference \
       --out /tmp/psinode-rs-fixtures-full --reduce psinode-difftest/fixtures --reduce-only
 
 # 5. The psibase crate's own tests (its schema tests read the packages of a build):
-PSIBASE_DATADIR=/Users/dlarimer/psibase-tokens2-build/share/psibase \
+PSIBASE_DATADIR=/Users/dlarimer/psibase-cpp-reference/share/psibase \
   perl -e 'alarm 1500; exec @ARGV' cargo test -p psibase
 ```
 

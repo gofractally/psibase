@@ -26,7 +26,7 @@ process is killed by PID when the script ends, however it ends. Run it
 under a time limit as well:
 
   perl -e 'alarm 900; exec @ARGV' python3 psinode-net/live/p2p_live.py \\
-        --build /Users/dlarimer/psibase-tokens2-build
+        --build /Users/dlarimer/psibase-cpp-reference
 """
 import argparse
 import json

@@ -1083,7 +1083,7 @@ def main():
     parser.add_argument('--capture')
     parser.add_argument('--record-unbooted', metavar='FILE',
                         help='instead: record the answers of a C++ node without a chain (see record_unbooted)')
-    parser.add_argument('--build', default='/Users/dlarimer/psibase-tokens2-build')
+    parser.add_argument('--build', default='/Users/dlarimer/psibase-cpp-reference')
     parser.add_argument('--time-limit', type=int, default=1400)
     args = parser.parse_args()
     if not os.environ.get('PSINODE_HTTP_LIVE'):

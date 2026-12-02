@@ -24,7 +24,7 @@ Everything is in a new /tmp/psinode-rs-prover-* directory; nodes listen on
 unix sockets in it; every child is killed by PID at the end.
 
   perl -e 'alarm 590; exec @ARGV' python3 psinode-config/capture/log_capture.py \\
-      --build /Users/dlarimer/psibase-tokens2-build --out /tmp/psinode-rs-prover-logs \\
+      --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-prover-logs \\
       --reduce psinode-config/fixtures/log
 """
 import argparse

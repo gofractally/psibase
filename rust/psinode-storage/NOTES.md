@@ -3,7 +3,7 @@
 Tasks T03 (storage adapter) and T08 (database layer) of
 `doc/rust-node-port-plan.md`. This file covers both crates. "Verified" means
 checked against bytes written or read by the C++ binaries of
-`/Users/dlarimer/psibase-tokens2-build` (run in place, never written to);
+`/Users/dlarimer/psibase-cpp-reference` (run in place, never written to);
 where something is only Rust against a Rust model, it says so.
 
 ## What exists
@@ -130,13 +130,13 @@ cargo build -p psinode-difftest
 cargo build --manifest-path psinode-difftest/state-dump/Cargo.toml --target wasm32-wasip1 --release
 C=/tmp/psinode-rs-storage-cap1
 perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
-    --build /Users/dlarimer/psibase-tokens2-build --out $C/out --work $C/work --keep \
+    --build /Users/dlarimer/psibase-cpp-reference --out $C/out --work $C/work --keep \
     --scenario single --time-limit 820 --follow-seconds 20
 # every database of both nodes, one file each (one psitest run cannot hold them all;
 # psitest needs absolute paths):
 W=$PWD/psinode-difftest/state-dump/target/wasm32-wasip1/release/state-dump.wasm
 for n in a 1; do for d in 0 1 2 3 4 5 64 65; do
-  perl -e 'alarm 100; exec @ARGV' /Users/dlarimer/psibase-tokens2-build/psitest \
+  perl -e 'alarm 100; exec @ARGV' /Users/dlarimer/psibase-cpp-reference/psitest \
       $W $C/work/single/$n $C/out/single/$n.db$d.statedump $d
 done; done
 ```
@@ -273,7 +273,7 @@ perl -e 'alarm 900; exec @ARGV' cargo clippy --offline --no-deps --all-targets -
 # with the full capture, the kept C++ node directories and the C++ psitest
 PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
 PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinode-rs-storage-cap1 \
-PSINODE_CPP_BUILD=/Users/dlarimer/psibase-tokens2-build \
+PSINODE_CPP_BUILD=/Users/dlarimer/psibase-cpp-reference \
   perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-storage -p psinode-native -- --nocapture
 ```
 

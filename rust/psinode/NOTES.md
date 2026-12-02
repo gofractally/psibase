@@ -15,8 +15,21 @@ database's `../psinode-native/NOTES.md`, the peer link's
 `../psinode-net/NOTES.md`.
 
 "Verified" means compared with the C++ `psinode` 0.29.0 of
-`/Users/dlarimer/psibase-tokens2-build` (run in place, never written to),
-live or through recordings of what it did. Where something rests only on
+`/Users/dlarimer/psibase-cpp-reference` (run in place, never written to),
+live or through recordings of what it did. **That directory is a frozen
+copy** of the build tree `/Users/dlarimer/psibase-cpp-reference`, taken
+2026-12-02 14:48 (`REFERENCE.txt` in it; its `psinode` was built 12:18 that
+day). Every result in this document dated before that was obtained against
+the live tree as it was at the time of the run, which other sessions were
+rebuilding (twice a rebuild changed a result: the notes say where); the
+path is written as the frozen copy throughout because that is what to use
+now. The frozen copy lacks `rust/release/cargo-psibase`,
+`_deps/simdjson-src/include` and `native/external/psizam-wasmtime/cargo/
+release/libpsizam_wasmtime_shim.a` (the two `cpp-reference/build.sh` of
+`psinode-admission` and `psinode-vm` need the last two to rebuild their
+C++ reference tools), `native/libraries/net/test/` (the C++ consensus
+tests) and `share/psibase/services`; nothing the live gate, the HTTP
+differential or the option check uses is missing. Where something rests only on
 reading the C++ sources it says so. Everything ran on arm64 macOS, rustc
 1.100.0, one machine, nodes on unix sockets. `PROGRESS.md` has the order in
 which things were done and every run.
@@ -110,7 +123,7 @@ cargo build --offline -p psinode-difftest --bins
 # directory. state-dump.wasm is built as ../psinode-difftest/NOTES.md says
 # (I used the copy another worktree of this commit had built). ----
 SD=<...>/psinode-difftest/state-dump/target/wasm32-wasip1/release/state-dump.wasm
-B=/Users/dlarimer/psibase-tokens2-build
+B=/Users/dlarimer/psibase-cpp-reference
 L="python3 rust/psinode/live/sync_live.py --build $B --state-dump $SD --time-limit 1450"
 perl -e 'alarm 1500; exec @ARGV' $L --phase single  --no-through
 perl -e 'alarm 1500; exec @ARGV' $L --phase bad
