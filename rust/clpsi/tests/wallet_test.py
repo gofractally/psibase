@@ -1454,6 +1454,27 @@ def c13_sub_accounts(alice):
     check('The sub-account spare holds 1.5 PSI' in parts[1], 'n makes one (a form)')
 
 
+def c13b_custody(alice, bob):
+    print('C13b: what a custodian would do with a deposit, and what it holds: one read of the wallet\'s plugin')
+    # alice offered type 40 in C13 (settings 24: kept at zero, leaves in part; deposits do NOT land unasked).
+    terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 40})
+    check(terms['takes_deposits'] is False and terms['withdrawable'] is True and terms['whole_only'] is False
+          and terms['opened'] is False and terms['held'] == '0.0000' and terms['block'] > 0,
+          'custody(alice, 40) for bob: the offer\'s terms, nothing opened, nothing held, read at block %d' % terms['block'])
+    # An offer that takes deposits (18: they land, and leave in part), read by bob no earlier than its block.
+    receipt, block = alice.call_applied('tokens2', 'set_offer', {'token': 1, 'kind': 41, 'settings': 18})
+    terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 41}, at_least=block)
+    check(terms['takes_deposits'] is True and terms['withdrawable'] is True and terms['whole_only'] is False and terms['opened'] is False
+          and terms['block'] >= block > 0, 'an offer that takes deposits is said so, as of its block or later (%d >= %d)' % (terms['block'], block))
+    terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 42})
+    check(not terms['takes_deposits'] and not terms['withdrawable'] and not terms['opened'] and terms['held'] == '0.0000',
+          'no offer and no escrow: nothing can be deposited there and nothing is held')
+    refused = bob.clpsi('call', 'tokens2', 'custody', json.dumps({'token': 1, 'custodian': 'alice', 'kind': 2}), ok=False)
+    check(refused.returncode != 0 and 'not a type a custodian holds deposits under' in refused.stderr, 'a type of the service\'s own is refused in words')
+    refused = bob.clpsi('call', 'tokens2', 'custody', json.dumps({'token': 1, 'custodian': 'bob', 'kind': 40}), ok=False)
+    check(refused.returncode != 0 and 'not its own custodian' in refused.stderr, 'and so is the user as their own custodian')
+
+
 def c14_contract(alice):
     print('C14: the contract has a version; additions are trailing optionals; a module of another version is refused in words')
     dev = alice.dev
@@ -1979,6 +2000,7 @@ def main():
         c11_fuel(alice, bob)
         c12_navigation(alice)
         c13_sub_accounts(alice)
+        c13b_custody(alice, bob)
         c14_contract(alice)
         c15_resources(alice)
         c16_block_tags(alice)

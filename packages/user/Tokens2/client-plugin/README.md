@@ -74,7 +74,12 @@ clpsi --dev tokens2=<dir> call tokens2 balances '{"page":{"first":10}}'
 
 Reads: `summary`, `balances`, `waiting`, `held_for_me`, `token`,
 `find_token`, `owned_tokens` (a table kept current), `history`,
-`permissions`, `requests`, `symbols`, `symbol_price`. Commands: `send`,
+`permissions`, `requests`, `symbols`, `symbol_price`, `custody` (what a
+custodian would do with the user's deposit under one of its types, and what
+it holds for them there: one stamped read; the legacy plugin's
+`queries.custody`, with the same query and the same reading of the answer,
+`logic::custody_query` / `custody_from_json`; for the wallet's own view).
+Commands: `send`,
 `accept`, `decline`, `cancel`, `withdraw`, `deposit`, `deposit_for`, `burn`,
 `set_token_state`; the issuer's `create`, `accept_ownership`, `mint`,
 `recall`, `set_flag`, `set_icon`, `remove_icon`, `buy_symbol`, `name_token`,
