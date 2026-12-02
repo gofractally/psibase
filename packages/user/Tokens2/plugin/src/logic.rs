@@ -263,6 +263,29 @@ pub fn list_page_query(user: &str, which: List, first: u32, after: &str) -> Resu
     Ok(format!("query {{ {} headBlock }}", list(which, &user, page_size(first), Some(after))))
 }
 
+/// A page of what `trustee` holds for `user` within ONE token: `first`
+/// rows after `after` (a cursor [`held_through`] gave, or the last row's
+/// key of the page before; empty: from the start). These are the escrows
+/// with rows of their own; an account's own pockets are the ones it holds
+/// for itself (`trustee` = `user`). With it, the block the page is read
+/// at. The same shape as [`list_page_query`] gives for
+/// [`List::HeldForMe`]: read the answer with [`list_page_from_json`].
+pub fn held_for_me_within_query(user: &str, token: u32, trustee: &str, first: u32, after: &str) -> Result<String> {
+    let user = account(user)?;
+    let trustee = account(trustee)?;
+    let plain = |b: u8| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-' || b == b'/';
+    if after.len() > 80 || !after.bytes().all(plain) {
+        return Err(ErrorType::BadCursor(after.to_string()));
+    }
+    let after = if after.is_empty() { String::new() } else { format!(", after: \"{after}\"") };
+    Ok(format!(
+        "query {{ heldForMe(user: \"{user}\", tokenId: {token}, trustee: \"{trustee}\", first: {}{after}) \
+         {{ edges {{ node {{ {} token {{ {TOKEN_FIELDS} }} }} }} pageInfo {{ hasNextPage }} }} headBlock }}",
+        page_size(first),
+        List::HeldForMe.fields()
+    ))
+}
+
 /// The user's record for one token, by its key, with the token.
 pub fn holding_query(user: &str, token: u32) -> Result<String> {
     let user = account(user)?;
