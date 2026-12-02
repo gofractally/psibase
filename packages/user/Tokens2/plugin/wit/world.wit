@@ -153,6 +153,13 @@ interface types {
         /// What others hold for the user, other than waiting transfers:
         /// `account` is the user.
         held-for-me: list<held>,
+        /// Whether the user has more of each list than is here. A wallet
+        /// is started with the first 100 rows of each list, in the order
+        /// of the list's key (the token's number first); what is past
+        /// them is neither listed here nor counted.
+        more-balances: bool,
+        more-pending: bool,
+        more-held: bool,
     }
 
     /// A live view: `state` is opaque and is handed back to `apply`

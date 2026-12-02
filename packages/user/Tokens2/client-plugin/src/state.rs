@@ -243,16 +243,9 @@ async fn publish(block: u32) -> Result<()> {
     }) else {
         return Ok(());
     };
-    let old = old.unwrap_or_else(|| WalletData {
-        user: new.user.clone(),
-        block: 0,
-        since: 0,
-        moves: 0,
-        tokens: vec![],
-        balances: vec![],
-        pending: vec![],
-        held_for_me: vec![],
-    });
+    // Nothing shown yet: an empty wallet of the same user. (The rest by
+    // default, so that a member added to the record needs nothing here.)
+    let old = old.unwrap_or_else(|| WalletData { user: new.user.clone(), ..WalletData::default() });
     let tokens = |data: &WalletData| keyed(data.tokens.iter().map(|t| Token { id: t.id, info: token_info(t) }));
     let (batch, tokens_changed, _) = changes(Batch::new(), &tokens(&old), &tokens(&new));
     let balances = |data: &WalletData| keyed(data.balances.iter().map(balance_row));

@@ -87,7 +87,7 @@ const watchPage = (p, page) => {
     page.on("request", (r) => {
         if (r.method() !== "POST" || !r.url().includes("/graphql")) return;
         const body = r.postData() ?? "";
-        if (/\b(wallet|publicView)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
+        if (/\b(holdings|heldForMe|waitingForMe|waitingFromMe)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
     });
     page.on("response", (r) => {
         if (r.status() >= 400)
@@ -491,7 +491,9 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
     const q = readQuery(out[1]);
     if (!q || q.service !== TOKENS2 || q.target !== "/graphql")
         throw new Error("the second message is not one query to tokens2: " + describeFrames(sock));
-    if (!q.body.includes(`wallet(user: "${A}"`)) throw new Error("the query is not A's wallet: " + q.body.slice(0, 120));
+    // The wallet: the first page of each of A's four lists, in one query.
+    for (const list of ["holdings", "heldForMe", "waitingForMe", "waitingFromMe"])
+        if (!q.body.includes(`${list}(user: "${A}", first: 100)`)) throw new Error(`the query does not ask for A's ${list}: ` + q.body.slice(0, 160));
     if (q.body.includes(readToken(out[0]))) throw new Error("the query carries the token");
     // The node's answer (a packed QueryResult: [u32 14], the size of its
     // fixed part, then sub, block, status and where the body is, 14 bytes
@@ -1544,9 +1546,11 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     for (const secret of [B, A, "lunch on friday", amount(bal.b)])
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
-    const w = await askService(`{ wallet(user: "${B}") { balances { tokenId amount } } }`);
+    const w = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`);
     const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
-    for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
+    for (const r of [w, h]) if (/"own"|"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
+    // And it is refused for what it asks, not for how it is written.
+    if (!/permission denied/.test(w.body)) throw new Error("the wallet query was not refused as private: " + w.body.slice(0, 200));
     const where = new URL(page.url());
     await context.close();
     return `page is ${where.host}${where.pathname}; wallet query -> ${w.status} ${w.body.slice(0, 90)}; history query -> ${h.status}`;
@@ -1561,8 +1565,9 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
     const text = await page.locator("body").innerText();
     for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
         if (text.includes(secret)) throw new Error(`after signing out the page shows "${secret}"`);
-    const r = await askService(`{ wallet(user: "${B}") { balances { tokenId amount } } }`, await b.context.cookies(`${APP}/`));
-    if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
+    const r = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`, await b.context.cookies(`${APP}/`));
+    if (/"own"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
+    if (!/permission denied/.test(r.body)) throw new Error("the wallet query was not refused as private: " + r.body.slice(0, 200));
     const where = new URL(page.url());
     return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;
 });

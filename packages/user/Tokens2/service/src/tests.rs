@@ -605,3 +605,176 @@ fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(chain: psibase
     );
     Ok(())
 }
+
+/// An account's lists are connections: read a page at a time, forward
+/// (`first`, `after`) and back (`last`, `before`), in the order of the
+/// list's key with the token first, each row with its token, a cursor a
+/// row's key, and one token's rows by themselves a range of the same key.
+/// The account's own only.
+#[psibase::test_case(packages("Tokens2"))]
+fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let mut tokens = Vec::new();
+    for precision in [2u8, 0, 4] {
+        let token = a.create(Precision::new(precision).unwrap(), 1_000_000.into()).get()?;
+        let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+        own(&chain, alice, nft_id)?;
+        a.mint(token, 10_000.into(), "".into()).get()?;
+        tokens.push(token);
+    }
+    // Four transfers wait for bob, who has said nothing about any token:
+    // two of the first token, one of each of the others.
+    let send = |token: u32, amount: u64, memo: &str| {
+        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
+    };
+    send(tokens[0], 11, "one")?;
+    send(tokens[0], 12, "two")?;
+    send(tokens[1], 21, "three")?;
+    send(tokens[2], 31, "four")?;
+    // And alice holds something for him under a tag, which has a row of
+    // its own.
+    let tag = "000000000000000000000000000000a7";
+    let kept = Address { trustee: alice, beneficiary: bob, kind: 16, tag: tag.into() };
+    a.transfer(tokens[1], Address::own(alice), kept, 5.into(), Memo::new("kept".into()).unwrap(), vec![], false).get()?;
+    chain.finish_block();
+
+    let ask = |user: AccountNumber, query: &str| -> serde_json::Value {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        chain.graphql_auth(Wrapper::SERVICE, &format!("query {{ {query} }}"), &login).unwrap()
+    };
+    let list = |user: AccountNumber, field: &str, args: &str| -> serde_json::Value {
+        let reply = ask(
+            user,
+            &format!(
+                "{field}(user: \"{user}\"{args}) {{ edges {{ cursor node {{ tokenId trustee beneficiary kind tag amount memo \
+                 token {{ id precision }} }} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }}"
+            ),
+        );
+        assert!(reply.get("errors").is_none(), "{user}'s {field}{args}: {reply}");
+        reply["data"][field].clone()
+    };
+    let amounts = |page: &serde_json::Value| -> Vec<String> {
+        page["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["amount"].as_str().unwrap().to_string()).collect()
+    };
+    let more = |page: &serde_json::Value| {
+        (page["pageInfo"]["hasPreviousPage"].as_bool().unwrap(), page["pageInfo"]["hasNextPage"].as_bool().unwrap())
+    };
+    // The two of the first token come in the order of their tags.
+    let mut first_two = vec![(waiting_tag(&chain, 11), "11"), (waiting_tag(&chain, 12), "12")];
+    first_two.sort();
+    let in_order: Vec<String> =
+        first_two.iter().map(|(_, amount)| amount.to_string()).chain(["21".to_string(), "31".to_string()]).collect();
+
+    // Forward, two at a time.
+    let page = list(bob, "waitingForMe", ", first: 2");
+    assert_eq!(amounts(&page), in_order[..2]);
+    assert_eq!(more(&page), (false, true));
+    // A cursor is the row's key: token, sender, tag.
+    let end = page["pageInfo"]["endCursor"].as_str().unwrap().to_string();
+    assert_eq!(end, format!("{}/alice/{}", tokens[0], crate::tag_text(first_two[1].0)));
+    // Each row has its token.
+    assert_eq!(page["edges"][0]["node"]["token"]["precision"], 2);
+    let page = list(bob, "waitingForMe", &format!(", first: 2, after: \"{end}\""));
+    assert_eq!(amounts(&page), in_order[2..]);
+    assert_eq!(more(&page), (true, false));
+    assert_eq!(page["edges"][1]["node"]["token"]["precision"], 4);
+    // Back from the end, one at a time.
+    let page = list(bob, "waitingForMe", ", last: 1");
+    assert_eq!(amounts(&page), ["31"]);
+    assert_eq!(more(&page), (true, false));
+    let start = page["pageInfo"]["startCursor"].as_str().unwrap().to_string();
+    let page = list(bob, "waitingForMe", &format!(", last: 1, before: \"{start}\""));
+    assert_eq!(amounts(&page), ["21"]);
+    assert_eq!(more(&page), (true, true));
+    // With neither, the first hundred; here, all four.
+    let page = list(bob, "waitingForMe", "");
+    assert_eq!(amounts(&page), in_order);
+    assert_eq!(more(&page), (false, false));
+    // One token's, which is a range of the same key: no other token's
+    // rows are read to find them.
+    let page = list(bob, "waitingForMe", &format!(", tokenId: {}", tokens[0]));
+    assert_eq!(amounts(&page), in_order[..2]);
+    assert_eq!(more(&page), (false, false));
+    let page = list(bob, "waitingForMe", &format!(", tokenId: {}, first: 1", tokens[0]));
+    assert_eq!((amounts(&page), more(&page)), (vec![in_order[0].clone()], (false, true)));
+    let page = list(bob, "waitingForMe", &format!(", tokenId: {}", tokens[1]));
+    assert_eq!(amounts(&page), ["21"]);
+    // A cursor from another token's rows does not widen one token's page.
+    let page = list(bob, "waitingForMe", &format!(", tokenId: {}, after: \"{end}\"", tokens[2]));
+    assert_eq!(amounts(&page), ["31"]);
+
+    // The same transfers from the sender's side, by token, receiver, tag.
+    let page = list(alice, "waitingFromMe", "");
+    assert_eq!(amounts(&page), in_order);
+    let page = list(alice, "waitingFromMe", &format!(", tokenId: {}, last: 1", tokens[0]));
+    assert_eq!((amounts(&page), more(&page)), (vec![in_order[1].clone()], (true, false)));
+    assert!(amounts(&list(alice, "waitingForMe", "")).is_empty());
+
+    // What is held for bob with a row of its own.
+    let page = list(bob, "heldForMe", "");
+    assert_eq!(amounts(&page), ["5"]);
+    assert_eq!(page["edges"][0]["cursor"], format!("{}/alice/16/{tag}", tokens[1]));
+    assert_eq!(page["edges"][0]["node"]["memo"], "kept");
+    assert!(amounts(&list(bob, "heldForMe", &format!(", tokenId: {}", tokens[0]))).is_empty());
+
+    // Bob's records, by token: what waits for him and what is kept for
+    // him are in each token's total.
+    let reply = ask(
+        bob,
+        "holdings(user: \"bob\", first: 2) { edges { cursor node { tokenId own heldForMe state claimable { trustee } token { precision } } } pageInfo { hasNextPage } }",
+    );
+    assert!(reply.get("errors").is_none(), "{reply}");
+    let page = &reply["data"]["holdings"];
+    let rows: Vec<(u64, String, String)> = page["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            let node = &edge["node"];
+            (node["tokenId"].as_u64().unwrap(), node["heldForMe"].as_str().unwrap().into(), edge["cursor"].as_str().unwrap().into())
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [(tokens[0] as u64, "23".to_string(), tokens[0].to_string()), (tokens[1] as u64, "26".to_string(), tokens[1].to_string())]
+    );
+    assert_eq!(page["pageInfo"]["hasNextPage"], true);
+    // One record, by its key.
+    let reply = ask(bob, &format!("holding(user: \"bob\", tokenId: {}) {{ heldForMe own token {{ precision }} }}", tokens[2]));
+    assert_eq!(reply["data"]["holding"], serde_json::json!({ "heldForMe": "31", "own": "0", "token": { "precision": 4 } }));
+    let reply = ask(bob, "holding(user: \"bob\", tokenId: 999) { own }");
+    assert_eq!(reply["data"]["holding"], serde_json::Value::Null);
+
+    // Nobody's lists but one's own; and what is not a cursor is refused,
+    // not taken for the start of the list.
+    for query in [
+        "holdings(user: \"alice\") { edges { cursor } }",
+        "holding(user: \"alice\", tokenId: 1) { own }",
+        "heldForMe(user: \"alice\") { edges { cursor } }",
+        "waitingForMe(user: \"alice\") { edges { cursor } }",
+        "waitingFromMe(user: \"alice\") { edges { cursor } }",
+    ] {
+        let reply = ask(bob, query);
+        assert!(reply["errors"][0]["message"].as_str().unwrap_or("").contains("permission denied"), "{query}: {reply}");
+    }
+    for query in [
+        "waitingForMe(user: \"bob\", after: \"nope\") { edges { cursor } }",
+        "holdings(user: \"bob\", before: \"1/alice\") { edges { cursor } }",
+        "waitingForMe(user: \"bob\", first: 1, last: 1) { edges { cursor } }",
+    ] {
+        let reply = ask(bob, query);
+        assert!(reply.get("errors").is_some(), "{query}: {reply}");
+    }
+    Ok(())
+}
+
+/// The tag of the waiting transfer of `amount`.
+fn waiting_tag(chain: &Chain, amount: u64) -> u128 {
+    let row = chain.open::<_, PendingTable>().get_index_pk().iter().find(|row| row.amount == amount).unwrap();
+    whole(row.tag_hi, row.tag_lo)
+}

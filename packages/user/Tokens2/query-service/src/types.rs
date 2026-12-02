@@ -1,10 +1,12 @@
 //! What the queries return.
 
-use async_graphql::SimpleObject;
+use async_graphql::{ComplexObject, SimpleObject};
 use psibase::AccountNumber;
 use serde::Deserialize;
 use serde_aux::field_attributes::{deserialize_number_from_string, deserialize_string_from_number};
-use tokens2_core::view::{TokenInfo, View};
+use tokens2::chain::Chain;
+use tokens2_core::ledger::{Addr, Record, Row};
+use tokens2_core::view::{self, TokenInfo};
 
 fn name(account: u64) -> String {
     AccountNumber::new(account).to_string()
@@ -45,6 +47,11 @@ impl Token {
     }
 }
 
+/// A token's details as of this request, by its number.
+pub fn token_details(id: u32) -> Option<Token> {
+    view::read_token(&Chain::reader(tokens2::SERVICE), id).map(|info| Token::new(id, &info))
+}
+
 /// A token on its owner's page: the token's details, and whether the
 /// account still has to accept its ownership.
 #[derive(SimpleObject)]
@@ -55,8 +62,22 @@ pub struct OwnedToken {
     pub ownership_pending: bool,
 }
 
-/// The reader's own figures for one token.
+/// An escrow kept in its beneficiary's record for the token: one the
+/// beneficiary may withdraw from and that has no tag.
 #[derive(SimpleObject)]
+pub struct InlineEscrow {
+    pub trustee: String,
+    /// From 16 up, the trustee's own.
+    pub kind: u8,
+    pub amount: String,
+    /// `tokens2_core::setting` bits.
+    pub settings: u8,
+}
+
+/// The reader's record for one token: its own figures, and the escrows
+/// kept in the record.
+#[derive(SimpleObject)]
+#[graphql(complex)]
 pub struct Holding {
     pub token_id: u32,
     /// What the reader can spend itself.
@@ -67,11 +88,43 @@ pub struct Holding {
     pub held_for_me: String,
     /// 0 ask, 1 accept, 2 reject.
     pub state: u8,
+    pub claimable: Vec<InlineEscrow>,
 }
 
-/// An escrow the reader is the beneficiary of, or a transfer it sent that
-/// still waits.
+impl Holding {
+    pub fn new(token_id: u32, record: &Record) -> Holding {
+        Holding {
+            token_id,
+            own: record.own.to_string(),
+            held_for_others: record.held_for_others.to_string(),
+            held_for_me: record.held_for_me.to_string(),
+            state: record.state as u8,
+            claimable: record
+                .claimable
+                .iter()
+                .map(|e| InlineEscrow {
+                    trustee: name(e.trustee),
+                    kind: e.kind,
+                    amount: e.amount.to_string(),
+                    settings: e.settings,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[ComplexObject]
+impl Holding {
+    /// The token's public details, looked up by its number.
+    async fn token(&self) -> Option<Token> {
+        token_details(self.token_id)
+    }
+}
+
+/// An escrow with a row of its own that the reader is the beneficiary
+/// of, or a transfer that waits which the reader sent or is to accept.
 #[derive(SimpleObject)]
+#[graphql(complex)]
 pub struct Escrow {
     pub token_id: u32,
     pub trustee: String,
@@ -88,45 +141,27 @@ pub struct Escrow {
     pub data: String,
 }
 
-/// One reader's view of the ledger, as of the block the query was run at.
-#[derive(SimpleObject)]
-pub struct WalletSnapshot {
-    pub tokens: Vec<Token>,
-    pub holdings: Vec<Holding>,
-    pub escrows: Vec<Escrow>,
+impl Escrow {
+    pub fn new(token_id: u32, addr: &Addr, row: &Row) -> Escrow {
+        Escrow {
+            token_id,
+            trustee: name(addr.trustee),
+            beneficiary: name(addr.beneficiary),
+            kind: addr.kind,
+            tag: tokens2::tag_text(addr.tag),
+            amount: row.amount.to_string(),
+            settings: row.settings,
+            memo: row.memo.clone(),
+            data: psio::to_hex(&row.data),
+        }
+    }
 }
 
-impl WalletSnapshot {
-    pub fn new(view: &View) -> WalletSnapshot {
-        WalletSnapshot {
-            tokens: view.tokens.iter().map(|(id, info)| Token::new(*id, info)).collect(),
-            holdings: view
-                .holdings
-                .iter()
-                .map(|(token, h)| Holding {
-                    token_id: *token,
-                    own: h.own.to_string(),
-                    held_for_others: h.held_for_others.to_string(),
-                    held_for_me: h.held_for_me.to_string(),
-                    state: h.state as u8,
-                })
-                .collect(),
-            escrows: view
-                .escrows
-                .iter()
-                .map(|((token, addr), e)| Escrow {
-                    token_id: *token,
-                    trustee: name(addr.trustee),
-                    beneficiary: name(addr.beneficiary),
-                    kind: addr.kind,
-                    tag: tokens2::tag_text(addr.tag),
-                    amount: e.amount.to_string(),
-                    settings: e.settings,
-                    memo: e.memo.clone(),
-                    data: psio::to_hex(&e.data),
-                })
-                .collect(),
-        }
+#[ComplexObject]
+impl Escrow {
+    /// The token's public details, looked up by its number.
+    async fn token(&self) -> Option<Token> {
+        token_details(self.token_id)
     }
 }
 

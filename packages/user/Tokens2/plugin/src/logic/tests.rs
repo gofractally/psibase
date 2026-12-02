@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use tokens2_core::actions::Action;
 use tokens2_core::model::fuzz::TRADING;
 use tokens2_core::model::{MemLedger, SERVICE};
-use tokens2_core::view::snapshot;
+use tokens2_core::view::{snapshot, snapshot_first};
 
 fn n(name: &str) -> u64 {
     account_value(name).unwrap()
@@ -41,60 +41,105 @@ fn send(l: &mut MemLedger, from: &str, to: Addr, token: u32, amount: u64, memo: 
     .unwrap();
 }
 
-/// What the query service would answer for a view.
-fn snapshot_json(view: &View, field: &str) -> String {
-    let tokens: Vec<_> = view
-        .tokens
-        .iter()
-        .map(|(id, t)| {
-            serde_json::json!({
-                "id": id, "precision": t.precision, "flags": t.flags, "nft": t.nft,
-                "issued": t.issued.to_string(), "burned": t.burned.to_string(),
-                "maxIssued": t.max_issued.to_string(),
-                "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
-            })
+/// What the query service answers [`snapshot_query`] for `me` (0: for
+/// nobody) from this ledger, with pages of `limit` rows: each list read
+/// as the service reads it, each row with its token.
+fn snapshot_json(l: &MemLedger, me: u64, watch: &[u32], limit: usize) -> String {
+    use serde_json::{json, Value};
+    use tokens2_core::ledger::{LedgerRead, Row, Slice};
+    let token = |id: u32| match tokens2_core::view::read_token(l, id) {
+        Some(t) => json!({
+            "id": id, "precision": t.precision, "flags": t.flags, "nft": t.nft,
+            "issued": t.issued.to_string(), "burned": t.burned.to_string(),
+            "maxIssued": t.max_issued.to_string(),
+            "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
+        }),
+        None => Value::Null,
+    };
+    let escrow = |t: u32, a: Addr, row: &Row| {
+        json!({
+            "tokenId": t, "trustee": account_name(a.trustee), "beneficiary": account_name(a.beneficiary),
+            "kind": a.kind, "tag": tag_text(a.tag), "amount": row.amount.to_string(),
+            "settings": row.settings, "memo": row.memo, "data": to_hex(&row.data), "token": token(t),
         })
-        .collect();
-    let holdings: Vec<_> = view
-        .holdings
-        .iter()
-        .map(|(t, h)| {
-            serde_json::json!({
-                "tokenId": t, "own": h.own.to_string(), "heldForOthers": h.held_for_others.to_string(),
-                "heldForMe": h.held_for_me.to_string(), "state": h.state as u8,
+    };
+    let list = |nodes: Vec<Value>, more: bool| {
+        let edges: Vec<Value> = nodes.into_iter().map(|node| json!({ "node": node })).collect();
+        json!({ "edges": edges, "pageInfo": { "hasNextPage": more } })
+    };
+    let mut data = serde_json::Map::new();
+    data.insert("tokens".into(), watch.iter().map(|id| token(*id)).collect());
+    if me != 0 {
+        let records = l.records_of(me, &Slice::first(limit));
+        let nodes = records
+            .rows
+            .iter()
+            .map(|(t, r)| {
+                let claimable: Vec<Value> = r
+                    .claimable
+                    .iter()
+                    .map(|e| json!({
+                        "trustee": account_name(e.trustee), "kind": e.kind,
+                        "amount": e.amount.to_string(), "settings": e.settings,
+                    }))
+                    .collect();
+                json!({
+                    "tokenId": t, "own": r.own.to_string(), "heldForOthers": r.held_for_others.to_string(),
+                    "heldForMe": r.held_for_me.to_string(), "state": r.state as u8,
+                    "claimable": claimable, "token": token(*t),
+                })
             })
-        })
-        .collect();
-    let escrows: Vec<_> = view
-        .escrows
-        .iter()
-        .map(|((t, a), e)| {
-            serde_json::json!({
-                "tokenId": t, "trustee": account_name(a.trustee), "beneficiary": account_name(a.beneficiary),
-                "kind": a.kind, "tag": tag_text(a.tag), "amount": e.amount.to_string(),
-                "settings": e.settings, "memo": e.memo, "data": to_hex(&e.data),
-            })
-        })
-        .collect();
-    serde_json::json!({"data": {field: {
-        "tokens": tokens, "holdings": holdings, "escrows": escrows,
-    }}})
-    .to_string()
+            .collect();
+        data.insert("holdings".into(), list(nodes, records.more));
+        let held = l.held_for(me, &Slice::first(limit));
+        let nodes = held.rows.iter().map(|((t, trustee, kind, tag), row)| escrow(*t, Addr::tagged(*trustee, me, *kind, *tag), row));
+        data.insert("heldForMe".into(), list(nodes.collect(), held.more));
+        let to_me = l.waiting_for(me, &Slice::first(limit));
+        let nodes = to_me.rows.iter().map(|((t, from, tag), row)| escrow(*t, Addr::tagged(*from, me, kind::PENDING, *tag), row));
+        data.insert("waitingForMe".into(), list(nodes.collect(), to_me.more));
+        let from_me = l.waiting_from(me, &Slice::first(limit));
+        let nodes = from_me.rows.iter().map(|((t, to, tag), row)| escrow(*t, Addr::tagged(me, *to, kind::PENDING, *tag), row));
+        data.insert("waitingFromMe".into(), list(nodes.collect(), from_me.more));
+    }
+    json!({ "data": data }).to_string()
 }
 
 #[test]
 fn a_view_survives_the_query_and_its_answer() {
     let (mut l, t) = world();
+    // A second token, so that a page of one row leaves something out.
+    let t2 = l.push(n("alice"), &Action::Create { precision: 0, max_issued: 1_000 }).unwrap().unwrap();
+    l.push(n("alice"), &Action::Mint { token: t2, amount: 500, memo: String::new() }).unwrap();
+    l.push(n("vserver"), &Action::SetOffer { token: t2, kind: kind::FUEL, settings: Some(setting::FUEL) }).unwrap();
     send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
+    send(&mut l, "alice", Addr::own(n("bob")), t2, 5, "more rent");
+    send(&mut l, "alice", Addr::own(n("carol")), t, 10, "one");
+    send(&mut l, "alice", Addr::own(n("carol")), t2, 1, "two");
     send(&mut l, "alice", Addr::escrow(n("exchange"), n("alice"), TRADING), t, 500, "");
     send(&mut l, "alice", Addr::escrow(n("vserver"), n("bob"), kind::FUEL), t, 30, "");
+    send(&mut l, "alice", Addr::escrow(n("vserver"), n("bob"), kind::FUEL), t2, 3, "");
     for name in ["alice", "bob", "carol"] {
-        let view = snapshot(&l, n(name), 7, &BTreeSet::new());
-        let read = view_from_snapshot(&snapshot_json(&view, "wallet"), n(name), 7, &[]).unwrap();
-        assert_eq!(read, view, "{name}");
+        // A page that holds everything, and pages that do not: the view
+        // read from the answer is the view the ledger gives, with the
+        // same lists held as far.
+        for limit in [100, 1, 2] {
+            let view = snapshot_first(&l, n(name), 7, &BTreeSet::new(), limit);
+            let read = view_from_snapshot(&snapshot_json(&l, n(name), &[], limit), n(name), 7, &[]).unwrap();
+            assert_eq!(read, view, "{name}, pages of {limit}");
+        }
     }
+    // Bob has two transfers waiting, two fuel escrows and no balance yet:
+    // a page of one row holds the first of each and says there are more.
+    let bob = snapshot_first(&l, n("bob"), 7, &BTreeSet::new(), 1);
+    assert_eq!(bob.escrows.len(), 2);
+    assert!(bob.reach.held.is_some() && bob.reach.waiting_for_me.is_some());
+    let shown = wallet(&bob);
+    assert!(shown.more_pending && shown.more_held);
+    let all = wallet(&snapshot(&l, n("bob"), 7, &BTreeSet::new()));
+    assert!(!all.more_pending && !all.more_held && !all.more_balances);
+    assert_eq!((all.pending.len(), all.held_for_me.len()), (2, 2));
     let public = snapshot(&l, 0, 7, &BTreeSet::from([t]));
-    assert_eq!(view_from_snapshot(&snapshot_json(&public, "publicView"), 0, 7, &[t]).unwrap(), public);
+    assert_eq!(view_from_snapshot(&snapshot_json(&l, 0, &[t], 100), 0, 7, &[t]).unwrap(), public);
     assert!(view_from_snapshot(r#"{"errors":[{"message":"permission denied"}]}"#, 1, 1, &[]).is_err());
 }
 
@@ -434,7 +479,20 @@ fn what_a_person_types_is_checked_before_it_is_sent() {
     assert_eq!(pending_tag("0000000000000000000000000000004d").unwrap().len(), 32);
     assert!(pending_tag("").is_err());
     assert!(pending_tag("4d").is_err());
-    assert!(snapshot_query(Some("alice"), &[1, 2]).unwrap().contains(r#"wallet(user: "alice", watch: [1,2])"#));
-    assert!(snapshot_query(None, &[]).unwrap().contains("publicView(watch: [])"));
+    // One query: the first page of each of the four lists and the
+    // watched tokens. Nobody signed in: the watched tokens only.
+    let query = snapshot_query(Some("alice"), &[1, 2]).unwrap();
+    for part in [
+        r#"holdings(user: "alice", first: 100)"#,
+        r#"heldForMe(user: "alice", first: 100)"#,
+        r#"waitingForMe(user: "alice", first: 100)"#,
+        r#"waitingFromMe(user: "alice", first: 100)"#,
+        "tokens(ids: [1,2])",
+        "pageInfo { hasNextPage }",
+    ] {
+        assert!(query.contains(part), "{part} in {query}");
+    }
+    let public = snapshot_query(None, &[]).unwrap();
+    assert!(public.contains("tokens(ids: [])") && !public.contains("user:"), "{public}");
     assert_eq!(watch_list(&[3, 0, 3, 1]).unwrap(), vec![1, 3]);
 }

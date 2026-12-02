@@ -192,9 +192,24 @@ const ask = (page, query) =>
 const verify = {
     tokens2: async (page) => {
         await page.goto(`https://${host("tokens2")}/`);
-        const w = await ask(page, `{ wallet(user: "${USER}", watch: []) { userFlags balances { tokenId amount } pending { creditor debitor tokenId amount } tokens { id precision } } }`);
+        // The account's lists as the token service answers them: a page of
+        // each (at most 100 rows), and whether there is more behind it.
+        // No list has a count; one that says there is more is reported
+        // with a "+".
+        const list = (name, fields) => `${name}(user: "${USER}", first: 100) { edges { node { ${fields} } } pageInfo { hasNextPage } }`;
+        const w = await ask(page, `{ ${list("holdings", "tokenId own state token { precision }")} ${list("waitingForMe", "tokenId trustee amount")} ${list("waitingFromMe", "tokenId beneficiary amount")} }`);
         if (w.errors) return { error: w.errors[0].message };
-        const out = { balances: w.data.wallet.balances.length, precisions: w.data.wallet.tokens.map((t) => t.precision).sort((a, b) => a - b), waitingForAccount: w.data.wallet.pending.filter((p) => p.debitor === USER).length, awaitingOthers: w.data.wallet.pending.filter((p) => p.creditor === USER).length, autoAccept: (w.data.wallet.userFlags & 1) === 1, history: { entries: 0, byKind: {}, counterparties: new Set(), tokens: new Set(), firstPageBytes: 0 } };
+        const rows = (name) => w.data[name].edges.map((edge) => edge.node);
+        const count = (name) => `${rows(name).length}${w.data[name].pageInfo.hasNextPage ? "+" : ""}`;
+        const out = {
+            balances: count("holdings"),
+            precisions: rows("holdings").map((h) => h.token.precision).sort((a, b) => a - b),
+            waitingForAccount: count("waitingForMe"),
+            awaitingOthers: count("waitingFromMe"),
+            // Per token since #2325 (0 ask, 1 accept, 2 reject): the tokens the account accepts without being asked.
+            autoAccept: rows("holdings").filter((h) => h.state === 1).map((h) => `#${h.tokenId}`).join(", ") || "none",
+            history: { entries: 0, byKind: {}, counterparties: new Set(), tokens: new Set(), firstPageBytes: 0 },
+        };
         let before = "";
         for (let pageNo = 0; pageNo < 200; pageNo++) {
             const h = await ask(page, `{ history(user: "${USER}", last: 100${before ? `, before: "${before}"` : ""}) { edges { cursor node { tokenId kind a b amount } } pageInfo { hasPreviousPage } } }`);

@@ -77,6 +77,13 @@ export const zWallet = z.object({
     pending: zPendingTransfer.array(),
     /** What others hold for the user, other than waiting transfers. */
     heldForMe: zHeld.array(),
+    /**
+     * Whether the user has more of each list than is here: the wallet
+     * holds the first hundred rows of each, and counts nothing past them.
+     */
+    moreBalances: z.boolean(),
+    morePending: z.boolean(),
+    moreHeld: z.boolean(),
 });
 
 /** `state` is opaque: it goes back to the plugin as it came. */
