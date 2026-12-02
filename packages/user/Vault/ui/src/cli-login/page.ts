@@ -51,7 +51,9 @@ import { type TerminalLink, codeOf, deliveryUrl, parseLink, recordText, sameCode
  */
 const LIFETIME_S = 300;
 
-const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+// An account's name as the chain has it: at most ten characters (the
+// vault's own name-to-number function refuses a longer one).
+const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,9}$/;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 

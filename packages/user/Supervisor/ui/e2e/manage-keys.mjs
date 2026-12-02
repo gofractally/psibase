@@ -11,9 +11,10 @@
 //
 // (with signin-lib.mjs beside it). Without CHAIN_DIR and PSIBASE the
 // command-line check is skipped, and the run says so.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -24,18 +25,22 @@ import {
     app,
     buttonSays,
     carryOn,
+    chainId,
     check,
     done,
     newAccount,
+    person,
     prompts,
     rand,
     record,
     root,
     sessionSub,
     signOutEverywhere,
+    signUp,
     step,
     vaultKeys,
     visible,
+    wallet,
     welcome,
 } from "./signin-lib.mjs";
 
@@ -284,6 +289,222 @@ await step(a, "a signature with a key the caller passes (sign-explicit) is made 
     check(signature.length === 64, `the signature is ${signature.length} bytes`);
     check(crypto.verify("sha256", message, { key: pair.publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature)), "the signature is not valid for the key");
     check((await vaultKeys(a)).length === kept, "the key was kept");
+});
+
+// ------------------------------------------------ a key replaced elsewhere
+//
+// An account's signing key is replaced on ANOTHER device ("Sign out other
+// devices" there), and what this browser, which still keeps the old one,
+// then does. Two devices need one passkey on both: the virtual
+// authenticator's passkeys can be copied, but not the secret a passkey
+// derives, so the account here has a passkey that works with a password
+// (the password is the part that travels).
+
+const C = `mc${rand()}1`;
+const clpsi = process.env.CLPSI ?? path.join(os.homedir(), "clpsi-signin-test/clpsi");
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "manage-keys-"));
+const children = [];
+process.on("exit", () => children.forEach((child) => child.kill()));
+const text = async (page) => (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+const chainKey = async (p, name) => {
+    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
+        headers: { "Content-Type": "application/graphql" },
+        data: `{ account(name: "${name}") { active { key seq } } }`,
+    });
+    return (await r.json()).data.account.active;
+};
+// A public key however it is written (PEM, the hex of its DER, or the vault's "k1:<point>"), as its x.
+const xOf = (key) => {
+    const der = key.startsWith("k1:") ? "3036301006072a8648ce3d020106052b8104000a032200" + key.slice(3) : key;
+    const k = der.includes("BEGIN") ? crypto.createPublicKey(der) : crypto.createPublicKey({ key: Buffer.from(der, "hex"), format: "der", type: "spki" });
+    return k.export({ format: "jwk" }).x;
+};
+/** Answers the vault's page when it asks for the passkey's password, until `over` says the step is done. */
+const withPassword = async (p, password, over) => {
+    for (const end = Date.now() + 90000; ; ) {
+        if (Date.now() > end) throw new Error(`not done in 90 s; the page says: ${(await text(p.page)).slice(0, 300)}`);
+        if (await over()) return;
+        if (await visible(p.page, "#fb-ask:not([hidden]) #fb-input")) {
+            await p.page.fill("#fb-input", password);
+            await p.page.click('#fb-form button[type="submit"]');
+        } else if (await visible(p.page, "#view-password:not([hidden]) #pw-input")) {
+            await p.page.fill("#pw-input", password);
+            await p.page.click('#pw-form button[type="submit"]');
+        }
+        await p.page.waitForTimeout(300);
+    }
+};
+/** The terminal client's listener in its test mode (it asks no node): the link, and what arrived. */
+const terminal = async (chain) => {
+    const keyFile = path.join(work, "onetime.pem");
+    if (!fs.existsSync(keyFile)) {
+        const ec = execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout"]);
+        fs.writeFileSync(keyFile, execFileSync("openssl", ["pkcs8", "-topk8", "-nocrypt"], { input: ec }), { mode: 0o600 });
+    }
+    const port = await new Promise((resolve, reject) => {
+        const s = net.createServer();
+        s.on("error", reject);
+        s.listen(0, "127.0.0.1", () => {
+            const { port } = s.address();
+            s.close(() => resolve(port));
+        });
+    });
+    const child = spawn(clpsi, ["sign-in", "--test-key", keyFile, "--port", String(port), "--chain", chain, "--root", root, "--json"], {
+        env: { ...process.env, CLPSI_TEST_SIGN_IN: "1", CLPSI_SIGNIN_TIMEOUT_S: "120" },
+        stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.push(child);
+    const lines = [];
+    let pending = "";
+    child.stdout.on("data", (d) => {
+        pending += d;
+        for (let at; (at = pending.indexOf("\n")) >= 0; pending = pending.slice(at + 1)) {
+            const line = pending.slice(0, at).trim();
+            if (line) lines.push(JSON.parse(line));
+        }
+    });
+    const next = async () => {
+        for (const end = Date.now() + 60000; Date.now() < end; ) {
+            if (lines.length) return lines.shift();
+            await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error("the terminal client said nothing in 60 s");
+    };
+    return { ...(await next()), next, stop: () => child.kill() };
+};
+/** Hands the account's key to a terminal from the vault's page; what the listener says arrived, and its tab. */
+const handOver = async (p, name, password) => {
+    const t = await terminal(await chainId(p));
+    try {
+        await p.page.goto("about:blank");
+        await p.page.goto(t.link);
+        await p.page.waitForSelector("#view-start:not([hidden])", { timeout: T });
+        await p.page.fill("#cl-name", name);
+        const opened = p.context.waitForEvent("page", { timeout: 90000 });
+        await p.page.click("#cl-approve");
+        await withPassword(p, password, async () => (await visible(p.page, "#view-send:not([hidden])")) || (await visible(p.page, "#notice:not([hidden])")));
+        // (The password took longer than the browser remembers a click: one more press sends it.)
+        if (await visible(p.page, "#cl-send:not([hidden])")) await p.page.click("#cl-send");
+        const tab = await opened;
+        const arrived = await t.next();
+        await tab.waitForLoadState("domcontentloaded").catch(() => {});
+        const said = (await tab.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+        await tab.close();
+        return { arrived, said };
+    } finally {
+        t.stop();
+    }
+};
+/** A transfer of 1 from the wallet's Send form; what the page says a few seconds later. */
+const sendOne = async (p) => {
+    await p.page.goto(`${S}://${wallet}.${root}/send`);
+    await p.page.waitForSelector("#send-to", { timeout: T });
+    await p.page.fill("#send-to", "prod");
+    await p.page.fill("#send-amount", "1");
+    await p.page.waitForSelector('form button[type="submit"]:not([disabled])', { timeout: T });
+    p.log.length = 0;
+    await p.page.click('form button[type="submit"]');
+    for (const end = Date.now() + 20000; Date.now() < end; ) {
+        const now = await text(p.page);
+        if (/Could not send/.test(now)) return { sent: false, said: now.slice(now.indexOf("Could not send")).slice(0, 220) };
+        if (new URL(p.page.url()).pathname.startsWith("/token/")) return { sent: true, said: "" };
+        await p.page.waitForTimeout(200);
+    }
+    return { sent: false, said: `(neither sent nor refused in 20 s) ${(await text(p.page)).slice(-200)}` };
+};
+
+let c;
+let d;
+let stale;
+await step(a, `${C} is made in a first browser and signed in to in a second with the same passkey; in the SECOND, "Sign out other devices" replaces ${C}'s signing key`, async () => {
+    // The first browser signs up at the wallet.
+    c = await person("C", false);
+    await c.page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
+    await welcome(c.page);
+    await signUp(c, C, { host: `${wallet}.${root}` });
+    check(c.password, "the passkey's password was not shown");
+    const first = await chainKey(c, C);
+    const kept = await vaultKeys(c);
+    check(kept.length === 1 && xOf(kept[0].id) === xOf(first.key), `the first browser's vault keeps ${JSON.stringify(kept)}`);
+    stale = kept[0].id;
+    // The second browser: the same passkey, and its password typed.
+    d = await person("D", false);
+    for (const credential of (await c.cdp.send("WebAuthn.getCredentials", { authenticatorId: c.authenticatorId })).credentials)
+        await d.cdp.send("WebAuthn.addCredential", { authenticatorId: d.authenticatorId, credential });
+    await d.page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
+    await welcome(d.page);
+    await d.page.fill("#start-name", C);
+    await buttonSays(d.page, "Log in");
+    await d.page.click("#btn-create");
+    await carryOn(d, C, { host: `${wallet}.${root}`, password: c.password });
+    await manage(d.page, C);
+    await act(d.page, "Sign out other devices");
+    await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
+    const now = await chainKey(d, C);
+    check(String(now.seq) === "1" && xOf(now.key) !== xOf(first.key), `the chain's signing key is ${JSON.stringify(now)}`);
+    check(xOf((await vaultKeys(c))[0].id) === xOf(first.key), "the first browser's vault changed by itself");
+    return `signing key number ${now.seq} on the chain; the first browser's vault still keeps number 0`;
+});
+
+await step(c, `BEFORE the first browser knows: the terminal sign-in page hands over the key the vault keeps, which is the OLD one; the listener of the test client asks no node and takes it`, async () => {
+    const { arrived, said } = await handOver(c, C, c.password);
+    const now = await chainKey(c, C);
+    check(arrived.ok && arrived.account === C, `the listener says ${JSON.stringify(arrived)}`);
+    check(xOf(arrived.publicKey) === xOf(stale), "the key handed over is not the one the vault kept");
+    check(xOf(arrived.publicKey) !== xOf(now.key), "the key handed over is the account's present key");
+    return `handed over: the old key (not the account's signing key number ${now.seq}); the listener, in its test mode: ok=${arrived.ok}; its tab: "${said.slice(0, 80)}"`;
+});
+
+await step(c, `in the first browser the wallet, already open, cannot sign as ${C}: the transfer is not sent, and the page says why`, async () => {
+    const tried = await sendOne(c);
+    check(!tried.sent, "the transfer was sent with a key that is no longer the account's");
+    check(/No key for this account is kept in this browser/.test(tried.said) && /Sign in again/.test(tried.said), `the wallet says: ${tried.said}`);
+    check(xOf((await vaultKeys(c))[0].id) === xOf(stale), "the vault's key changed");
+    return `"${tried.said.slice(0, 150)}"`;
+});
+
+await step(c, `the sign-in page, asked for the wallet again, sends ${C} straight back to it (the browser's session is good): nothing there takes the present key`, async (page) => {
+    await page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
+    await page.waitForURL((u) => u.host === `${wallet}.${root}`, { timeout: T });
+    check(xOf((await vaultKeys(c))[0].id) === xOf(stale), "the vault's key changed");
+    const tried = await sendOne(c);
+    check(!tried.sent, "the transfer was sent");
+    return `back in the wallet with no question asked; it still says "${tried.said.slice(0, 60)}…"`;
+});
+
+await step(c, `signed out of the browser and logged in to ${C} by name with its passkey: the vault takes the PRESENT key, and the wallet sends again`, async (page) => {
+    await page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
+    await page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
+    await page.click("#btn-forget");
+    await welcome(page);
+    // (What the sign-out leaves in the vault is reported, not required:
+    // it forgets the key the CHAIN has for the account, and the old one,
+    // which signs nothing any more, is still there until the log-in below.)
+    const left = await vaultKeys(c);
+    await page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
+    await welcome(page);
+    c.log.length = 0;
+    c.visited.length = 0;
+    await page.fill("#start-name", C);
+    await buttonSays(page, "Log in");
+    await page.click("#btn-create");
+    await carryOn(c, C, { host: `${wallet}.${root}`, password: c.password });
+    const now = await chainKey(c, C);
+    const kept = await vaultKeys(c);
+    check(kept.length === 1 && kept[0].account === C && xOf(kept[0].id) === xOf(now.key), `the vault keeps ${JSON.stringify(kept)}`);
+    const did = hopped(c);
+    check(did.get === 1 && did.create === 0, `the passkey: ${JSON.stringify(did)}`);
+    const tried = await sendOne(c);
+    check(tried.sent, `the wallet still cannot send: ${tried.said}`);
+    return `after the sign-out the vault still kept ${left.length} key(s)${left.length ? ` (the old one: ${xOf(left[0].id) === xOf(stale)})` : ""}; passkey used ${did.get} time(s); the vault now keeps signing key number ${now.seq} and no other; the wallet sends`;
+});
+
+await step(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signing key`, async () => {
+    const { arrived, said } = await handOver(c, C, c.password);
+    const now = await chainKey(c, C);
+    check(arrived.ok && arrived.account === C, `the listener says ${JSON.stringify(arrived)}`);
+    check(xOf(arrived.publicKey) === xOf(now.key), "the key handed over is not the account's signing key");
+    return `signing key number ${now.seq}; the listener's tab: "${said.slice(0, 60)}"`;
 });
 
 await step(a, "signing out of the browser removes every key the vault kept for its accounts", async () => {
