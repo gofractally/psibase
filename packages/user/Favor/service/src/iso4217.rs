@@ -1,8 +1,12 @@
 use psibase::{account, AccountNumber};
 
-/// ISO 4217 list one currencies, published 2026-09-17, plus gold, silver, bitcoin, ether, electricity, distance, World of Warcraft gold, and Weet-Bix.
+/// ISO 4217 list one currencies, published 2026-09-17, plus gold, silver, some
+/// widely traded coins, electricity, distance, an hour, World of Warcraft gold, and Weet-Bix.
 /// Currency precision is the minor-unit places plus two, capped at 8.
-/// Gold and silver are 1 gram at 6 decimals. Bitcoin and ether are 1 coin at 8 decimals.
+/// Gold and silver are 1 gram at 6 decimals. Bitcoin, ether, Litecoin and
+/// Dogecoin are 1 coin at 8 decimals. Ether (18 on chain) and Solana (9) are
+/// capped at 8, the most the Tokens service allows. USDT, USDC and XRP use
+/// their own 6. An hour is 2 decimals, so the last place is 36 seconds.
 /// Electricity is 1 kilowatt-hour at 3 decimals, so the last place is 1 Wh.
 /// Distance is 1 kilometre at 3 decimals, so the last place is 1 metre.
 /// Each row is `(symbol, precision, description)`.
@@ -44,6 +48,7 @@ pub const SEEDED_ASSETS: &[(AccountNumber, u8, &str)] = &[
     (account!("czk"), 4, "Czech Koruna"),
     (account!("djf"), 2, "Djibouti Franc"),
     (account!("dkk"), 4, "Danish Krone"),
+    (account!("doge"), 8, "1.00000000 = 1 Dogecoin"),
     (account!("dop"), 4, "Dominican Peso"),
     (account!("dzd"), 4, "Algerian Dinar"),
     (account!("egp"), 4, "Egyptian Pound"),
@@ -64,6 +69,7 @@ pub const SEEDED_ASSETS: &[(AccountNumber, u8, &str)] = &[
     (account!("gyd"), 4, "Guyana Dollar"),
     (account!("hkd"), 4, "Hong Kong Dollar"),
     (account!("hnl"), 4, "Lempira"),
+    (account!("hour"), 2, "1.00 = 1 hour"),
     (account!("htg"), 4, "Gourde"),
     (account!("huf"), 4, "Forint"),
     (account!("idr"), 4, "Rupiah"),
@@ -91,6 +97,7 @@ pub const SEEDED_ASSETS: &[(AccountNumber, u8, &str)] = &[
     (account!("lkr"), 4, "Sri Lanka Rupee"),
     (account!("lrd"), 4, "Liberian Dollar"),
     (account!("lsl"), 4, "Loti"),
+    (account!("ltc"), 8, "1.00000000 = 1 Litecoin"),
     (account!("lyd"), 5, "Libyan Dinar"),
     (account!("mad"), 4, "Moroccan Dirham"),
     (account!("mdl"), 4, "Moldovan Leu"),
@@ -134,6 +141,7 @@ pub const SEEDED_ASSETS: &[(AccountNumber, u8, &str)] = &[
     (account!("shp"), 4, "Saint Helena Pound"),
     (account!("silver"), 6, "1.000000 = 1 gram of silver"),
     (account!("sle"), 4, "Leone"),
+    (account!("sol"), 8, "1.00000000 = 1 Solana"),
     (account!("sos"), 4, "Somali Shilling"),
     (account!("srd"), 4, "Surinam Dollar"),
     (account!("ssp"), 4, "South Sudanese Pound"),
@@ -152,6 +160,8 @@ pub const SEEDED_ASSETS: &[(AccountNumber, u8, &str)] = &[
     (account!("uah"), 4, "Hryvnia"),
     (account!("ugx"), 2, "Uganda Shilling"),
     (account!("usd"), 4, "US Dollar"),
+    (account!("usdc"), 6, "1.000000 = 1 USD Coin"),
+    (account!("usdt"), 6, "1.000000 = 1 Tether"),
     (account!("uyu"), 4, "Peso Uruguayo"),
     (account!("uzs"), 4, "Uzbekistan Sum"),
     (account!("ves"), 4, "Bol\u{ed}var Soberano"),
@@ -165,6 +175,7 @@ pub const SEEDED_ASSETS: &[(AccountNumber, u8, &str)] = &[
     (account!("xcg"), 4, "Caribbean Guilder"),
     (account!("xof"), 2, "CFA Franc BCEAO"),
     (account!("xpf"), 2, "CFP Franc"),
+    (account!("xrp"), 6, "1.000000 = 1 XRP"),
     (account!("yer"), 4, "Yemeni Rial"),
     (account!("zar"), 4, "Rand"),
     (account!("zmw"), 4, "Zambian Kwacha"),
