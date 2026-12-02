@@ -16,7 +16,14 @@ import path from "node:path";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
-const port = process.argv[2] ?? "8593";
+// The chain under test is named by whoever runs this: there is no default
+// port, so that a script run without one never reaches a chain it was not
+// meant for.
+const port = process.argv[2];
+if (!/^\d+$/.test(port ?? "")) {
+    console.error("usage: the first argument is the port of the chain under test (there is no default)");
+    process.exit(2);
+}
 const STORE = process.argv[3] ?? "storeapp";
 const shots = process.env.SHOTS ?? "/tmp/store-shots";
 fs.mkdirSync(shots, { recursive: true });

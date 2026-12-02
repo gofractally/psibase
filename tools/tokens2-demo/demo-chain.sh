@@ -1,7 +1,7 @@
 #!/bin/bash
 # A fresh local chain with the tokens2 wallet on it, to try by hand.
 #
-#   demo-chain.sh [port] [chain-dir]        (default 8593, /tmp/tokens2-chain-d)
+#   demo-chain.sh <port> <chain-dir>        (both are required: no default)
 #
 # Boots a development chain (tools/page-load/boot-chain.sh), installs the
 # node's history indexer (first, so that what the packages after it emit is
@@ -11,13 +11,16 @@
 # up (100.0000 PSI and fuel) and points the network's bare name at the home
 # page. `give.sh <account>` sends an account more PSI from the treasury.
 #
-# It wipes <chain-dir> and whatever listens on <port>, and nothing else.
+# It WIPES <chain-dir> and KILLS whatever listens on <port>, and nothing
+# else. That is why neither has a default: it once had one, and the
+# default became somebody's chain.
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=${BUILD:-$HOME/psibase-tokens2-build}
-PORT=${1:-8593}
-CHAIN=${2:-/tmp/tokens2-chain-d}
+PORT=${1:?usage: demo-chain.sh <port> <chain-dir>  (the port is killed and the directory wiped: name both)}
+CHAIN=${2:?usage: demo-chain.sh <port> <chain-dir>  (the port is killed and the directory wiped: name both)}
+case "$PORT" in ''|*[!0-9]*) echo "demo-chain.sh: the port must be a number" >&2; exit 2;; esac
 export PATH=$BUILD:$BUILD/rust/release:$PATH
 
 [ -f "$CHAIN/psinode.pid" ] && kill "$(cat "$CHAIN/psinode.pid")" 2>/dev/null
