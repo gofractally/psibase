@@ -385,7 +385,19 @@ export class Supervisor implements AppInterface {
         // a legacy page's transaction is refilled exactly as before
         // (host-submit.test.ts). (Whatever else were added is caught where the
         // transaction leaves: `checkOutgoing`.)
-        if (this.hostTx && service === "virtual-server" && intf === "transact" && method === "auto-fill-gas-tank") return undefined;
+        //
+        // THE NAME. The legacy `transact` plugin imports
+        // `virtual-server:plugin/transact`; the SERVICE such a call names
+        // is what that namespace maps to on this network (the account
+        // whose site holds the plugin: `vserver`), not the namespace. The
+        // first form of this line compared with the namespace and never
+        // matched on a real chain: the refill was appended, and only the
+        // comparison where the transaction leaves stopped it (every
+        // transaction of an account with a refill due was refused). Both
+        // names are answered, and e2e/client-host.mjs holds it to a billed
+        // chain.
+        if (this.hostTx && (service === "vserver" || service === "virtual-server") && intf === "transact" && method === "auto-fill-gas-tank")
+            return undefined;
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
         this.context.stack.push(args.service, toString(args));
