@@ -86,8 +86,9 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
         plugin("transact", "admin", (method) => {
             if (method === "start-tx") added = [];
             if (method === "finish-tx") {
-                // The legacy refill, asked as the real finish-tx asks it.
-                supervisor.call({ service: "virtual-server", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: [user] } as never);
+                // The legacy refill, asked as the real finish-tx asks it: of the SERVICE the plugin's
+                // namespace `virtual-server` maps to on a network (the account `vserver`), as seen on a chain.
+                supervisor.call({ service: "vserver", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: [user] } as never);
                 (finish ?? ((list, send) => send(list)))(added, push);
             }
             return null;
@@ -98,7 +99,7 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
             return null;
         }),
         // The legacy resource plugin: asked for a refill, it would add one to the open transaction.
-        plugin("virtual-server", "plugin", () => {
+        plugin("vserver", "plugin", () => {
             added.push({ sender: user ?? "", service: "tokens2", method: "transfer", data: new Uint8Array([9]) });
             return null;
         }),
@@ -176,7 +177,7 @@ describe("Supervisor.hostSubmit", () => {
         const actions = [action("tokens2", "transfer"), action("tokens2", "burn")];
         await supervisor.hostSubmit(ORIGIN, "alice", tx(actions));
         // The legacy resource plugin was never called, though finish-tx asked for a refill.
-        expect(calls.some((c) => c.plugin === "virtual-server:plugin")).toBe(false);
+        expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
         const sent = actionsOf(transactionOfSigned(pushed[0]));
         expect(sent).toEqual(actionsOf(packTransaction(actions.map((a) => ({ sender: "alice", ...a })))));
     });
@@ -210,6 +211,21 @@ describe("Supervisor.hostSubmit", () => {
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not the one that was checked/);
     });
 
+    it("the legacy refill is switched off under either name of the resource plugin's service, and only for its `transact` interface's `auto-fill-gas-tank`", async () => {
+        const asked: string[] = [];
+        const { supervisor, calls, pushed } = supervisorWith("alice", -1, (added, push) => {
+            for (const service of ["vserver", "virtual-server"])
+                asked.push(String(supervisor.call({ service, plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: ["alice"] } as never)));
+            // Any other call of that plugin is delivered as ever.
+            supervisor.call({ service: "vserver", plugin: "plugin", intf: "billing", method: "fill-gas-tank", params: [] } as never);
+            push(added.slice(0, 1));
+        });
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        expect(asked).toEqual(["undefined", "undefined"]);
+        expect(calls.filter((c) => c.plugin === "vserver:plugin").map((c) => c.method)).toEqual(["fill-gas-tank"]);
+        expect(pushed).toHaveLength(1);
+    });
+
     it("the guard is this transaction's only: afterwards a legacy call's refill and push are as before", async () => {
         const { supervisor, calls } = supervisorWith("alice");
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
@@ -231,13 +247,13 @@ describe("Supervisor.hostSubmit", () => {
         const holder: { supervisor?: InstanceType<typeof Supervisor> } = {};
         const made = supervisorWith("alice", -1, () => {
             (holder.supervisor as unknown as { hostTx: unknown }).hostTx = undefined;
-            holder.supervisor!.call({ service: "virtual-server", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: ["alice"] } as never);
+            holder.supervisor!.call({ service: "vserver", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: ["alice"] } as never);
         });
         holder.supervisor = made.supervisor;
         // (This test's finish-tx pushes nothing, and took the guard away: the host transaction itself fails, as it must.)
         await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
         // Asked twice by this test's finish-tx: once under the guard (not delivered), once without (delivered).
-        expect(made.calls.filter((c) => c.plugin === "virtual-server:plugin").map((c) => c.method)).toEqual(["auto-fill-gas-tank"]);
+        expect(made.calls.filter((c) => c.plugin === "vserver:plugin").map((c) => c.method)).toEqual(["auto-fill-gas-tank"]);
     });
 
     it("THE CHECK is made before anything is started: another service's action is refused", async () => {
@@ -305,7 +321,7 @@ describe("Supervisor.hostSubmit", () => {
         const origin = "http://symbol.psibase.localhost:8080";
         await supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }));
         expect(actionsOf(transactionOfSigned(pushed[0])).map((a) => a.service)).toEqual([n("tokens2"), n("vserver"), n("symbol")]);
-        expect(calls.some((c) => c.plugin === "virtual-server:plugin")).toBe(false);
+        expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
         // The same actions not marked as fuel are another service's, unasked.
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")]))).rejects.toThrow(/another service/);
         // More than the user's own setting allows (a capacity of 1000 units: 801 passes; of 800, it does not).
