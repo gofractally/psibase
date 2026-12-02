@@ -41,7 +41,7 @@ import { accountNumber } from "../sign-in/account-keys";
 import { accountFor } from "../sign-in/device";
 import { chainIdPromise, serviceFromOrigin } from "../utils";
 import { failure } from "./events";
-import { type Channel, ClientHost, type Payload, type SubmitRequest, fromHex } from "./host";
+import { type Channel, ClientHost, type Payload, type SubmitRequest } from "./host";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { compileResponse } from "./wasm-module";
 
@@ -155,11 +155,7 @@ export const createClientPluginHost = (legacy: Legacy) => {
                     // supervisor's own surface, which this host does not
                     // have yet. Unconfirmed is not sent.
                     throw new Error(failure("declined", "this needs your confirmation, which this client cannot ask for yet"));
-                await legacy.submit(
-                    origin,
-                    user,
-                    request.actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })),
-                );
+                await legacy.submit(origin, user, request.actions);
                 // The key store does not say the transaction's id.
                 return { id: "" };
             },

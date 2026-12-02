@@ -50,7 +50,7 @@ export type Payload =
 /** One page (or anything that stands for one) of `app`. */
 export type Channel = { app: string; send(payload: Payload): void };
 
-export type TxAction = { service: string; method: string; /** packed arguments, hex */ data: string };
+export type TxAction = { service: string; method: string; /** packed arguments */ data: Uint8Array };
 export type SubmitRequest = {
     actions: TxAction[];
     /** The user is asked first (the broker's decision). */
@@ -320,7 +320,17 @@ export class ClientHost {
             }
             case "submit":
                 return void settle(
-                    this.deps.submit({ actions: args.actions, confirm: call.confirm, app: call.app, origin: call.origin }),
+                    this.deps.submit({
+                        // The broker's own record: its bytes are hex text or a list of numbers.
+                        actions: (args.actions as { service: string; method: string; data: string | number[] }[]).map((a) => ({
+                            service: a.service,
+                            method: a.method,
+                            data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
+                        })),
+                        confirm: call.confirm,
+                        app: call.app,
+                        origin: call.origin,
+                    }),
                 );
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
