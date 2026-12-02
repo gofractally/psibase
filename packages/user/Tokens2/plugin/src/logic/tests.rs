@@ -692,3 +692,59 @@ fn what_one_trustee_holds_for_the_account_in_one_token_is_asked_as_a_page_of_the
         assert!(held_for_me_within_query("carol", 7, "carol", 5, bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn what_a_custodian_would_take_and_holds_is_one_query_and_the_escrows_own_terms_come_first() {
+    let query = custody_query("carol", 7, "exchange", 16).unwrap();
+    assert!(query.contains(r#"offer(tokenId: 7, account: "exchange", kind: 16)"#), "{query}");
+    assert!(
+        query.contains(r#"escrow(tokenId: 7, trustee: "exchange", beneficiary: "carol", kind: 16, tag: "") { amount settings }"#),
+        "{query}"
+    );
+    assert!(query.contains("token(tokenId: 7) { precision }"), "{query}");
+    // Only a custodian's own types, never an account for itself, and
+    // nothing that is not an account goes into a query.
+    for kind in [0, 1, 2, 15] {
+        assert!(custody_query("carol", 7, "exchange", kind).is_err(), "{kind}");
+    }
+    assert!(custody_query("carol", 7, "carol", 16).is_err());
+    assert!(custody_query("carol", 7, "exchange\" } evil", 16).is_err());
+    assert!(custody_query("Car ol", 7, "exchange", 16).is_err());
+
+    let read = |answer: &str| custody_from_json(&format!(r#"{{"data":{answer}}}"#)).unwrap();
+    let exchange = setting::EXCHANGE;
+    // No escrow yet: the offer's terms. An exchange's: taken, the user's
+    // to take back, in part.
+    assert_eq!(
+        read(&format!(r#"{{"offer":{exchange},"escrow":null,"token":{{"precision":2}}}}"#)),
+        Custody { takes_deposits: true, withdrawable: true, whole_only: false, opened: false, held: "0.00".into() }
+    );
+    // Neither an offer nor an escrow: nothing is taken, nothing is held.
+    assert_eq!(
+        read(r#"{"offer":null,"escrow":null,"token":{"precision":2}}"#),
+        Custody { takes_deposits: false, withdrawable: false, whole_only: false, opened: false, held: "0.00".into() }
+    );
+    // An offer that takes no deposits (the trustee alone fills it).
+    assert!(!read(&format!(r#"{{"offer":{},"escrow":null,"token":{{"precision":0}}}}"#, setting::PARTIAL)).takes_deposits);
+    // An escrow that exists goes by its own settings, whatever is offered
+    // now: here one-way and whole-only under an offer that is neither, and
+    // one that still takes deposits after the offer was withdrawn.
+    let one_way = setting::ONE_WAY | setting::AUTO_DEPOSIT;
+    assert_eq!(
+        read(&format!(r#"{{"offer":{exchange},"escrow":{{"amount":"1250","settings":{one_way}}},"token":{{"precision":2}}}}"#)),
+        Custody { takes_deposits: true, withdrawable: false, whole_only: true, opened: true, held: "12.50".into() }
+    );
+    assert_eq!(
+        read(&format!(r#"{{"offer":null,"escrow":{{"amount":"0","settings":{exchange}}},"token":{{"precision":2}}}}"#)),
+        Custody { takes_deposits: true, withdrawable: true, whole_only: false, opened: true, held: "0.00".into() }
+    );
+    // The trustee opened it with no offer: settings 0. Nothing is
+    // deposited there; what is held is the user's to take, all at once.
+    assert_eq!(
+        read(r#"{"offer":null,"escrow":{"amount":"5","settings":0},"token":{"precision":0}}"#),
+        Custody { takes_deposits: false, withdrawable: true, whole_only: true, opened: true, held: "5".into() }
+    );
+    // No such token, or the service's refusal: an error, not a guess.
+    assert!(custody_from_json(r#"{"data":{"offer":null,"escrow":null,"token":null}}"#).is_err());
+    assert!(custody_from_json(r#"{"errors":[{"message":"permission denied"}]}"#).is_err());
+}

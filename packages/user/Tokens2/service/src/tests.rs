@@ -796,6 +796,23 @@ fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain:
         assert!(reply.get("errors").is_some(), "{query}: {reply}");
     }
 
+    // What a trustee offers for a type of escrow is public: anybody reads
+    // it, by token, account and type. Nothing where there is no offer.
+    let offer = |user: AccountNumber, token: u32, account: &str, kind: u8| {
+        ask(user, &format!("offer(tokenId: {token}, account: \"{account}\", kind: {kind})"))
+    };
+    let none = offer(carol, tokens[1], "alice", 16);
+    assert!(none.get("errors").is_none() && none["data"]["offer"].is_null(), "{none}");
+    a.setOffer(tokens[1], 16, Some(tokens2_core::setting::EXCHANGE)).get()?;
+    assert_eq!(offer(carol, tokens[1], "alice", 16)["data"]["offer"], tokens2_core::setting::EXCHANGE);
+    assert_eq!(offer(alice, tokens[1], "alice", 16)["data"]["offer"], tokens2_core::setting::EXCHANGE);
+    for (token, account, kind) in [(tokens[1], "alice", 17), (tokens[0], "alice", 16), (tokens[1], "bob", 16)] {
+        let reply = offer(carol, token, account, kind);
+        assert!(reply.get("errors").is_none() && reply["data"]["offer"].is_null(), "{token} {account} {kind}: {reply}");
+    }
+    // The escrow that was there before the offer keeps its own terms.
+    assert_eq!(escrow(bob, "alice", "bob", 16, tag)["data"]["escrow"]["settings"], 0);
+
     // Bob's records, by token: what waits for him and what is kept for
     // him are in each token's total.
     let reply = ask(

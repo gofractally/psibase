@@ -139,6 +139,24 @@ interface types {
         whole-only: bool,
     }
 
+    /// What the wallet says before the user deposits with a custodian or
+    /// takes back from it: of the escrow without a tag that the custodian
+    /// holds, or would hold, for the user under one of its types. The
+    /// terms are that escrow's own where there is one, and otherwise
+    /// those the custodian offers now.
+    record custody-terms {
+        /// A deposit by the user would be taken there.
+        takes-deposits: bool,
+        /// The user may take back what is held there themselves.
+        withdrawable: bool,
+        /// What is held there leaves only all at once.
+        whole-only: bool,
+        /// There is an escrow there already (it may hold nothing).
+        opened: bool,
+        /// What is held for the user there now.
+        held: string,
+    }
+
     /// Everything the signed-in user may see, as of the end of `block`.
     record wallet {
         user: string,
@@ -332,7 +350,7 @@ interface issuer {
 /// Reads that are not part of the live view.
 interface queries {
     use host:types/types.{error};
-    use types.{token-info, owned-token-list, activity-page};
+    use types.{token-info, owned-token-list, activity-page, custody-terms};
 
     /// A token's public details.
     token: func(token-id: u32) -> result<option<token-info>, error>;
@@ -348,6 +366,11 @@ interface queries {
     /// starting after `after` (empty for the newest). `token-id` 0 is
     /// every token.
     history: func(token-id: u32, first: u32, after: string) -> result<activity-page, error>;
+    /// Whether `custodian` would take a deposit of the token from the
+    /// signed-in user in its holding of type `kind` (16 and up), on what
+    /// terms, and what it holds for them there now. For the wallet's own
+    /// pages, which say it before anything is moved.
+    custody: func(token-id: u32, custodian: string, kind: u8) -> result<custody-terms, error>;
 }
 
 /// For other apps: what an app that shows or moves tokens needs without

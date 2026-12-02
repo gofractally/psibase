@@ -1,0 +1,477 @@
+import type { Custody } from "@/lib/schemas";
+
+import { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+
+import { siblingUrl } from "@psibase/common-lib";
+
+import { FormScreen } from "@/components/screen";
+import { TokenIcon } from "@/components/token-icon";
+
+import { useCustody } from "@/hooks/use-custody";
+import { useFoundToken, useToken } from "@/hooks/use-tokens";
+import { useWallet } from "@/hooks/use-wallet";
+import {
+    formatAmount,
+    isZero,
+    normalizeAmount,
+    sumAmounts,
+    toUnits,
+} from "@/lib/decimal";
+import {
+    type CustodyRequest,
+    invoiceReturn,
+    parseCustody,
+} from "@/lib/request-link";
+import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
+
+import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
+import { Button } from "@shared/shadcn/ui/button";
+import { Input } from "@shared/shadcn/ui/input";
+import { Label } from "@shared/shadcn/ui/label";
+
+/** The network's host, which this app's host is a subdomain of. */
+const rootHost = () => window.location.host.split(".").slice(1).join(".");
+
+type Way = "deposit" | "withdraw";
+
+const WORDS = {
+    deposit: {
+        title: "Deposit",
+        doing: "Depositing",
+        done: "Deposited",
+        failed: "Could not deposit",
+        status: "deposited",
+    },
+    withdraw: {
+        title: "Withdraw",
+        doing: "Withdrawing",
+        done: "It is in your balance",
+        failed: "Could not withdraw",
+        status: "withdrawn",
+    },
+} as const;
+
+/**
+ * What becomes of a deposit, said before the user makes one. It is said
+ * from the holding's own terms, read from the chain.
+ */
+const keeps = (terms: Custody, custodian: string) =>
+    !terms.withdrawable
+        ? `Once it is there, only ${custodian} can move it. You cannot take it back yourself.`
+        : `It stays yours while ${custodian} holds it, and ${custodian} can move it as its own rules say. What it still holds you can take back here, ${terms.wholeOnly ? "all at once" : "in part or in full"}.`;
+
+/**
+ * Puts some of the user's balance into what a custodian (an exchange, a
+ * bridge) holds for them. The custodian's own app sends the user here, and
+ * so does the wallet's list of what is held (lib/request-link.ts has the
+ * address and its rules).
+ *
+ * The address says which holding and suggests an amount; everything the
+ * page says about the holding is read from the chain, the amount is the
+ * user's to change, and nothing moves until they press the button.
+ */
+export const DepositPage = () => <CustodyPage way="deposit" />;
+
+/** Takes back into the user's balance what a custodian holds for them. */
+export const WithdrawPage = () => <CustodyPage way="withdraw" />;
+
+const CustodyPage = ({ way }: { way: Way }) => {
+    const [searchParams] = useSearchParams();
+    // Read once: what the page shows is what the address said when it
+    // was opened.
+    const [asked] = useState(() => parseCustody(searchParams, rootHost()));
+    if ("request" in asked)
+        return <Holding way={way} request={asked.request} />;
+    return (
+        <FormScreen
+            title={WORDS[way].title}
+            lede="A link sent you here, but it cannot be read."
+        >
+            <p className="text-sm" data-testid="custody-problem">
+                {asked.problem}
+            </p>
+            <Button asChild variant="secondary">
+                <Link to="/">To your wallet</Link>
+            </Button>
+        </FormScreen>
+    );
+};
+
+const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
+    const { user, wallet } = useWallet();
+    const words = WORDS[way];
+    const { custodian, kind } = request;
+
+    // The token, by its number or by a symbol in the address; from the
+    // wallet if it mentions it, otherwise read once.
+    const named = useFoundToken(request.symbol ?? "");
+    const tokenId = request.token ?? named.data?.id;
+    const mentioned =
+        tokenId === undefined ? undefined : tokenOf(wallet, tokenId);
+    const looked = useToken(tokenId, tokenId !== undefined && !mentioned);
+    const token = mentioned ?? looked.data ?? undefined;
+
+    // What an account holds for itself is its balance.
+    const own = custodian === user;
+    const custody = useCustody(
+        user,
+        token ? tokenId : undefined,
+        custodian,
+        kind,
+        !own,
+    );
+    const terms = custody.data;
+
+    const [amount, setAmount] = useState(request.amount ?? "");
+    // What was moved, once it was.
+    const [moved, setMoved] = useState<string | undefined>();
+
+    const toast = {
+        loading: words.doing,
+        success: words.done,
+        error: words.failed,
+    };
+    // After either, what is held is read again: the page then says what
+    // the chain says, not what it expected.
+    const deposit = usePluginFunctionMutation(tokens2.transfer.deposit, {
+        toast,
+        onSuccess: (_, [, , , sent]) => {
+            setMoved(sent);
+            void custody.refetch();
+        },
+    });
+    const withdraw = usePluginFunctionMutation(tokens2.transfer.withdraw, {
+        toast,
+        onSuccess: (_, [, , , , taken]) => {
+            setMoved(taken);
+            void custody.refetch();
+        },
+    });
+    const pending = deposit.isPending || withdraw.isPending;
+
+    const name = tokenId === undefined ? "" : tokenName(tokenId);
+    const precision = token?.precision;
+    const balance =
+        tokenId === undefined ? undefined : balanceOf(wallet, tokenId);
+
+    // What was sent to the user and waits for them to accept it is not in
+    // their balance: somebody new to a token is sent their first of it so.
+    const waiting =
+        way === "deposit" && tokenId !== undefined && precision !== undefined
+            ? sumAmounts(
+                  wallet.pending
+                      .filter(
+                          (p) => p.tokenId === tokenId && p.debitor === user,
+                      )
+                      .map((p) => p.amount),
+                  precision,
+              )
+            : "0";
+
+    const searching =
+        (request.token === undefined && named.isPending) ||
+        (tokenId !== undefined && !token && looked.isPending);
+    const reading = !searching && !!token && !own && custody.isPending;
+
+    // Why nothing can be done here at all, in the order a person would
+    // check. Said before any button is offered.
+    let problem: string | null = null;
+    if (searching || reading) problem = null;
+    else if (!token || tokenId === undefined)
+        problem = "There is no such token.";
+    else if (own)
+        problem =
+            "That is your own account: what you hold for yourself is your balance.";
+    else if (custody.isError)
+        problem = `What ${custodian} holds for you could not be read: ${custody.error.message}`;
+    else if (!terms) problem = null;
+    else if (way === "deposit") {
+        if (!terms.takesDeposits)
+            problem = `${custodian} has not opened this holding to deposits of ${name}.`;
+        else if (balance === undefined || isZero(balance))
+            problem = `You have no ${name}.`;
+    } else if (isZero(terms.held))
+        problem = `${custodian} holds no ${name} for you there.`;
+    else if (!terms.withdrawable)
+        problem = `Only ${custodian} can move what it holds for you there. You cannot take it back yourself.`;
+
+    // The most that can be moved, and whether the amount is the user's to
+    // choose: what leaves only all at once is taken back whole.
+    const most = way === "deposit" ? (balance ?? "0") : (terms?.held ?? "0");
+    const whole = way === "withdraw" && !!terms?.wholeOnly;
+    const typed = whole ? most : amount;
+    const normalized =
+        precision === undefined ? null : normalizeAmount(typed, precision);
+    let amountError: string | null = null;
+    if (problem === null && precision !== undefined && typed.trim() !== "") {
+        if (normalized === null)
+            amountError =
+                precision === 0
+                    ? "Enter a whole number."
+                    : `Enter a number with at most ${precision} decimal places.`;
+        else if (isZero(normalized)) amountError = "Enter more than zero.";
+        else if (
+            (toUnits(normalized, precision) ?? 0n) >
+            (toUnits(most, precision) ?? 0n)
+        )
+            amountError =
+                way === "deposit"
+                    ? `You have ${formatAmount(most)}.`
+                    : `${custodian} holds ${formatAmount(most)} for you.`;
+    }
+    const ready =
+        !searching &&
+        !reading &&
+        !!terms &&
+        problem === null &&
+        tokenId !== undefined &&
+        normalized !== null &&
+        !isZero(normalized) &&
+        amountError === null;
+
+    // The way back: a page of the custodian's own site that the address
+    // named, or that site's first page, built here from its name.
+    const back = (status: "deposited" | "withdrawn" | "cancelled") =>
+        request.returnTo
+            ? invoiceReturn(request.returnTo, status)
+            : siblingUrl(null, custodian);
+
+    return (
+        <FormScreen
+            title={words.title}
+            // Once something has moved the page says what happened, below.
+            lede={
+                moved !== undefined
+                    ? undefined
+                    : way === "deposit"
+                      ? `Move some of your balance into what ${custodian} holds for you. Check who will hold it and how much: nothing moves until you press Deposit.`
+                      : `Take back into your balance what ${custodian} holds for you. Nothing moves until you press Withdraw.`
+            }
+        >
+            <div
+                className="bg-muted/60 space-y-3 rounded-2xl p-4"
+                data-testid="custody"
+            >
+                <div className="flex items-center gap-3">
+                    {tokenId !== undefined && (
+                        <TokenIcon
+                            tokenId={tokenId}
+                            iconHash={token?.iconHash}
+                            className="size-10 text-sm"
+                        />
+                    )}
+                    <div>
+                        <div className="text-muted-foreground text-sm">
+                            Held for you by{" "}
+                            <b
+                                className="text-foreground"
+                                data-testid="custody-custodian"
+                            >
+                                {custodian}
+                            </b>
+                        </div>
+                        <div
+                            className="text-2xl font-bold tabular-nums tracking-tight"
+                            data-testid="custody-held"
+                        >
+                            {terms ? formatAmount(terms.held) : "…"} {name}
+                        </div>
+                    </div>
+                </div>
+                {way === "deposit" &&
+                    terms?.takesDeposits &&
+                    moved === undefined && (
+                        <p
+                            className={
+                                terms.withdrawable
+                                    ? "text-sm"
+                                    : "text-destructive text-sm font-medium"
+                            }
+                            data-testid="custody-terms"
+                        >
+                            {keeps(terms, custodian)}
+                        </p>
+                    )}
+                {balance !== undefined && (
+                    <div
+                        className="text-muted-foreground text-xs"
+                        data-testid="custody-balance"
+                    >
+                        You have {formatAmount(balance)} {name} in your balance.
+                    </div>
+                )}
+            </div>
+
+            {problem && moved === undefined && (
+                <p
+                    className="text-destructive text-sm"
+                    data-testid="custody-problem"
+                >
+                    {problem}
+                </p>
+            )}
+
+            {!isZero(waiting) && moved === undefined && (
+                <p className="text-sm" data-testid="custody-waiting">
+                    {formatAmount(waiting)} {name} was sent to you and waits for
+                    you to accept it. It is not in your balance until you do:{" "}
+                    <Link
+                        className="underline underline-offset-2"
+                        to={`/token/${tokenId}`}
+                    >
+                        accept it on the token's screen
+                    </Link>
+                    , then come back to this page.
+                </p>
+            )}
+
+            {moved !== undefined ? (
+                <div className="space-y-3" data-testid="custody-done">
+                    <p className="text-sm">
+                        {way === "deposit"
+                            ? `Deposited ${formatAmount(moved)} ${name} with ${custodian}.`
+                            : `${formatAmount(moved)} ${name} is back in your balance.`}
+                    </p>
+                    <div className="flex flex-wrap gap-2.5">
+                        <Button asChild className="rounded-xl">
+                            <a
+                                href={back(words.status)}
+                                data-testid="custody-back"
+                            >
+                                Back to {custodian}
+                            </a>
+                        </Button>
+                        {tokenId !== undefined && (
+                            <Button
+                                asChild
+                                variant="secondary"
+                                className="rounded-xl"
+                            >
+                                <Link to={`/token/${tokenId}`}>
+                                    See it in your wallet
+                                </Link>
+                            </Button>
+                        )}
+                    </div>
+                </div>
+            ) : (
+                <form
+                    className="space-y-4"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!ready || pending) return;
+                        if (tokenId === undefined || normalized === null)
+                            return;
+                        if (way === "deposit")
+                            deposit.mutate([
+                                tokenId,
+                                custodian,
+                                kind,
+                                normalized,
+                                "",
+                            ]);
+                        else
+                            withdraw.mutate([
+                                tokenId,
+                                custodian,
+                                kind,
+                                "",
+                                normalized,
+                            ]);
+                    }}
+                >
+                    {problem === null && terms && (
+                        <div className="space-y-1.5">
+                            <Label htmlFor="custody-amount">Amount</Label>
+                            <div className="flex gap-2">
+                                <Input
+                                    id="custody-amount"
+                                    value={typed}
+                                    onChange={(e) => setAmount(e.target.value)}
+                                    disabled={whole}
+                                    inputMode="decimal"
+                                    autoComplete="off"
+                                    placeholder="0"
+                                />
+                                {!whole && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => setAmount(most)}
+                                    >
+                                        Max
+                                    </Button>
+                                )}
+                            </div>
+                            {whole && (
+                                <p
+                                    className="text-muted-foreground text-sm"
+                                    data-testid="custody-whole"
+                                >
+                                    What {custodian} holds for you there leaves
+                                    only all at once.
+                                </p>
+                            )}
+                            {amountError && (
+                                <p
+                                    className="text-destructive text-sm"
+                                    data-testid="custody-amount-error"
+                                >
+                                    {amountError}
+                                </p>
+                            )}
+                        </div>
+                    )}
+                    <div className="flex gap-2.5">
+                        {problem === null && (
+                            <Button
+                                type="submit"
+                                className="flex-1 rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
+                                disabled={!ready || pending}
+                            >
+                                {words.title}
+                                {ready && normalized !== null
+                                    ? ` ${formatAmount(normalized)} ${name}`
+                                    : ""}
+                            </Button>
+                        )}
+                        {request.returnTo ? (
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                className="rounded-xl"
+                                disabled={pending}
+                                onClick={() =>
+                                    window.location.assign(back("cancelled"))
+                                }
+                            >
+                                Cancel
+                            </Button>
+                        ) : (
+                            <Button
+                                asChild
+                                variant="secondary"
+                                className="rounded-xl"
+                            >
+                                <Link to="/">Cancel</Link>
+                            </Button>
+                        )}
+                    </div>
+                </form>
+            )}
+
+            {moved === undefined &&
+                (request.returnTo || request.refusedReturn) && (
+                    <p
+                        className="text-muted-foreground text-xs"
+                        data-testid="custody-return"
+                    >
+                        {request.returnTo
+                            ? `Afterwards you can go back to ${new URL(request.returnTo).host}, the site of ${custodian}.`
+                            : `It asked to send you on to another address afterwards. That address is not the site of ${custodian}, so it is not followed.`}
+                    </p>
+                )}
+        </FormScreen>
+    );
+};
