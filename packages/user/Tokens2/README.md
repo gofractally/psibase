@@ -82,7 +82,7 @@ Fuel is all five bits; an exchange's deposits are auto-deposit, keep at zero and
 
 ## Transfers that wait
 
-A transfer that waits is an escrow of type 1 with the default settings, held by its sender for its receiver, so it is accepted, cancelled or sent back by the same `transfer`, and only whole. Its tag is the first 16 bytes of `sha256(sha256(transaction) ‖ from ‖ to ‖ token ‖ memo ‖ data)`: two transfers alike in everything within one transaction wait as one, and any others are separate. The escrow keeps the memo and data of the transfer that made it.
+A transfer that waits is an escrow of type 1 with the default settings, held by its sender for its receiver, so it is accepted, cancelled or sent back by the same `transfer`, and only whole. Its tag is the first 16 bytes of `sha256(sha256(transaction) ‖ from ‖ to ‖ token ‖ amount ‖ memo ‖ data)`: two transfers alike in everything within one transaction, the amount included, wait as one, and any others are separate. The escrow keeps the memo and data of the transfer that made it.
 
 The receiver need not accept it to use it: it can send the waiting funds on to another address.
 

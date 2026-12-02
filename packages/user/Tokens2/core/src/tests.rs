@@ -444,6 +444,34 @@ fn two_transfers_alike_in_everything_in_one_transaction_wait_as_one() {
 }
 
 #[test]
+fn two_transfers_in_one_transaction_that_differ_only_in_the_amount_wait_apart() {
+    let (mut l, t) = world();
+    // The tags are the model's own this time, made from what each transfer
+    // is about; the second push is put in the first one's transaction.
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 30).unwrap();
+    let thirty = rested(&l);
+    l.transaction -= 1;
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 40).unwrap();
+    let forty = rested(&l);
+    assert_ne!(thirty.tag, forty.tag);
+    assert_eq!((l.at(t, &thirty), l.at(t, &forty)), (30, 40));
+    // Each is taken, or sent back, by itself.
+    send(&mut l, BOB, t, thirty, own(BOB), 30).unwrap();
+    send(&mut l, BOB, t, forty, own(ALICE), 40).unwrap();
+    assert_eq!((l.at(t, &thirty), l.at(t, &forty)), (0, 0));
+    l.check(t);
+
+    // Alike in everything, the amount too: one, as before.
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 25).unwrap();
+    let first = rested(&l);
+    l.transaction -= 1;
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 25).unwrap();
+    assert_eq!(rested(&l), first);
+    assert_eq!(l.at(t, &first), 50);
+    l.check(t);
+}
+
+#[test]
 fn a_withdrawal_to_somebody_else_waits_with_the_one_who_sent_it() {
     let (mut l, t) = world();
     l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();

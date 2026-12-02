@@ -463,3 +463,60 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     assert_eq!(his["history"]["pageInfo"]["hasPreviousPage"], true);
     Ok(())
 }
+
+/// Several actions sent as one transaction.
+fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTrace {
+    let mut trx = Transaction { actions, ..Default::default() };
+    chain.fill_tapos(&mut trx, 120);
+    chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: vec![],
+        subjectiveData: None,
+    })
+}
+
+/// A waiting transfer's tag is made from the transaction and from what the
+/// transfer is about, the amount included: two transfers in ONE transaction
+/// that differ only in the amount wait apart, each to be taken by itself;
+/// two alike in everything wait as one. (The amount was left out: a 30 and
+/// a 40 became one 70, which moves only whole.)
+#[psibase::test_case(packages("Tokens2"))]
+fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 500.into(), "".into()).get()?;
+
+    let to_bob = |amount: u64| {
+        Wrapper::pack_from(alice).transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new("rent".into()).unwrap(), vec![], false)
+    };
+    let waiting = || -> Vec<u64> {
+        let mut amounts: Vec<u64> = chain.open::<_, PendingTable>().get_index_pk().iter().map(|row| row.amount).collect();
+        amounts.sort_unstable();
+        amounts
+    };
+
+    // Bob has never seen the token: both wait. Different amounts: apart.
+    let trace = push_together(&chain, vec![to_bob(30), to_bob(40)]);
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert_eq!(waiting(), [30, 40]);
+
+    // The same amount twice in one transaction: one transfer of the sum.
+    let trace = push_together(&chain, vec![to_bob(25), to_bob(25)]);
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert_eq!(waiting(), [30, 40, 50]);
+
+    // Each of the first two is taken by itself.
+    let rows: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    let thirty = rows.iter().find(|row| row.amount == 30).unwrap();
+    let from = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(whole(thirty.tag_hi, thirty.tag_lo)) };
+    Wrapper::push_from(&chain, bob).transfer(token, from, Address::own(bob), 30.into(), Memo::new("".into()).unwrap(), vec![], false).get()?;
+    assert_eq!(waiting(), [40, 50]);
+    Ok(())
+}

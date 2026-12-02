@@ -471,7 +471,7 @@ fn transfer<L: Ledger>(
                 State::Accept if !require_ack => Arrival::Balance(account),
                 _ => {
                     // It waits: the sender holds it for the receiver.
-                    let mut about = Vec::with_capacity(64 + memo.len() + data.len());
+                    let mut about = Vec::with_capacity(96 + memo.len() + data.len());
                     for a in [from, to] {
                         about.extend_from_slice(&a.trustee.to_le_bytes());
                         about.extend_from_slice(&a.beneficiary.to_le_bytes());
@@ -479,6 +479,12 @@ fn transfer<L: Ledger>(
                         about.extend_from_slice(&a.tag.to_le_bytes());
                     }
                     about.extend_from_slice(&token.to_le_bytes());
+                    // The amount too: two transfers in one transaction
+                    // that differ only in it are two transfers, each to
+                    // be taken or sent back by itself. (Without it they
+                    // shared a tag and waited as one sum, which moves
+                    // only whole.)
+                    about.extend_from_slice(&amount.to_le_bytes());
                     about.push(memo.len() as u8);
                     about.extend_from_slice(memo.as_bytes());
                     about.extend_from_slice(data);
