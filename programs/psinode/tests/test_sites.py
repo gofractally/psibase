@@ -176,7 +176,8 @@ class TestSites(unittest.TestCase):
                   'Access-Control-Request-Method': 'POST',
                   'Access-Control-Request-Headers': 'content-type'}
         kept = 0
-        for (service, path) in [('foo', '/index.html'), ('foo', '/graphql'), ('sites', '/graphql'), ('transact', '/guest-login')]:
+        for (service, path) in [('foo', '/index.html'), ('foo', '/graphql'), ('sites', '/graphql'), ('transact', '/guest-login'),
+                                ('transact', '/login'), ('explorer', '/graphql'), ('common-api', '/common/tapos/head')]:
             with a.request('OPTIONS', path, service, headers=asking) as reply:
                 self.assertEqual(reply.status_code // 100, 2, '%s%s: %s' % (service, path, reply.text))
                 if 'Access-Control-Allow-Origin' in reply.headers:
@@ -184,6 +185,10 @@ class TestSites(unittest.TestCase):
                     self.assertEqual(reply.headers.get('Access-Control-Max-Age'), '7200', service + path)
         # ... and at least the site's own file is one a browser may ask across apps
         self.assertGreater(kept, 0)
+        # The lifetime is a preflight's: an ordinary answer carries none
+        with a.get('/index.html', 'foo', headers={'Origin': 'http://bar.psibase.localhost'}) as reply:
+            reply.raise_for_status()
+            self.assertNotIn('Access-Control-Max-Age', reply.headers)
 
     @testutil.psinode_test
     def test_tokens_transfer_prompt(self, cluster):

@@ -115,6 +115,9 @@ namespace SystemService
                                                      "Set-Cookie",
                                                      "Vary",
                                                      "X-Content-Type-Options"};
+      // The list is searched by binary search: a name out of its place
+      // would be refused with no other sign.
+      static_assert(std::ranges::is_sorted(allowedHeaders));
 
       // A reply to a request that reached its service through another app's
       // host (`/proxy/<service>/...`, gofractally/psibase#2328) is delivered
