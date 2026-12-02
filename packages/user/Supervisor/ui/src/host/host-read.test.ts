@@ -161,6 +161,13 @@ describe("the session's floor: nothing is read below the block of its own last a
             expect(method === "query" ? got.value : got.value.body, method).toBe(toHex(text("after")));
         }
     });
+    it("a receipt that names no block but says where to read from (the reply did not come at application): no block in the receipt, and reads are not below that block", async () => {
+        const h = made([{ body: text("before"), block: 59, id: ID }, { body: text("after"), block: 60, id: ID }], { id: "", block: 0, floor: 60 });
+        expect((await h.answerTo(send(h))).value).toEqual({ id: "", block: null });
+        const got = await h.answerTo(h.call("read", { request }));
+        expect(h.reads).toHaveLength(2);
+        expect(got.value.block.number).toBe(60);
+    });
     it("`read_at` of a later block than the floor waits for that block", async () => {
         const h = made([{ body: text("x"), block: 60, id: ID }, { body: text("y"), block: 70, id: ID }], { id: "", block: 60 });
         await h.answerTo(send(h));
