@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <title>Client host</title>
+        <!-- Asked for with the script, not after it: the host needs the chain id before it can name its worker. -->
+        <link rel="preload" href="/common/chainid" as="fetch" crossorigin="anonymous" />
+        <!-- The script's largest import, which the build does not list (it is served by the node, not built here). -->
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <script type="module" src="/src/host-entry.ts"></script>
+    </body>
+</html>

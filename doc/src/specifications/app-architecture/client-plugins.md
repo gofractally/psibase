@@ -314,10 +314,35 @@ Every host follows the same rule: the browser host checks the same export.
     key store that signs, and any table bound to a store a worker cannot read (below). A
     worker has no `localStorage` and, on WebKit, no cookie. When no tab is open no page is
     asking either, so nothing is needed then.
+  - *Two frames of the supervisor's origin.* A page that uses only `clientPlugin()` gets the
+    HOST-ONLY frame (`/host.html`, `src/host-entry.ts`): the relay to the worker and nothing
+    of the legacy supervisor's startup (no plugin loader, no prefetch, no plugin lists; its
+    one request besides its script is the chain id). A page that also uses the legacy
+    supervisor shares that supervisor's frame (`/`, `main.ts`), which answers the same
+    messages. The page side chooses (`common-lib/src/client-plugin.ts`): the host-only frame
+    says `CLIENT_HOST_READY` with the version of the messages it speaks, and a page that
+    hears another version or nothing removes it and uses the legacy frame. It never fails
+    for it. The host-only frame has a content policy of its own (`default-src 'none'`,
+    scripts and connections as the legacy frame's, no styles, images, fonts, frames or
+    forms): the legacy path may still be loaded INTO it, see the next two points.
+  - *The token is read from the legacy key store's own records, directly*
+    (`host/token-reader.ts`), by the host-only frame, when the host asks for it: `host:db`'s
+    sealed records of who the app is entered as and of that user's query token, opened with
+    WebCrypto under the device's client key. It is a second READER and no more: it writes
+    nothing (no item, no database, no re-sealing), takes the writer's Web Lock in shared
+    mode, keeps nothing between calls, derives its keys non-extractable, and answers either
+    exactly what `Supervisor.hostIdentity` would or nothing, in which case the frame loads
+    the legacy path and asks it (a missing record, another version or layout of the store, a
+    record that does not open, another user than the device's record says, a token that is
+    not that user's, WebKit, where the client key is in a cookie). The format is stated
+    once, as named constants beside the names of the Rust items they mirror, and those
+    items point back. This lasts until the vault has its own origin.
   - *Signing in the browser stays where it is for now:* the user's keys are in the legacy key
     store, and a client plugin's transaction is handed to it (`Supervisor.hostSubmit`). The
     vault as its own origin (`vault.<network>`, running `vault.wasm`) is the design and is
-    not built.
+    not built. In the host-only frame the legacy supervisor is imported at the FIRST
+    transaction (`src/legacy-start.ts`): that one transaction pays for the legacy plugin
+    loader and `transact`'s plugins, the next ones do not.
   - *The token is the user's on every app's host.* The node accepts a login token whose
     audience is the network's ROOT host (`RTransact.cpp`, `decoded.aud == rootHost`), not an
     app's; which account an app is entered as is the device's record, not something the node
@@ -603,6 +628,10 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
 - **An app without `/client-plugin.wasm`** gets the state `stale` with the reason "no client
   plugin", and every call fails as `unavailable`. Nothing else on the page is affected: the
   legacy supervisor and its plugins work beside the host, in the same frame.
+- **A page that uses only `clientPlugin()` loads none of the legacy supervisor** until its
+  first transaction (the host-only frame, under "The hosts"). A page that uses both asks for
+  the legacy supervisor (`getSupervisor()`) BEFORE `clientPlugin()`: then they share one
+  frame. The other order works and pays for two frames.
 - **A request about this app's data from another app** arrives as `onPresent`: only this
   app's page can explain it, so the page shows it from what its plugin recorded and tells the
   plugin the decision. (Bringing this app's page to the front from another app's page is a

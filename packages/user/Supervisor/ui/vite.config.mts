@@ -17,6 +17,18 @@ export default defineConfig((config) => ({
         createSharedViteConfig(),
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
+        {
+            // The host-only frame draws nothing: it does not load the one
+            // stylesheet the build attaches to every entry.
+            name: "host-frame-without-stylesheet",
+            transformIndexHtml: {
+                order: "post",
+                handler: (html: string, ctx: { path: string }) =>
+                    ctx.path.endsWith("host.html")
+                        ? html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "")
+                        : html,
+            },
+        },
     ],
     build: {
         target: "esnext",
@@ -26,6 +38,8 @@ export default defineConfig((config) => ({
             external: ["hash.js", "elliptic"],
             input: {
                 main: path.resolve(appDirectory, "index.html"),
+                // The frame of a page that only uses clientPlugin(): the host of client plugins without the legacy supervisor's startup.
+                "host-frame": path.resolve(appDirectory, "host.html"),
                 prompt: path.resolve(appDirectory, "prompt.html"),
                 "sign-in": path.resolve(appDirectory, "sign-in.html"),
                 // Framed by the network's front page to ask whether this browser is signed in.
