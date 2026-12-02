@@ -1,4 +1,4 @@
-import { formatMoney } from "@/lib/amount";
+import { Money } from "@/components/money";
 import type { CounterpartyRow } from "@/lib/account-groups";
 
 import { cn } from "@shared/lib/utils";
@@ -43,11 +43,11 @@ export function AccountSummary({
                     >
                         {owed ? `${display} owes you ` : `You owe ${display} `}
                         <span className="font-semibold tabular-nums">
-                            {formatMoney(
-                                amount,
-                                precisionOf(r.assetId),
-                                symbolOf(r.assetId),
-                            )}
+                            <Money
+                                raw={amount}
+                                precision={precisionOf(r.assetId)}
+                                symbol={symbolOf(r.assetId)}
+                            />
                         </span>
                     </li>
                 );

@@ -9,6 +9,7 @@ import { Toaster } from "@shared/shadcn/ui/sonner";
 import { router } from "./router";
 
 import "@shared/styles/globals.css";
+import "./view-transitions.css";
 
 const queryClient = new QueryClient();
 

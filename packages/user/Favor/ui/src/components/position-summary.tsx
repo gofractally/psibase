@@ -1,6 +1,5 @@
-import NumberFlow from "@number-flow/react";
-
 import { CurrencyPicker } from "@/components/currency-picker";
+import { RollNumber } from "@/components/money";
 import { formatMoney, isIsoCurrency, moneyFormatOptions, rawToNumber } from "@/lib/amount";
 import type { Asset } from "@/lib/graphql";
 
@@ -133,9 +132,8 @@ function Stat({
                     "…"
                 ) : (
                     <>
-                        <NumberFlow
+                        <RollNumber
                             value={value}
-                            locales="en"
                             format={format}
                             className={cn("whitespace-nowrap", amountClass)}
                         />
@@ -143,9 +141,8 @@ function Stat({
                         {limitValue !== undefined ? (
                             <span className="text-muted-foreground mt-0.5 block text-xs font-medium whitespace-nowrap sm:mt-0 sm:ml-1.5 sm:inline sm:text-lg">
                                 {"/ "}
-                                <NumberFlow
+                                <RollNumber
                                     value={limitValue}
-                                    locales="en"
                                     format={format}
                                     className="font-medium"
                                 />

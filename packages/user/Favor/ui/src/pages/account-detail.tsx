@@ -69,6 +69,7 @@ import {
 import { PayAuthDialog } from "@/components/pay-auth-dialog";
 import { TransferDialog } from "@/components/transfer-dialog";
 import { useAssetMap } from "@/hooks/use-assets";
+import { useAvatarTransitionStyle } from "@/hooks/use-avatar-transition";
 import { useAccountGroups } from "@/hooks/use-account-groups";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import {
@@ -99,6 +100,7 @@ import { Separator } from "@shared/shadcn/ui/separator";
 export function AccountDetailPage() {
     const params = useParams();
     const account = decodeURIComponent(params.account ?? "").trim();
+    const avatarTransition = useAvatarTransitionStyle(account);
     const { user, savings, loans, isLoading, isError } = useAccountGroups();
     const { label } = useFavorContacts("/accounts");
     const { assets, symbolOf, precisionOf } = useAssetMap();
@@ -601,7 +603,11 @@ export function AccountDetailPage() {
 
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="flex items-center gap-3">
-                        <Avatar account={account} className="size-12" />
+                        <Avatar
+                            account={account}
+                            className="size-12"
+                            style={avatarTransition}
+                        />
                         <div className="min-w-0">
                             <h1 className="truncate text-2xl font-semibold tracking-tight">
                                 {display}

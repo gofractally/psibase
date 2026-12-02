@@ -47,7 +47,10 @@ export const Layout = () => {
                                     <BreadcrumbList>
                                         <BreadcrumbItem>
                                             <BreadcrumbLink asChild>
-                                                <Link to="/accounts">
+                                                <Link
+                                                    to="/accounts"
+                                                    viewTransition
+                                                >
                                                     Accounts
                                                 </Link>
                                             </BreadcrumbLink>

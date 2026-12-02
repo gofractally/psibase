@@ -1,11 +1,10 @@
 import type { ComponentType } from "react";
 
-import NumberFlow from "@number-flow/react";
 import { ChevronDown, MoreHorizontal } from "lucide-react";
 
+import { Money, RollNumber } from "@/components/money";
 import { drawableRaw, type CounterpartyRow } from "@/lib/account-groups";
 import {
-    formatMoney,
     humanToRaw,
     isIsoCurrency,
     moneyFormatOptions,
@@ -175,7 +174,11 @@ export function CurrencyCard({
                             <p>
                                 You can draw{" "}
                                 <span className="text-foreground tabular-nums">
-                                    {formatMoney(drawable, precision, symbol)}
+                                    <Money
+                                        raw={drawable}
+                                        precision={precision}
+                                        symbol={symbol}
+                                    />
                                 </span>
                             </p>
                         ) : null}
@@ -183,7 +186,11 @@ export function CurrencyCard({
                             <p>
                                 You offered up to{" "}
                                 <span className="text-foreground tabular-nums">
-                                    {formatMoney(offered, precision, symbol)}
+                                    <Money
+                                        raw={offered}
+                                        precision={precision}
+                                        symbol={symbol}
+                                    />
                                 </span>
                             </p>
                         ) : null}
@@ -204,9 +211,8 @@ export function CurrencyCard({
                         {caption}
                     </p>
                     <p className="text-lg font-semibold tracking-tight sm:text-2xl">
-                        <NumberFlow
+                        <RollNumber
                             value={rawToNumber(amount, precision)}
-                            locales="en"
                             format={format}
                             className={cn("whitespace-nowrap", amountCls)}
                         />

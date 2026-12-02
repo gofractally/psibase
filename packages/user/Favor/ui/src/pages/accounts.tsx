@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
-import NumberFlow from "@number-flow/react";
 
 import {
     ArrowDownLeft,
@@ -27,6 +26,7 @@ import { TransferDialog } from "@/components/transfer-dialog";
 import { transferPrefillFromSearch } from "@/lib/transfer-url";
 
 import { PageHeader } from "@/components/page-header";
+import { Money, RollNumber } from "@/components/money";
 import { PositionSummary } from "@/components/position-summary";
 import { defaultAssetId } from "@/components/asset-select";
 import {
@@ -35,6 +35,7 @@ import {
 } from "@/components/routing-policy-dialog";
 
 import { useAssetMap } from "@/hooks/use-assets";
+import { useAvatarTransitionStyle } from "@/hooks/use-avatar-transition";
 import { useAccountGroups } from "@/hooks/use-account-groups";
 import { useEnableForwarding } from "@/hooks/use-enable-forwarding";
 import { useLinesToReturn } from "@/hooks/use-lines-to-return";
@@ -559,15 +560,18 @@ function AccountRow({
           ? "text-amber-900 dark:text-amber-300"
           : "text-muted-foreground";
     const caption = owed ? "Owed to you" : owing ? "You owe" : "Even";
+    const avatarTransition = useAvatarTransitionStyle(row.counterparty);
 
     return (
         <Link
             to={accountHref(row.counterparty)}
+            viewTransition
             className="hover:bg-muted/40 flex items-center gap-3 px-3 py-3 transition-colors sm:px-4 sm:py-4"
         >
             <Avatar
                 account={row.counterparty}
                 className="size-10 shrink-0 sm:size-11"
+                style={avatarTransition}
             />
             <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -590,7 +594,11 @@ function AccountRow({
                                 />
                                 You can draw{" "}
                                 <span className="text-foreground tabular-nums">
-                                    {formatMoney(drawable, precision, symbol)}
+                                    <Money
+                                        raw={drawable}
+                                        precision={precision}
+                                        symbol={symbol}
+                                    />
                                 </span>
                             </span>
                         ) : null}
@@ -602,7 +610,11 @@ function AccountRow({
                                 />
                                 You offered up to{" "}
                                 <span className="text-foreground tabular-nums">
-                                    {formatMoney(offered, precision, symbol)}
+                                    <Money
+                                        raw={offered}
+                                        precision={precision}
+                                        symbol={symbol}
+                                    />
                                 </span>
                             </span>
                         ) : null}
@@ -615,9 +627,8 @@ function AccountRow({
                     {caption}
                 </p>
                 <p className="text-lg font-semibold tracking-tight sm:text-2xl">
-                    <NumberFlow
+                    <RollNumber
                         value={rawToNumber(amount, precision)}
-                        locales="en"
                         format={format}
                         className={cn("whitespace-nowrap", amountCls)}
                     />
