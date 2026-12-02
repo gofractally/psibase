@@ -148,11 +148,16 @@ mod service {
         /// The escrows with rows of their own that are held for `user`
         /// (those it may not withdraw from, and those with a tag), other
         /// than transfers that wait: by token, trustee, type, tag. With
-        /// `tokenId`, that token's only. The user only.
+        /// `tokenId`, that token's only; with `trustee` as well, only
+        /// those that trustee holds (the user's own pockets are the
+        /// ones it holds for itself). `trustee` needs `tokenId`: the
+        /// list is in the order of the tokens, so one trustee's escrows
+        /// are together only within a token. The user only.
         async fn heldForMe(
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
+            trustee: Option<AccountNumber>,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
@@ -161,12 +166,19 @@ mod service {
             self.check_user_auth(user)?;
             let (after, before) =
                 (cursor(&after, pages::held_from_cursor)?, cursor(&before, pages::held_from_cursor)?);
-            let within = match tokenId {
-                Some(token) => (
+            let within = match (tokenId, trustee.map(|trustee| trustee.value)) {
+                // From after the last key a lower account could have (an
+                // account's number is never 0) to this trustee's last.
+                (Some(token), Some(trustee)) => (
+                    Bound::Excluded((token, trustee.saturating_sub(1), u8::MAX, u128::MAX)),
+                    Bound::Included((token, trustee, u8::MAX, u128::MAX)),
+                ),
+                (Some(token), None) => (
                     Bound::Included((token, 0, 0, 0)),
                     Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
                 ),
-                None => (Bound::Unbounded, Bound::Unbounded),
+                (None, Some(_)) => return Err(async_graphql::Error::new("`trustee` needs `tokenId`")),
+                (None, None) => (Bound::Unbounded, Bound::Unbounded),
             };
             let slice = pages::slice(first, last, after, before, within)?;
             let rows = ledger().held_for(user.value, &slice);
@@ -178,6 +190,52 @@ mod service {
                 pages::held_cursor,
                 |(token, trustee, kind, tag), row| Escrow::new(token, &Addr::tagged(trustee, user.value, kind, tag), &row),
             ))
+        }
+
+        /// One escrow, by its address: what `trustee` holds for
+        /// `beneficiary` of a token under a type and a tag (the tag
+        /// empty, or 32 hex digits). Nothing if there is none. For its
+        /// trustee, its beneficiary and whoever controls the token, as
+        /// the service's own `getEscrow`; anybody else is refused. One
+        /// read by key (two for one without a tag, which may be kept in
+        /// its beneficiary's record).
+        async fn escrow(
+            &self,
+            tokenId: u32,
+            trustee: AccountNumber,
+            beneficiary: AccountNumber,
+            kind: u8,
+            tag: String,
+        ) -> async_graphql::Result<Option<Escrow>> {
+            let tag = tokens2::tag_value(&tag).ok_or_else(|| async_graphql::Error::new("a tag is empty or 32 hex digits"))?;
+            let addr = Addr::tagged(trustee.value, beneficiary.value, kind, tag);
+            if addr.is_own() || (tag != 0 && kind == kind::NONE) {
+                return Err(async_graphql::Error::new("not an escrow's address"));
+            }
+            let chain = ledger();
+            let asker = self.user.map(|user| user.value);
+            // Who controls a token has it in its own list, not as an offer.
+            let controls = |account: u64| {
+                let exactly = tokens2_core::ledger::Slice {
+                    from: Bound::Included(tokenId),
+                    to: Bound::Included(tokenId),
+                    limit: 1,
+                    from_end: false,
+                };
+                chain.owned_of(account, &exactly).rows.first().is_some_and(|(_, offered)| !offered)
+            };
+            if !asker.is_some_and(|asker| asker == addr.trustee || asker == addr.beneficiary || controls(asker)) {
+                return Err(async_graphql::Error::new(
+                    "permission denied: an escrow is read by its trustee, its beneficiary and the token's owner",
+                ));
+            }
+            if tag == 0 {
+                if let Some(kept) = chain.record(addr.beneficiary, tokenId).and_then(|r| r.inline(addr.trustee, kind).cloned()) {
+                    let row = tokens2_core::ledger::Row { amount: kept.amount, settings: kept.settings, ..Default::default() };
+                    return Ok(Some(Escrow::new(tokenId, &addr, &row)));
+                }
+            }
+            Ok(chain.row(tokenId, &addr).map(|row| Escrow::new(tokenId, &addr, &row)))
         }
 
         /// The transfers that wait for `user` to accept them: by token,
