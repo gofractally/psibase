@@ -14,7 +14,9 @@
 //! the account, and the request must be that account's, made on the
 //! exchange's own host and not through another app's.
 //!
-//! NOTHING HERE READS ANOTHER SERVICE'S ROWS. A token's details are the
+//! NOTHING HERE READS TOKENS2'S ROWS. (Executions and bars are the one
+//! thing read from another service's rows: the events service's index of
+//! this app's own events, INTERIM, see `trades`.) A token's details are the
 //! token ledger's declared `getToken`; what the exchange holds for an
 //! account (`funds`) and what the ledger holds for a book (`market`'s
 //! `baseFunded`) are asked through the exchange's own read actions
@@ -982,7 +984,7 @@ impl Query {
             upper(before.map(|(m, s)| (user, m, s)), (user, high, true)),
         ));
         page(
-            rows.filter(|r| r.shares > 0),
+            rows,
             first,
             last,
             after.is_some(),
@@ -1011,7 +1013,7 @@ impl Query {
         let index = table.get_index_pk();
         let rows = index.range((lower(after.map(|m| (user, m)), (user, low)), upper(before.map(|m| (user, m)), (user, high))));
         page(
-            rows.filter(|r| r.shares > 0),
+            rows,
             first,
             last,
             after.is_some(),

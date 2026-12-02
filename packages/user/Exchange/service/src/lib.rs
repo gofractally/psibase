@@ -77,7 +77,9 @@ pub mod service {
     // book an issuer did not touch can still be withdrawn. `take` and
     // `give` (crate::ledger) add up what the action owes and note which
     // of the two it needs; the checks and the transfers are made once, at
-    // the action's end (`finish`).
+    // the action's end (`finish`). The check sees a change made from
+    // OUTSIDE only; it cannot see an error of the exchange's own accounts
+    // (see crate::ledger's text: nothing here sums them to the total).
     pub(crate) fn require_book(m: &Market) {
         crate::ledger::require_book(m.id);
     }
@@ -920,7 +922,13 @@ pub mod service {
             m.vault_quote -= n;
             m.lending_quote -= shares;
         }
-        LenderTable::read_write().put(&pos).unwrap();
+        // A position that is finished is retired: its row goes, and the
+        // event says so (`gone`).
+        if pos.shares == 0 {
+            LenderTable::read_write().erase(&key);
+        } else {
+            LenderTable::read_write().put(&pos).unwrap();
+        }
         crate::outbox::lender(&pos);
         give(get_sender(), m.id, if base { m.base } else { m.quote }, n);
         save(&m);
@@ -1126,7 +1134,12 @@ pub mod service {
         m.k = (m.x as u128 * m.y as u128).into();
         m.lp_supply = s;
         pos.shares -= shares;
-        LiquidityTable::read_write().put(&pos).unwrap();
+        // Retired when finished, as a lender's row is.
+        if pos.shares == 0 {
+            LiquidityTable::read_write().erase(&key);
+        } else {
+            LiquidityTable::read_write().put(&pos).unwrap();
+        }
         crate::outbox::liquidity(&pos);
         if base_ok && quote_ok && crate::stops::armed(market) {
             crate::stops::execute(&mut m, get_sender(), None, true);

@@ -30,6 +30,38 @@ plugin is gone, and so are the REST paths the page read before (`/markets`,
 `/api/` spellings) and the `snapshot` action: the page asks its client
 plugin, the plugin asks GraphQL.
 
+## A book's funds, and what the check of them does not see
+
+A user's trading balance is the escrow `exchange.<user>.16` of the token
+ledger; what a book has committed is `exchange.exchange.17.<market>`, one
+per token (`service/src/custody.rs`). The exchange keeps its own running
+total of each book escrow (EscrowTable) and, at the end of every action that
+pays a token out of a book or commits anything to it, compares that total
+with what the ledger says the escrow holds (`service/src/ledger.rs`); where
+they differ the action is refused.
+
+That check sees ONE thing: a change of the escrow made by somebody else,
+which can only be the token's issuer recalling from it (a token that is not
+unrecallable). It does NOT see an error in the exchange's own accounts: the
+running total is moved by the same amounts the exchange transfers, and
+nothing in the service adds up the relay's reserves, the vaults, the
+levels' offers and proceeds, the stops' principal and unclaimed batches and
+the loans' collateral and surplus to hold the sum to it. That sum is made by
+the chain tests (`audit` in `service/src/tests.rs`), after every action of
+a seeded random sequence of all the actions among others
+(`service/src/review1_tests.rs`).
+
+Known and pinned by tests in `review1_tests.rs`, each as it is today:
+- a recall of even one unit from a book's escrow is never made good: every
+  action that would pay or commit that token in that market is refused from
+  then on, and an order or stop that is owed both tokens cannot leave with
+  either (what is owed in the other token alone still can). How to end that
+  state is not decided;
+- the first lender of a vault can make its one share worth much and take up
+  to a quarter of the next lender's deposit by rounding;
+- the limits on a market's price levels, stop prices and loan prices are
+  shared by all accounts and cheap for one to fill.
+
 `demo/prepare_packages.py`. The demo is not a production deployment or a
 completed external audit. See `docs/exchange/SECURITY.md` for the independent
 implementation review, assumptions and remaining deployment work.
