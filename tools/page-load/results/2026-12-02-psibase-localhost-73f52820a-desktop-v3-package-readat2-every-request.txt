@@ -1,0 +1,92 @@
+Every request between navigation and the Exchange page's first price, as the delay proxy saw it (150 ms a request),
+the shared worker's included (the tool's own table lists the page's and its frame's only). One cold and one warm load;
+taken with a copy of page-load.mjs that logs what its proxy forwards (nothing else changed). Columns: ms from the start
+of navigation when the request reached the proxy .. when its answer ended, method, status, bytes on the wire, address.
+Chain: packages of head cc2429fb6, Exchange.psi of 73f52820a, the Supervisor of claude/host-read-at-2 e3f55f380.
+
+== exchange load, marker at 2247 ms
+     4 ..   166  GET   200      4195 B  exchange.psibase.localhost:8753/
+   171 ..   327  GET   200      8801 B  exchange.psibase.localhost:8753/style.css
+   172 ..   328  GET   200     25468 B  exchange.psibase.localhost:8753/src/app.js
+   349 ..   503  GET   200     64773 B  exchange.psibase.localhost:8753/common/common-lib.js
+   349 ..   503  GET   200       933 B  exchange.psibase.localhost:8753/src/amounts.js
+   350 ..   505  GET   200       204 B  exchange.psibase.localhost:8753/src/market-chart.js
+   351 ..   506  GET   200       943 B  exchange.psibase.localhost:8753/src/candle-history.js
+   351 ..   505  GET   200       425 B  exchange.psibase.localhost:8753/src/page-view.js
+   351 ..   505  GET   200      1233 B  exchange.psibase.localhost:8753/src/wallet-link.js
+   509 ..   663  GET   200       521 B  supervisor.psibase.localhost:8753/host.html
+   666 ..   822  GET   200        66 B  supervisor.psibase.localhost:8753/common/chainid
+   667 ..   829  GET   200     64773 B  supervisor.psibase.localhost:8753/common/common-lib.js
+   668 ..   828  GET   200      1027 B  supervisor.psibase.localhost:8753/assets/host-frame-tyNzwPST.js
+   668 ..   829  GET   200       367 B  supervisor.psibase.localhost:8753/assets/modulepreload-polyfill-B5Qt9EMX.js
+   669 ..   829  GET   200       551 B  supervisor.psibase.localhost:8753/assets/preload-helper-CLcXU_4U.js
+   669 ..   831  GET   200       527 B  supervisor.psibase.localhost:8753/assets/guest-session-BDlNJ2LU.js
+   823 ..   975  GET   200     18337 B  supervisor.psibase.localhost:8753/assets/account-keys-D5smEdUg.js
+   829 ..   982  GET   200      5406 B  supervisor.psibase.localhost:8753/assets/device-CXqBznJf.js
+   829 ..   982  GET   200        43 B  supervisor.psibase.localhost:8753/assets/failure-Cgi6W5YM.js
+   830 ..   983  GET   200       295 B  supervisor.psibase.localhost:8753/assets/origin-CE3IzAve.js
+   830 ..   982  GET   200      1957 B  supervisor.psibase.localhost:8753/assets/token-reader-CpZNUbdK.js
+   831 ..   983  GET   200       871 B  supervisor.psibase.localhost:8753/assets/session-reader-CcgxEZkq.js
+   975 ..  1127  GET   200       614 B  supervisor.psibase.localhost:8753/assets/storage-keys-DoZZVrLZ.js
+   982 ..  1135  GET   200      4558 B  supervisor.psibase.localhost:8753/assets/frame-CVO_JuJv.js
+  1141 ..  1294  GET   200     56813 B  supervisor.psibase.localhost:8753/worker-CxKgATQi.js
+  1300 ..  1457  GET   200    228806 B  supervisor.psibase.localhost:8753/supervisor.wasm
+  1460 ..  1612  OPTIONS 200         0 B  exchange.psibase.localhost:8753/client-plugin.wasm
+  1462 ..  1613  OPTIONS 200         0 B  branding.psibase.localhost:8753/graphql
+  1613 ..  1767  GET   200    240469 B  exchange.psibase.localhost:8753/client-plugin.wasm
+  1614 ..  1765  POST  200        34 B  branding.psibase.localhost:8753/graphql
+  1779 ..  1930  OPTIONS 200         0 B  exchange.psibase.localhost:8753/graphql
+  1931 ..  2084  POST  200      1919 B  exchange.psibase.localhost:8753/graphql
+  2089 ..  2241  POST  200      1187 B  exchange.psibase.localhost:8753/graphql
+  2246 ..        WS                0 B  x-events.psibase.localhost:8753/subscribe
+  2252 ..  2404  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  2254 ..  2407  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  2254 ..  2406  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  2255 ..  2408  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  2256 ..  2409  POST  200       125 B  exchange.psibase.localhost:8753/graphql
+  2256 ..  2409  POST  200       124 B  exchange.psibase.localhost:8753/graphql
+  2404 ..  2561  POST  200       124 B  exchange.psibase.localhost:8753/graphql
+  2407 ..  2562  POST  200       126 B  exchange.psibase.localhost:8753/graphql
+  2407 ..  2562  POST  200       128 B  exchange.psibase.localhost:8753/graphql
+  2408 ..  2562  POST  200       125 B  exchange.psibase.localhost:8753/graphql
+  2410 ..  2564  POST  200       146 B  exchange.psibase.localhost:8753/graphql
+  2563 ..  2720  POST  200       287 B  exchange.psibase.localhost:8753/graphql
+  2724 ..  2878  POST  200      2531 B  exchange.psibase.localhost:8753/graphql
+
+== exchange load, marker at 1925 ms
+     3 ..   159  GET   304         0 B  exchange.psibase.localhost:8753/
+   162 ..   314  GET   304         0 B  exchange.psibase.localhost:8753/style.css
+   162 ..   318  GET   304         0 B  exchange.psibase.localhost:8753/src/app.js
+   336 ..   491  GET   304         0 B  exchange.psibase.localhost:8753/common/common-lib.js
+   336 ..   488  GET   304         0 B  exchange.psibase.localhost:8753/src/amounts.js
+   337 ..   492  GET   304         0 B  exchange.psibase.localhost:8753/src/market-chart.js
+   338 ..   493  GET   304         0 B  exchange.psibase.localhost:8753/src/candle-history.js
+   338 ..   492  GET   304         0 B  exchange.psibase.localhost:8753/src/page-view.js
+   338 ..   493  GET   304         0 B  exchange.psibase.localhost:8753/src/wallet-link.js
+   497 ..   651  GET   304         0 B  supervisor.psibase.localhost:8753/host.html
+   654 ..   808  GET   200        66 B  supervisor.psibase.localhost:8753/common/chainid
+   655 ..   808  GET   304         0 B  supervisor.psibase.localhost:8753/common/common-lib.js
+   816 ..   973  GET   304         0 B  supervisor.psibase.localhost:8753/worker-CxKgATQi.js
+   979 ..  1132  GET   304         0 B  supervisor.psibase.localhost:8753/supervisor.wasm
+  1136 ..  1288  OPTIONS 200         0 B  exchange.psibase.localhost:8753/client-plugin.wasm
+  1137 ..  1293  OPTIONS 200         0 B  branding.psibase.localhost:8753/graphql
+  1289 ..  1441  GET   304         0 B  exchange.psibase.localhost:8753/client-plugin.wasm
+  1294 ..  1445  POST  200        34 B  branding.psibase.localhost:8753/graphql
+  1455 ..  1609  OPTIONS 200         0 B  exchange.psibase.localhost:8753/graphql
+  1609 ..  1763  POST  200      1919 B  exchange.psibase.localhost:8753/graphql
+  1768 ..  1920  POST  200      1187 B  exchange.psibase.localhost:8753/graphql
+  1923 ..        WS                0 B  x-events.psibase.localhost:8753/subscribe
+  1929 ..  2081  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  1930 ..  2087  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  1931 ..  2088  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  1931 ..  2088  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  1932 ..  2086  POST  200       125 B  exchange.psibase.localhost:8753/graphql
+  1932 ..  2088  POST  200       124 B  exchange.psibase.localhost:8753/graphql
+  2081 ..  2233  POST  200       124 B  exchange.psibase.localhost:8753/graphql
+  2086 ..  2237  POST  200       126 B  exchange.psibase.localhost:8753/graphql
+  2088 ..  2242  POST  200       128 B  exchange.psibase.localhost:8753/graphql
+  2088 ..  2242  POST  200       125 B  exchange.psibase.localhost:8753/graphql
+  2088 ..  2242  POST  200       146 B  exchange.psibase.localhost:8753/graphql
+  2089 ..  2244  POST  200        83 B  exchange.psibase.localhost:8753/graphql
+  2243 ..  2394  POST  200       287 B  exchange.psibase.localhost:8753/graphql
+  2397 ..  2552  POST  200      2531 B  exchange.psibase.localhost:8753/graphql
