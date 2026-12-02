@@ -105,6 +105,7 @@ namespace SystemService
                                                      "Access-Control-Allow-Methods",
                                                      "Access-Control-Allow-Origin",
                                                      "Access-Control-Expose-Headers",
+                                                     "Access-Control-Max-Age",
                                                      "Allow",
                                                      "Cache-Control",
                                                      "Content-Encoding",

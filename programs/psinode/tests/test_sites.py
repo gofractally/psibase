@@ -155,6 +155,36 @@ class TestSites(unittest.TestCase):
         with a.post('/plugin-hashes', 'sites', json={'files': [{'site': 'foo', 'path': '/plugin.wasm'}] * 257}) as reply:
             self.assertGreaterEqual(reply.status_code, 400)
 
+    # A browser asks before a request made across apps (a preflight). The
+    # answer is the site's own, with the lifetime http-server adds to it
+    # (gofractally/psibase#2315): it must be an answer, on every app's host.
+    # Head once answered every one of these 500, because the header
+    # http-server added was not one it lets a service's reply carry.
+    @testutil.psinode_test
+    def test_preflight(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': 'foo home'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+
+        asking = {'Origin': 'http://bar.psibase.localhost',
+                  'Access-Control-Request-Method': 'POST',
+                  'Access-Control-Request-Headers': 'content-type'}
+        kept = 0
+        for (service, path) in [('foo', '/index.html'), ('foo', '/graphql'), ('sites', '/graphql'), ('transact', '/guest-login')]:
+            with a.request('OPTIONS', path, service, headers=asking) as reply:
+                self.assertEqual(reply.status_code // 100, 2, '%s%s: %s' % (service, path, reply.text))
+                if 'Access-Control-Allow-Origin' in reply.headers:
+                    kept += 1
+                    self.assertEqual(reply.headers.get('Access-Control-Max-Age'), '7200', service + path)
+        # ... and at least the site's own file is one a browser may ask across apps
+        self.assertGreater(kept, 0)
+
     @testutil.psinode_test
     def test_tokens_transfer_prompt(self, cluster):
         # An app's transfer is confirmed on a page of the tokens site, shown by the supervisor
