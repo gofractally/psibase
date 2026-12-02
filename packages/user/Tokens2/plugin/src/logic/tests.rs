@@ -528,3 +528,36 @@ fn the_tokens_an_account_owns_are_asked_for_and_read_a_page_at_a_time() {
     assert_eq!(read, [(3, 13, false), (9, 19, true)]);
     assert_eq!(owned_from_json(&answer).unwrap().len(), 2);
 }
+
+#[test]
+fn one_tokens_balance_is_asked_for_by_its_key_and_reads_as_its_line_in_the_list() {
+    assert!(holding_query("alice", 7).unwrap().contains(r#"holding(user: "alice", tokenId: 7)"#));
+    let (mut l, t) = world();
+    send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
+    // What the service answers for an account's record of a token.
+    let answer = |me: &str, token: u32| {
+        use tokens2_core::ledger::Ledger;
+        let info = tokens2_core::view::read_token(&l, token);
+        let holding = l.record(n(me), token).zip(info).map(|(record, t)| {
+            serde_json::json!({ "own": record.own.to_string(), "token": {
+                "id": token, "precision": t.precision, "flags": t.flags, "nft": t.nft,
+                "issued": t.issued.to_string(), "burned": t.burned.to_string(),
+                "maxIssued": t.max_issued.to_string(),
+                "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
+            }})
+        });
+        serde_json::json!({ "data": { "holding": holding } }).to_string()
+    };
+    // Alice has 974.50 left: the same line as in the list of her balances.
+    let one = user_balance_from_json(&answer("alice", t)).unwrap().unwrap();
+    let listed = user_balances(&wallet(&snapshot(&l, n("alice"), 1, &BTreeSet::new())));
+    assert_eq!(listed.len(), 1);
+    assert_eq!(one, listed[0]);
+    assert_eq!((one.token_id, one.balance.as_str(), one.precision), (t, "974.50", 2));
+    // Bob has a record (the transfer waits for him) and nothing to spend;
+    // carol has no record: neither has a balance of it.
+    assert_eq!(user_balance_from_json(&answer("bob", t)).unwrap(), None);
+    assert_eq!(user_balance_from_json(&answer("carol", t)).unwrap(), None);
+    assert_eq!(user_balance_from_json(&answer("alice", 999)).unwrap(), None);
+    assert!(user_balance_from_json(r#"{"errors":[{"message":"permission denied"}]}"#).is_err());
+}

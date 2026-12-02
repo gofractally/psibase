@@ -363,6 +363,16 @@ interface helpers {
     /// other than the wallet reads them.
     get-user-balances: func() -> result<list<user-balance>, error>;
 
+    /// What the signed-in user can spend of ONE token, looked up by the
+    /// token's number: the line `get-user-balances` has for it, or
+    /// nothing if the user holds none of it. For an app that needs one
+    /// token's balance (to refill fuel from it, to say whether a price
+    /// can be paid): it does not depend on how many tokens the user
+    /// holds, where the list is the first hundred by number. The same
+    /// rule: the user's own only, and the user is asked before an app
+    /// other than the wallet reads it.
+    get-user-balance: func(token-id: u32) -> result<option<user-balance>, error>;
+
     /// An amount of a token written as a decimal, in the token's smallest
     /// unit: "100" and "100.00" of a token with 4 decimal places are
     /// 1000000. More decimal places than the token has is an error.

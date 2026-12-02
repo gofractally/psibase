@@ -611,6 +611,21 @@ impl Helpers for Tokens2Plugin {
             .collect())
     }
 
+    // One token's, by its key: what the resource service's plugin needs
+    // before a transaction, however many tokens the user holds.
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP, RESOURCE_APP])]
+    fn get_user_balance(token_id: u32) -> Result<Option<types::UserBalance>, Error> {
+        let user = current_user()?;
+        let json = server::post_graphql_get_json(&logic::holding_query(&user, token_id)?)?;
+        Ok(logic::user_balance_from_json(&json)?.map(|line| types::UserBalance {
+            token_id: line.token_id,
+            balance: line.balance,
+            symbol: line.symbol,
+            precision: line.precision,
+            icon_hash: line.icon_hash,
+        }))
+    }
+
     // A token's decimal places are public.
     #[psibase_plugin::authorized(None)]
     fn decimal_to_u64(token_id: u32, amount: String) -> Result<u64, Error> {
