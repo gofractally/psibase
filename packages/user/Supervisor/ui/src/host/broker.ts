@@ -67,6 +67,9 @@ type Exports = {
     /** (A broker built before these has neither.) */
     set_fuel_app?(app: number, appLen: number): void;
     fuel_loaded?(added: number, now: bigint): bigint;
+    /** (A broker built before evidence has neither.) */
+    host_lists_verifiers?(): void;
+    set_verifiers?(app: number, appLen: number, json: number, jsonLen: number, now: bigint): bigint;
     call(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
@@ -166,6 +169,29 @@ export class Broker {
     /** The answer to `load_fuel`: the fuel app's plugin (and those it calls) were added, or cannot be. */
     fuelLoaded(added: boolean, now: number): Outcome {
         return this.outcome(this.exports.fuel_loaded!(added ? 1 : 0, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * Says that this host answers the host call `verifiers`: which verify
+     * services an app's plugin may name in EVIDENCE. A transaction with
+     * evidence then waits for `setVerifiers`. False: this broker cannot
+     * (an older one: it knows no evidence).
+     */
+    listsVerifiers(): boolean {
+        if (!this.exports.host_lists_verifiers || !this.exports.set_verifiers) return false;
+        this.exports.host_lists_verifiers();
+        return true;
+    }
+
+    /**
+     * The answer to `verifiers` for `app`: the list as the chain says
+     * (verifiers.ts), or undefined: it could not be read (what waited is
+     * refused, and the broker asks again the next time).
+     */
+    setVerifiers(app: string, list: string[] | undefined, now: number): Outcome {
+        const [a, al] = this.put(app);
+        const [j, jl] = this.put(JSON.stringify(list ?? null));
+        return this.outcome(this.exports.set_verifiers!(a, al, j, jl, BigInt(Math.floor(now))));
     }
 
     /** A view of `app` calls its own app's plugin. `request` numbers its reply. */

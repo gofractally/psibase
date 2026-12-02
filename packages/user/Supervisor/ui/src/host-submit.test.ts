@@ -5,7 +5,8 @@ import { Supervisor } from "@/supervisor";
 import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { NO_ARGUMENTS, accountNumber, actionsOf, packSignedTransaction, packTransaction, packTransfer, transactionOfSigned } from "./host/transaction";
+import type { Evidence } from "./host/consent";
+import { NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -57,7 +58,13 @@ type Call = { plugin: string; method: string; params: unknown[]; caller: string 
  * a refill, as the real one does, then signs and pushes exactly them).
  */
 type Added = { sender: string; service: string; method: string; data: Uint8Array };
-const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added[], push: (actions: Added[]) => void) => void) => {
+/** Evidence as the legacy plugin holds it once added: the claim as it is packed, and its proof. */
+type Carried = { claim: { service: bigint; data: Uint8Array }; proof: Uint8Array };
+const supervisorWith = (
+    user: string | null,
+    failAt = -1,
+    finish?: (added: Added[], push: (actions: Added[], evidence?: Carried[]) => void, carried: Carried[]) => void,
+) => {
     const calls: Call[] = [];
     const supervisor = new Supervisor();
     let adds = 0;
@@ -73,10 +80,12 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
         return made;
     };
     let added: Added[] = [];
+    /** What `add-evidence` was given, in order (the real plugin puts it after the key's claim and the signature). */
+    let carried: Carried[] = [];
     const pushed: Uint8Array[] = [];
     /** What the real path does at the end: the signed transaction is POSTed through the supervisor's request hook. */
-    const push = (actions: Added[]) => {
-        const body = signedTransaction(actions);
+    const push = (actions: Added[], evidence: Carried[] = carried) => {
+        const body = signedTransaction(actions, evidence);
         const request = { uri: node.uri, method: "POST", headers: [], body: { tag: "bytes", val: body } };
         supervisor.checkOutgoing(request);
         pushed.push(body);
@@ -89,16 +98,24 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
         plugin("host", "accounts", () => user),
         plugin("host", "auth", () => "a-token"),
         plugin("transact", "admin", (method) => {
-            if (method === "start-tx") added = [];
+            if (method === "start-tx") {
+                added = [];
+                carried = [];
+            }
             if (method === "finish-tx") {
                 // The legacy refill, asked as the real finish-tx asks it: of the SERVICE the plugin's
                 // namespace `virtual-server` maps to on a network (the account `vserver`), as seen on a chain.
                 supervisor.call({ service: "vserver", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: [user] } as never);
-                (finish ?? ((list, send) => send(list)))(added, push);
+                (finish ?? ((list, send) => send(list)))(added, push, carried);
             }
             return null;
         }),
-        plugin("transact", "plugin", (_method, params) => {
+        plugin("transact", "plugin", (method, params) => {
+            if (method === "add-evidence") {
+                const [claim, proof] = params as [{ verifyService: string; rawData: Uint8Array }, Uint8Array];
+                carried.push({ claim: { service: accountNumber(claim.verifyService)!, data: claim.rawData }, proof });
+                return null;
+            }
             if (adds++ === failAt) throw new Error("the action could not be added");
             added.push({ sender: user ?? "", service: callerNow() ?? "", method: params[0] as string, data: params[1] as Uint8Array });
             return null;
@@ -137,16 +154,26 @@ const node = {
 const action = (service: string, method = "transfer") => ({ service, method, data: new Uint8Array([1, 2, 3]) });
 const txCalls = (calls: Call[]) => calls.filter((c) => c.plugin.startsWith("transact")).map((c) => c.method);
 /** A transaction as the host hands it over: the broker's words with the actions. */
-const tx = (actions: { service: string; method: string; data: Uint8Array }[], words: { confirm?: boolean; under?: string; fuel?: number } = {}) => ({
+const tx = (
+    actions: { service: string; method: string; data: Uint8Array }[],
+    words: { confirm?: boolean; under?: string; fuel?: number; evidence?: Evidence[] } = {},
+) => ({
     actions,
     confirm: words.confirm ?? false,
     under: words.under,
     fuel: words.fuel ?? 0,
     opener: "tokens2",
+    ...(words.evidence ? { evidence: words.evidence } : {}),
 });
-/** A packed SignedTransaction of these actions, with the signer's tapos and one proof. */
-const signedTransaction = (actions: Added[]) =>
-    packSignedTransaction(packTransaction(actions, { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 }), [new Uint8Array([7, 7])]);
+/** A packed SignedTransaction of these actions, with the signer's tapos, the key's claim and its proof; then the evidence's. */
+const signedTransaction = (actions: Added[], evidence: { claim: { service: bigint; data: Uint8Array }; proof: Uint8Array }[] = []) =>
+    packSignedTransaction(
+        packTransaction(actions, { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 }, [
+            { service: accountNumber("verify-sig")!, data: new Uint8Array([0xaa]) },
+            ...evidence.map((e) => e.claim),
+        ]),
+        [new Uint8Array([7, 7]), ...evidence.map((e) => e.proof)],
+    );
 const n = (name: string) => accountNumber(name)!;
 const refill = [
     {
@@ -350,6 +377,114 @@ describe("Supervisor.hostSubmit", () => {
             /more than the user's auto-fill setting allows/,
         );
         expect(pushed).toHaveLength(1);
+    });
+
+    describe("EVIDENCE (a plugin's `submit_with`)", () => {
+        const BRIDGE = "http://bridge.psibase.localhost:8080";
+        const piece = (verifyService = "bridgev", claim = Uint8Array.of(7, 7), proof = Uint8Array.of(9, 9, 9)): Evidence => ({ verifyService, claim, proof });
+        /**
+         * The chain, as the three kinds of request see it (host/verifiers.ts): `own` owns the app
+         * `bridge` and installed a package that lists it with `bridgev`, which `own` still owns.
+         * `reachable` false: the node answers nothing.
+         */
+        const chain = (reachable = true) => {
+            const asked: string[] = [];
+            vi.stubGlobal(
+                "fetch",
+                vi.fn(async (_url: string, init?: { body?: unknown }) => {
+                    const body = typeof init?.body === "string" ? init.body : "";
+                    // (The supervisor asks other things of the node too: only these are the list's.)
+                    const ofTheList = body.includes("installed(") || body.includes("owner(account:");
+                    if (!ofTheList) return { ok: true, json: async () => ({ data: { depsFor: null } }), text: async () => "{}" };
+                    asked.push(body);
+                    const data = body.includes("installed(")
+                        ? { installed: { edges: [{ node: { owner: "own", accounts: ["bridge", "bridgev"] } }, { node: { owner: "mallory", accounts: ["bridge", "evilv"] } }], pageInfo: { hasNextPage: false, endCursor: "" } } }
+                        : body.includes("a0:")
+                          ? { a0: { owner: "own" } }
+                          : { owner: { owner: "own" } };
+                    return { ok: reachable, json: async () => ({ data: { depsFor: null } }), text: async () => JSON.stringify({ data }) };
+                }),
+            );
+            return asked;
+        };
+        const deposit = [action("bridge", "deposit")];
+
+        it("is added after the actions, under the page's app's name, piece by piece in the plugin's order; what leaves has the key's claim and proof, then exactly the evidence's", async () => {
+            const asked = chain();
+            const { supervisor, calls, pushed } = supervisorWith("alice");
+            const evidence = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2, 3)), piece("bridge", Uint8Array.of(4, 5), Uint8Array.of(6))];
+            await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence }));
+            expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "add-evidence", "add-evidence", "finish-tx"]);
+            const adds = calls.filter((c) => c.method === "add-evidence");
+            expect(adds.map((c) => c.caller)).toEqual(["bridge", "bridge"]);
+            expect(adds.map((c) => c.params)).toEqual([
+                [{ verifyService: "bridgev", rawData: Uint8Array.of(1) }, Uint8Array.of(2, 3)],
+                [{ verifyService: "bridge", rawData: Uint8Array.of(4, 5) }, Uint8Array.of(6)],
+            ]);
+            expect(pushed).toHaveLength(1);
+            const { transaction, proofs } = signedOf(pushed[0]);
+            expect(claimsOf(transaction).map((c) => c.service)).toEqual([n("verify-sig"), n("bridgev"), n("bridge")]);
+            expect(proofs.slice(1)).toEqual([Uint8Array.of(2, 3), Uint8Array.of(6)]);
+            // The list was the chain's word, read where the key is: the app's owner, the installed packages, the owners now.
+            expect(asked.some((q) => q.includes('owner(account: "bridge")')) && asked.some((q) => q.includes("installed(")) && asked.some((q) => q.includes('a0: owner(account: "bridgev")'))).toBe(true);
+        });
+
+        it("what leaves is compared with what was checked, claim for claim and proof for proof: anything else is not sent", async () => {
+            chain();
+            const evidence = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2, 3)), piece("bridge", Uint8Array.of(4, 5), Uint8Array.of(6))];
+            const other: Carried = { claim: { service: n("bridgev"), data: Uint8Array.of(8) }, proof: Uint8Array.of(8) };
+            const cases: [string, (carried: Carried[]) => Carried[]][] = [
+                ["none of it", () => []],
+                ["one missing", (c) => [c[0]]],
+                ["one more", (c) => [...c, other]],
+                ["reordered", (c) => [c[1], c[0]]],
+                ["another proof", (c) => [{ ...c[0], proof: Uint8Array.of(2, 4) }, c[1]]],
+                ["another claim", (c) => [{ ...c[0], claim: { ...c[0].claim, data: Uint8Array.of(0) } }, c[1]]],
+                ["another verify service", (c) => [{ ...c[0], claim: { ...c[0].claim, service: n("tokens2") } }, c[1]]],
+            ];
+            for (const [what, change] of cases) {
+                const { supervisor, pushed } = supervisorWith("alice", -1, (added, push, carried) => push(added, change(carried)));
+                await expect(supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence })), what).rejects.toThrow(/not the one that was checked/);
+                expect(pushed, what).toEqual([]);
+            }
+            // And a transaction that was checked with NO evidence does not leave with a claim somebody added.
+            const { supervisor, pushed } = supervisorWith("alice", -1, (added, push) => push(added, [other]));
+            await expect(supervisor.hostSubmit(BRIDGE, "alice", tx(deposit))).rejects.toThrow(/not the one that was checked/);
+            expect(pushed).toEqual([]);
+        });
+
+        it("is refused before anything is started: a verify service the chain does not list for the app, a key verifier, a chain that cannot be asked, bounds, and under a standing permission", async () => {
+            chain();
+            const refused = async (words: Parameters<typeof tx>[1], why: RegExp, actions = deposit) => {
+                const { supervisor, calls, pushed } = supervisorWith("alice");
+                await expect(supervisor.hostSubmit(BRIDGE, "alice", tx(actions, words))).rejects.toThrow(why);
+                expect(txCalls(calls)).toEqual([]);
+                expect(pushed).toEqual([]);
+            };
+            // Listed with the app by a package of ANOTHER owner's: not the app's.
+            await refused({ evidence: [piece("evilv")] }, /evilv is not a verify service of bridge's/);
+            await refused({ evidence: [piece("tokens2")] }, /tokens2 is not a verify service of bridge's/);
+            await refused({ evidence: [piece("verify-sig")] }, /a key verifier checks signatures, not evidence/);
+            await refused({ evidence: [piece("bridgev", new Uint8Array(0))] }, /a claim is 1 to 64 bytes/);
+            await refused({ evidence: Array.from({ length: 9 }, () => piece()) }, /at most 8 pieces/);
+            // Under a standing permission (recorded, and its app entered): still no evidence.
+            vouches.rows.add("chain-id alice tokens2 bridge");
+            sealed.users = { tokens2: "alice" };
+            await refused({ evidence: [piece()], under: "tokens2" }, /not signed under a standing permission/, [action("tokens2", "transfer")]);
+            // A proof the legacy key store's plugin does not take, though the contract allows it.
+            await refused({ evidence: [piece("bridgev", Uint8Array.of(1), new Uint8Array(262145))] }, /more than this browser's key store signs with/);
+            // The chain cannot be asked: no list is not "the app alone".
+            chain(false);
+            await refused({ evidence: [piece("bridge")] }, /could not be asked which verify services are bridge's/);
+        });
+
+        it("a transaction with no evidence asks the chain nothing about verify services", async () => {
+            const asked = chain();
+            const { supervisor, pushed } = supervisorWith("alice");
+            await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit));
+            expect(pushed).toHaveLength(1);
+            expect(asked).toEqual([]);
+        });
     });
 
     it("EXACTLY ONE PUSH MUST BE SEEN: a legacy plugin that sends nothing, or sends by another path, has not sent the checked transaction", async () => {

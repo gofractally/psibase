@@ -57,6 +57,12 @@ const rootDomain = siblingUrl();
 
 // System plugins are always loaded, even if they are not used
 //   in a given call context.
+// The most bytes of one proof the legacy `transact` plugin's `add-evidence` takes
+// (packages/system/Transact/plugin/shared/open_tx_table.rs). The contract's own bound is larger
+// (host/consent.ts MAX_PROOF): until signing is the vault's, a proof between the two is refused in
+// words of its own (`hostSubmit`).
+const LEGACY_MAX_PROOF = 262144;
+
 const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("accounts", "plugin"),
     pluginId("accounts", "query"),
@@ -614,8 +620,11 @@ export class Supervisor implements AppInterface {
     // Every request a plugin makes passes here before it is sent
     // (plugin/plugin-host.ts). While a client plugin's transaction is being
     // signed, a transaction that is pushed must have EXACTLY the actions
-    // that were checked (consent.ts `sameActions`: as many, in order, the
-    // same sender, service, method and bytes), and one is pushed, no more.
+    // that were checked (as many, in order, the same sender, service,
+    // method and bytes) and EXACTLY the checked evidence after the key
+    // store's own claim and proof (consent.ts `sameSigned`: claim for
+    // claim, proof for proof; none checked: none leaves), and one is
+    // pushed, no more.
     // Otherwise nothing is sent and the call fails: a mismatch PREVENTS.
     //
     // WHERE the comparison is, and why it cannot be raced. The legacy
@@ -689,14 +698,28 @@ export class Supervisor implements AppInterface {
     // what moves: the vault makes the same check on the bytes it signs.)
     // Rejects with why it is not signed; resolves to exactly what may be.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction): Promise<Checked> {
-        const [{ checkSubmit, readAutoFill }, { idbVouches }, { readSession }, { browserEnv }] = await Promise.all([
+        const [{ checkSubmit, readAutoFill }, { idbVouches }, { readSession }, { browserEnv }, { readVerifiers }] = await Promise.all([
             import("./host/consent"),
             import("./host/vouches"),
             import("./host/session-reader"),
             import("./host/token-reader"),
+            import("./host/verifiers"),
         ]);
         const chain = await chainIdPromise;
+        /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
+        const ask = async (service: string, query: string) => {
+            const token = this.getActiveQueryToken();
+            const answer = await fetch(siblingUrl(null, service, "/graphql"), {
+                method: "POST",
+                headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                body: query,
+            });
+            return answer.ok ? answer.text() : undefined;
+        };
         return checkSubmit(transaction, app, user, chain, {
+            // Which verify services the page's app may name in evidence: the chain's word, read
+            // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
+            verifiers: (other) => readVerifiers(other, ask),
             enteredAs: async (other) => {
                 // The page's own app: the key store's own answer. Another app (the one that keeps a
                 // standing permission): its sealed record, read directly; unreadable is nobody.
@@ -706,17 +729,7 @@ export class Supervisor implements AppInterface {
                 return read.ok ? (read.session.user ?? undefined) : undefined;
             },
             vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
-            autoFill: (u) => {
-                const token = this.getActiveQueryToken();
-                return readAutoFill(u, async (service, query) => {
-                    const answer = await fetch(siblingUrl(null, service, "/graphql"), {
-                        method: "POST",
-                        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                        body: query,
-                    });
-                    return answer.ok ? answer.text() : undefined;
-                });
-            },
+            autoFill: (u) => readAutoFill(u, ask),
         });
     }
 
@@ -733,8 +746,9 @@ export class Supervisor implements AppInterface {
     // is the `event.origin` host/frame.ts recorded for the page's window);
     // then THE CHECK (`checkHostSubmit`) before `start-tx`; and when the
     // transaction is pushed, that it has exactly the checked actions
-    // (`checkOutgoing`): nothing is added after the check. The legacy
-    // refill of fuel is switched off for it (see `call`).
+    // (`checkOutgoing`) and exactly the checked evidence after the key
+    // store's own claim and proof: nothing is added after the check. The
+    // legacy refill of fuel is switched off for it (see `call`).
     // Resolves when `finish-tx` returns (the node has the transaction in a
     // block); rejects with the plugin's or the node's reason, as text with
     // a kind (psibase_client_plugin::kind).
@@ -764,7 +778,16 @@ export class Supervisor implements AppInterface {
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
-                const [{ sameActions }, { transactionOfSigned }] = await Promise.all([import("./host/consent"), import("./host/transaction")]);
+                // EVIDENCE (the plugin's `submit_with`): the legacy `transact` plugin, which signs here, takes a
+                // proof of at most LEGACY_MAX_PROOF bytes (its `add-evidence`), less than the contract's bound.
+                // A larger one is refused here in those words, before anything is started.
+                const evidence = transaction.evidence ?? [];
+                const large = evidence.find((piece) => piece.proof.length > LEGACY_MAX_PROOF);
+                if (large)
+                    throw new Error(
+                        `host: evidence: a proof of ${large.proof.length} bytes is more than this browser's key store signs with (${LEGACY_MAX_PROOF}) until signing is the vault's`,
+                    );
+                const { sameSigned } = await import("./host/consent");
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 await withTransactionLock(async () => {
@@ -786,7 +809,7 @@ export class Supervisor implements AppInterface {
                         floor: 0,
                         same: (signed) => {
                             try {
-                                return sameActions(transactionOfSigned(signed), checked);
+                                return sameSigned(signed, checked);
                             } catch {
                                 return false;
                             }
@@ -803,6 +826,22 @@ export class Supervisor implements AppInterface {
                                     getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [
                                         action.method,
                                         action.data,
+                                    ]),
+                                );
+                            } finally {
+                                this.context.stack.pop();
+                            }
+                        }
+                        // The CHECKED evidence, piece by piece in its order, under the page's app's name: the
+                        // legacy plugin puts each claim after the key's own and each proof after the signature
+                        // (`add-evidence`). What leaves is compared with the same list (`sameSigned`).
+                        for (const piece of checked.evidence) {
+                            this.context.stack.push(app, "client-plugin");
+                            try {
+                                this.call(
+                                    getCallArgs("transact", "plugin", "api", "add-evidence", [
+                                        { verifyService: piece.verifyService, rawData: piece.claim.data },
+                                        piece.proof,
                                     ]),
                                 );
                             } finally {

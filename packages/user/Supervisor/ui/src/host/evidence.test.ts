@@ -60,8 +60,8 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         const checked = (await check([act("bridge", "deposit")], { evidence })) as Checked;
         expect(checked.branch).toBe("own");
         expect(checked.evidence).toEqual([
-            { claim: { service: n("bridgev"), data: Uint8Array.of(1) }, proof: Uint8Array.of(2, 3) },
-            { claim: { service: n("bridge"), data: Uint8Array.of(4, 5) }, proof: new Uint8Array(0) },
+            { verifyService: "bridgev", claim: { service: n("bridgev"), data: Uint8Array.of(1) }, proof: Uint8Array.of(2, 3) },
+            { verifyService: "bridge", claim: { service: n("bridge"), data: Uint8Array.of(4, 5) }, proof: new Uint8Array(0) },
         ]);
     });
     it("what was checked is a copy: bytes the caller changes afterwards are not what is compared", async () => {
@@ -69,7 +69,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         const checked = (await check([act("bridge")], { evidence })) as Checked;
         evidence[0].claim[0] = 0xff;
         evidence[0].proof[0] = 0xff;
-        expect(checked.evidence[0]).toEqual({ claim: { service: n("bridgev"), data: Uint8Array.of(7, 7) }, proof: Uint8Array.of(9, 9, 9) });
+        expect(checked.evidence[0]).toEqual({ verifyService: "bridgev", claim: { service: n("bridgev"), data: Uint8Array.of(7, 7) }, proof: Uint8Array.of(9, 9, 9) });
     });
     it("no evidence: nothing is asked of the chain, and the checked evidence is empty", async () => {
         const asked: string[] = [];
@@ -182,15 +182,17 @@ describe("what leaves is what was checked: the claims and the proofs too (`sameS
         const checked = await checkedWith(evidence);
         expect(sameSigned(signed(actions, [KEY, ...asClaims(evidence)], [SIGNATURE, evidence[0].proof, evidence[1].proof]), checked)).toBe(true);
     });
-    it("without evidence: exactly one claim, of a key verifier, and one proof", async () => {
+    it("without evidence: the key store's own claim and proof (one, of a key verifier; or none, for an account that signs with no key) and nothing else", async () => {
         const checked = await checkedWith([]);
         expect(sameSigned(signed(actions, [KEY], [SIGNATURE]), checked)).toBe(true);
         // A claim or a proof nobody checked:
         expect(sameSigned(signed(actions, [KEY, asClaims(evidence)[0]], [SIGNATURE, evidence[0].proof]), checked)).toBe(false);
         expect(sameSigned(signed(actions, [KEY], [SIGNATURE, Uint8Array.of(1)]), checked)).toBe(false);
         expect(sameSigned(signed(actions, [KEY, KEY], [SIGNATURE, SIGNATURE]), checked)).toBe(false);
-        // None at all, and a first claim that is not a key's:
-        expect(sameSigned(signed(actions, [], []), checked)).toBe(false);
+        // None at all (an account whose auth service asks for no key): as it is signed today.
+        expect(sameSigned(signed(actions, [], []), checked)).toBe(true);
+        // A proof with no claim, and a first claim that is not a key's:
+        expect(sameSigned(signed(actions, [], [SIGNATURE]), checked)).toBe(false);
         expect(sameSigned(signed(actions, [{ service: n("bridgev"), data: Uint8Array.of(1) }], [SIGNATURE]), checked)).toBe(false);
     });
     it("NOT the one: evidence missing, added, reordered, of another verify service, with other bytes in a claim or a proof", async () => {
@@ -211,9 +213,15 @@ describe("what leaves is what was checked: the claims and the proofs too (`sameS
             ["a proof without its claim", [KEY, a, b], [SIGNATURE, pa, pb, pa]],
             ["a claim without its proof", [KEY, a, b], [SIGNATURE, pa]],
             ["the evidence before the key's claim", [a, b, KEY], [pa, pb, SIGNATURE]],
-            ["no key claim", [a, b], [pa, pb]],
+            ["two key claims", [KEY, KEY, a, b], [SIGNATURE, SIGNATURE, pa, pb]],
+            ["a key verifier's claim among the evidence", [KEY, a, b, KEY], [SIGNATURE, pa, pb, SIGNATURE]],
+            ["no key claim, and a proof too many", [a, b], [SIGNATURE, pa, pb]],
         ];
         for (const [what, claimList, proofs] of cases) expect(sameSigned(signed(actions, claimList, proofs), checked), what).toBe(false);
+        // An account that signs with no key: the evidence alone, exactly.
+        expect(sameSigned(signed(actions, [a, b], [pa, pb]), checked), "no key claim").toBe(true);
+        expect(sameSigned(signed(actions, [b, a], [pb, pa]), checked), "no key claim, reordered").toBe(false);
+        expect(sameSigned(signed(actions, [a], [pa]), checked), "no key claim, one missing").toBe(false);
     });
     it("NOT the one: other actions, though the claims and proofs are the checked ones; and bytes that are no signed transaction", async () => {
         const checked = await checkedWith(evidence);
@@ -261,6 +269,57 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         const allowed = allowedVerifiers("bridge", "root", [pkg("root", "bridge", ...names)], owners(Object.fromEntries(names.map((v) => [v, "root"]))));
         expect(allowed).toHaveLength(MAX_PACKAGE_ACCOUNTS + 1);
         expect(allowed).not.toContain("v32");
+    });
+
+    it("THE TERMINAL'S CASES, one for one (rust/clpsi/src/driver.rs, `an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now` and `the_accounts_whose_owners_are_read_are_bounded`): the same tables, the same answers", () => {
+        const installed = [
+            pkg("root", "tokens2", "r-tokens2"),
+            pkg("bridgeco", "ethbridge", "r-ethbridge", "ethrelay", "verify-eth"),
+            // Anybody may record a package under their OWN name that lists somebody else's app beside a verify service of theirs.
+            pkg("mallory", "ethbridge", "verify-evil"),
+            // A package of the app's owner that does not list the app.
+            pkg("bridgeco", "btcbridge", "verify-btc"),
+            // A package that lists a key verifier with the app.
+            pkg("bridgeco", "ethbridge", "verify-sig", "verify-k1"),
+        ];
+        const now = owners({
+            ethbridge: "bridgeco",
+            "r-ethbridge": "bridgeco",
+            ethrelay: "bridgeco",
+            "verify-eth": "bridgeco",
+            "verify-evil": "mallory",
+            "verify-btc": "bridgeco",
+            "verify-sig": "bridgeco",
+            "verify-k1": "bridgeco",
+        });
+        expect(allowedVerifiers("ethbridge", "bridgeco", installed, now)).toEqual(["ethbridge", "ethrelay", "r-ethbridge", "verify-eth"]);
+        // An app the chain names no owner for, or one no package lists: itself alone.
+        expect(allowedVerifiers("ethbridge", undefined, installed, now)).toEqual(["ethbridge"]);
+        expect(allowedVerifiers("shop", "bridgeco", installed, now)).toEqual(["shop"]);
+        // An owner who is not the package's: nothing of that package.
+        expect(allowedVerifiers("ethbridge", "mallory", installed, now)).toEqual(["ethbridge", "verify-evil"]);
+        // An app that IS a key verifier does not get to name itself.
+        expect(allowedVerifiers("verify-sig", "root", [], owners({}))).toEqual([]);
+        // An account that has another owner NOW is not the app's any more...
+        expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({ "r-ethbridge": "bridgeco", ethrelay: "bridgeco", "verify-eth": "mallory" }))).toEqual(["ethbridge", "ethrelay", "r-ethbridge"]);
+        // ...nor one the chain names no owner for...
+        expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({ ethrelay: "bridgeco" }))).toEqual(["ethbridge", "ethrelay"]);
+        // ...and with no owners read at all, only the app itself is left.
+        expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({}))).toEqual(["ethbridge"]);
+        // An owner read for an account the package does not list gives nothing.
+        expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({ "verify-btc": "bridgeco", tokens2: "bridgeco" }))).toEqual(["ethbridge"]);
+
+        // The bound.
+        const names = Array.from({ length: 40 }, (_, i) => `acct${String(i).padStart(2, "0")}`);
+        const big = [pkg("owner", ...names, "big")];
+        const { accounts, more } = packageAccounts("big", "owner", big);
+        expect(more).toBe(true);
+        expect(accounts).toHaveLength(MAX_PACKAGE_ACCOUNTS);
+        expect(accounts.at(-1)).toBe("acct31");
+        const allowed = allowedVerifiers("big", "owner", big, owners(Object.fromEntries(names.map((name) => [name, "owner"]))));
+        expect(allowed).toHaveLength(MAX_PACKAGE_ACCOUNTS + 1);
+        expect(allowed.includes("acct31") && !allowed.includes("acct32")).toBe(true);
+        expect(packageAccounts("ethbridge", "bridgeco", [pkg("bridgeco", "ethbridge", "verify-eth")])).toEqual({ accounts: ["verify-eth"], more: false });
     });
 
     /** A node that answers the three kinds of request from tables; every request is recorded. */

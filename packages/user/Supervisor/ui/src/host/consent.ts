@@ -184,7 +184,7 @@ export type Checked = {
      * key claim), and its proof as it stands among the pushed proofs (after
      * the signature). Empty: the transaction carries none.
      */
-    evidence: { claim: PackedClaim; proof: Uint8Array }[];
+    evidence: { /** The verify service by its name, as it was checked. */ verifyService: string; claim: PackedClaim; proof: Uint8Array }[];
 };
 export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string };
 
@@ -309,7 +309,11 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
                     branch: "own",
                     actions,
                     // (Copies: what was checked is not what the caller can still change.)
-                    evidence: evidence.map((piece, i) => ({ claim: { service: services[i]!, data: piece.claim.slice() }, proof: piece.proof.slice() })),
+                    evidence: evidence.map((piece, i) => ({
+                        verifyService: piece.verifyService,
+                        claim: { service: services[i]!, data: piece.claim.slice() },
+                        proof: piece.proof.slice(),
+                    })),
                 },
             };
         }
@@ -357,14 +361,17 @@ export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
 /**
  * Whether the packed `SignedTransaction` about to be sent is EXACTLY what
  * was checked: the checked actions (`sameActions`), and
- *   - claims = ONE claim of a key verifier (the key store's: the signer's
- *     key), then exactly the checked evidence's claims, in order, each with
- *     the same verify service and bytes;
- *   - proofs = as many as the claims: the first is the key store's (the
- *     signature: not compared, it is over the transaction this reads), the
- *     rest are exactly the checked evidence's proofs, byte for byte.
- * So a transaction that was checked with no evidence leaves with exactly
- * one claim and one proof, and nothing a plugin said is among them.
+ *   - claims = the key store's own claim (ONE claim of a key verifier: the
+ *     signer's key; or NONE, for an account whose auth service asks for no
+ *     key, `auth-any`), then exactly the checked evidence's claims, in
+ *     order, each with the same verify service and bytes;
+ *   - proofs = as many as the claims: the key store's (the signature: not
+ *     compared, it is over the transaction this reads) where there is its
+ *     claim, then exactly the checked evidence's proofs, byte for byte.
+ * So a transaction that was checked with no evidence leaves with at most
+ * one claim and one proof, the key store's, and nothing a plugin said is
+ * among them. The two readings cannot be confused: no evidence is of a key
+ * verifier (the check refuses it), so a first claim of one is the key's.
  * OUTSIDE THE COMPARISON, and why: the tapos (the signer's: a reference
  * block and an expiration; the legacy `transact` plugin gives a
  * transaction with evidence at least 120 s), the first claim's bytes (which
@@ -378,10 +385,15 @@ export const sameSigned = (signed: Uint8Array, checked: Checked): boolean => {
         if (!sameActions(transaction, checked)) return false;
         const claims = claimsOf(transaction);
         const n = checked.evidence.length;
-        if (claims.length !== 1 + n || proofs.length !== claims.length) return false;
-        if (!KEY_VERIFIERS.some((name) => claims[0].service === accountNumber(name))) return false;
+        // The key store's own: one claim of a key verifier, or none.
+        const own = claims.length - n;
+        if ((own !== 0 && own !== 1) || proofs.length !== claims.length) return false;
+        const keyClaim = (c: PackedClaim) => KEY_VERIFIERS.some((name) => c.service === accountNumber(name));
+        if (own === 1 && !keyClaim(claims[0])) return false;
+        // (No evidence is of a key verifier: the check refused it. Held here too, on what leaves.)
+        if (claims.slice(own).some(keyClaim)) return false;
         return checked.evidence.every(
-            (piece, i) => claims[1 + i].service === piece.claim.service && same(claims[1 + i].data, piece.claim.data) && same(proofs[1 + i], piece.proof),
+            (piece, i) => claims[own + i].service === piece.claim.service && same(claims[own + i].data, piece.claim.data) && same(proofs[own + i], piece.proof),
         );
     } catch {
         return false;

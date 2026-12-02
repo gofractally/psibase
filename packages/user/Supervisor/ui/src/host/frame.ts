@@ -135,6 +135,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             under: request.under,
             fuel: request.fuel,
             opener: request.app,
+            ...(request.evidence ? { evidence: request.evidence } : {}),
         };
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
@@ -158,9 +159,22 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const [{ idbVouches }, { readAutoFill }] = await Promise.all([import("./vouches"), import("./consent")]);
+        const [{ idbVouches }, { readAutoFill }, { readVerifiers }] = await Promise.all([import("./vouches"), import("./consent"), import("./verifiers")]);
         const page = serviceFromOrigin(origin);
+        /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
+        const ask = async (service: string, query: string) => {
+            const { token } = await legacy.identity(origin, user);
+            const answer = await fetch(siblingUrl(null, service, "/graphql"), {
+                method: "POST",
+                headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                body: query,
+            });
+            return answer.ok ? answer.text() : undefined;
+        };
         return {
+            // Which verify services the page's app may name in evidence: read from the chain again,
+            // here where the key is reached, with nothing of the plugin's or of the host's in it.
+            verifiers: (app) => readVerifiers(app, ask),
             enteredAs: async (app) => {
                 const read = await sessionOf(app);
                 if (read.ok) return read.session.user ?? undefined;
@@ -169,17 +183,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return app === page ? (await legacy.identity(origin, user)).user : undefined;
             },
             vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
-            autoFill: async (u) => {
-                const { token } = await legacy.identity(origin, user);
-                return readAutoFill(u, async (service, query) => {
-                    const answer = await fetch(siblingUrl(null, service, "/graphql"), {
-                        method: "POST",
-                        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                        body: query,
-                    });
-                    return answer.ok ? answer.text() : undefined;
-                });
-            },
+            autoFill: (u) => readAutoFill(u, ask),
         };
     };
 
