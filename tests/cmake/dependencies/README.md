@@ -20,7 +20,7 @@ The defaults are immutable Git revisions:
 
 | Name | Revision | Acquisition boundary |
 | --- | --- | --- |
-| psio | `88cc02520365daecbafb044008f62f4c42244197` | Sources by FetchContent; the maintained upstream CMake project is added by `psibase_acquire_dependency` |
+| psio | `ba2c801ebb8cd450f7a596899a49f2d88032318e` | Sources by FetchContent; the maintained upstream CMake project is added by `psibase_acquire_dependency` |
 | psitri | `0fd4723128f47e9445419f9043a20fe02d3f1306` | Sources only |
 | ucc | `d79166da0290fdf9d1f9d5880d4dfb45b2822cf3` | Sources only |
 | psizam | `412cf0b0f648eb6dba8cecbeb7ed0acdf58a42dc` | Sources only |
