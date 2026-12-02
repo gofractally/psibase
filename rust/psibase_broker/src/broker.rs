@@ -199,6 +199,14 @@ pub struct HostCall {
     pub app: String,
     pub kind: Kind,
     pub origin: String,
+    /// The request of a VIEW at the root of the chain of requests this call
+    /// belongs to, as that view numbered it (for a request made from
+    /// outside, what [`Broker::request_as`] returned); 0 if there is none:
+    /// a call a plugin makes of its own accord (from a subscription's
+    /// message, a timer, its login), or one whose chain no longer leads to
+    /// an open request of a view. With `origin` it lets a host that serves
+    /// several views of one app know WHICH of them asked.
+    pub root: u64,
     pub method: String,
     pub body: Vec<u8>,
     /// A notification: there is nobody to answer.
@@ -584,6 +592,21 @@ impl Broker {
         }
     }
 
+    /// The view's request at the root of the chain the open request
+    /// `serving` belongs to: see [`HostCall::root`].
+    fn root_of(&self, serving: Option<u64>) -> u64 {
+        let Some(mut id) = serving else { return 0 };
+        // A chain is as deep as plugins call plugins; the bound is against a loop that cannot be.
+        for _ in 0..64 {
+            let Some(pending) = self.pending.get(&id) else { return 0 };
+            match pending.parent {
+                Some(up) => id = up,
+                None => return if envelope::is_view(&pending.requester) { pending.local } else { 0 },
+            }
+        }
+        0
+    }
+
     /// Routes a request or notification from `sender`.
     fn route_request(&mut self, sender: &str, app: String, kind: Kind, instance: u64, envelope: Envelope) {
         // On whose behalf: a view's requests are its own app's; a plugin's
@@ -599,6 +622,7 @@ impl Broker {
         };
         // The request the sender is serving, if it says one that is its own.
         let serving = envelope.on_behalf_of.filter(|id| self.pending.get(id).map_or(false, |p| p.callee == sender));
+        let root = self.root_of(serving);
         let to = envelope.to.clone();
         if to == HOST && envelope.request == 0 && envelope.method == envelope::CANCEL {
             // A request of the sender's own that it no longer wants (a
@@ -618,6 +642,7 @@ impl Broker {
                     app,
                     kind,
                     origin,
+                    root,
                     method: CANCELLED.to_string(),
                     body: Vec::new(),
                     notification: true,
@@ -655,6 +680,7 @@ impl Broker {
                 app,
                 kind,
                 origin,
+                root,
                 method: envelope.method,
                 body: envelope.body,
                 notification,
@@ -1563,6 +1589,46 @@ mod tests {
         assert!(!calls[0].confirm, "signed in is the approval");
         let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
         assert_eq!(submit.actions, [TxAction { service: "tokens2".into(), method: "credit".into(), data: vec![1, 2] }]);
+    }
+
+    #[test]
+    fn a_host_call_names_the_views_request_at_the_root_of_its_chain() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, symbol) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        broker.pump();
+        // Two requests from outside, as two pages of one app make them.
+        let first = broker.request_as("tokens2/view", "tokens2", "send", vec![]);
+        broker.pump();
+        let serving_first = tokens.last().request;
+        let second = broker.request_as("tokens2/view", "tokens2", "send", vec![]);
+        broker.pump();
+        let serving_second = tokens.last().request;
+        assert_ne!(first, second);
+        // The plugin submits for the SECOND while the first is still open:
+        // the host call says which of them it answers.
+        tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving_second));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!((calls[0].method.as_str(), calls[0].root, calls[0].origin.as_str()), (SUBMIT, second, "tokens2"));
+        tokens.send_next(host_request("submit", 8, psio::to_pssz(&(action("credit"),)), serving_first));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls[0].root, first);
+        // Through another plugin the root is still the view's request.
+        tokens.send_next(Envelope { on_behalf_of: Some(serving_first), ..request("symbol", "price", 9) });
+        poke(&mut broker, "tokens2");
+        let at_symbol = symbol.last().request;
+        symbol.send_next(host_request("query", 3, psio::to_pssz(&(psibase_client_plugin::host::Query::default(),)), at_symbol));
+        let calls = poke(&mut broker, "symbol");
+        assert_eq!((calls[0].method.as_str(), calls[0].root, calls[0].origin.as_str()), ("query", first, "tokens2"));
+        // Of its own accord (serving nothing, or naming a request that is
+        // not its to serve): no root.
+        tokens.send_next(host_request("submit", 10, psio::to_pssz(&(action("credit"),)), 0));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls[0].root, 0);
+        symbol.send_next(host_request("query", 4, psio::to_pssz(&(psibase_client_plugin::host::Query::default(),)), serving_first));
+        let calls = poke(&mut broker, "symbol");
+        assert_eq!(calls[0].root, 0, "another plugin's request is not this one's to serve");
     }
 
     #[test]
