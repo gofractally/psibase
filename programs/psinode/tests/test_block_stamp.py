@@ -166,6 +166,10 @@ class TestBlockStamp(unittest.TestCase):
             self.assertEqual(len(reply.raw.headers.getlist(IN)), 1, reply.raw.headers)
             inBlock = int(reply.headers[IN])
             self.assertIn(IN, [name.strip() for name in reply.headers[EXPOSE].split(',')])
+        # This asserts the only path there is today: the transaction was
+        # applied in the block being produced, whose parent is the head the
+        # reply was read at. A callback run while an older block is replayed
+        # would name that block, and the relation to the stamp would differ.
         self.assertEqual(inBlock, num + 1)
         # The block it named becomes the head, on top of the one stamped
         while self.head(a) < inBlock:
