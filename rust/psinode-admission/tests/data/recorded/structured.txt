@@ -7769,7 +7769,7 @@ structured/07767__control-flow__br-table-label-out-of-range.wasm	MR:eab9e0e81629
 structured/07768__control-flow__br-table-label-out-of-range-unreachable.wasm	MR:eab9e0e816293403	CR:eab9e0e816293403
 structured/07769__control-flow__br-table-arity-mismatch.wasm	MR:5d2cefaa916fe921	CR:5d2cefaa916fe921
 structured/07770__control-flow__br-table-arity-mismatch-unreachable.wasm	MR:5d2cefaa916fe921	CR:5d2cefaa916fe921
-structured/07771__control-flow__br-table-type-mismatch-unreachable.wasm	MA:f96072bbd1bd9890	CA:372239c27fdf3c7e
+structured/07771__control-flow__br-table-type-mismatch-unreachable.wasm	MA:7b5a357b0d4b1845	CA:a972721dca29b237
 structured/07772__control-flow__br-table-loop-and-block.wasm	MR:5d2cefaa916fe921	CR:5d2cefaa916fe921
 structured/07773__control-flow__br-table-count-overruns.wasm	MR:ebeb2d2608f3a8f5	CR:ebeb2d2608f3a8f5
 structured/07774__control-flow__br-table-5000.wasm	MR:ebeb2d2608f3a8f5	CR:ebeb2d2608f3a8f5

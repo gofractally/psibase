@@ -958,7 +958,8 @@ pub fn probes() -> Vec<Case> {
             Some(false),
         );
         let mut b = Builder::service();
-        // block, br 0, br 0, end; then 100 i64 pushed and dropped, uncounted
+        // block, br 0, br 0, end; then 100 i64 pushed and dropped: counted
+        // (they were not, before psizam 6ad3a93: NOTES.md 5.1)
         let mut code = vec![0x02, 0x40, 0x0c, 0x00, 0x0c, 0x00, 0x0b];
         code.extend([0x42u8, 0x00].repeat(100));
         code.extend(std::iter::repeat(0x1au8).take(100));
@@ -967,7 +968,7 @@ pub fn probes() -> Vec<Case> {
             "stack-bytes-after-two-branches".into(),
             &b,
             &[("max_func_local_bytes", 64)],
-            Some(true),
+            Some(false),
         );
     }
     for (n, ok) in around(30) {

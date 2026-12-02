@@ -1,5 +1,5 @@
 ### undercount |  | stack.wat | stack=1048576 call:reset call:counted call:depth stack=16777216 call:reset call:counted call:depth stack=1048576 call:reset call:undercount call:depth stack=2097152 call:reset call:undercount call:depth stack=65536 call:reset call:undercount_big call:depth stack=262144 call:reset call:undercount_big call:depth
-admit accept functions=20 costs=b3f8d5966fafcf72
+admit accept functions=20 costs=1d7965579dc98f9e
 compile ok
 entries start=0 called=0 serve=0 processTransaction=0
 instantiate ok
@@ -11,14 +11,14 @@ call:counted -> trap:stack_overflow	stack overflow
 call:depth -> ok i32:20360
 call:reset -> ok
 call:undercount -> trap:stack_overflow	stack overflow
-call:depth -> ok i32:65536
+call:depth -> ok i32:1272
 call:reset -> ok
 call:undercount -> trap:stack_overflow	stack overflow
-call:depth -> ok i32:131072
+call:depth -> ok i32:2545
 call:reset -> ok
 call:undercount_big -> trap:stack_overflow	stack overflow
-call:depth -> ok i32:4096
+call:depth -> ok i32:8
 call:reset -> ok
 call:undercount_big -> trap:stack_overflow	stack overflow
-call:depth -> ok i32:16384
+call:depth -> ok i32:32
 state console= retval= calls=0

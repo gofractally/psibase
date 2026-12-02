@@ -7769,7 +7769,7 @@ ceiling/structured/07767__control-flow__br-table-label-out-of-range.wasm	MR:eab9
 ceiling/structured/07768__control-flow__br-table-label-out-of-range-unreachable.wasm	MR:eab9e0e816293403	CR:eab9e0e816293403
 ceiling/structured/07769__control-flow__br-table-arity-mismatch.wasm	MR:5d2cefaa916fe921	CR:5d2cefaa916fe921
 ceiling/structured/07770__control-flow__br-table-arity-mismatch-unreachable.wasm	MR:5d2cefaa916fe921	CR:5d2cefaa916fe921
-ceiling/structured/07771__control-flow__br-table-type-mismatch-unreachable.wasm	MA:f96072bbd1bd9890	CA:372239c27fdf3c7e
+ceiling/structured/07771__control-flow__br-table-type-mismatch-unreachable.wasm	MA:7b5a357b0d4b1845	CA:a972721dca29b237
 ceiling/structured/07772__control-flow__br-table-loop-and-block.wasm	MR:5d2cefaa916fe921	CR:5d2cefaa916fe921
 ceiling/structured/07773__control-flow__br-table-count-overruns.wasm	MR:ebeb2d2608f3a8f5	CR:ebeb2d2608f3a8f5
 ceiling/structured/07774__control-flow__br-table-5000.wasm	MA:0b99c59ba1213351	CA:93a3d67203a2e2e3
@@ -8608,7 +8608,7 @@ ceiling/spec/binary0/binary0.5.wasm	MR:0c1c7effbc73a8be	CR:0c1c7effbc73a8be
 ceiling/spec/binary0/binary0.6.wasm	MR:0c1c7effbc73a8be	CR:0c1c7effbc73a8be
 ceiling/spec/binary_leb128_64/binary_leb128_64.0.wasm	MR:23eb9d39f929d7b7	CR:23eb9d39f929d7b7
 ceiling/spec/binary_leb128_64/binary_leb128_64.1.wasm	MR:23eb9d39f929d7b7	CR:23eb9d39f929d7b7
-ceiling/spec/block/block.0.wasm	MA:0823c859aa39d277	CR:92495fae23b16c8e
+ceiling/spec/block/block.0.wasm	MA:4f81b452d817131e	CR:92495fae23b16c8e
 ceiling/spec/block/block.100.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/block/block.101.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/block/block.102.wasm	MR:66104b900c677405	CR:66104b900c677405
@@ -8764,7 +8764,7 @@ ceiling/spec/block/block.96.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/block/block.97.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/block/block.98.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/block/block.99.wasm	MR:66104b900c677405	CR:66104b900c677405
-ceiling/spec/br/br.0.wasm	MA:b3e6a587d38bce4d	CR:92495fae23b16c8e
+ceiling/spec/br/br.0.wasm	MA:cd2895fc729a0e46	CR:92495fae23b16c8e
 ceiling/spec/br/br.1.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/br/br.10.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/br/br.11.wasm	MR:66104b900c677405	CR:66104b900c677405
@@ -9849,7 +9849,7 @@ ceiling/spec/float_memory64/float_memory64.4.wasm	MR:23eb9d39f929d7b7	CR:23eb9d3
 ceiling/spec/float_memory64/float_memory64.5.wasm	MR:23eb9d39f929d7b7	CR:23eb9d39f929d7b7
 ceiling/spec/float_misc/float_misc.0.wasm	MA:0c3ac09d667190a9	CR:92495fae23b16c8e
 ceiling/spec/forward/forward.0.wasm	MA:3a027c939a590e71	CR:92495fae23b16c8e
-ceiling/spec/func/func.0.wasm	MA:33947670e9ed7fc5	CR:92495fae23b16c8e
+ceiling/spec/func/func.0.wasm	MA:ca72bbeeaea644eb	CR:92495fae23b16c8e
 ceiling/spec/func/func.1.wasm	MA:903e818a52daacc8	CR:92495fae23b16c8e
 ceiling/spec/func/func.16.wasm	MR:5671f2d1536accd5	CR:5671f2d1536accd5
 ceiling/spec/func/func.17.wasm	MR:5671f2d1536accd5	CR:5671f2d1536accd5
@@ -10407,7 +10407,7 @@ ceiling/spec/int_exprs/int_exprs.7.wasm	MA:6e1a412701073d79	CR:92495fae23b16c8e
 ceiling/spec/int_exprs/int_exprs.8.wasm	MA:6e1a412701073d79	CR:92495fae23b16c8e
 ceiling/spec/int_exprs/int_exprs.9.wasm	MA:acf13ad8aa7af5e2	CR:92495fae23b16c8e
 ceiling/spec/int_literals/int_literals.0.wasm	MA:3f3a9855729881ff	CR:92495fae23b16c8e
-ceiling/spec/labels/labels.0.wasm	MA:1a2da7ee67e8b380	CR:92495fae23b16c8e
+ceiling/spec/labels/labels.0.wasm	MA:de4578d044a2748c	CR:92495fae23b16c8e
 ceiling/spec/labels/labels.1.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/labels/labels.2.wasm	MR:e6640d6d996a8fbd	CR:e6640d6d996a8fbd
 ceiling/spec/labels/labels.3.wasm	MR:e6640d6d996a8fbd	CR:e6640d6d996a8fbd
@@ -10598,7 +10598,7 @@ ceiling/spec/load64/load64.56.wasm	MR:23eb9d39f929d7b7	CR:23eb9d39f929d7b7
 ceiling/spec/load64/load64.57.wasm	MR:23eb9d39f929d7b7	CR:23eb9d39f929d7b7
 ceiling/spec/load64/load64.58.wasm	MR:23eb9d39f929d7b7	CR:23eb9d39f929d7b7
 ceiling/spec/load64/load64.59.wasm	MR:23eb9d39f929d7b7	CR:23eb9d39f929d7b7
-ceiling/spec/local_get/local_get.0.wasm	MA:638ac756a2b3d756	CR:92495fae23b16c8e
+ceiling/spec/local_get/local_get.0.wasm	MA:e28eaaaf6318142e	CR:92495fae23b16c8e
 ceiling/spec/local_get/local_get.1.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/local_get/local_get.10.wasm	MR:e6640d6d996a8fbd	CR:e6640d6d996a8fbd
 ceiling/spec/local_get/local_get.11.wasm	MR:ca7fdf06f55f2cd3	CR:ca7fdf06f55f2cd3
@@ -10698,7 +10698,7 @@ ceiling/spec/local_tee/local_tee.6.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/local_tee/local_tee.7.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/local_tee/local_tee.8.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/local_tee/local_tee.9.wasm	MR:66104b900c677405	CR:66104b900c677405
-ceiling/spec/loop/loop.0.wasm	MA:a4aa8c4f5de899f6	CR:92495fae23b16c8e
+ceiling/spec/loop/loop.0.wasm	MA:8ce0b12a7e4cba55	CR:92495fae23b16c8e
 ceiling/spec/loop/loop.12.wasm	MR:e6640d6d996a8fbd	CR:e6640d6d996a8fbd
 ceiling/spec/loop/loop.13.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/loop/loop.14.wasm	MR:66104b900c677405	CR:66104b900c677405
@@ -12282,7 +12282,7 @@ ceiling/spec/relaxed_laneselect/relaxed_laneselect.0.wasm	MA:6d7585c70b8fab1d	CR
 ceiling/spec/relaxed_madd_nmadd/relaxed_madd_nmadd.0.wasm	MA:6d7585c70b8fab1d	CR:92495fae23b16c8e
 ceiling/spec/relaxed_madd_nmadd/relaxed_madd_nmadd.1.wasm	MA:826b8967274f97d0	CR:92495fae23b16c8e
 ceiling/spec/relaxed_min_max/relaxed_min_max.0.wasm	MA:a8201291fb90af92	CR:92495fae23b16c8e
-ceiling/spec/return/return.0.wasm	MA:24efcf5da5204293	CR:92495fae23b16c8e
+ceiling/spec/return/return.0.wasm	MA:bcf58808a6caa45c	CR:92495fae23b16c8e
 ceiling/spec/return/return.1.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/return/return.10.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/return/return.11.wasm	MR:66104b900c677405	CR:66104b900c677405
@@ -14246,7 +14246,7 @@ ceiling/spec/type-subtyping/type-subtyping.87.wasm	MR:ba8788ca59a183a0	CR:ba8788
 ceiling/spec/type-subtyping/type-subtyping.88.wasm	MR:ba8788ca59a183a0	CR:ba8788ca59a183a0
 ceiling/spec/type-subtyping/type-subtyping.9.wasm	MR:ba8788ca59a183a0	CR:ba8788ca59a183a0
 ceiling/spec/type/type.0.wasm	MA:e2b564004eee7692	CR:92495fae23b16c8e
-ceiling/spec/unreachable/unreachable.0.wasm	MA:4e6f72f38cc807e2	CR:92495fae23b16c8e
+ceiling/spec/unreachable/unreachable.0.wasm	MA:3f3efef2d03fd70d	CR:92495fae23b16c8e
 ceiling/spec/unreached-invalid/unreached-invalid.0.wasm	MR:ca7fdf06f55f2cd3	CR:ca7fdf06f55f2cd3
 ceiling/spec/unreached-invalid/unreached-invalid.1.wasm	MR:42aa13284648ab83	CR:42aa13284648ab83
 ceiling/spec/unreached-invalid/unreached-invalid.10.wasm	MR:e6640d6d996a8fbd	CR:e6640d6d996a8fbd
@@ -14369,7 +14369,7 @@ ceiling/spec/unreached-invalid/unreached-invalid.97.wasm	MR:e6640d6d996a8fbd	CR:
 ceiling/spec/unreached-invalid/unreached-invalid.98.wasm	MR:e6640d6d996a8fbd	CR:e6640d6d996a8fbd
 ceiling/spec/unreached-invalid/unreached-invalid.99.wasm	MR:66104b900c677405	CR:66104b900c677405
 ceiling/spec/unreached-valid/unreached-valid.0.wasm	MR:5f5251894882e8fd	CR:5f5251894882e8fd
-ceiling/spec/unreached-valid/unreached-valid.1.wasm	MA:ba94ef101c4b4cd4	CR:92495fae23b16c8e
+ceiling/spec/unreached-valid/unreached-valid.1.wasm	MA:a04f6416c6e7270a	CR:92495fae23b16c8e
 ceiling/spec/unreached-valid/unreached-valid.2.wasm	MR:618c3790298916c9	CR:618c3790298916c9
 ceiling/spec/unwind/unwind.0.wasm	MA:2b7ea0879001ff05	CR:92495fae23b16c8e
 ceiling/spec/utf8-custom-section-id/utf8-custom-section-id.0.wasm	MR:85b8b528443f9177	CR:85b8b528443f9177

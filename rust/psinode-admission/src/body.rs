@@ -116,13 +116,22 @@ impl OpStack {
     /// and a second one in a scope counts its scope twice: psizam's
     /// accounting, kept as it is (NOTES.md).
     fn start_unreachable(&mut self) {
+        // A scope has one unreachable tag however many instructions end its
+        // reachable code, and the scope's end undoes one count for it. Only
+        // the first may count (psizam counted every one until its
+        // "stack bytes: dead code" fix, and then charged no operand for the
+        // rest of the function: NOTES.md 5.1).
+        let mut already_unreachable = false;
         while let Some(&back) = self.state.last() {
             if back == SCOPE_TAG {
                 break;
             }
+            already_unreachable |= back == UNREACHABLE_TAG;
             self.state.pop();
         }
-        self.unreachable_depth = self.unreachable_depth.wrapping_add(1);
+        if !already_unreachable {
+            self.unreachable_depth = self.unreachable_depth.wrapping_add(1);
+        }
         self.state.push(UNREACHABLE_TAG);
     }
 

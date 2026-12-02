@@ -1,236 +1,236 @@
-### services | --mode service | AbortService.wasm@7c7d5926a74e4d15 | memory init-budget
+### services | --mode service | AbortService.wasm@bb60ad0c9b394e5b | memory init-budget
 admit accept functions=52 costs=1ad6777d56a21fce
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=40c1be0834136ac3
+memory bytes=65536 fnv=d395593099c0af29
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Accounts.wasm@891033baa1b946e4 | memory init-budget
-admit accept functions=277 costs=1e13ef4d1458a4c8
+### services | --mode service | Accounts.wasm@c86b3508a997d722 | memory init-budget
+admit accept functions=281 costs=bdee1c7a96548b94
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=18129d6865a2eff3
+memory bytes=196608 fnv=8532759dce4accc3
 init-budget 72
 state console= retval= calls=0
-### services | --mode service | AsRpc.wasm@139497792b15083d | memory init-budget
+### services | --mode service | AsRpc.wasm@1b407b3bcfccdc9f | memory init-budget
 admit accept functions=54 costs=ff32a9fb3eb71e52
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=b87745454936c5cd
+memory bytes=65536 fnv=95fbd84712152793
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | AsyncQueryService.wasm@8c36db488228ea82 | memory init-budget
-admit accept functions=89 costs=867f8838efe68d2a
+### services | --mode service | AsyncQueryService.wasm@02a10f9d5da0b4b6 | memory init-budget
+admit accept functions=93 costs=8ce519f4d2b10a62
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=4752969477367ad6
+memory bytes=65536 fnv=6a6f7028cce26366
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | AuthAny.wasm@f095b0dffe304646 | memory init-budget
+### services | --mode service | AuthAny.wasm@78edb03f01e90368 | memory init-budget
 admit accept functions=63 costs=38766e6e84ba8a45
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=bbfb60f96e4e823e
+memory bytes=65536 fnv=db11422f59a53242
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | AuthDelegate-test.wasm@c7672433db271702 | memory init-budget
+### services | --mode service | AuthDelegate-test.wasm@9bdf976e1abe19ec | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | AuthDelegate.wasm@ea33d330bfbe68dc | memory init-budget
-admit accept functions=249 costs=cc1129ae90dcce6c
+### services | --mode service | AuthDelegate.wasm@ff0b2580f289a4ac | memory init-budget
+admit accept functions=251 costs=bda5e46e467867b0
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=062803b72fc1be94
+memory bytes=196608 fnv=20bc33fd7db8ec44
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | AuthNone.wasm@8f31bd705d11cfa1 | memory init-budget
+### services | --mode service | AuthNone.wasm@63c7b86c1ccb98a5 | memory init-budget
 admit accept functions=63 costs=66ad1cbaeb7c3ce1
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=bbfb60f96e4e823e
+memory bytes=65536 fnv=db11422f59a53242
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | AuthSig-test.wasm@869cd06c1526c188 | memory init-budget
+### services | --mode service | AuthSig-test.wasm@a03d007b77230b33 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | AuthSig.wasm@0fd4608e50471770 | memory init-budget
-admit accept functions=202 costs=14d781dcde994391
+### services | --mode service | AuthSig.wasm@f0f05f308f15caf8 | memory init-budget
+admit accept functions=206 costs=6308cbb48d707a09
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=429c5b00b29289f9
+memory bytes=65536 fnv=4d84b84e0754b9a9
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | AuthTest.wasm@33987438bbb86e10 | memory init-budget
-admit accept functions=90 costs=21b0c8a074300051
+### services | --mode service | AuthTest.wasm@7e1c1a1912f2b873 | memory init-budget
+admit accept functions=92 costs=72bb8b7621d34479
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=d3155f9c9b183b08
+memory bytes=65536 fnv=f56541be929e6c78
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | BrotliSvc-test.wasm@bd9f7d9fc209a8c6 | memory init-budget
+### services | --mode service | BrotliSvc-test.wasm@9cb259424131dd36 | memory init-budget
 admit refuse native WASM imports psibase.abortMessage, which is not a host function
-### services | --mode service | Chainmail-test.wasm@ac1e4b0c2ca55e03 | memory init-budget
+### services | --mode service | Chainmail-test.wasm@009fd0d887936448 | memory init-budget
 admit refuse native WASM imports psibase.abortMessage, which is not a host function
-### services | --mode service | CommonApi.wasm@88dfeda372cdaee0 | memory init-budget
-admit accept functions=191 costs=05de405d7bebaea5
+### services | --mode service | CommonApi.wasm@da60d1720789b401 | memory init-budget
+admit accept functions=192 costs=c949a19991871edd
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=1637ce3bdff9f8e8
+memory bytes=65536 fnv=24edee15bd8749d8
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | CounterService.wasm@6b2f356b3633ad15 | memory init-budget
-admit accept functions=96 costs=b44f27a36792340e
+### services | --mode service | CounterService.wasm@dd1f578b05bf6e0f | memory init-budget
+admit accept functions=97 costs=f50c2ccf372e5b9e
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=2ffe192d4cb6bba5
+memory bytes=65536 fnv=e8749dd32c5ed035
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | CpuLimit.wasm@4f97952dd59b1e50 | memory init-budget
+### services | --mode service | CpuLimit.wasm@70dd57323b040bb6 | memory init-budget
 admit accept functions=55 costs=270055c195dd8a62
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=a35eea1e409ca9dc
+memory bytes=65536 fnv=2867ec173110e664
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | CredResThief.wasm@9e8142e53e716098 | memory init-budget
-admit accept functions=278 costs=31b829ef2d943abf
+### services | --mode service | CredResThief.wasm@d765c59e5bf3297b | memory init-budget
+admit accept functions=279 costs=2c5591572339bf9f
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=e318587c23a74447
+memory bytes=196608 fnv=e1e42c1afef6661e
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Credentials-test.wasm@be00dca181297242 | memory init-budget
+### services | --mode service | Credentials-test.wasm@611a5ceadc5ffb47 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | Db.wasm@b1b29b6f0d0064ae | memory init-budget
+### services | --mode service | Db.wasm@a770173ff7a18320 | memory init-budget
 admit accept functions=63 costs=30274e0a70617cca
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=26f15611199a8f32
+memory bytes=65536 fnv=d40f159b8a6bb588
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | DynLd.wasm@3ae4b4bcab0bd788 | memory init-budget
-admit accept functions=249 costs=9f0d4140b74e6353
+### services | --mode service | DynLd.wasm@95601b950a984bf1 | memory init-budget
+admit accept functions=250 costs=26d3aa05b09ed7b3
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=ed4cc0686181b846
+memory bytes=196608 fnv=c4fa9f7aaa0eb7d6
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | EmitEvents.wasm@f926b05d36c195b7 | memory init-budget
+### services | --mode service | EmitEvents.wasm@fc3589f39f66e99e | memory init-budget
 admit accept functions=602 costs=2b3d98afe42d27c5
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=262144 fnv=79849c805870f57e
+memory bytes=262144 fnv=25cee2f7da00ef36
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | EventIndex.wasm@66c777a32d052350 | memory init-budget
-admit accept functions=596 costs=b103b2d7428f34ea
+### services | --mode service | EventIndex.wasm@5f81cb64663e4b53 | memory init-budget
+admit accept functions=602 costs=e1e31768555cce02
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=73ae84bc773c7c3f
+memory bytes=196608 fnv=98356ace59a4e182
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | Events-TestService.wasm@03baadb7beab1836 | memory init-budget
+### services | --mode service | Events-TestService.wasm@a929e9a42d15f6ca | memory init-budget
 admit accept functions=82 costs=c57ba623b2668dbe
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=1b1f9c1f548c9246
+memory bytes=65536 fnv=f933aa854dee5448
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Events-test.wasm@2e4e256772baf9d7 | memory init-budget
+### services | --mode service | Events-test.wasm@4384928723183e8f | memory init-budget
 admit refuse native WASM imports psibase.commitState, which is not a host function
-### services | --mode service | Events.wasm@af46b42358cc9ae1 | memory init-budget
-admit accept functions=238 costs=2e53e9f4607fb0e0
+### services | --mode service | Events.wasm@e245febdff61f3ee | memory init-budget
+admit accept functions=242 costs=9b67723419c00bc4
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=40b4961a6b8b161f
+memory bytes=65536 fnv=135a0e2115ccd9e3
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Explorer-test.wasm@c63a66d33bf523d3 | memory init-budget
+### services | --mode service | Explorer-test.wasm@3c33d362deb7a95a | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | Explorer.wasm@0dddc4cfc80ff93e | memory init-budget
-admit accept functions=413 costs=7da368e350688dcb
+### services | --mode service | Explorer.wasm@777c027c122cb7e6 | memory init-budget
+admit accept functions=414 costs=9fc48baf03030613
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=b2fffe8c5f72d9c0
+memory bytes=65536 fnv=861c4ff541f70050
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | GetUser.wasm@d7b7a5224b2c751c | memory init-budget
+### services | --mode service | GetUser.wasm@a318a1cafec3b282 | memory init-budget
 admit accept functions=67 costs=de1089c02cc7548a
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=6e30d263d52dc62e
+memory bytes=65536 fnv=bcef652afaebe5aa
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | HttpServer.wasm@a3ce7d109eb22cd8 | memory init-budget
-admit accept functions=358 costs=2e387278ab5631cc
+### services | --mode service | HttpServer.wasm@7d17d088d2772ab3 | memory init-budget
+admit accept functions=363 costs=ed74a2fc3e02a1a8
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=8ed50e07fb3b654a
+memory bytes=196608 fnv=a1358400c87cb253
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | Invite-test.wasm@7d2a2312ad8a7ccd | memory init-budget
+### services | --mode service | Invite-test.wasm@14cf5ee77ffcef52 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | Invite.wasm@7345f546efdb0b40 | memory init-budget
-admit accept functions=315 costs=7531414e82f015a0
+### services | --mode service | Invite.wasm@74c0fd33303c1852 | memory init-budget
+admit accept functions=319 costs=28b74ff598678294
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=ab7152d6e323888a
+memory bytes=196608 fnv=9fb9a78b805711ba
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | KeepSocketService.wasm@61d438cd5ad76210 | memory init-budget
+### services | --mode service | KeepSocketService.wasm@7c22f5b956b78e50 | memory init-budget
 admit accept functions=55 costs=80bb85f0bba711a2
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=d441453663bb94c3
+memory bytes=65536 fnv=b27446a0d1ec05ed
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Loop.wasm@74ad01fb1d941740 | memory init-budget
+### services | --mode service | Loop.wasm@dc3de23c1a9179c2 | memory init-budget
 admit accept functions=51 costs=2683c10aba98b3b2
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=98722aa8e42baa8a
+memory bytes=65536 fnv=419898603bdc8df8
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | MockCpuLimit.wasm@70d8d57c32d68a80 | memory init-budget
+### services | --mode service | MockCpuLimit.wasm@a66e0224f4df547e | memory init-budget
 admit accept functions=55 costs=8b5928221237a12e
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=0369e0b0bb36058b
+memory bytes=65536 fnv=36ea0d8dbf2b8b39
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | MockTransact.wasm@268bbbd8fe501ac4 | memory init-budget
+### services | --mode service | MockTransact.wasm@f2f69e94e9d44a8b | memory init-budget
 admit accept functions=95 costs=a59e09c36eaa6dda
 compile ok
 entries start=1 called=1 serve=0 processTransaction=1
 instantiate ok
-memory bytes=65536 fnv=577c91fdc33ca9cd
+memory bytes=65536 fnv=1d51f76b2ce9962d
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Nft-test.wasm@c53f836ef97e056f | memory init-budget
+### services | --mode service | Nft-test.wasm@f04d0f700c5b1ef1 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
 ### services | --mode service | Nop.wasm@e145f1e97f0c6e97 | memory init-budget
 admit accept functions=2 costs=8fa02215f540befd
@@ -240,310 +240,310 @@ instantiate ok
 memory bytes=0 fnv=cbf29ce484222325
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | NotifyService.wasm@4356d778f3b588ef | memory init-budget
-admit accept functions=74 costs=50bcd77d59a8b212
+### services | --mode service | NotifyService.wasm@558ebc828831961b | memory init-budget
+admit accept functions=79 costs=f37e4c7d1edb5f06
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=57d51e2933945d24
+memory bytes=65536 fnv=647dd0c7900a0bb4
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | PSubjectiveService.wasm@ce148ad69c9224f6 | memory init-budget
-admit accept functions=88 costs=55b35dae1e14e77a
+### services | --mode service | PSubjectiveService.wasm@77fc949d093792c9 | memory init-budget
+admit accept functions=90 costs=f9410d786835c11e
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=24f161a06aca7ff7
+memory bytes=65536 fnv=08e2bd768d9849e7
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Packages-test.wasm@837b0549bf7b1877 | memory init-budget
+### services | --mode service | Packages-test.wasm@46267721c6d8dffe | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | Packages.wasm@40804b75e216f7cd | memory init-budget
-admit accept functions=357 costs=235978a6e477832d
+### services | --mode service | Packages.wasm@2882020da65c6b44 | memory init-budget
+admit accept functions=363 costs=7fa97a469ef54635
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=0712dbabdd61b656
+memory bytes=65536 fnv=47c583281114ec03
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Producers-test.wasm@ff0b329a31751013 | memory init-budget
+### services | --mode service | Producers-test.wasm@7de51b1f4ba220a6 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | Producers.wasm@8f44bfb6b84a2e97 | memory init-budget
-admit accept functions=168 costs=19885d78536bc32d
+### services | --mode service | Producers.wasm@82cff8a2f9a55fe0 | memory init-budget
+admit accept functions=173 costs=4a0a0b1d20c871b9
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=a35129acd7d42057
+memory bytes=65536 fnv=8cab92a8f5a9a5c7
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RAccounts.wasm@64d930aa527f6452 | memory init-budget
-admit accept functions=315 costs=3f7f79718c2bdfdc
+### services | --mode service | RAccounts.wasm@6e7f418fbee61095 | memory init-budget
+admit accept functions=316 costs=849e435eb5ddf6b0
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=f4552af4a87e6d72
+memory bytes=65536 fnv=cded307ba851c302
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RAuthDelegate.wasm@337d732dcb6c68e1 | memory init-budget
-admit accept functions=313 costs=882df9b09dec46b8
+### services | --mode service | RAuthDelegate.wasm@1b0b575081083baf | memory init-budget
+admit accept functions=314 costs=d3fe224e724278c4
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=3d85ca45ccf240a0
+memory bytes=65536 fnv=825dc9e3beeff450
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RAuthSig.wasm@140acc56b5b9531b | memory init-budget
-admit accept functions=455 costs=090af304c98c53ea
+### services | --mode service | RAuthSig.wasm@9ca13acb7bc28fed | memory init-budget
+admit accept functions=459 costs=d7dbf44dac6ef06e
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=131072 fnv=ef825690e4a1c4aa
+memory bytes=131072 fnv=69632bf56b92001a
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RDynLd.wasm@cafd0731ee7504b6 | memory init-budget
-admit accept functions=239 costs=f1cc7bf1ca7e8448
+### services | --mode service | RDynLd.wasm@b873a4aa6bb34b4e | memory init-budget
+admit accept functions=241 costs=b24b2df4744a83e0
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=d4ad3fc40071da87
+memory bytes=65536 fnv=b0423eda4a72ee77
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | REvents.wasm@3e42edd9bba44955 | memory init-budget
-admit accept functions=1729 costs=a1be2d3a2be1106e
+### services | --mode service | REvents.wasm@d5e20c052dc3cd86 | memory init-budget
+admit accept functions=1735 costs=5e797011363c0d1a
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=262144 fnv=762b1696d9b84004
+memory bytes=262144 fnv=06e913ea5e6c70e4
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | RHttpServer.wasm@b2dcbe4cc27866df | memory init-budget
+### services | --mode service | RHttpServer.wasm@e7bf60ba2b1c448e | memory init-budget
 admit accept functions=152 costs=37ab829a232461bd
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=dcd42dba7d5c1013
+memory bytes=65536 fnv=3bc99263079a1c09
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RInvite.wasm@fd0ba9f985ca56e6 | memory init-budget
-admit accept functions=541 costs=94f59b6d6fb96a65
+### services | --mode service | RInvite.wasm@bfce11bfd4b5f841 | memory init-budget
+admit accept functions=542 costs=04fa57d25b885351
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=262144 fnv=8b9fd8d0e481433f
+memory bytes=262144 fnv=169d6c5c210b369f
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RPackages.wasm@26b3969a0db72067 | memory init-budget
-admit accept functions=597 costs=ade602604e2bde43
+### services | --mode service | RPackages.wasm@43b055a05c1f5106 | memory init-budget
+admit accept functions=598 costs=f3959b8301e39edf
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=262144 fnv=3335eb29fed89932
+memory bytes=262144 fnv=bd138db606c84702
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RProducers.wasm@d493e0dd33529129 | memory init-budget
-admit accept functions=382 costs=534e625b59e95374
+### services | --mode service | RProducers.wasm@299fd69a2e5f483e | memory init-budget
+admit accept functions=386 costs=b6b1eb3de1a53ff8
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=ac2deceecebc8cbe
+memory bytes=65536 fnv=b2e7b5cfd0ee202e
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RSetCode.wasm@fed7bf495fa51eb4 | memory init-budget
-admit accept functions=244 costs=75d7038c59edfd3c
+### services | --mode service | RSetCode.wasm@6b702d4113db1f2b | memory init-budget
+admit accept functions=245 costs=c417005cf7640494
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=adffbbdaca0ae672
+memory bytes=65536 fnv=1343f34cecba5aa2
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RTransact.wasm@aa30d653365d3d93 | memory init-budget
-admit accept functions=753 costs=27613466edf7f96a
+### services | --mode service | RTransact.wasm@2cbe4fa5a5296699 | memory init-budget
+admit accept functions=757 costs=e9979c7b93dfc152
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=262144 fnv=38cb5e3cd131020a
+memory bytes=262144 fnv=d84947675b6b0f8a
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | Recurse.wasm@3e4099ee2a6489ed | memory init-budget
+### services | --mode service | Recurse.wasm@a179c927145902b1 | memory init-budget
 admit accept functions=52 costs=26cd048cd79af196
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=a517f0c54b02064e
+memory bytes=65536 fnv=3b1885148690bb34
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | RemoveCode.wasm@626dcde44d4b8131 | memory init-budget
-admit accept functions=67 costs=d8eb0ed6b1d8dfb2
+### services | --mode service | RemoveCode.wasm@2ec0456dba90aab1 | memory init-budget
+admit accept functions=69 costs=782a231d1d40fe0e
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=4bf44bf8a536fcb6
+memory bytes=65536 fnv=a45c3f977fbf39e6
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | ServerId.wasm@86141abe243d12a8 | memory init-budget
+### services | --mode service | ServerId.wasm@6d933e72a9913204 | memory init-budget
 admit accept functions=67 costs=c38e4ec7f1d52daa
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=0e65c4038bf08fc4
+memory bytes=65536 fnv=29c193aa65a9cfb2
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | SetCode.wasm@504274ae23b2ced6 | memory init-budget
-admit accept functions=140 costs=bc8992618da68eda
+### services | --mode service | SetCode.wasm@856b66d1f288efcb | memory init-budget
+admit accept functions=144 costs=0e5e385a23a27572
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=29aae1216361d4a3
+memory bytes=65536 fnv=bd89603a7ccac0d3
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | SetWasmConfig.wasm@4d157e7a4e99a9eb | memory init-budget
-admit accept functions=66 costs=0eacac47a8557ad2
+### services | --mode service | SetWasmConfig.wasm@76ea63a0e772b24a | memory init-budget
+admit accept functions=68 costs=6178a35a0e5e73c6
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=1674412c25f275c8
+memory bytes=65536 fnv=8092e579dd8abe58
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | SimpleService.wasm@2aca66f7ccc1037d | memory init-budget
+### services | --mode service | SimpleService.wasm@5d9549be384e7e90 | memory init-budget
 admit accept functions=51 costs=0e0902c15bc7674a
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=f2e5d93c7010cb36
+memory bytes=65536 fnv=04f74fa013dcb0ac
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Sites.wasm@fb0e53b522405599 | memory init-budget
-admit accept functions=615 costs=ecb793af070ebd28
+### services | --mode service | Sites.wasm@d56163f38e5efc63 | memory init-budget
+admit accept functions=617 costs=abdbdf5ea946ba4c
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=131072 fnv=1b753d215e460686
+memory bytes=131072 fnv=ab31f0d94e111d47
 init-budget 124
 state console= retval= calls=0
-### services | --mode service | StagedTx-test.wasm@3d354c16dee6b015 | memory init-budget
+### services | --mode service | StagedTx-test.wasm@db5f5ae79e5758bf | memory init-budget
 admit refuse native WASM imports psibase.abortMessage, which is not a host function
-### services | --mode service | Subgroups-test.wasm@3b3c5d091bfc079c | memory init-budget
+### services | --mode service | Subgroups-test.wasm@41d61876834b5cc9 | memory init-budget
 admit refuse native WASM imports psibase.abortMessage, which is not a host function
-### services | --mode service | SubjectiveCounterService.wasm@35056c1ca18bd715 | memory init-budget
-admit accept functions=278 costs=162f0f4c21ce8fc3
+### services | --mode service | SubjectiveCounterService.wasm@960ed9aba49bb6df | memory init-budget
+admit accept functions=280 costs=b8c31b4cbaf2791f
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=da18532316bf5f34
+memory bytes=196608 fnv=4ab49d0b71db4524
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | SubjectiveDb.wasm@8a17e4047add7ae0 | memory init-budget
-admit accept functions=132 costs=e384ff2f51ec535d
+### services | --mode service | SubjectiveDb.wasm@24b30796a00ef2a6 | memory init-budget
+admit accept functions=134 costs=5414ff342673b421
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=8c1fd820fdcde99d
+memory bytes=65536 fnv=88cb7fa39affff6d
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Symbol-test.wasm@60bb84cdf1ab7792 | memory init-budget
+### services | --mode service | Symbol-test.wasm@95cdbb2d26cb3555 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | TestClock.wasm@7226745576b26afb | memory init-budget
+### services | --mode service | TestClock.wasm@d296cb153f5c8011 | memory init-budget
 admit accept functions=68 costs=646adebf71b3ba8a
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=6741a491da7acfb7
+memory bytes=65536 fnv=66d1fc9256935d89
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | TestExport.wasm@eda51e8a45320d60 | memory init-budget
-admit accept functions=223 costs=abe1da43c6cadcd3
+### services | --mode service | TestExport.wasm@fdae6ebf11e569bc | memory init-budget
+admit accept functions=223 costs=c719575ed966b453
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=b77c29c98b244d8f
+memory bytes=196608 fnv=cd7f09599237a53f
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | TestImport.wasm@a942cea1ca3bd2d5 | memory init-budget
+### services | --mode service | TestImport.wasm@fdd8eaed50801f82 | memory init-budget
 admit accept functions=224 costs=e871e6fa2efd01b3
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=c61dfecf53c01882
+memory bytes=196608 fnv=055e7b80905a5021
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | TestKV.wasm@f3adfaa7c941da12 | memory init-budget
+### services | --mode service | TestKV.wasm@a74b51c18d91fad2 | memory init-budget
 admit accept functions=60 costs=b167f9a482a3a386
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=fb52748d2b8198ee
+memory bytes=65536 fnv=2ecc8878999c8a4e
 init-budget 132
 state console= retval= calls=0
-### services | --mode service | TestMemo.wasm@38fa73a5573721e0 | memory init-budget
+### services | --mode service | TestMemo.wasm@130822b4f8d38559 | memory init-budget
 admit accept functions=70 costs=599deb98c3b8e73e
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=8b0721056d9a495b
+memory bytes=65536 fnv=6d27f38046bf96af
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | TestModes.wasm@866c2ee943bd044f | memory init-budget
-admit accept functions=114 costs=9cf422c2a5ba8009
+### services | --mode service | TestModes.wasm@508b406709744c02 | memory init-budget
+admit accept functions=118 costs=2ee86a83812d8c61
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=ed9476bf9ee7243e
+memory bytes=65536 fnv=15d769dd9a4505ae
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | TestResult.wasm@09e6038c96d615e2 | memory init-budget
+### services | --mode service | TestResult.wasm@5ff229b102413004 | memory init-budget
 admit accept functions=75 costs=121fd0d524a7f7c2
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=118c084614103fbf
+memory bytes=65536 fnv=d14c7833ed0e3cdc
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | TestResultLoose.wasm@52e9f5d21b8da92c | memory init-budget
+### services | --mode service | TestResultLoose.wasm@38cd074af7d2525b | memory init-budget
 admit accept functions=56 costs=3e5c06c44a4c1d0e
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=b3e5dcc76575766c
+memory bytes=65536 fnv=763430e78cf507ee
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | TestServiceEntry.wasm@d19f391787571960 | memory init-budget
-admit accept functions=228 costs=e29693801e54c923
+### services | --mode service | TestServiceEntry.wasm@80ba6a36831e8727 | memory init-budget
+admit accept functions=230 costs=c333d86b8e2940df
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=09dddb87dfc6e00a
+memory bytes=196608 fnv=9e3599f3722c501a
 init-budget fails host	+1 != entrypoint
 state console= retval= calls=0
-### services | --mode service | TestTable.wasm@3695e8e54dd914df | memory init-budget
-admit accept functions=99 costs=cb4bfac3cd527bbe
+### services | --mode service | TestTable.wasm@441b8a310bb3cdee | memory init-budget
+admit accept functions=100 costs=e22ed1c4ddb3e8ce
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=08b7317bb1ac63d4
+memory bytes=65536 fnv=57de0dcecc32e7d4
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | Tokens-test.wasm@8c2c3fc45d7fa9f0 | memory init-budget
+### services | --mode service | Tokens-test.wasm@9e71f5854c9e8a64 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | Tokens2-test.wasm@6fa6752b8f8f64d0 | memory init-budget
+### services | --mode service | Tokens2-test.wasm@f2d96a264af51606 | memory init-budget
 admit refuse native WASM imports psibase.abortMessage, which is not a host function
-### services | --mode service | Transact-test.wasm@0ce55df34b8a0ddc | memory init-budget
+### services | --mode service | Transact-test.wasm@8f31c261641cba7d | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | Transact.wasm@22e03e5bf5a1f7f4 | memory init-budget
-admit accept functions=400 costs=9a3e35277036eef0
+### services | --mode service | Transact.wasm@688ebec7efb1ad7c | memory init-budget
+admit accept functions=404 costs=e40b25bfb534dab8
 compile ok
 entries start=1 called=1 serve=0 processTransaction=1
 instantiate ok
-memory bytes=196608 fnv=fc11a203972a7162
+memory bytes=196608 fnv=18ff5ae5d82aeff2
 init-budget 76
 state console= retval= calls=0
-### services | --mode service | TransferBench-test.wasm@704464534ac4eef1 | memory init-budget
+### services | --mode service | TransferBench-test.wasm@fdb72d20bf272ac7 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | UiEmitter.wasm@8d8c4ec712d9a9da | memory init-budget
+### services | --mode service | UiEmitter.wasm@4fa24201523856d0 | memory init-budget
 admit accept functions=78 costs=8f69286fd317cbf1
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=e4d3ee119335db63
+memory bytes=65536 fnv=ec3717988a6b70ae
 init-budget 32
 state console= retval= calls=0
 ### services | --mode service | VerifyBr1.wasm@3aedbdcec2a71bb5 | memory init-budget
@@ -554,12 +554,12 @@ instantiate ok
 memory bytes=65536 fnv=73c1ebdd5d4b7f43
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | VerifyFlagsService.wasm@8f5341ad43214cf1 | memory init-budget
-admit accept functions=72 costs=e6d52f8cd6f4fd86
+### services | --mode service | VerifyFlagsService.wasm@84b12cbc8471b76a | memory init-budget
+admit accept functions=74 costs=273db04bdd799ff6
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=58430fa584a27f61
+memory bytes=65536 fnv=02e9a83ae9a8cc91
 init-budget 32
 state console= retval= calls=0
 ### services | --mode service | VerifyK1.wasm@cc173b333de30179 | memory init-budget
@@ -586,187 +586,187 @@ instantiate ok
 memory bytes=65536 fnv=3a80b5a159f8ae3c
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | VerifyWithCall.wasm@6bff761d4e58f71b | memory init-budget
+### services | --mode service | VerifyWithCall.wasm@69ac2d23dc62c097 | memory init-budget
 admit accept functions=57 costs=be501a56d0e9c7a6
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=a7e0e550962ae0c0
+memory bytes=65536 fnv=c07cae03485a5434
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | VirtualServer-test.wasm@5d42569ce51a0215 | memory init-budget
+### services | --mode service | VirtualServer-test.wasm@11bb5edcce5fe631 | memory init-budget
 admit refuse native WASM imports psibase.abortMessage, which is not a host function
-### services | --mode service | WSEcho.wasm@467a28788c7e4ce1 | memory init-budget
-admit accept functions=83 costs=10cdb61295821e82
+### services | --mode service | WSEcho.wasm@80dfe14d7ad88d53 | memory init-budget
+admit accept functions=83 costs=82aa1d1767e467a2
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=b0f963b4aeda8bc2
+memory bytes=65536 fnv=339dce6bea2b6eed
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | XAdmin.wasm@1ddf2a65422c4513 | memory init-budget
-admit accept functions=436 costs=48c5f1049428b974
+### services | --mode service | XAdmin.wasm@22cf6608a3d1018a | memory init-budget
+admit accept functions=438 costs=0d1c646192e4ba20
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=d9b2aa76913bd90b
+memory bytes=196608 fnv=e75748a21610e57b
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XBasic-test.wasm@83718a7e2bbfadb6 | memory init-budget
+### services | --mode service | XBasic-test.wasm@80bdfd565c1c604d | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | XBasic.wasm@4476c4c531851754 | memory init-budget
-admit accept functions=325 costs=7e5ad4d195c1e34d
+### services | --mode service | XBasic.wasm@06a4291c872d382e | memory init-budget
+admit accept functions=329 costs=c4844d8a1c89fca9
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=dd58cbd24665833f
+memory bytes=65536 fnv=f755446f3b924310
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XDb.wasm@7ba44943bc5580f7 | memory init-budget
+### services | --mode service | XDb.wasm@e57b37764af360cd | memory init-budget
 admit accept functions=59 costs=6afa6ee67f6ccdea
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=463af42db5e4c894
+memory bytes=65536 fnv=9fc481828b42ea64
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XDelay.wasm@c150e7b961eaa898 | memory init-budget
-admit accept functions=90 costs=8dae128391758c29
+### services | --mode service | XDelay.wasm@e489cfbf82bcee56 | memory init-budget
+admit accept functions=93 costs=12e1dc1f0c43aa81
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=cf5c061a70783411
+memory bytes=65536 fnv=835901d5cd2771f0
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | XEvents.wasm@7c6de0f1b45c54c5 | memory init-budget
+### services | --mode service | XEvents.wasm@1102462db2653ad0 | memory init-budget
 admit refuse native WASM imports env.socketSubscribe, which is not a host function
-### services | --mode service | XHttp.wasm@148f3439a520fc90 | memory init-budget
-admit accept functions=460 costs=ae00ff10d6a77ec8
+### services | --mode service | XHttp.wasm@e11da62b40b817fd | memory init-budget
+admit accept functions=462 costs=16e60dfe3b4e1f20
 compile ok
 entries start=1 called=1 serve=1 processTransaction=0
 instantiate ok
-memory bytes=196608 fnv=1e70518237e5f3aa
+memory bytes=196608 fnv=bd9a41e1ff71525a
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XIndex.wasm@e5f769a513a81a92 | memory init-budget
+### services | --mode service | XIndex.wasm@c883393d963edd70 | memory init-budget
 admit refuse native WASM imports env.eventsRegion, which is not a host function
-### services | --mode service | XIpfs-test.wasm@446fbd83b3026db9 | memory init-budget
+### services | --mode service | XIpfs-test.wasm@b22a3135af7c9d21 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | XIpfs.wasm@5b17d27250c32147 | memory init-budget
+### services | --mode service | XIpfs.wasm@b486bcaacbf083d8 | memory init-budget
 admit refuse native WASM imports env.fileRemove, which is not a host function
-### services | --mode service | XKeys-test.wasm@0d759bc461cf4b63 | memory init-budget
+### services | --mode service | XKeys-test.wasm@f2cf2b491ccd7d89 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | XKeys.wasm@db76166cdcbc8ed3 | memory init-budget
-admit accept functions=1063 costs=24c662769b1b29a0
+### services | --mode service | XKeys.wasm@990d28e017cc469e | memory init-budget
+admit accept functions=1067 costs=a0f7ca87b97012f0
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=262144 fnv=1bd27d52dede66f9
+memory bytes=262144 fnv=254a4a20deb74909
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XKeysCaller.wasm@64c865cfd87d9974 | memory init-budget
-admit accept functions=107 costs=f8997452e076d909
+### services | --mode service | XKeysCaller.wasm@248114fa6e35c446 | memory init-budget
+admit accept functions=107 costs=2b86508473832ac9
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=666ba9d3634066c0
+memory bytes=65536 fnv=467ebba5d25ed1ec
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XPackages.wasm@4277c2359d691547 | memory init-budget
-admit accept functions=332 costs=2b1e92d2521ed3b3
+### services | --mode service | XPackages.wasm@c9331cc3b3353b59 | memory init-budget
+admit accept functions=333 costs=24cb931a2cdc006f
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=05ce193843ee7787
+memory bytes=65536 fnv=0247a74665e6c237
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XPeers.wasm@91dd921982e63038 | memory init-budget
-admit accept functions=662 costs=82789de489e56aae
+### services | --mode service | XPeers.wasm@61ac93bccbe92699 | memory init-budget
+admit accept functions=664 costs=2ea5f259622e2de2
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=262144 fnv=72cfc21df7d40305
+memory bytes=262144 fnv=088e0f6f90750105
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XProxy.wasm@578ab9fa91a63304 | memory init-budget
-admit accept functions=354 costs=31aff03244fd43cf
+### services | --mode service | XProxy.wasm@42f4d84a24b95669 | memory init-budget
+admit accept functions=358 costs=f1170c38d9e2952b
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=98bce247a4794a2e
+memory bytes=65536 fnv=251d3ab1d50c31be
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XRun.wasm@d9f60f7f8a311888 | memory init-budget
-admit accept functions=90 costs=ea616c52230593ed
+### services | --mode service | XRun.wasm@37e754c8e7a22984 | memory init-budget
+admit accept functions=91 costs=9de39a81e030c569
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=c01c59684b22aab0
+memory bytes=65536 fnv=e64f3f5bf424c520
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XSignup-test.wasm@2fe8e294966e77bc | memory init-budget
+### services | --mode service | XSignup-test.wasm@75a0bb916df7c735 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | XSignup.wasm@aee0b5269af6badd | memory init-budget
-admit accept functions=368 costs=7c14c9d081b75a8f
+### services | --mode service | XSignup.wasm@2faf64684ff92c72 | memory init-budget
+admit accept functions=372 costs=ed6dc15181d6504f
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=1fd6bdee892995b1
+memory bytes=65536 fnv=54fc4643a7017021
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XSites-test.wasm@53ba8ac6aa90333a | memory init-budget
+### services | --mode service | XSites-test.wasm@a9458e54e63b9cf8 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | XSites.wasm@477d880ded2aae41 | memory init-budget
-admit accept functions=108 costs=e6b004fcdafef182
+### services | --mode service | XSites.wasm@529794380d21d943 | memory init-budget
+admit accept functions=109 costs=0429fdf27f7174d2
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=0720c9a050a21d51
+memory bytes=65536 fnv=7ed45a7baa7330e1
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XSocketListService.wasm@116a687457e8932d | memory init-budget
-admit accept functions=302 costs=a0c944df171da6a8
+### services | --mode service | XSocketListService.wasm@8508073fc2b8e496 | memory init-budget
+admit accept functions=303 costs=4c624588f615b7e0
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=106b6a79f9cf4784
+memory bytes=65536 fnv=59e0cc780aacf4f4
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | XSudo.wasm@94bbec9a4cf88561 | memory init-budget
+### services | --mode service | XSudo.wasm@9c54a5ab270b0c29 | memory init-budget
 admit accept functions=63 costs=2a83fe5b9a5f355a
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=c10bc81086c60ffd
+memory bytes=65536 fnv=66eebac0acc3da95
 init-budget 32
 state console= retval= calls=0
-### services | --mode service | XTimer.wasm@921a3b05a3aaca15 | memory init-budget
-admit accept functions=86 costs=7935c518d5822262
+### services | --mode service | XTimer.wasm@147a3dc20fc3f11f | memory init-budget
+admit accept functions=90 costs=fefbd1197341982a
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=c711dd9ef228c936
+memory bytes=65536 fnv=bd1ad62aeb55e67d
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XTransact.wasm@9acf7387ea443314 | memory init-budget
-admit accept functions=82 costs=bfcbd1d7c591509a
+### services | --mode service | XTransact.wasm@6df00a2daf3c6958 | memory init-budget
+admit accept functions=85 costs=c5a3df3a8cf7307a
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=7b49335e42e423a1
+memory bytes=65536 fnv=967816955091b9b1
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | XUsage.wasm@e5049e2035808fdb | memory init-budget
-admit accept functions=240 costs=136533a33a538fa4
+### services | --mode service | XUsage.wasm@299d0cb704b5758e | memory init-budget
+admit accept functions=241 costs=4c891915e1a1e4b8
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
-memory bytes=65536 fnv=5c2fa49d3228e167
+memory bytes=65536 fnv=b33c249a23495777
 init-budget 24
 state console= retval= calls=0
-### services | --mode service | generate_verify_with_call.wasm@ba1f3a7aa9c85f4d | memory init-budget
+### services | --mode service | generate_verify_with_call.wasm@e5dd9fa6564868e6 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | psibase-psio-tests.wasm@e0871c5d154d4747 | memory init-budget
+### services | --mode service | psibase-psio-tests.wasm@b8133dc6acd7c80e | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | psibase-tests.wasm@2c631a3a40832022 | memory init-budget
+### services | --mode service | psibase-tests.wasm@73aca5922eaddc64 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function

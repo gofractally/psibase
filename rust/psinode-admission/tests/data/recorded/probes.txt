@@ -73,7 +73,7 @@ probe/local-bytes-65536	MA:bb144c3f3225967b	CA:05b2ca62a71f15f9
 probe/local-bytes-65544	MR:7f62e42d1e476ca0	CR:7f62e42d1e476ca0
 probe/stack-bytes-unreachable	MA:afadee3fdc8f7669	CA:4218c678c1a4330b
 probe/stack-bytes-leak-72-of-64	MR:7f62e42d1e476ca0	CR:7f62e42d1e476ca0
-probe/stack-bytes-after-two-branches	MA:afadee3fdc8f7669	CA:4218c678c1a4330b
+probe/stack-bytes-after-two-branches	MR:7f62e42d1e476ca0	CR:7f62e42d1e476ca0
 probe/code-bytes-29-of-30	MA:afadee3fdc8f7669	CA:4218c678c1a4330b
 probe/code-bytes-30-of-30	MA:afadee3fdc8f7669	CA:4218c678c1a4330b
 probe/code-bytes-31-of-30	MR:c4a0039f7eb223a0	CR:c4a0039f7eb223a0

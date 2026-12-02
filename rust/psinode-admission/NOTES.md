@@ -318,6 +318,18 @@ elsewhere (both accept), the data count rules, `ref.func` declaration, UTF-8.
 
 ### 5.1 Stack costs undercount after two branches in one block
 
+**Fixed 2026-12-02**, in psizam (`6ad3a93`, pinned by psibase `bytemaster/head`
+`934bbb98c`) and here (`body.rs`, `start_unreachable`): only the first
+instruction that ends a scope's reachable code counts it as unreachable. The
+recorded C++ results in `tests/data/recorded` are from the fixed psizam. No
+version switch: the modules of the repository and of this machine have the
+same costs before and after (`recorded_repo_modules`,
+`recorded_machine_modules` passed against the old records with the fix in),
+so no compiled service has the shape. **A node of this branch and a C++ node
+built before `934bbb98c` disagree about modules of this shape** (the frozen
+reference in `~/psibase-cpp-reference` is such a node). What follows is the
+defect as it was.
+
 `operand_stack_type_tracker::start_unreachable` (`parser.hpp:1275`) increments
 `unreachable_depth` every time it runs, and a scope's end decrements it once,
 for the one unreachable tag it finds (`pop_scope_multi`, `:1297`). Two

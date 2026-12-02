@@ -322,12 +322,12 @@ mod tests {
             cost(0, &[0x02, 0x40, 0x42, 0, 0x0c, 0, 0x0b].repeat(3)),
             16 + 24
         );
-        // After two instructions that end reachable code in one block
-        // (here br 0, br 0), nothing more is counted in the function, though
-        // the code after the block is reachable: the 100 i64 below are live
-        // at once and cost nothing.
+        // Two instructions that end reachable code in one block (here br 0,
+        // br 0) change nothing for the code after the block. (They used to
+        // stop the count for the rest of the function: the 100 i64 below,
+        // live at once, cost nothing.)
         let after = [&[0x02, 0x40, 0x0c, 0, 0x0c, 0, 0x0b][..], &pushes].concat();
-        assert_eq!(cost(0, &after), 16);
+        assert_eq!(cost(0, &after), 16 + 800);
         // The same pushes without the block in front of them.
         assert_eq!(cost(0, &pushes), 16 + 800);
     }
