@@ -1172,9 +1172,14 @@ tests):
   themselves. With it every write action of tokens2's service has a client method and a
   screen: the table is in `packages/user/Tokens2/client-plugin/README.md`.
 
-- The exchange (`packages/user/Exchange/client-plugin`, `cli-view`; terminal only, covered
-  by `rust/clpsi/tests/exchange_test.py` against a node and by native tests; a CANDIDATE
-  stack with the service's port to `tokens2`, not on head): an opened market followed by
+- The exchange (`packages/user/Exchange/client-plugin`, `cli-view`, and its web page
+  `ui/`, a view of the same plugin through the host-only frame; covered by
+  `rust/clpsi/tests/exchange_test.py` against a node, by native tests and, for the page, by
+  `packages/user/Exchange/e2e/page.mjs` in a browser; a CANDIDATE stack with the service's
+  port to `tokens2`, not on head). The build makes `Exchange.psi` with the page and both
+  modules (`/client-plugin.wasm`, `/cli.view.wasm`) on the exchange's site; the package is
+  in the index, so it can be installed, and in none of the sets a chain boots with. What
+  the plugin does: an opened market followed by
   the service's events (relay, book, the user's trading balances), every action a command,
   and tickets: a command as a person fills it in, with the plugin's estimate before it is
   sent (`estimate`, `place`). The terminal view has a ticket or a key for each, every one

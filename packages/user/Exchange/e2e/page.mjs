@@ -4,9 +4,12 @@
 //
 // The chain is the one `rust/clpsi/tests/exchange_test.py --keep` leaves (a
 // market of two tokens, the insecure fixture accounts `maker` and `taker`
-// with trading balances), with the Supervisor's built pages, common-lib, the
-// exchange's page and `/client-plugin.wasm` on it (see `upload.sh` beside
-// this file).
+// with trading balances). The exchange's page and `/client-plugin.wasm` are
+// in the Exchange package (the build puts them there); the Supervisor's
+// pages with the host-only frame and `supervisor.wasm`, common-lib and the
+// wallet's client plugin are in their packages on head. On a chain booted
+// from packages older than that, `upload.sh` beside this file puts them
+// there.
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
 //   node page.mjs <port> <psibase tool> <chain dir> <market> [name]
@@ -15,6 +18,7 @@
 // and prints PASS or FAIL. Another account's trades are made with the
 // `psibase` tool, outside the browser.
 import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -49,8 +53,13 @@ const page = await context.newPage();
 const log = [];
 const requests = [];
 const refusals = [];
-page.on("console", (m) => log.push(`[${m.type()}] ${m.text().slice(0, 300)}`));
-page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
+// CONSOLE=<file>: everything the page and its frames said, with the time, written as it is said (for whoever looks into a failure).
+const heard = (line) => {
+    log.push(line);
+    if (process.env.CONSOLE) appendFileSync(process.env.CONSOLE, `${new Date().toISOString().slice(11, 23)} ${line}\n`);
+};
+page.on("console", (m) => heard(`[${m.type()}] ${m.text().slice(0, process.env.CONSOLE ? 4000 : 300)}`));
+page.on("pageerror", (e) => heard(`[pageerror] ${e.message.slice(0, 300)}`));
 page.on("request", (r) => requests.push(r.url()));
 page.on("response", (r) => {
     // While the EXCHANGE's page is the one open (the wallet's and the sign-in page are not ours).
@@ -66,12 +75,14 @@ let failed = 0;
 let passed = 0;
 const step = async (label, fn) => {
     try {
+        if (process.env.CONSOLE) appendFileSync(process.env.CONSOLE, `==== ${label}\n`);
         const note = await fn();
         passed += 1;
         console.log(`PASS ${label}${note ? " — " + note : ""}`);
     } catch (e) {
         failed += 1;
         console.log(`FAIL ${label} — ${String(e.message).slice(0, 600)}`);
+        if (process.env.CONSOLE) appendFileSync(process.env.CONSOLE, `==== FAIL ${label}\n`);
         for (const l of log.slice(-8)) console.log("     " + l);
         // Without an account that is signed in and funded nothing after can be shown.
         if (/^FUNDING|an account made in the browser/.test(label)) {
@@ -530,7 +541,7 @@ await step("the signed-in flow had no 401, no page error, and the page set no re
     return `0 responses with status 401 while the exchange's page was open; receipts naming their block: ${receipts.withBlock}, receipts for which the host did not say the block: ${receipts.without}`;
 });
 
-// The node's identity gate, off and on again: the test chain's own setting (upload.sh turned it on).
+// The node's identity gate, off and on again: the test chain's own setting (on since the chain's boot: tools/page-load/boot-chain.sh).
 const gate = (required) =>
     execFileSync("curl", ["-sS", "--cacert", path.join(os.homedir(), ".psibase-dev-ca/ca.pem"), "--resolve", `x-http.${root}:127.0.0.1`, "-X", "PUT", `https://x-http.${root}/identity_gate`, "-H", "Content-Type: application/json", "-d", JSON.stringify({ required }), "-o", "/dev/null"], { stdio: ["pipe", "pipe", "pipe"] });
 
