@@ -284,3 +284,19 @@ the request the opener was serving.
 - **No hash to ask the node for**: a module is fetched each start; `cache/`
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.
+
+## Two clpsi of one user on one home
+
+The first `clpsi` somebody sits at (`open`, also `--headless`) holds the user's lock,
+`<home>/<chain>/<user>/broker.lock`, while its session lasts. A second one runs, with a
+broker and plugin instances of its own, and says so on its title bar: `bob (second view:
+separate from the first)`. `clpsi call` and `clpsi session` take no lock.
+
+A home has one session. When another process signs it out, or in (as anybody, or the
+same user again), an attended `clpsi` shows, on the whole screen and in its own colour,
+`clpsi: this home is now signed in as <user> (changed in another terminal).` and waits
+for Enter. Until then no key or press reaches a view, a question or a command; an Enter
+that was already on its way (within 0.7 s) does not count. On Enter the old session ends
+with everything that was open in it (a transaction waiting for approval or for its key,
+a half-typed command) and the terminal goes on as what the home says; `--headless` ends
+there and prints the sentence. Tested by `wallet_test.py` C18 with two processes.

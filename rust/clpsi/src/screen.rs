@@ -51,6 +51,21 @@ pub struct Grid {
     pub cursor: Option<(u16, u16)>,
 }
 
+/// The whole screen as clpsi's own notice (its colour; no view's frame):
+/// something the client itself has to say before anything else goes on.
+pub fn host_notice(cols: u16, rows: u16, lines: &[String]) -> Grid {
+    let mut grid = Grid::new(cols, rows);
+    grid.fill(0, 0, cols, 1, 1, RESERVED);
+    grid.text(1, 0, cols, "clpsi", 1, RESERVED, term::style::BOLD);
+    for (n, line) in lines.iter().enumerate() {
+        let y = 2 + n as u16;
+        if y < rows {
+            grid.text(2, y, cols, line, RESERVED, 0, if n == 0 { term::style::BOLD } else { 0 });
+        }
+    }
+    grid
+}
+
 impl Grid {
     pub fn new(cols: u16, rows: u16) -> Grid {
         Grid { cols, rows, cells: vec![Cell::default(); cols as usize * rows as usize], cursor: None }

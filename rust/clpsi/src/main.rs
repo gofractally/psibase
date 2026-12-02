@@ -502,6 +502,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         if args.yes {
             driver.unattended = Some(Unattended { approve: true });
         }
+        driver.attend();
         // The apps the home screen lists: those with a terminal view.
         let available: Vec<String> = match &args.app {
             Some(_) => Vec::new(),
@@ -515,6 +516,15 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         };
         match outcome {
             tui::Outcome::Quit => return Ok(()),
+            tui::Outcome::Follow(why) => {
+                // The home has one session, and another terminal changed
+                // it: this terminal goes on as what the home now says
+                // (signed out: the signed-out landing page).
+                eprintln!("clpsi: {why}");
+                if !args.headless {
+                    context = self::context(options)?;
+                }
+            }
             tui::Outcome::Switch(Some(account)) => {
                 // The terminal is the user's again here: the passphrase is
                 // asked on it, as `clpsi login` asks.

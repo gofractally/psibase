@@ -1751,6 +1751,106 @@ def tcp(alice_name):
     s.close()
 
 
+def c18_two_terminals(bob):
+    print('C18: two clpsi of one user on one home: the user\'s lock, the second view says it is one, and a sign-out in one ends the other\'s session')
+
+    def terminal(keys, app=None):
+        return subprocess.Popen([CLPSI, *bob.node, *bob.dev, 'open', *([app] if app else []), '--headless', '--size', '110x24', '--keys', keys],
+                                env=bob.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    # The first has the lock; a second, started while it runs, says on its
+    # title bar that it is a second, separate view; when the first is gone
+    # the next is the first again.
+    first = terminal('until:Your_apps dump wait:9000')
+    time.sleep(3)
+    second = bob.headless('until:Your_apps dump', size='110x24', app=None)
+    out, _ = first.communicate(timeout=60)
+    check('second view' not in out and 'Your apps' in out, 'the first clpsi of a user has the lock and says nothing of it')
+    check('bob (second view: separate from the first)' in second.splitlines()[0], 'a second one says on its title bar that it is a second, separate view: ' + second.splitlines()[0].strip()[:70])
+    lock = [os.path.join(d, 'broker.lock') for d, _, files in os.walk(bob.home) if 'broker.lock' in files]
+    check(len(lock) == 1 and lock[0].endswith('/bob/broker.lock'), 'the lock is one file of the user\'s on this home: %s' % [l[len(bob.home):] for l in lock])
+    again = bob.headless('until:Your_apps dump', size='110x24', app=None)
+    check('second view' not in again, 'with the first gone the next is the first: the lock went with the process')
+    check(json.loads(bob.clpsi('call', 'tokens2', 'summary', '{}')) is not None, '`clpsi call` takes no lock and is not told of one')
+
+    # OBSERVED (the report's item 2): what one process's plugin wrote to a
+    # persistent table, another process's open screen does not hear; its
+    # next read has it.
+    w = bob.session('tokens2')
+    w.call('revoke', {'app': 'shop', 'token': 1})
+    w.close()
+    seen = terminal('6 until:Permissions wait:6000 dump 1 wait:500 6 wait:1500 dump', app='tokens2')
+    time.sleep(3)
+    w = bob.session('tokens2')
+    w.call('allow', {'app': 'shop', 'token': 1, 'each': '1', 'total': '2', 'days': 7})
+    w.close()
+    out, _ = seen.communicate(timeout=60)
+    parts = out.split('\n----\n')
+    stale, read_again = 'shop' not in parts[0], 'shop' in parts[-1]
+    print('  observed: a permission given in another process is %s on the open Permissions screen, and %s after the screen is left and entered again'
+          % ('NOT shown' if stale else 'shown', 'shown' if read_again else 'NOT shown'))
+    listed = [e['node']['app'] for e in bob.call('tokens2', 'permissions', PAGE)['edges']]
+    check(listed == ['shop'], 'what one process wrote is what another process\'s plugin reads next (the table is the home\'s): %s' % listed)
+    w = bob.session('tokens2')
+    w.call('revoke', {'app': 'shop', 'token': 1})
+    w.close()
+
+    # A sign-out in one is noticed by the other at its next step. It is
+    # never silent and never mid-command: the whole screen says, in
+    # clpsi's own frame, what the home is now, and waits for Enter; what
+    # was open (here: the question for the key's passphrase, with a
+    # transaction behind it, and what is typed into it) is discarded.
+    def ended(process):
+        try:
+            return process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return process.communicate()
+
+    w = bob.session('tokens2')
+    before = balance_of(w)
+    w.close()
+    bob.clpsi('vault', 'stop')
+    env = bob.env
+    bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
+    try:
+        other = terminal('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:7000 dump '
+                         'text:%s wait:300 dump Enter wait:5000 dump' % PASSPHRASE.replace(' ', '_'), app='tokens2')
+        time.sleep(6)
+        bob.clpsi('logout')
+        out, err = ended(other)
+    finally:
+        bob.env = env
+    parts = out.split('\n----\n')
+    check(len(parts) >= 3 and 'Passphrase of your key' in parts[0], 'a transaction waits for the passphrase of its key (an open question)')
+    notice = 'clpsi: this home is now signed out (changed in another terminal).'
+    check(len(parts) >= 3 and notice in parts[1] and 'Press Enter to continue signed out.' in parts[1] and 'Passphrase' not in parts[1],
+          'signed out in another terminal: the whole screen says so and asks for Enter; the question is gone from it')
+    check(len(parts) >= 3 and notice in parts[2], 'what is typed then goes nowhere: the notice stands until Enter')
+    check('this home is now signed out (changed in another terminal)' in err and 'Sent' not in out,
+          'Enter ends the session, which says why; nothing was sent: ' + err.strip()[-70:])
+    signed_out = bob.headless('wait:1500 dump', size='110x24', app=None)
+    check('not signed in' in signed_out.splitlines()[0], 'and the next screen of this home is the signed-out one')
+
+    # Signed in as somebody in another terminal: a terminal that sat
+    # there (signed out, a number half typed) says who the home is now and
+    # does not go on as them before Enter; the half-typed keys are not theirs.
+    other = terminal('wait:1500 text:2 wait:9000 dump text:1 wait:300 dump Enter wait:5000 dump')
+    time.sleep(4)
+    bob.clpsi('login', 'bob')
+    out, err = ended(other)
+    parts = out.split('\n----\n')
+    notice = 'clpsi: this home is now signed in as bob (changed in another terminal).'
+    check(len(parts) >= 2 and notice in parts[0] and 'Press Enter to continue as bob.' in parts[0], 'signed in elsewhere as bob: said on the whole screen, with who, before anything goes on')
+    check(len(parts) >= 2 and notice in parts[1] and 'Wallet' not in parts[1], 'a key that is not Enter opens nothing as the new user')
+    check('this home is now signed in as bob (changed in another terminal)' in err, 'Enter ends the old session, which says why: ' + err.strip()[-70:])
+    back = bob.headless('until:Your_apps dump', size='110x24', app=None)
+    check('bob @' in back.splitlines()[0] and 'second view' not in back, 'and bob is signed in on this home again, in a first view')
+    w = bob.session('tokens2')
+    check(balance_of(w) == before, 'the transaction that waited for its key when the session ended was never sent: %s' % before)
+    w.close()
+
+
 def main():
     for path in [CLPSI, os.path.join(os.path.dirname(CLPSI), 'vault.wasm'), PSIBASE, DEV + '/client-plugin.wasm', DEV + '/cli.view.wasm', ECHO + '/client-plugin.wasm',
                  APPS + '/symbol/client-plugin.wasm', APPS + '/nft/client-plugin.wasm', APPS + '/sites/client-plugin.wasm',
@@ -1785,6 +1885,9 @@ def main():
             return
         if phase == 'c17':
             c17_cards_without_polling(alice, bob)
+            return
+        if phase == 'c18':
+            c18_two_terminals(bob)
             return
         if phase == 'c16':
             c16_block_tags(alice)
@@ -1854,6 +1957,7 @@ def main():
         c15_resources(alice)
         c16_block_tags(alice)
         c17_cards_without_polling(alice, bob)
+        c18_two_terminals(bob)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')

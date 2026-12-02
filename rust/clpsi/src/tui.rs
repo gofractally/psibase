@@ -20,6 +20,9 @@ pub enum Outcome {
     /// The user asked to be somebody else (`None`: nobody). One user per
     /// broker: the caller ends this session and starts another.
     Switch(Option<String>),
+    /// Another process changed who is signed in on this home (the words
+    /// say what happened): this session ends, the next is the home's.
+    Follow(String),
 }
 
 /// clpsi on the terminal: the apps that are open (their plugins and views
@@ -62,6 +65,9 @@ pub struct App {
     esc_idle: u8,
     /// The sign-in screen was brought up once because the key was replaced.
     key_replaced_shown: bool,
+    /// The home's session was changed by another process: what it is now,
+    /// how this terminal goes on, and since when this is shown.
+    moved: Option<(String, String, Instant)>,
 }
 
 impl App {
@@ -96,6 +102,7 @@ impl App {
             back: None,
             esc_idle: 0,
             key_replaced_shown: false,
+            moved: None,
         };
         match first {
             Some(service) => app.open(service)?,
@@ -324,7 +331,17 @@ impl App {
     }
 
     pub async fn step(&mut self, limit: Duration) -> bool {
-        let handled = self.driver.step(limit).await;
+        // Another terminal signed out, or in as somebody: said on the
+        // whole screen, in clpsi's own colour; the user says when to go on.
+        if self.moved.is_none() {
+            if let Some((what, how)) = self.driver.session_moved() {
+                self.moved = Some((what, how, Instant::now()));
+                return true;
+            }
+        }
+        // (No step waits longer than the home's session is looked at
+        // again, however quiet the node and the user are.)
+        let handled = self.driver.step(limit.min(Duration::from_secs(1))).await;
         self.settle();
         // What the browser brought to the sign-in screen, and its countdown.
         let mut handled = handled;
@@ -365,6 +382,17 @@ impl App {
     /// A key: to the open question if there is one, and to nobody else then;
     /// clpsi's own (F1: the home screen); otherwise to the view in front.
     pub fn key(&mut self, key: Key) {
+        // The home's session changed elsewhere: nothing typed here goes to
+        // a view, a question or a command any more (it was meant for the
+        // session that is over). Enter goes on, and not a key that was
+        // already on its way when the notice came.
+        if let Some((what, _, since)) = &self.moved {
+            if key.code == "Enter" && since.elapsed() >= Duration::from_millis(700) {
+                self.driver.followed = Some(what.clone());
+                self.driver.quit = true;
+            }
+            return;
+        }
         let Some(question) = self.driver.question() else {
             // The client's own sign-in screen takes every key while shown.
             if let Some(signin) = self.signin.as_mut() {
@@ -493,6 +521,9 @@ impl App {
     }
 
     pub fn mouse(&mut self, kind: &str, x: u16, y: u16) {
+        if self.moved.is_some() {
+            return;
+        }
         if self.driver.question().is_some() {
             return;
         }
@@ -601,6 +632,18 @@ impl App {
     }
 
     pub fn grid(&self) -> Grid {
+        if let Some((what, how, _)) = &self.moved {
+            return screen::host_notice(
+                self.size.0,
+                self.size.1,
+                &[
+                    format!("clpsi: {what}."),
+                    String::new(),
+                    format!("Press Enter to continue {how}."),
+                    "What was open here (a question, a half-typed command) is discarded: it was for the session that is over.".to_string(),
+                ],
+            );
+        }
         let home;
         let (name, frame, hint) = match (&self.signin, &self.front) {
             (Some(signin), _) => {
@@ -635,9 +678,16 @@ impl App {
         } else {
             "Esc back  F1 or ^G home  Ctrl-C leaves".to_string()
         };
+        // A second clpsi of this user: it has a broker and plugin instances
+        // of its own, so what it shows is its own reading. Said where no
+        // view can draw.
+        let who = match self.driver.second_view {
+            true => format!("{} (second view: separate from the first)", self.driver.user),
+            false => self.driver.user.clone(),
+        };
         let chrome = Chrome {
             app: name,
-            user: &self.driver.user,
+            user: &who,
             network: &self.network,
             connection: &self.driver.connection,
             block: self.driver.head.map(|h| h.block),
@@ -815,9 +865,10 @@ pub async fn interactive(driver: Driver, first: Option<&str>, available: Vec<Str
     let mut shown: Option<Grid> = None;
     loop {
         if app.driver.quit {
-            return Ok(match app.driver.switch.take() {
-                Some(to) => Outcome::Switch(to),
-                None => Outcome::Quit,
+            return Ok(match (app.driver.followed.take(), app.driver.switch.take()) {
+                (Some(why), _) => Outcome::Follow(why),
+                (None, Some(to)) => Outcome::Switch(to),
+                (None, None) => Outcome::Quit,
             });
         }
         let grid = app.grid();
@@ -958,8 +1009,9 @@ pub async fn headless(
         }
     }
     write!(out, "{}", app.grid().to_text())?;
-    Ok(match app.driver.switch.take() {
-        Some(to) => Outcome::Switch(to),
-        None => Outcome::Quit,
+    Ok(match (app.driver.followed.take(), app.driver.switch.take()) {
+        (Some(why), _) => Outcome::Follow(why),
+        (None, Some(to)) => Outcome::Switch(to),
+        (None, None) => Outcome::Quit,
     })
 }

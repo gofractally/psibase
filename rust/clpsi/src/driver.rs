@@ -295,6 +295,19 @@ pub struct Driver {
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): until the terminal acts on it.
     pub key_replaced: bool,
+    /// Another interactive clpsi of this user on this home has the
+    /// user's lock: this one is a second, separate view (a broker and
+    /// plugin instances of its own), and its title bar says so.
+    pub second_view: bool,
+    /// The user's lock, held while this session lasts.
+    broker_lock: Option<std::fs::File>,
+    /// The home's session (who is signed in, with which token and key) as
+    /// it was when this session began, and when it was last looked at.
+    session_seen: Option<(Option<String>, Option<String>, Option<String>)>,
+    session_looked: Instant,
+    /// The home's session was changed by another process: what happened,
+    /// in words. This session ends; the next is what the home says.
+    pub followed: Option<String>,
     /// The block the last transaction of this session was applied in.
     pub last_applied: Option<psibase_client_plugin::stamp::Stamp>,
     /// Read no earlier than this block (`--at-least-block`): an answer of
@@ -344,6 +357,63 @@ pub struct Driver {
 }
 
 impl Driver {
+    /// For a clpsi that somebody sits at (`open`, not `call`): takes the
+    /// user's lock on this home, or learns that another has it; and notes
+    /// the home's session, to notice when another process changes it.
+    pub fn attend(&mut self) {
+        let session = crate::config::Session::load(&self.home);
+        self.session_seen = Some((session.user, session.token, session.key));
+        if self.user.is_empty() {
+            return;
+        }
+        let Some(dir) = self.home.tables(&self.chain, &self.user, "x").parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()) else { return };
+        let opened = std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("broker.lock")));
+        let Ok(mut file) = opened else { return };
+        match file.try_lock() {
+            Ok(()) => {
+                use std::io::Write;
+                // Who holds it, for whoever looks: the lock itself is the fact.
+                let _ = file.set_len(0);
+                let _ = writeln!(file, "{}", std::process::id());
+                self.broker_lock = Some(file);
+            }
+            Err(_) => {
+                self.second_view = true;
+                crate::dev_log(&format!("another clpsi of {} has this home's lock: this is a second, separate view", self.user));
+            }
+        }
+    }
+
+    /// Whether another process changed the home's session since this one
+    /// began (looked at once a second): what the home says now, and how
+    /// this terminal would go on, in words. Said once. Nothing ends here:
+    /// the terminal shows it and the user says when to go on.
+    pub fn session_moved(&mut self) -> Option<(String, String)> {
+        let seen = self.session_seen.as_ref()?;
+        if self.quit || self.session_looked.elapsed() < Duration::from_secs(1) {
+            return None;
+        }
+        self.session_looked = Instant::now();
+        let session = crate::config::Session::load(&self.home);
+        let now = (session.user, session.token, session.key);
+        if now == *seen {
+            return None;
+        }
+        let said = match (&now.0, &seen.0) {
+            (None, _) => ("this home is now signed out (changed in another terminal)".to_string(), "signed out".to_string()),
+            (Some(user), was) if Some(user) != was.as_ref() => {
+                (format!("this home is now signed in as {user} (changed in another terminal)"), format!("as {user}"))
+            }
+            (Some(user), _) if now.2 != seen.2 => {
+                (format!("{user} signed in again on this home with another key (in another terminal)"), format!("as {user}"))
+            }
+            (Some(user), _) => (format!("{user} signed in again on this home (in another terminal)"), format!("as {user}")),
+        };
+        self.session_seen = None;
+        Some(said)
+    }
+
     pub fn new(apps: Apps, node: Node, home: Home, user: &str, chain: &str, key: Option<String>) -> Driver {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
@@ -380,6 +450,11 @@ impl Driver {
             checking_modules: false,
             restarted: VecDeque::new(),
             key_replaced: false,
+            second_view: false,
+            broker_lock: None,
+            session_seen: None,
+            session_looked: Instant::now(),
+            followed: None,
             last_applied: None,
             at_least: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")

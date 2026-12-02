@@ -747,6 +747,58 @@ plugin may call a client plugin. **A client plugin never calls a legacy plugin**
 plugins block. Apps move one at a time; an app that a client plugin depends on gets a client
 plugin first.
 
+## The terminal's host is a process of its own
+
+(Decided; NOT built. What is built toward it is the user's lock and the notice when a
+home's session changes: see "What is built".)
+
+The broker is a process of its own, as the vault is: `clpsi broker serve`, one per (home,
+chain, user). It is started on demand by the first clpsi that finds none; it takes the
+user's lock (`<home>/<chain>/<user>/broker.lock`) and listens on
+`<home>/<chain>/<user>/broker.sock`; a start race is settled by the lock. It runs the
+broker, every plugin instance, and every terminal's view instances. EVERY attended clpsi,
+the first included, is a thin terminal attached to it: it sends keys, pointer presses and
+its size, receives composed frames, and runs no wasm. The process exits when its last
+terminal has gone, after a grace of a few seconds (so that a `clpsi call` right after
+another finds it warm). No terminal owns the plugins, so there is no takeover and no
+election: if the broker process dies, each terminal says so in words and offers to start
+it again (plugins rebuild from the node; persistent tables are on disk; calls in flight
+fail as `instance-ended`).
+
+- Protocol: length-prefixed pssz records. First a hello with a protocol version and the
+  terminal's size. Terminal to broker: `key`, `mouse`, `resize`, `bye`. Broker to
+  terminal: `frame` (the grid), `notice`, `ended(why)`. It grows by new message kinds and
+  trailing optional members; a version the other side does not know is refused in words.
+- Plugins are one per user (one state, one subscription at the node). Views and
+  navigation state (the app in front, the home screen's selection, what is typed) are per
+  terminal. A plugin's events go to every terminal's views: an open screen in one
+  terminal shows what was done in another without a key.
+- A host question (approve a transaction, a passphrase) is shown only at the terminal
+  whose input caused it and cannot be answered from another. A presentation for another
+  app's request goes to the terminal whose call needed it. The vault process is unchanged
+  and only the broker process talks to it; the passphrase question for unlocking is a
+  host question like the others, so it goes to the terminal whose input needed the key
+  (for a `clpsi call`: that process's own terminal, or the failure "the key is locked"
+  where nobody is there).
+- `clpsi call` and `clpsi session` attach by DEFAULT when a broker process runs and START
+  one when none does; `--private` runs a broker of the process's own, as before (tests
+  that need isolation use it and say why). A script's call behaves the same attached or
+  private: same answers, same failure kinds, `--at-least-block` unchanged.
+- Another user on the same home has their own lock, socket and broker process. The
+  home's session still names one user: when it changes, the broker process of the user
+  that was ends its terminals with step A's notice (whole screen, Enter).
+- Security: the directory 0700, the socket 0600; the peer's uid is checked on accept and
+  anything else refused; the sender of every message is the connection, never a field; a
+  terminal can send only input, never envelopes.
+- Tests (two or more real processes): one plugin instance and one subscription at the
+  node; a permission given in terminal A appears on B's open screen without a key; a
+  question raised in A cannot be answered from B; the broker process outlives the
+  terminal that started it while another is attached; it exits after the last one and the
+  grace; killing it leaves both terminals saying so and able to start it again; a
+  connection from another uid is refused; `clpsi call` attached changes what an open
+  screen shows, at once, with no read; a call attached and a call `--private` give the
+  same answers and failure kinds.
+
 ## What is built (keep this current)
 
 On `bytemaster/head` as of 2 December 2026:
@@ -982,7 +1034,20 @@ Known shortcuts and gaps in the prototype:
   is read again on a token's change, a movement and the user's own commands, not on a change
   of owner made elsewhere.
 - Two `clpsi` of one user are two brokers; they share only the plugins' persistent tables
-  (a file, written whole under a lock). One broker per user that others attach to is not built.
+  (a file, written whole under a lock). One broker per user that others attach to is not built. What is built
+  toward it (step A): the first attended `clpsi` of a user on a home holds that user's
+  lock (`<home>/<chain>/<user>/broker.lock`, held while its session lasts; `clpsi call`
+  and `clpsi session` take none); a second says on its title bar that it is a second,
+  separate view (a broker and plugin instances of its own: what one writes to a
+  persistent table the other's plugin reads next, but an open screen is not told; seen
+  with two processes: a permission given in one did not appear on the other's open
+  Permissions screen, nor when that screen was left and entered again in the same run);
+  and when another process signs the home out, or in, an attended `clpsi` says so on the
+  whole screen in its own colour ("this home is now signed in as bob (changed in another
+  terminal)") and waits for Enter: no key reaches a view, a question or a command
+  meanwhile, and what was open is discarded with the session, never carried over to the
+  other user. Two such processes still each ask their own fuel plugin before signing
+  (not observed side by side); that ends with the one broker.
 - A module's change is found by asking (a minute apart), not told by the chain: there is no
   notice of a site's file changing yet.
 
