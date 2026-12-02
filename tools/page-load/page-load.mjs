@@ -207,6 +207,20 @@ const PAGES = [
         what: "the account's balances (a row per token, or the empty state), from the client plugin",
     },
     {
+        // Profiles' own page, a view of the profiles client plugin through
+        // the host. Its first content from the plugin is the list of apps
+        // the user let read profiles (a table the plugin keeps) or its
+        // empty state; the profile itself fills two inputs, which a text
+        // marker cannot see.
+        id: "profiles",
+        title: "Profile (client plugin)",
+        signedIn: true,
+        app: "profiles",
+        path: () => "/",
+        marker: { selector: "#granted", text: "No app reads profiles for you|since " },
+        what: "the apps the user let read profiles (or the empty state), from the client plugin",
+    },
+    {
         id: "tokens2-history",
         title: "Tokens2 history (first page of 25)",
         signedIn: true,
@@ -526,8 +540,14 @@ const signIn = async (apps) => {
         for (const app of apps) {
             if (app === "home" || app === HOME_APP || app === "supervisor") continue;
             await page.goto(`https://supervisor.${ROOT}/sign-in.html?app=${app}&path=/`);
-            await page.waitForSelector(`text=Continue as ${name}`, { timeout: 60000 });
-            await page.click(`text=Continue as ${name}`);
+            // An app that is entered as the browser's account at once (the
+            // wallet) shows no "Continue as": the app is simply reached.
+            const end2 = Date.now() + 60000;
+            while (new URL(page.url()).host !== appHost(app) && Date.now() < end2) {
+                const go = page.locator(`text=Continue as ${name}`);
+                if (await go.isVisible().catch(() => false)) await go.click().catch(() => {});
+                await sleep(250);
+            }
             await page.waitForURL((u) => u.host === appHost(app), { timeout: 60000 });
             await page.waitForLoadState("networkidle").catch(() => {});
         }

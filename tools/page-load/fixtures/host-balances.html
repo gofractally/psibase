@@ -7,6 +7,7 @@
   card, so page-load.mjs can time both on one marker (page id `tokens2-host`).
   Put on a measurement chain by hand:
       psibase upload -S tokens2 -t text/html host-balances.html /host-balances.html
+      psibase upload -S tokens2 -t text/javascript host-balances.js /host-balances.js
 -->
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -21,39 +22,4 @@
     <ul id="list"></ul>
     <p id="state">starting</p>
 </main>
-<script type="module">
-    import { clientPlugin } from "/common/common-lib.js";
-
-    const tokens = clientPlugin();
-    const list = document.getElementById("list");
-    const rows = new Map();
-    const draw = () => {
-        list.replaceChildren(
-            ...(rows.size
-                ? [...rows.values()].map((b) => {
-                      const li = document.createElement("li");
-                      li.textContent = `Token #${b.token.id} ${b.token.symbol} ${b.amount}`;
-                      return li;
-                  })
-                : [Object.assign(document.createElement("li"), { textContent: "You have no tokens yet" })]),
-        );
-    };
-    // Subscribe first, then read.
-    tokens.on("balance_changed", ({ balance }) => {
-        rows.set(balance.token.id, balance);
-        draw();
-    });
-    tokens.onState((s) => {
-        document.getElementById("state").textContent =
-            s.status === "live" ? `live as ${s.user || "a guest"}` : `${s.status}${s.reason ? ": " + s.reason : ""}`;
-    });
-    const read = async () => {
-        const page = await tokens.call("balances", { page: { first: 100, after: null, last: null, before: null } });
-        rows.clear();
-        for (const { node } of page.edges) rows.set(node.token.id, node);
-        draw();
-        window.__hostBalancesAt = performance.now();
-    };
-    tokens.onSession(() => read().catch(() => undefined));
-    read().catch((e) => (document.getElementById("state").textContent = `could not be read: ${e.message}`));
-</script>
+<script type="module" src="/host-balances.js"></script>
