@@ -443,7 +443,13 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
             let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
             Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
         })
-        .await?;
+        .await
+        .map_err(|error| match format!("{error:#}").contains("sign-in refused") {
+            // The node does not take this key for the account: not its
+            // key, or no longer (replaced from the browser).
+            true => anyhow!("the node does not take the key `{key}` for {account}: if it was this account's key, the key was replaced; sign in again ({error:#})"),
+            false => error,
+        })?;
     context.session.chain = Some(chain.clone());
     context.session.user = Some(account.to_string());
     context.session.token = Some(token.clone());
