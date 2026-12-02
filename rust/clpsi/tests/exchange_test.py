@@ -403,8 +403,29 @@ def anonymous(query):
     return int(status), body
 
 
+def is_public(app):
+    """What the chain says the app chose: `http.isPublic(app)`, read from the trace of a pushed call."""
+    out = psibase('push', '-', '--trace', 'json', stdin=json.dumps([{'sender': 'prod', 'service': 'http', 'method': 'isPublic', 'data': {'app': app}}]))
+
+    def find(trace):
+        action = trace.get('action') or {}
+        if action.get('service') == 'http' and action.get('method') == 'isPublic':
+            return trace
+        for inner in trace.get('innerTraces') or []:
+            found = (inner.get('inner') or {}).get('ActionTrace') and find(inner['inner']['ActionTrace'])
+            if found:
+                return found
+        return None
+    for trace in json.loads(out[out.index('{'):])['actionTraces']:
+        found = find(trace)
+        if found:
+            return found.get('retval')
+    raise AssertionError('the trace has no http.isPublic')
+
+
 def x5_no_session(market):
     print('X5  a request with no session')
+    check(is_public('exchange') is False, 'the exchange has not made itself public: http.isPublic(exchange) is false on chain')
     public = 'query{market(id:%d){id baseFunded} markets(first:2){edges{node{id baseFunded}}} book(market:%d,bid:true,first:1){edges{node{price}}} trades(market:%d,first:1){edges{node{eventId}}} candles(market:%d,interval:60,first:1){edges{node{time}}} token(id:1){id}}' % ((market,) * 4)
     status, body = anonymous(public)
     check(status == 401 and '"data"' not in body,
@@ -415,22 +436,27 @@ def x5_no_session(market):
     # (The exchange's account pays for that action: it is given fuel first.)
     push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'exchange'}}])
     push([{'sender': 'exchange', 'service': 'http', 'method': 'setPublic', 'data': {'isPublic': True}}])
-    time.sleep(1.5)
-    status, body = anonymous(public)
-    data = json.loads(body).get('data') or {}
-    check(status == 200 and data.get('market', {}).get('id') == str(market) and data['book']['edges'] and data['trades']['edges']
-          and data['candles']['edges'] and data['token']['id'] == 1,
-          'on a host its app made public (by this test), the public fields answer nobody: market, markets, book, trades, candles, token')
-    check(data['market']['baseFunded'] is True and data['markets']['edges'][0]['node']['baseFunded'] is None,
-          'a book\'s backing is answered by market(id) and is null in the list')
-    for field in ('orders(user:"alice", first:1){edges{cursor}}', 'loans(user:"alice", first:1){edges{cursor}}',
-                  'lenders(user:"alice", first:1){edges{cursor}}', 'liquidity(user:"alice", first:1){edges{cursor}}',
-                  'stops(user:"alice", first:1){edges{cursor}}', 'order(user:"alice", market:%d, bid:true, price:64000){price}' % market,
-                  'loan(user:"alice", market:%d, long:true, price:1){price}' % market, 'stop(user:"alice", generation:1){status}'):
-        status, body = anonymous('query{%s}' % field)
-        check('permission denied' in body and '"edges"' not in body and '"price"' not in body and '"status"' not in body,
-              'nobody is answered an account\'s own: %s' % field.split('(')[0])
-    push([{'sender': 'exchange', 'service': 'http', 'method': 'setPublic', 'data': {'isPublic': False}}])
+    # Whatever happens from here to the end of this phase, the test puts
+    # the host back as it found it: not public.
+    try:
+        time.sleep(1.5)
+        status, body = anonymous(public)
+        data = json.loads(body).get('data') or {}
+        check(status == 200 and data.get('market', {}).get('id') == str(market) and data['book']['edges'] and data['trades']['edges']
+              and data['candles']['edges'] and data['token']['id'] == 1,
+              'on a host its app made public (by this test), the public fields answer nobody: market, markets, book, trades, candles, token')
+        check(data['market']['baseFunded'] is True and data['markets']['edges'][0]['node']['baseFunded'] is None,
+              'a book\'s backing is answered by market(id) and is null in the list')
+        for field in ('orders(user:"alice", first:1){edges{cursor}}', 'loans(user:"alice", first:1){edges{cursor}}',
+                      'lenders(user:"alice", first:1){edges{cursor}}', 'liquidity(user:"alice", first:1){edges{cursor}}',
+                      'stops(user:"alice", first:1){edges{cursor}}', 'order(user:"alice", market:%d, bid:true, price:64000){price}' % market,
+                      'loan(user:"alice", market:%d, long:true, price:1){price}' % market, 'stop(user:"alice", generation:1){status}'):
+            status, body = anonymous('query{%s}' % field)
+            check('permission denied' in body and '"edges"' not in body and '"price"' not in body and '"status"' not in body,
+                  'nobody is answered an account\'s own: %s' % field.split('(')[0])
+    finally:
+        push([{'sender': 'exchange', 'service': 'http', 'method': 'setPublic', 'data': {'isPublic': False}}])
+    check(is_public('exchange') is False, 'the test put the host back: http.isPublic(exchange) is false again')
 
 
 def x4_view(alice, market, base, quote):
@@ -846,6 +872,9 @@ def main():
         if resume != 'x9':
             x8_live(alice, market, base, quote)
         x9_cascade(alice, market, base, quote)
+        # THE LAST STEP: whatever phases ran, the exchange's host is as
+        # the package leaves it. (X5 alone ever changes it, and restores it.)
+        check(is_public('exchange') is False, 'at the end of the test http.isPublic(exchange) is false')
         print('\n%d checks passed' % wt.checks)
     finally:
         for user in wt.USERS:
