@@ -717,6 +717,32 @@ pub struct AdminOptions {
 }
 
 impl AdminOptions {
+    /// `service` without its peers: no `--peer` argument, no `peer` key.
+    /// For a node that connects to its peers itself: x-admin gives the
+    /// peers it reads to x-peers, which opens the connections, and a node
+    /// whose services cannot open sockets must not ask them to.
+    pub fn without_peers(service: &ServiceConfig) -> ServiceConfig {
+        let mut out = service.clone();
+        out.config.remove("peer");
+        if let Some(argv) = &service.argv {
+            let mut kept = Vec::new();
+            let mut i = 0;
+            while i < argv.len() {
+                let arg = &argv[i];
+                if arg == "--peer" && i + 1 < argv.len() {
+                    i += 2;
+                } else if arg.starts_with("--peer=") {
+                    i += 1;
+                } else {
+                    kept.push(arg.clone());
+                    i += 1;
+                }
+            }
+            out.argv = Some(kept);
+        }
+        out
+    }
+
     /// `Err` is x-admin's message for an option it does not know ("Unknown
     /// option: ..."), with which the C++ node does not come up.
     pub fn of(service: &ServiceConfig) -> Result<AdminOptions, String> {
@@ -1267,6 +1293,11 @@ mod tests {
         ] {
             assert_eq!(AdminOptions::of(&service(argv, &[])).unwrap_err(), text);
         }
+        // Without its peers
+        let stripped = AdminOptions::without_peers(&service(&["--host", "h", "--peer", "p1", "--peer=p2", "--p2p"], file));
+        assert_eq!(stripped.argv.as_deref().unwrap(), ["--host", "h", "--p2p"]);
+        assert!(!stripped.config.contains_key("peer") && stripped.config.contains_key("host"));
+        assert_eq!(AdminOptions::of(&stripped).unwrap().peers, Vec::<String>::new());
         assert_eq!(
             AdminOptions::of(&service(&[], &[("Producer", &["x"])])).unwrap_err(),
             "Unknown option: Producer"

@@ -366,11 +366,35 @@ def corpus():
 # ---- the Rust node -------------------------------------------------------------
 
 class RustNode:
-    def __init__(self, work, out, build, head, hosts, log, config=None, extra=()):
+    def __init__(self, work, out, build, head, hosts, log, config=None, extra=(), peer=None):
         self.dir = os.path.join(work, 'rust-http')
         self.sock = os.path.join(work, 'rust-http.sock')
         self.log_path = log
         self.dump = os.path.join(out, 'rust.subjective.dump')
+        self.unified = os.environ.get('PSINODE_HTTP_RS')
+        if self.unified:
+            # The node binary: it gets the chain from the C++ follower as a
+            # peer, not from the capture's files, and serves while it runs.
+            import shutil
+            shutil.rmtree(self.dir, ignore_errors=True)
+            if os.path.exists(self.sock):
+                os.remove(self.sock)
+            os.makedirs(self.dir)
+            if config:
+                shutil.copy(config, os.path.join(self.dir, 'config'))
+            env = dict(os.environ)
+            env['PSINODE_RS_PREFIX'] = build
+            artifacts = '/tmp/psinode-rs-fixtures-cache/rust-artifacts'
+            os.makedirs(artifacts, exist_ok=True)
+            args = [self.unified, self.dir, '-l', self.sock]
+            for host in hosts:
+                args += ['--host', host]
+            args += list(extra) + ['--peer', peer, '--artifacts', artifacts, '--reconnect-seconds', '2']
+            self.head = head
+            self.logfile = open(log, 'w')
+            self.child = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=self.logfile)
+            return
         binary = os.environ.get('PSINODE_HTTP_SERVE',
                                 os.path.join(REPO, 'rust', 'psinode-vm', 'target', 'debug', 'psinode-http-serve'))
         if not os.path.exists(binary):
@@ -406,6 +430,23 @@ class RustNode:
     def wait_listening(self, timeout):
         import select
         deadline = time.time() + timeout
+        if self.unified:
+            # Serving, and at the follower's head.
+            last = None
+            while time.time() < deadline:
+                if self.child.poll() is not None:
+                    raise Exception('the Rust node exited with %s; see %s' % (self.child.returncode, self.log_path))
+                if os.path.exists(self.sock):
+                    try:
+                        resp = exchange(self.sock, request('GET', '/native/admin/rs/status', 'x-admin.' + ROOT), 20)
+                        last = json.loads(bytes.fromhex(resp['body']))['head']['blockNum']
+                        if last >= self.head:
+                            return
+                    except Exception:
+                        pass
+                time.sleep(0.5)
+            raise Exception('the Rust node did not reach block %s within %d s (at %s); see %s'
+                            % (self.head, timeout, last, self.log_path))
         line = b''
         while time.time() < deadline:
             if self.child.poll() is not None:
@@ -501,7 +542,7 @@ def run(capture, scenario, a, b, out, heads):
     work = os.path.join(capture.work, scenario)
     rust = RustNode(work, out, capture.build, head['blockNum'], [b.hostname, ROOT],
                     os.path.join(out, 'logs', 'rust-http.log'), config=os.path.join(b.dir, 'config'),
-                    extra=['--p2p'] if b.p2p else [])
+                    extra=['--p2p'] if b.p2p else [], peer=b.socketpath)
     try:
         t = time.time()
         rust.wait_listening(int(os.environ.get('PSINODE_HTTP_START_TIMEOUT', '420')))

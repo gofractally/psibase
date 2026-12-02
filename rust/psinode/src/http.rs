@@ -112,9 +112,15 @@ impl Http {
                 .into_bytes()
             })
         }));
+        // The document the services read, without the peers: x-admin
+        // gives the peers it finds there to x-peers, which would open the
+        // connections with `socketOpen` (not ported; the node's own
+        // connector has them, `settings.peers`).
+        let mut document = startup.config.clone();
+        document.service = psinode_options::options::AdminOptions::without_peers(&document.service);
         let host_config = psibase::HostConfigRow {
             hostVersion: psinode_options::config::host_version(),
-            config: startup.config.to_json_text(),
+            config: document.to_json_text(),
         };
         let node = psinode_http::prepare(
             system,

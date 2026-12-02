@@ -82,7 +82,7 @@ def unix_get(path, target, timeout=10):
     s.settimeout(timeout)
     try:
         s.connect(path)
-        s.sendall(('GET %s HTTP/1.1\r\nHost: psinode-rs\r\n\r\n' % target).encode())
+        s.sendall(('GET %s HTTP/1.1\r\nHost: x-admin.psibase.localhost\r\nConnection: close\r\n\r\n' % target).encode())
         data = b''
         while True:
             chunk = s.recv(65536)
@@ -92,6 +92,8 @@ def unix_get(path, target, timeout=10):
     finally:
         s.close()
     head, _, body = data.partition(b'\r\n\r\n')
+    if not head.startswith(b'HTTP/1.1 200'):
+        raise Exception('%s: %r' % (target, head[:80]))
     return json.loads(body)
 
 
@@ -152,7 +154,7 @@ class RustNode:
     `--peer <url>` for each peer, which the C++ takes too (x-admin reads
     it). Only the last line of options is psinode-rs's own."""
 
-    def __init__(self, live, scenario, name, peers, extra=None, sync=None, env=None):
+    def __init__(self, live, scenario, name, peers, extra=None, sync=None, env=None, hosts=()):
         self.live = live
         self.name = name
         self.dir = os.path.join(live.work, scenario, name)
@@ -163,6 +165,7 @@ class RustNode:
         self.peers = list(peers)
         self.extra = list(extra or [])
         self.sync = sync
+        self.hosts = list(hosts)
         self.env = dict(env or {})
         self.child = None
         self.starts = 0
@@ -172,12 +175,20 @@ class RustNode:
                 f.write(RS_CONFIG % ('database-sync = %s\n' % sync if sync else '', cc.LOG_FILTER, LOG_FORMAT))
 
     def start(self):
-        argv = [self.live.psinode_rs, self.dir, '-l', self.socketpath, '--host', 'psibase.localhost', '--p2p']
+        argv = [self.live.psinode_rs, self.dir, '-l', self.socketpath]
+        for host in self.hosts:
+            argv += ['--host', host]
+        argv += ['--host', 'psibase.localhost', '--p2p']
         for peer in self.peers:
             argv += ['--peer', peer]
         argv += ['--status-interval', '1', '--reconnect-seconds', '2', '--artifacts', self.live.rs_artifacts]
         argv += self.extra
         env = dict(os.environ)
+        # The installation: share/psibase/packages has the node-local
+        # services, with which the node serves HTTP on its socket (the
+        # status targets below are answered by that server, through x-http
+        # and x-admin, like the C++ node's /native/admin/status).
+        env['PSINODE_RS_PREFIX'] = self.live.build
         env.update(self.env)
         with open(self.logpath, 'a') as log, open(self.outpath, 'a') as out:
             log.write('==== start %d\n' % self.starts)
@@ -192,12 +203,14 @@ class RustNode:
 
     def status(self):
         try:
-            return unix_get(self.socketpath, '/native/admin/status')
+            return unix_get(self.socketpath, '/native/admin/rs/status')
         except Exception:
             return None
 
     def checksum(self):
-        return unix_get(self.socketpath, '/native/admin/state-checksum', timeout=120)
+        c = unix_get(self.socketpath, '/native/admin/rs/state-checksum', timeout=120)
+        c.setdefault('blockNum', (self.status() or {'head': {}})['head'].get('blockNum'))
+        return c
 
     def head(self):
         s = self.status()
@@ -701,6 +714,139 @@ class Live(cc.Capture):
                 self.note('%s: %s' % (n.hostname, line[:260]))
 
         self.save(scenario, cluster, [rs1, rs2] + ([rs3] if rs3 else []))
+
+    # ---- phase: http -------------------------------------------------------
+
+    def http_phase(self):
+        """The requests of psinode-http/live/http_diff.py's corpus, sent to a
+        C++ node and to the Rust node while both follow a producer that
+        keeps making blocks with transactions in them. An answer names the
+        block it was computed at (`Psibase-Block`); a pair of answers is
+        compared when both name the same block, and the request is sent
+        again when they do not."""
+        sys.path.insert(0, os.path.join(RUST, 'psinode-http', 'live'))
+        import http_diff
+        scenario = 'http'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        cluster = self.cluster(scenario)
+        a = self.cpp_node(cluster, 'a')
+        self.say('http: booting the C++ producer')
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        key1 = self.new_key(a)
+        self.step('producer a gets a key (cft)',
+                  lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
+        self.step('setSnapTime 1',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
+        self.workload(a)
+        b = self.cpp_node(cluster)
+        self.step('C++ node b connects to a', lambda: b.connect(a), required=True)
+        rs = RustNode(self, scenario, 'rs', [a.socketpath], hosts=[b.hostname]).start()
+        target = self.head(a)['blockNum']
+        self.wait_head(b, target, timeout=300)
+        rs.wait_head(target, timeout=600)
+        self.say('http: both followers are at block %d; the producer goes on' % target)
+
+        def block_of(resp):
+            for name, value in resp.get('headers', []):
+                if name.lower() == 'psibase-block':
+                    return value
+            return None
+
+        results = []
+        heads = set()
+        last_transfer = 0.0
+        n = 0
+        cases = http_diff.corpus()
+        # Twice, a tenth of a second apart, so that the run spans a hundred
+        # blocks or so.
+        for name, raw, opts in cases + cases:
+            time.sleep(0.1)
+            if time.time() - last_transfer > 0.9:
+                self.transfers(a, 1, 'http %d' % n)
+                n += 1
+                last_transfer = time.time()
+            attempts = 0
+            while True:
+                attempts += 1
+                cpp = http_diff.exchange(b.socketpath, raw, 30)
+                rust = http_diff.exchange(rs.socketpath, raw, 30)
+                own = opts.get('own', False)
+                equal = (http_diff.normalized(cpp, opts.get('volatile'), b.socketpath if own else None, opts.get('trace', False)) ==
+                         http_diff.normalized(rust, opts.get('volatile'), rs.socketpath if own else None, opts.get('trace', False)))
+                hc, hr = block_of(cpp), block_of(rust)
+                # Different heads: not a comparison. Equal heads or no head
+                # named: the answers must be equal; one more look if not,
+                # for an answer that depends on the head without naming it.
+                if equal or attempts >= 12 or (hc == hr and attempts >= 3):
+                    break
+                time.sleep(0.25)
+            if hc:
+                heads.add(hc)
+            results.append({'name': name, 'request': raw.hex(), 'cpp': cpp, 'rust': rust, 'equal': equal,
+                            'attempts': attempts, 'block_cpp': hc, 'block_rust': hr, 'volatile': opts.get('volatile')})
+        end = self.head(a)['blockNum']
+        different = [r for r in results if not r['equal']]
+        retried = [r for r in results if r['attempts'] > 1]
+        named = [r for r in results if r['block_cpp']]
+        self.report['http'] = {'requests': len(results), 'equal': len(results) - len(different), 'different': len(different),
+                               'retried': len(retried), 'answers_naming_a_block': len(named), 'blocks_named': len(heads),
+                               'producer_head_start': target, 'producer_head_end': end}
+        with open(os.path.join(out, 'http-exchanges.json'), 'w') as f:
+            json.dump(results, f, indent=1)
+        self.check(end - target >= 40 and len(heads) >= 20,
+                   'the chain moved while the requests were sent: the producer went from block %d to %d; the answers name %d different blocks'
+                   % (target, end, len(heads)))
+        self.note('%d requests; %d answers name a block (Psibase-Block); %d requests were sent again because the two answers were at different heads or differed'
+                  % (len(results), len(named), len(retried)))
+        known = [r for r in different if 'pssz' in bytes.fromhex(r['rust'].get('body', '')).decode('latin1').lower()
+                 or 'pssz' in bytes.fromhex(r['cpp'].get('body', '')).decode('latin1').lower()]
+        # `GET /peers` on x-peers: the C++ node lists its connection to the
+        # producer; the Rust node's connection is its native connector's,
+        # which x-peers does not know (plan T20).
+        peers = [r for r in different if r not in known and b'GET /peers ' in bytes.fromhex(r['request'])]
+        other = [r for r in different if r not in known and r not in peers]
+        self.check(not other, '%d of %d requests answered alike by the C++ follower and the Rust node while both followed the producer; %d differ in a PSSZ error text, %d are x-peers\' list of peers (the Rust node\'s is empty), %d differ otherwise'
+                   % (len(results) - len(different), len(results), len(known), len(peers), len(other)))
+        self.report['http'].update({'pssz_wording': len(known), 'peers_list': len(peers), 'other': len(other)})
+        for r in different[:12]:
+            self.note('DIFFERENT%s: %s (attempts %d, blocks %s / %s)\n      C++:  %s\n      Rust: %s' % (
+                ' (PSSZ wording)' if r in known else '', r['name'], r['attempts'], r['block_cpp'], r['block_rust'],
+                http_diff.describe(r['cpp'])[:300], http_diff.describe(r['rust'])[:300]))
+        # SIGTERM with open connections and a query in flight.
+        import threading
+        idle = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(4)]
+        for c in idle:
+            c.connect(rs.socketpath)
+        half = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        half.connect(rs.socketpath)
+        half.sendall(b'GET /common/tapos/head HTTP/1.1\r\nHost: psibase.localhost\r\n')   # a head that never ends
+        flying = {}
+
+        def fly():
+            try:
+                flying['answer'] = http_diff.exchange(rs.socketpath, cases[0][1], 10)
+            except Exception as e:
+                flying['answer'] = repr(e)
+        threads = [threading.Thread(target=fly) for _ in range(3)]
+        for t in threads:
+            t.start()
+        t0 = time.time()
+        code = rs.stop(signal.SIGTERM)
+        took = time.time() - t0
+        for t in threads:
+            t.join(15)
+        for c in idle + [half]:
+            c.close()
+        self.check(code == 0 and took < 5, 'SIGTERM with 5 open HTTP connections (one with half a request) and requests in flight: status %s in %.2f s' % (code, took))
+        final_a = self.head(a)['blockNum']
+        complaints = self.cpp_complaints(b)
+        a.shutdown()
+        b.shutdown()
+        self.note('lines above info in the C++ follower\'s log: %d' % len(complaints))
+        self.save(scenario, cluster, [rs])
 
     # ---- phase: kill -------------------------------------------------------
 
@@ -1569,7 +1715,7 @@ class Live(cc.Capture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
-    parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill'])
+    parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http'])
     parser.add_argument('--psinode-rs', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -1615,7 +1761,7 @@ def main():
     try:
         os.makedirs(live.out, exist_ok=True)
         {'single': live.single, 'bad': live.bad, 'cluster': live.cluster_phase, 'through': live.through,
-         'kill': live.kill_phase}[args.phase]()
+         'kill': live.kill_phase, 'http': live.http_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)

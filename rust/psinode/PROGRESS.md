@@ -302,3 +302,23 @@ Judgment calls of the HTTP merge:
    the HTTP idle timeout (the HTTP crate does that itself); rewriting the
    config file, the loggers and the listeners on such a change is not
    wired (`on_host_config` is not set).
+
+HTTP merge, runs:
+
+* First start with `--peer`: `x-http::startSession` aborted, "Failed to
+  open socket": x-admin hands the peers of the service options to x-peers,
+  which calls `socketOpen` (not ported in `psinode-http`). The node's own
+  connector has the peers, so the document the services read is now written
+  without them (`AdminOptions::without_peers`).
+* `http_diff.py` with the unified binary as the Rust side
+  (`PSINODE_HTTP_RS=.../psinode-rs`; the Rust node gets the chain from the
+  C++ follower as a peer and serves at its head, block 44): **444 of 449
+  equal**. The 5: the 3 known PSSZ wordings (`push_boot` with garbage), and
+  2 new ones, both `GET /peers` on x-peers: the C++ follower lists one peer,
+  which is the Rust node that is connected to it for this test, and the
+  Rust node lists none (its connection is the native connector's, which
+  x-peers does not know: the gap of T20). With `psinode-http-serve` (no
+  peer on either side) these two were equal. Limits and timeouts measured
+  equal (4.0 s). Log: `/tmp/psinode-rs-integ-build/http-diff-2.log`.
+* next: `sync_live.py --phase http` (the corpus while both follow a live
+  producer), then single, bad, cluster, through, kill with HTTP listening.
