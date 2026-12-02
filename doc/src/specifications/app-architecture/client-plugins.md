@@ -860,6 +860,16 @@ tests):
   themselves. With it every write action of tokens2's service has a client method and a
   screen: the table is in `packages/user/Tokens2/client-plugin/README.md`.
 
+- The exchange's reads (`packages/user/Exchange/client-plugin`, `cli-view`; terminal only,
+  covered by `rust/clpsi/tests/exchange_test.py` against a node and by native tests): markets,
+  a market opened with both sides of its book at one block, the book's pages with running
+  totals, executions, bars drawn as characters, the user's positions; tabs, rows, levels and
+  the chart's controls as hit regions. It is NOT live and has no commands: the exchange
+  service streams no event (its events have no audience), which is a gap in the service, so
+  the plugin reads when a view opens, on a page, and when the user asks; and its reads need
+  the query service's GraphQL (`claude/exchange-query-entry`, a candidate, not on head). The
+  commands follow the service's port to `tokens2`.
+
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
 `end_presentation`. Written and not wired to anything: the view API for a web page

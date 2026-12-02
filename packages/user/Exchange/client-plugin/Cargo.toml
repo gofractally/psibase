@@ -1,0 +1,27 @@
+[package]
+name = "exchange-client-plugin"
+description = "The exchange's client plugin (exchange's /client-plugin.wasm): markets, books, executions, bars and the user's positions for any view"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+exchange-client-api = { path = "api" }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# A workspace of its own (with its interface crate): a plain wasm module
+# for wasm32-unknown-unknown, with no dependency on the chain's crates, so
+# it is not one of the packages `packages/user`'s workspace builds.
+[workspace]
+members = ["api"]

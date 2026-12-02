@@ -1,0 +1,471 @@
+//! The exchange's arithmetic for people: amounts and prices as text, a
+//! book's running totals, a bar's label. Integers end to end; nothing
+//! here is a float, and nothing here asks anybody anything.
+//!
+//! These are the web page's rules (`ui/src/amounts.js`, `order-book.js`,
+//! `market-policy.js`), written once here so that every view shows the
+//! same figures.
+
+use exchange_client_api::{Candle, Level, Loan, Market, Order, Share, Stop, Token, Trade};
+
+/// An amount of `precision` decimal places as people read it: thousands
+/// grouped, at most `places` decimals, trailing zeros dropped.
+pub fn decimal(value: u128, precision: u8, places: u8) -> String {
+    let scale = 10u128.pow(precision as u32);
+    let whole = (value / scale).to_string();
+    let mut grouped = String::with_capacity(whole.len() + whole.len() / 3);
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    let fraction = format!("{:0>width$}", value % scale, width = precision as usize);
+    let fraction = fraction[..(places.min(precision) as usize)].trim_end_matches('0');
+    if fraction.is_empty() {
+        grouped
+    } else {
+        format!("{grouped}.{fraction}")
+    }
+}
+
+/// An amount of a token, with all its decimals.
+pub fn amount(value: u128, token: &Token) -> String {
+    decimal(value, token.precision, token.precision)
+}
+
+/// An amount of a token with its symbol; empty for nothing.
+pub fn with_symbol(value: u128, token: &Token) -> String {
+    if value == 0 {
+        String::new()
+    } else {
+        format!("{} {}", amount(value, token), token.symbol)
+    }
+}
+
+/// A price in ticks as quote per base, in the quote token's smallest
+/// unit per whole base token.
+pub fn price_atoms(ticks: u128, market: &Market) -> u128 {
+    if market.base_lot == 0 {
+        return 0;
+    }
+    ticks * market.quote_tick as u128 * 10u128.pow(market.base.precision as u32) / market.base_lot as u128
+}
+
+/// A price in ticks as people read it.
+pub fn price_text(ticks: u128, market: &Market) -> String {
+    decimal(price_atoms(ticks, market), market.quote.precision, market.quote.precision.min(6))
+}
+
+/// The relay's price: quote per base.
+pub fn relay_price(market: &Market) -> String {
+    if market.x == 0 {
+        return "—".to_string();
+    }
+    let p = market.y as u128 * 10u128.pow(market.base.precision as u32) / market.x as u128;
+    decimal(p, market.quote.precision, market.quote.precision.min(4))
+}
+
+/// The relay's price in ticks, rounded down.
+pub fn relay_ticks(market: &Market) -> u64 {
+    let per = market.x as u128 * market.quote_tick as u128;
+    if per == 0 {
+        return 0;
+    }
+    (market.y as u128 * market.base_lot as u128 / per).min(u64::MAX as u128) as u64
+}
+
+/// What a market takes: the web page's `creditStatus`.
+pub fn mode(margin_enabled: bool, paused: bool) -> &'static str {
+    if paused {
+        "Funding paused"
+    } else if margin_enabled {
+        "Margin enabled"
+    } else {
+        "Spot only"
+    }
+}
+
+/// Fills in what follows from a market's stored figures.
+pub fn finish(mut market: Market) -> Market {
+    market.pair = format!("{}/{}", market.base.symbol, market.quote.symbol);
+    market.min_size = amount(market.base_lot as u128, &market.base);
+    market.price_step = price_text(1, &market);
+    market.base_liquidity = amount(market.x as u128, &market.base);
+    market.quote_liquidity = amount(market.y as u128, &market.quote);
+    market.price = relay_price(&market);
+    market.price_ticks = relay_ticks(&market);
+    market.mode = mode(market.margin_enabled, market.funding_paused).to_string();
+    market.price_precision = (market.quote.precision as i32 + 18 - market.base.precision as i32).clamp(0, 36) as u8;
+    market
+}
+
+/// One stored level of a book, as the node gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawLevel {
+    pub price: u64,
+    pub outgoing: u64,
+    pub active: bool,
+}
+
+/// A side of a book from its best price, with running totals: only what
+/// can be executed (whole lots of levels that are active) is depth.
+pub fn depth(levels: &[RawLevel], market: &Market, bid: bool) -> Vec<Level> {
+    let lot = market.base_lot as u128;
+    let (mut total_base, mut total_quote) = (0u128, 0u128);
+    let mut rows = Vec::new();
+    for level in levels.iter().filter(|l| l.active && l.outgoing > 0) {
+        let per_lot = level.price as u128 * market.quote_tick as u128;
+        if per_lot == 0 || lot == 0 {
+            continue;
+        }
+        let lots = if bid { level.outgoing as u128 / per_lot } else { level.outgoing as u128 / lot };
+        let size = lots * lot;
+        total_base += size;
+        total_quote += lots * per_lot;
+        rows.push(Level {
+            market: market.id,
+            bid,
+            price_ticks: level.price,
+            price: price_text(level.price as u128, market),
+            size: size.min(u64::MAX as u128) as u64,
+            size_text: decimal(size, market.base.precision, market.base.precision.min(6)),
+            total_base: total_base.min(u64::MAX as u128) as u64,
+            total_base_text: decimal(total_base, market.base.precision, market.base.precision.min(6)),
+            total_quote_text: decimal(total_quote, market.quote.precision, market.quote.precision.min(2)),
+        });
+    }
+    rows
+}
+
+/// The best ask less the best bid, as a price and in percent of their
+/// middle; empty where a side has nothing or the book is crossed.
+pub fn spread(best_bid: Option<u64>, best_ask: Option<u64>, market: &Market) -> (String, String) {
+    let (Some(bid), Some(ask)) = (best_bid, best_ask) else { return (String::new(), String::new()) };
+    if ask < bid || ask as u128 + bid as u128 == 0 {
+        return (String::new(), String::new());
+    }
+    let difference = (ask - bid) as u128;
+    let scaled = difference * 2 * 1_000_000 / (ask as u128 + bid as u128);
+    (price_text(difference, market), format!("{}%", decimal(scaled, 4, 4)))
+}
+
+/// `HH:MM:SS` of an ISO time (`2026-11-21T06:00:00.000000Z`).
+pub fn clock(time: &str) -> String {
+    time.get(11..19).filter(|t| t.as_bytes().get(2) == Some(&b':')).unwrap_or("").to_string()
+}
+
+pub fn trade(id: u64, sell: bool, base: u128, quote: u128, time: &str, kind: &str, market: &Market) -> Trade {
+    let price = if base == 0 { 0 } else { quote * 10u128.pow(market.base.precision as u32) / base };
+    Trade {
+        id,
+        sell,
+        price: decimal(price, market.quote.precision, market.quote.precision.min(6)),
+        size: decimal(base, market.base.precision, market.base.precision.min(6)),
+        time: clock(time),
+        kind: kind.to_string(),
+    }
+}
+
+/// Days since 1970 as a date.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m as u32, d as u32)
+}
+
+/// A bar's start as people read it, in UTC: a time for bars shorter than
+/// an hour, a day and an hour for hourly ones, a date for daily ones.
+pub fn bar_label(seconds: u64, interval: u32) -> String {
+    let (y, m, d) = civil((seconds / 86_400) as i64);
+    let (h, min, s) = (seconds % 86_400 / 3600, seconds % 3600 / 60, seconds % 60);
+    if interval >= 86_400 {
+        format!("{y:04}-{m:02}-{d:02}")
+    } else if interval >= 3600 {
+        format!("{m:02}-{d:02} {h:02}:{min:02}")
+    } else {
+        format!("{h:02}:{min:02}:{s:02}")
+    }
+}
+
+/// A bar as the node gave it (prices are digits scaled by 10^18).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RawCandle {
+    pub time: u64,
+    pub open: String,
+    pub high: String,
+    pub low: String,
+    pub close: String,
+    pub volume: String,
+    pub trades: u64,
+    pub complete: bool,
+}
+
+/// Bars in the order of time, each marked where the time before it had
+/// no trades. A bar whose figures are not what a bar's are is refused:
+/// nothing is drawn from a page that does not hold together.
+pub fn candles(mut raw: Vec<RawCandle>, interval: u32, market: &Market) -> Result<Vec<Candle>, String> {
+    raw.sort_by_key(|c| c.time);
+    let mut bars: Vec<Candle> = Vec::with_capacity(raw.len());
+    for c in raw {
+        let figure = |text: &str| text.parse::<u128>().ok().filter(|v| *v > 0);
+        let (Some(open), Some(high), Some(low), Some(close)) = (figure(&c.open), figure(&c.high), figure(&c.low), figure(&c.close))
+        else {
+            return Err("a bar's price is not a number".to_string());
+        };
+        if high < open || high < close || low > open || low > close || interval == 0 || c.time % interval as u64 != 0 {
+            return Err("a bar's prices or its time do not hold together".to_string());
+        }
+        if bars.last().is_some_and(|before| before.time == c.time) {
+            return Err("two bars of one time".to_string());
+        }
+        let volume = c.volume.parse::<u128>().unwrap_or(0);
+        let gap = bars.last().is_some_and(|before| c.time - before.time > interval as u64);
+        bars.push(Candle {
+            time: c.time,
+            close_text: decimal(close, market.price_precision, market.price_precision.min(8)),
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+            volume_text: decimal(volume, market.base.precision, market.base.precision.min(6)),
+            volume: c.volume,
+            trades: c.trades,
+            complete: c.complete,
+            gap,
+            label: bar_label(c.time, interval),
+        });
+    }
+    Ok(bars)
+}
+
+pub fn order(market: &Market, bid: bool, price: u64, remaining: u128, remaining_base: u128, proceeds: u128, status: &str) -> Order {
+    let (offered, earned) = if bid { (&market.quote, &market.base) } else { (&market.base, &market.quote) };
+    Order {
+        market: market.id,
+        pair: market.pair.clone(),
+        bid,
+        price_ticks: price,
+        price: price_text(price as u128, market),
+        remaining: if remaining_base > 0 {
+            format!("{} {}", amount(remaining_base, &market.base), market.base.symbol)
+        } else {
+            with_symbol(remaining, offered)
+        },
+        proceeds: with_symbol(proceeds, earned),
+        status: status.to_string(),
+    }
+}
+
+pub fn stop(market: &Market, generation: u64, sell: bool, trigger: u64, status: &str, remaining: u128, refund: u128, output: u128) -> Stop {
+    let (input, out) = if sell { (&market.base, &market.quote) } else { (&market.quote, &market.base) };
+    Stop {
+        generation,
+        market: market.id,
+        pair: market.pair.clone(),
+        sell,
+        trigger_ticks: trigger,
+        trigger: price_text(trigger as u128, market),
+        status: status.to_string(),
+        remaining: with_symbol(remaining, input),
+        received: with_symbol(output, out),
+        returned: with_symbol(refund, input),
+    }
+}
+
+pub fn loan(market: &Market, long: bool, price: u64, units: u64, collateral_unit: u64, face_unit: u64, active: bool, surplus: u128) -> Loan {
+    let (debt, pledge) = if long { (&market.quote, &market.base) } else { (&market.base, &market.quote) };
+    Loan {
+        market: market.id,
+        pair: market.pair.clone(),
+        long,
+        price_ticks: price,
+        price: price_text(price as u128, market),
+        units,
+        owed: if active { with_symbol(units as u128 * face_unit as u128, debt) } else { String::new() },
+        collateral: if active { with_symbol(units as u128 * collateral_unit as u128, pledge) } else { String::new() },
+        surplus: if active { String::new() } else { with_symbol(surplus, debt) },
+        active,
+    }
+}
+
+pub fn lending(market: &Market, base: bool, shares: u64) -> Share {
+    let (token, supply, vault, debt) = if base {
+        (&market.base, market.lending_base, market.vault_base, market.debt_base)
+    } else {
+        (&market.quote, market.lending_quote, market.vault_quote, market.debt_quote)
+    };
+    let worth = shares as u128 * (vault as u128 + debt as u128) / (supply.max(1) as u128);
+    Share {
+        market: market.id,
+        pair: market.pair.clone(),
+        kind: "lending".to_string(),
+        base,
+        shares,
+        worth: format!("{} {}", amount(worth, token), token.symbol),
+    }
+}
+
+pub fn liquidity(market: &Market, shares: u64) -> Share {
+    let supply = market.lp_supply.max(1) as u128;
+    Share {
+        market: market.id,
+        pair: market.pair.clone(),
+        kind: "liquidity".to_string(),
+        base: false,
+        shares,
+        worth: format!(
+            "{} {} + {} {}",
+            amount(shares as u128 * market.x as u128 / supply, &market.base),
+            market.base.symbol,
+            amount(shares as u128 * market.y as u128 / supply, &market.quote),
+            market.quote.symbol
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn btc_usd() -> Market {
+        finish(Market {
+            id: 7,
+            base: Token { id: 2, symbol: "BTC".to_string(), precision: 8 },
+            quote: Token { id: 3, symbol: "USD".to_string(), precision: 4 },
+            base_lot: 10_000,          // 0.0001 BTC
+            quote_tick: 1,             // 0.0001 USD per lot = 1 USD per BTC
+            x: 100_000_000,            // 1 BTC
+            y: 650_000_000,            // 65,000 USD
+            lp_supply: 1000,
+            ..Market::default()
+        })
+    }
+
+    #[test]
+    fn an_amount_is_written_as_the_page_writes_it() {
+        assert_eq!(decimal(123_456_789, 4, 4), "12,345.6789");
+        assert_eq!(decimal(123_450_000, 4, 4), "12,345");
+        assert_eq!(decimal(1_234_567, 4, 2), "123.45");
+        assert_eq!(decimal(5, 4, 4), "0.0005");
+        assert_eq!(decimal(0, 8, 8), "0");
+        assert_eq!(decimal(1_000_000, 0, 0), "1,000,000");
+        assert_eq!(decimal(u64::MAX as u128, 0, 0), "18,446,744,073,709,551,615");
+    }
+
+    #[test]
+    fn a_market_says_its_price_its_lot_and_its_step() {
+        let m = btc_usd();
+        assert_eq!(m.pair, "BTC/USD");
+        assert_eq!(m.price, "65,000");
+        assert_eq!(m.price_ticks, 65_000);
+        assert_eq!(m.min_size, "0.0001");
+        assert_eq!(m.price_step, "1");
+        assert_eq!(price_text(64_990, &m), "64,990");
+        assert_eq!(m.base_liquidity, "1");
+        assert_eq!(m.quote_liquidity, "65,000");
+        assert_eq!(m.price_precision, 14);
+        assert_eq!(m.mode, "Spot only");
+        assert_eq!(mode(true, false), "Margin enabled");
+        assert_eq!(mode(true, true), "Funding paused");
+    }
+
+    #[test]
+    fn a_books_depth_is_whole_lots_of_active_levels_with_running_totals() {
+        let m = btc_usd();
+        // Bids offer quote: 64,990 a BTC is 6.4990 USD a lot.
+        let bids = [
+            RawLevel { price: 64_990, outgoing: 64_990 * 3 + 5, active: true }, // 3 lots and dust
+            RawLevel { price: 64_980, outgoing: 64_980, active: false },        // retired
+            RawLevel { price: 64_900, outgoing: 64_900 * 10, active: true },
+        ];
+        let rows = depth(&bids, &m, true);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].size, rows[0].size_text.as_str(), rows[0].price.as_str()), (30_000, "0.0003", "64,990"));
+        assert_eq!(rows[1].total_base, 130_000);
+        assert_eq!(rows[1].total_base_text, "0.0013");
+        // 3 * 6.4990 + 10 * 6.4900 = 84.397, shown to two places.
+        assert_eq!(rows[1].total_quote_text, "84.39");
+        // Asks offer base.
+        let asks = [RawLevel { price: 65_010, outgoing: 25_000, active: true }];
+        let rows = depth(&asks, &m, false);
+        assert_eq!((rows[0].size, rows[0].total_quote_text.as_str()), (20_000, "13"));
+    }
+
+    #[test]
+    fn the_spread_is_the_best_ask_less_the_best_bid() {
+        let m = btc_usd();
+        assert_eq!(spread(Some(64_990), Some(65_010), &m), ("20".to_string(), "0.0307%".to_string()));
+        assert_eq!(spread(None, Some(65_010), &m), (String::new(), String::new()));
+        assert_eq!(spread(Some(65_020), Some(65_010), &m), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn an_execution_says_what_it_averaged() {
+        let m = btc_usd();
+        // 0.5 BTC for 32,500 USD.
+        let t = trade(9, true, 50_000_000, 325_000_000, "2026-11-21T06:00:07.000000Z", "trade", &m);
+        assert_eq!((t.price.as_str(), t.size.as_str(), t.time.as_str()), ("65,000", "0.5", "06:00:07"));
+        assert_eq!(trade(1, false, 0, 5, "", "stop", &m).price, "0");
+        assert_eq!(clock("nonsense"), "");
+    }
+
+    #[test]
+    fn bars_are_in_the_order_of_time_and_a_time_without_trades_is_a_gap() {
+        let m = btc_usd();
+        let bar = |time: u64, close: &str| RawCandle {
+            time,
+            open: "650000000000000000".to_string(),
+            high: "660000000000000000".to_string(),
+            low: "640000000000000000".to_string(),
+            close: close.to_string(),
+            volume: "50000000".to_string(),
+            trades: 3,
+            complete: true,
+        };
+        let bars = candles(vec![bar(180, "655000000000000000"), bar(60, "650000000000000000"), bar(120, "650000000000000000")], 60, &m).unwrap();
+        assert_eq!(bars.iter().map(|b| b.time).collect::<Vec<_>>(), [60, 120, 180]);
+        assert!(bars.iter().all(|b| !b.gap));
+        // 14 decimal places: 6,550 USD per... the scaled quote/base ratio.
+        assert_eq!(bars[2].close_text, "6,550");
+        assert_eq!(bars[2].volume_text, "0.5");
+        assert_eq!(bars[0].label, "00:01:00");
+        let bars = candles(vec![bar(60, "650000000000000000"), bar(300, "650000000000000000")], 60, &m).unwrap();
+        assert!(bars[1].gap && !bars[0].gap);
+        // A bar that does not hold together is refused.
+        assert!(candles(vec![bar(60, "670000000000000000")], 60, &m).is_err());
+        assert!(candles(vec![bar(61, "650000000000000000")], 60, &m).is_err());
+        assert!(candles(vec![bar(60, "x")], 60, &m).is_err());
+    }
+
+    #[test]
+    fn a_bars_label_is_utc() {
+        assert_eq!(bar_label(1_795_000_000, 5), "11:06:40");
+        assert_eq!(bar_label(1_795_000_000 / 3600 * 3600, 3600), "11-18 11:00");
+        assert_eq!(bar_label(1_795_000_000 / 86_400 * 86_400, 86_400), "2026-11-18");
+        assert_eq!(bar_label(0, 86_400), "1970-01-01");
+    }
+
+    #[test]
+    fn positions_say_their_amounts_with_tokens() {
+        let m = Market { lending_quote: 100, vault_quote: 150, debt_quote: 50, ..btc_usd() };
+        let o = order(&m, true, 64_990, 194_970, 30_000, 10_000, "open");
+        assert_eq!((o.remaining.as_str(), o.proceeds.as_str(), o.price.as_str()), ("0.0003 BTC", "0.0001 BTC", "64,990"));
+        let o = order(&m, false, 65_010, 0, 0, 0, "filled");
+        assert_eq!((o.remaining.as_str(), o.proceeds.as_str()), ("", ""));
+        let s = stop(&m, 12, true, 60_000, "partially_filled", 0, 10_000, 6_000_000);
+        assert_eq!((s.received.as_str(), s.returned.as_str(), s.remaining.as_str()), ("600 USD", "0.0001 BTC", ""));
+        let l = loan(&m, true, 50_000, 2, 20_000, 50_000, true, 0);
+        assert_eq!((l.owed.as_str(), l.collateral.as_str(), l.surplus.as_str()), ("10 USD", "0.0004 BTC", ""));
+        let l = loan(&m, true, 50_000, 2, 20_000, 50_000, false, 12_345);
+        assert_eq!((l.owed.as_str(), l.surplus.as_str()), ("", "1.2345 USD"));
+        // 10 of 100 shares of a vault worth 200.
+        assert_eq!(lending(&m, false, 10).worth, "0.002 USD");
+        assert_eq!(liquidity(&m, 500).worth, "0.5 BTC + 32,500 USD");
+    }
+}
