@@ -246,6 +246,8 @@ async fn publish(block: u32) -> Result<()> {
     let old = old.unwrap_or_else(|| WalletData {
         user: new.user.clone(),
         block: 0,
+        since: 0,
+        moves: 0,
         tokens: vec![],
         balances: vec![],
         pending: vec![],
