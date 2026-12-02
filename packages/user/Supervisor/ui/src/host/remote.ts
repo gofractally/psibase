@@ -28,6 +28,8 @@ export type ToHost =
     | { t: "attach"; ch: string; app: string }
     | { t: "detach"; ch: string }
     | { t: "call"; ch: string; id: number; method: string; args: string }
+    /** The network's name, for the page `ch` (answered as a payload). */
+    | { t: "network-name"; ch: string; id: number }
     | { t: "submitted"; n: number; ok: true; id: string }
     | { t: "submitted"; n: number; ok: false; error: string }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
@@ -273,6 +275,19 @@ export const serveHost = (
                 // Before the token is known the call waits for the host, or for the session's end.
                 if (!host && !signedOut) held.push(run);
                 else run();
+            } else if (message.t === "network-name") {
+                const channel = frame.channels.get(message.ch);
+                if (!channel) return;
+                const fail = (text: string) => channel.send({ kind: "network-name", id: message.id, ok: false, message: text });
+                const run = () => {
+                    if (signedOut || !host) return fail(signedOut ? SIGNED_OUT : "the host could not start");
+                    host.then(
+                        (h) => frame.channels.get(message.ch) === channel && h.networkName(channel, message.id),
+                        (e) => fail(`the host could not start: ${(e as Error)?.message ?? e}`),
+                    );
+                };
+                if (!host && !signedOut) held.push(run);
+                else run();
             }
         });
     };
@@ -291,7 +306,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "networkName" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -348,6 +363,11 @@ export const remoteHost = (
             const ch = names.get(channel);
             if (ch === undefined) return;
             port.post({ t: "call", ch, id, method, args });
+        },
+        networkName(channel, id) {
+            const ch = names.get(channel);
+            if (ch === undefined) return;
+            port.post({ t: "network-name", ch, id });
         },
         end() {
             for (const ch of channels.keys()) port.post({ t: "detach", ch });
