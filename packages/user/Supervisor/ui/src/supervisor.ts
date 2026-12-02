@@ -551,7 +551,8 @@ export class Supervisor implements AppInterface {
 
     // The client plugin's transaction being signed, if one is: what the check
     // allowed, and how many transactions have left for it (one may).
-    private hostTx: { same(packedSigned: Uint8Array): boolean; pushed: number } | undefined;
+    // `seen`: pushes that reached the door; `passed`: those let through.
+    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number } | undefined;
 
     // Every request a plugin makes passes here before it is sent
     // (plugin/plugin-host.ts). While a client plugin's transaction is being
@@ -578,6 +579,18 @@ export class Supervisor implements AppInterface {
     // transaction (a sender hook, a latch, the refill): that is exactly
     // what this comparison catches (host-submit.test.ts: an action
     // appended, prepended, missing or changed is not pushed).
+    //
+    // THIS IS ON THE PATH OF EVERY REQUEST OF EVERY LEGACY PLUGIN, of every
+    // legacy page. With no client plugin's transaction open (`hostTx`
+    // undefined: always, for a legacy page's call) it is ONE comparison
+    // and a return: it reads nothing of the request, allocates nothing,
+    // changes nothing and cannot throw. IT MUST STAY SO: anything added
+    // here goes below the first line.
+    //
+    // And it is a door a transaction must be SEEN to pass: `hostSubmit`
+    // requires afterwards that exactly one push passed here. A legacy
+    // plugin that sent nothing, or sent the transaction somewhere this
+    // does not look, has not sent the checked transaction.
     checkOutgoing(req: HttpRequest): void {
         const guard = this.hostTx;
         if (!guard) return;
@@ -591,8 +604,9 @@ export class Supervisor implements AppInterface {
         const val = req.body?.val;
         const body =
             val instanceof Uint8Array ? val : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
-        if (guard.pushed++ > 0) throw new Error("host: one transaction is sent for a client plugin's request, not two");
+        if (guard.seen++ > 0) throw new Error("host: one transaction is sent for a client plugin's request, not two");
         if (!guard.same(body)) throw new Error("host: the transaction about to be sent is not the one that was checked");
+        guard.passed++;
     }
 
     // THE CHECK before a client plugin's transaction is signed here: the one
@@ -603,7 +617,7 @@ export class Supervisor implements AppInterface {
     // what moves: the vault makes the same check on the bytes it signs.)
     // Rejects with why it is not signed; resolves to exactly what may be.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction): Promise<Checked> {
-        const [{ checkSubmit, AUTO_FILL_QUERY, FUEL_APP, autoFillOf }, { idbVouches }, { readSession }, { browserEnv }] = await Promise.all([
+        const [{ checkSubmit, readAutoFill }, { idbVouches }, { readSession }, { browserEnv }] = await Promise.all([
             import("./host/consent"),
             import("./host/vouches"),
             import("./host/session-reader"),
@@ -620,14 +634,16 @@ export class Supervisor implements AppInterface {
                 return read.ok ? (read.session.user ?? undefined) : undefined;
             },
             vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
-            autoFill: async (u) => {
+            autoFill: (u) => {
                 const token = this.getActiveQueryToken();
-                const answer = await fetch(siblingUrl(null, FUEL_APP, "/graphql"), {
-                    method: "POST",
-                    headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                    body: AUTO_FILL_QUERY(u),
+                return readAutoFill(u, async (service, query) => {
+                    const answer = await fetch(siblingUrl(null, service, "/graphql"), {
+                        method: "POST",
+                        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                        body: query,
+                    });
+                    return answer.ok ? answer.text() : undefined;
                 });
-                return answer.ok ? autoFillOf(await answer.text()) : undefined;
             },
         });
     }
@@ -689,8 +705,9 @@ export class Supervisor implements AppInterface {
                     const startTx = () =>
                         this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
                     // From here until this transaction is over: the legacy refill is off, and what is pushed is compared.
-                    this.hostTx = {
-                        pushed: 0,
+                    const guard = (this.hostTx = {
+                        seen: 0,
+                        passed: 0,
                         same: (signed) => {
                             try {
                                 return sameActions(transactionOfSigned(signed), checked);
@@ -698,7 +715,7 @@ export class Supervisor implements AppInterface {
                                 return false;
                             }
                         },
-                    };
+                    });
                     startTx();
                     // `finished`: finish-tx was reached (it may still fail). Until then, what was added is emptied below.
                     let finished = false;
@@ -716,8 +733,16 @@ export class Supervisor implements AppInterface {
                                 this.context.stack.pop();
                             }
                         }
+                        // (Set before the call: once finish-tx is entered the legacy plugin has taken the
+                        // actions and empties them itself, also when it fails; only an add that failed leaves
+                        // an open transaction for this to empty.)
                         finished = true;
                         this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
+                        // finish-tx returned as if all went well: then exactly ONE transaction passed the
+                        // door (`checkOutgoing`), the checked one. None (the plugin sent nothing, or sent it
+                        // by a path the door does not see), or one that was refused there and the refusal
+                        // swallowed: this is not success, whatever the plugin answered.
+                        if (guard.seen !== 1 || guard.passed !== 1) throw new Error("host: the transaction was not sent through the checked door");
                     } finally {
                         // An action could not be added: what was added is
                         // ABANDONED here, not left for a later call. (A

@@ -364,6 +364,9 @@ impl ApiHandler for Vserver {
         }
         // The transfer is the wallet's action: its plugin adds it, at most
         // what is missing and no more than the user has.
+        // (The memo is PINNED where the browser host checks a refill before it is signed:
+        // packages/user/Supervisor/ui/src/host/consent.ts `FUEL_MEMO`. A refill with another
+        // text is refused there: change both together.)
         let wallet = tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE));
         let added = wallet.refuel(tx, token, missing.to_string(), "Refilling resource buffer".to_string()).await?;
         if added == "0" {
