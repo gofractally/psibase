@@ -85,7 +85,7 @@ the caller is answered `needs-user`, the client brings the wallet's view
 forward and the broker delivers the call again when `decide` was given; the
 view's `decisions`, `decision`, `decide`, `readers`, `forget_reader`), `pay`,
 `my_permission`, `give_up`,
-`to_units`, `to_decimal`, `deposit_into`.
+`to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `balance_of_user`.
 
 What is another service's is done by that service's plugin, in ONE
 transaction this plugin opens and hands over (`host::open_transaction`):
@@ -132,6 +132,7 @@ them; most are `transfer` between two addresses.
 | `transfer` out of what a custodian holds for one | `withdraw` | token details `w` | C4 |
 | `transfer` under a standing permission | `pay` (another app's plugin) | (the app's) | C4 permissions |
 | `transfer` to / from / between one's own sub-accounts | `create_sub_account`, `sub_deposit`, `sub_withdraw`, `sub_move` | Sub-accounts `n` `d` `w` `m` | C13 |
+| (read) one's sub-accounts: of all tokens, from what is held for one; of ONE token, the service's `heldForMe(user, tokenId, trustee: user)` | `sub_accounts`; `sub_accounts_of(token, page)` | Sub-accounts (all tokens) | C13 |
 | `setOffer` | `set_offer`; `create_sub_account` (with the first deposit) | `:offer`; Sub-accounts `n` | C13 |
 | `burn` | `burn` | token details `b` | C4 |
 | `setState` | `set_token_state` | token details `a` `k` `r` | M3 |

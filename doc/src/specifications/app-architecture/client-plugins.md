@@ -887,10 +887,24 @@ tests):
   landing page without its timer. NOT the end state: reads still travel by HTTP (stamped);
   they move onto the event socket with the protocol revision that adds the pql body
   (gofractally/psibase#2311). The refused-transaction re-send is unconditional (twice) until
-  the node says which block a trial ran on (#2311, 9a). One timed re-read remains, labelled
-  in the code: tokens2's owned tokens after an issuer's command (three reads over 1.6 s),
-  until the service's `OwnedSet` event is on head. `www` still keeps the head by a
-  subscription that asks no service, and waits 2 s before asking again when that ends.
+  the node says which block a trial ran on (#2311, 9a); a refusal already known is told
+  within 3 s, and an error of the re-send never replaces it. `host.read_at(query, block)`
+  is a read of that block or later (the client asks again while the node answers below
+  it); a session never reads below the block of its own last applied transaction. No timed
+  re-read remains in the wallet: its owned tokens follow the service's `OwnedSet` event (a
+  token new to the list is read with `read_at` for the event's block), its list pages past
+  the tables and its history take their block from `host.read`'s stamp, and a receipt says
+  the block its transaction is in. `www` still keeps the head by a subscription that asks
+  no service, and waits 2 s before asking again when that ends.
+- For other apps' plugins, tokens2's client plugin also has `withdraw_from(tx, token, kind,
+  amount_units, memo)` (the mirror of `deposit_into`: out of what the CALLING app holds for
+  the user, to the user's own balance; the custodian is never an argument) and
+  `balance_of_user(token)` (one balance, under the same decision as `balances_of_user`).
+  `sub_accounts_of(token, page)` lists one token's sub-accounts with the service's
+  `heldForMe(user, tokenId, trustee: user)`; a sub-account is looked up with `escrow(...)`.
+- An app whose plugin holds no subscription is not said to be "connecting": the title bar
+  says nothing of a connection until one is opened. `exchange` is among the apps the
+  landing page lists where its modules exist (a candidate without modules is not listed).
 - Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
   `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
   wallet's screen 7): an amount set apart under a name is an escrow the user holds for

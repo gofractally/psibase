@@ -140,6 +140,9 @@ fn head_of(data: &[u8]) -> Option<Head> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Connection {
+    /// No plugin holds a subscription: there is no event socket, and
+    /// nothing to say of one. (An app that only reads is such an app.)
+    Quiet,
     Connecting,
     Live,
     Reconnecting(String),

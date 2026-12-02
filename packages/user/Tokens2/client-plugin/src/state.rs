@@ -349,9 +349,18 @@ async fn publish(block: u32) -> Result<()> {
     // A token's details changed, or the wallet took a movement: what the
     // user owns may have, and so may the history.
     let moved = (old.since, old.moves) != (new.since, new.moves);
-    if !tokens_changed.is_empty() || moved {
-        STATE.with(|s| s.borrow_mut().owned_stale = true);
+    // (The list of owned tokens is kept by `OwnedSet`; a token's changed
+    // details are put into its row here, with no read.)
+    for token in &tokens_changed {
+        if let Some(mut row) = Table::<Owned>::new().get(&token.id).await? {
+            if row.info != token.info {
+                row.info = token.info.clone();
+                Table::<Owned>::new().put(&row).await?;
+                emit().owned_changed();
+            }
+        }
     }
+    let _ = moved;
     if moved && old.block != 0 {
         emit().history_changed(new.since, new.moves);
     }
@@ -463,6 +472,21 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 for notice in told {
                     emit().notice(if notice.text.is_empty() { notice.title } else { format!("{}: {}", notice.title, notice.text) });
                 }
+                // What a token is in the user's list of the tokens they
+                // control, from now on: the service says it (`OwnedSet`),
+                // whoever's act changed it, and the table follows.
+                let owned: Vec<(u32, u8)> = STATE.with(|s| match s.borrow().view.as_ref() {
+                    Some(view) => logic::block_events(view, update.block, &update.events)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|event| match event {
+                            tokens2_core::events::Event::OwnedSet { account, token, held } if account == me => Some((token, held)),
+                            _ => None,
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                });
+                owned_set(owned, update.block).await?;
                 let complete = STATE.with(|s| match s.borrow_mut().view.as_mut() {
                     Some(view) => logic::apply_bodies(view, update.block, &update.events),
                     None => true,
@@ -808,34 +832,63 @@ pub fn held_of(line: &logic::HeldLine) -> HeldRow {
     held_row(line)
 }
 
-/// After a command of the issuer's: the list of owned tokens is read
-/// again, at most three times over 1.6 s (at once, 0.4 s later, 1.2 s
-/// after that), stopping at the first read that shows a change.
-///
-/// A STOPGAP, and the one place this plugin reads again on a timer to
-/// learn of its own write. It is here because the service says nothing
-/// when an account's list of owned tokens changes; its event for that
-/// (tokens2 event 12, `OwnedSet { account, token, held }`: 0 not in the
-/// list, 1 offered, 2 controlled) is not on head yet. When it is, the
-/// `Owned` table applies it directly (set or remove the entry) and this
-/// function and its timer go.
-pub const OWNED_REREADS_MS: [u32; 3] = [0, 400, 1200];
-
-pub async fn owned_after_command() {
-    for pause in OWNED_REREADS_MS {
-        if pause != 0 && host::sleep(pause).await.is_err() {
-            return;
-        }
-        if let Ok(true) = refresh_owned().await {
-            return;
-        }
-    }
-}
-
 /// Tells the views a standing permission was given, changed, used or
 /// taken back.
 pub fn permission_changed(app: &str, token: u32) {
     emit().permission_changed(app.to_string(), token);
+}
+
+/// Applies the service's `OwnedSet` events to the table of owned tokens:
+/// `held` 0, the token is no longer in the user's list (the row goes);
+/// 1, it is offered to the user; 2, the user controls it (the row is set,
+/// with the token's details). Nothing is read again on a timer: the
+/// event is the change. (Before the list was read a first time there is
+/// nothing to keep current: the first read will have it.)
+///
+/// `block`: the block the events are of. A token new to the list is asked
+/// of the node for its details BECAUSE of that event, so the read is of
+/// that block or later (`host::read_at`): an answer of an earlier block,
+/// which would not know a token made in this one, is asked for again by
+/// the client.
+async fn owned_set(changes: Vec<(u32, u8)>, block: u32) -> Result<()> {
+    if changes.is_empty() || !STATE.with(|s| s.borrow().owned_read) {
+        return Ok(());
+    }
+    let table = Table::<Owned>::new();
+    let mut changed = false;
+    for (token_id, held) in changes {
+        if held == tokens2_core::owned::held::NOT {
+            table.erase(&token_id).await?;
+            changed = true;
+            continue;
+        }
+        // The row that is there keeps its details (they follow the
+        // token's own changes); a token new to the list is asked of the
+        // node once, for its details and the NFT that carries it.
+        let (info, nft) = match table.get(&token_id).await? {
+            Some(had) => (had.info, had.nft),
+            None => {
+                let answer = match host::read_at(logic::token_query(token_id), block).await {
+                    Ok(answer) => String::from_utf8(answer.body).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?,
+                    // (A client without that service: the plain read.)
+                    Err(_) => host::query(logic::token_query(token_id)).await?,
+                };
+                match logic::token_from_json(&answer)? {
+                    Some((id, info)) => (token_info(&logic::token_details(id, &info)), info.nft),
+                    None => {
+                        pcp::log(&format!("token {token_id} is in the list of owned tokens as of block {block}, and the node does not know it"));
+                        continue;
+                    }
+                }
+            }
+        };
+        table.put(&Owned { token_id, info, ownership_pending: held == tokens2_core::owned::held::OFFERED, nft }).await?;
+        changed = true;
+    }
+    if changed {
+        emit().owned_changed();
+    }
+    Ok(())
 }
 
 /// The owned tokens, read a first time if they were not yet.

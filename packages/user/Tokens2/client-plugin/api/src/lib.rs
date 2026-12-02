@@ -234,6 +234,10 @@ pub struct Receipt {
     /// The `Request` this was.
     pub request: u64,
     pub transaction: String,
+    /// The block the transaction is in, where the client said (a
+    /// trailing optional, added later). What the command changed shows in
+    /// the plugin's tables when that block's events have come.
+    pub block: Option<u32>,
 }
 
 /// A payment an app took under a standing permission.
@@ -342,6 +346,13 @@ pub struct UserBalance {
     pub symbol: String,
     pub precision: u8,
     pub balance: String,
+}
+
+/// One balance of the user's, as another app is told it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OneBalance {
+    pub units: u64,
+    pub text: String,
 }
 
 /// What an account says of itself, as the wallet shows it beside the
@@ -456,6 +467,12 @@ interface! {
         /// still have a next page; it never claims to be complete when it
         /// is not.
         fn sub_accounts(page: Page) -> Connection<SubAccount>;
+        /// The user's sub-accounts of ONE token: the service's own list
+        /// of exactly those (what the user holds for themself of the
+        /// token), read at the node a page at a time, forward (`first`,
+        /// `after`). Unlike `sub_accounts`, a page is as long as asked
+        /// while there are rows, and nothing else is read to make it.
+        fn sub_accounts_of(token: u32, page: Page) -> Connection<SubAccount>;
         /// Makes a sub-account of `token` called `name` and puts `amount`
         /// in it, in one transaction (the offer for its type, then the
         /// transfer). `keep_when_empty`: it stays at 0 when emptied (no
@@ -500,6 +517,11 @@ interface! {
         /// the wallet's view forward and delivers the call again when the
         /// decision is made). The answer is kept on this device.
         fn balances_of_user(page: Page) -> Connection<UserBalance>;
+        /// One of the user's balances, by its token: the same permission
+        /// and the same decision as `balances_of_user` (the app that asks
+        /// is the caller). `units` is the amount in the smallest unit,
+        /// `text` the same with the token's precision.
+        fn balance_of_user(token: u32) -> OneBalance;
         /// A payment to the calling app's own account under the standing
         /// permission the user gave it. Nobody is asked: the permission is
         /// the check. `expected_user` is who the app believes is signed in.
@@ -522,6 +544,17 @@ interface! {
         /// submits nothing; the user sees the transaction before it is
         /// signed, because it crosses apps.
         fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
+        /// The mirror of `deposit_into`: adds, to a transaction the
+        /// calling app's plugin opened, a withdrawal of the user's from
+        /// what THAT app holds for them (`<caller>.<user>`, type `kind`,
+        /// no tag) to the user's own balance. The custodian is the caller
+        /// and nothing else: it is not an argument. It asks the user
+        /// nothing of its own (it only moves the user's funds toward the
+        /// user); the transaction is shown and signed as any that crosses
+        /// apps. The service's rules stand: an escrow that is whole-only
+        /// is not withdrawn from in part. `amount_units` is digits, the
+        /// smallest unit. It submits nothing.
+        fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
         /// For the network's resource app (`vserver`) only: adds, to the
         /// transaction `tx`, a deposit of the user's into their FUEL (what
         /// the resource service holds for them, type 2): at most

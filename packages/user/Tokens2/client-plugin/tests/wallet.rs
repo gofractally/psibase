@@ -269,6 +269,15 @@ fn started_with_more(list_with_more: &str) -> u64 {
     subscription
 }
 
+/// An answer as the client gives it to `host.read`: the bytes, and the
+/// block the node's reply was stamped with (here: the number the answer
+/// itself names as `headBlock`, so that the tests say one number).
+fn stamped(body: Vec<u8>) -> psibase_client_plugin::stamp::Stamped {
+    let text = String::from_utf8(body.clone()).unwrap();
+    let number = text.split("\"headBlock\":").nth(1).and_then(|rest| rest.trim_matches(|c: char| !c.is_ascii_digit()).split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()));
+    psibase_client_plugin::stamp::Stamped { body, block: number.map(|number| psibase_client_plugin::stamp::Stamp { number, id: "ab".repeat(32) }) }
+}
+
 fn query_of(envelope: &Envelope) -> String {
     String::from_utf8(psio::from_pssz::<args::query>(&envelope.body).unwrap().request.body).unwrap()
 }
@@ -291,16 +300,16 @@ fn a_list_goes_on_at_the_node_after_what_the_view_holds() {
     // (token 1): where that is needs no asking.
     let next = Page::after(10, page.page_info.end_cursor.clone());
     broker::request(plugin, VIEW, 901, "balances", psio::to_pssz(&(next,)));
-    let asked = one(sent(), "query");
+    let asked = one(sent(), "read");
     let text = query_of(&asked);
     assert!(text.contains(r#"holdings(user: "alice", first: 10, after: "1")"#) && text.contains("headBlock"), "{text}");
     let rows = format!(
         r#"{{"data":{{"holdings":{{"edges":[{{"node":{{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],{CAT}}}}}],
         "pageInfo":{{"hasNextPage":false}}}},"headBlock":77}}}}"#
     );
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&stamped(rows.into_bytes())));
     let out = sent();
-    assert!(out.iter().all(|e| e.method != "query"));
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read"));
     let reply = out.into_iter().find(|e| e.in_reply_to == Some(901)).expect("the page");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let page: Connection<api::BalanceLine> = psio::from_pssz(&reply.body).unwrap();
@@ -315,7 +324,7 @@ fn a_list_goes_on_at_the_node_after_what_the_view_holds() {
     assert!(back.unwrap_err().contains("forward"));
     let bad: Result<Connection<api::BalanceLine>, String> = call("balances", psio::to_pssz(&(Page::after(10, "n:0:1\") { x }"),)));
     assert!(bad.is_err());
-    assert!(sent().iter().all(|e| e.method != "query"));
+    assert!(sent().iter().all(|e| e.method != "query" && e.method != "read"));
 }
 
 #[test]
@@ -330,15 +339,15 @@ fn a_node_page_with_no_row_of_the_kind_is_answered_empty_and_not_followed_in_the
     assert!(table.edges.is_empty() && table.page_info.has_next_page);
     assert_eq!(table.page_info.end_cursor, "n:0:");
     broker::request(plugin, VIEW, 911, "held_for_me", psio::to_pssz(&(Page::after(10, "n:0:"),)));
-    let asked = one(sent(), "query");
+    let asked = one(sent(), "read");
     assert!(query_of(&asked).contains(r#"holdings(user: "alice", first: 10, after: "1")"#), "{}", query_of(&asked));
     let rows = format!(
         r#"{{"data":{{"holdings":{{"edges":[{{"node":{{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],{CAT}}}}}],
         "pageInfo":{{"hasNextPage":true}}}},"headBlock":78}}}}"#
     );
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&stamped(rows.into_bytes())));
     let out = sent();
-    assert!(out.iter().all(|e| e.method != "query"), "the call does not read on by itself");
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read"), "the call does not read on by itself");
     let reply = out.into_iter().find(|e| e.in_reply_to == Some(911)).expect("the page");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let page: Connection<api::Held> = psio::from_pssz(&reply.body).unwrap();
@@ -377,11 +386,11 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     // last key it EVER held of the list (the second), with that key as the
     // cursor and nothing asked to learn it.
     broker::request(plugin, VIEW, 920, "waiting", psio::to_pssz(&(Page::after(10, "n:0:"),)));
-    let asked = one(sent(), "query");
+    let asked = one(sent(), "read");
     let text = query_of(&asked);
     assert!(text.contains(&format!(r#"waitingForMe(user: "alice", first: 10, after: "1/bob/{second}")"#)), "{text}");
     let rows = format!(r#"{{"data":{{"waitingForMe":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"headBlock":9}}}}"#, waits(third, "30"));
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&stamped(rows.into_bytes())));
     let reply = sent().into_iter().find(|e| e.in_reply_to == Some(920)).expect("the page");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let page: Connection<api::PendingTransfer> = psio::from_pssz(&reply.body).unwrap();
@@ -505,4 +514,156 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
     let update = host::Update { block: 46, answer: None, events: vec![body(paid)] };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     assert_eq!(said(broker::sent()), 1);
+}
+
+#[test]
+fn the_list_of_owned_tokens_follows_the_services_owned_set_events_and_nothing_is_read_again_on_a_timer() {
+    let subscription = start();
+    answer(subscription, 40);
+    let token = |id: u32, symbol: &str| {
+        format!(r#"{{"id":{id},"precision":2,"flags":0,"nft":{},"issued":"0","burned":"0","maxIssued":"100000","iconHash":null,"symbol":"{symbol}"}}"#, id + 100)
+    };
+    let owned = |sent: Vec<Envelope>, request: u64| -> Connection<api::OwnedToken> {
+        let reply = sent.into_iter().find(|e| e.in_reply_to == Some(request)).expect("the list");
+        assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+        psio::from_pssz(&reply.body).unwrap()
+    };
+    // The first look reads the list from the node: alice controls token 7.
+    broker::request(plugin, VIEW, 930, "owned_tokens", psio::to_pssz(&(Page::first(10),)));
+    let asked = one(sent(), "query");
+    assert!(query_of(&asked).contains("ownedTokens("), "{}", query_of(&asked));
+    let list = format!(r#"{{"data":{{"ownedTokens":{{"edges":[{{"node":{{"token":{},"ownershipPending":false}}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#, token(7, "cat"));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&list.into_bytes()));
+    assert_eq!(owned(sent(), 930).edges.len(), 1);
+
+    // Control of token 9 is offered to alice: the service says so, and the
+    // table follows (the token is new to the list: its details are asked for once).
+    let alice = account("alice");
+    let out = block(subscription, 41, vec![Event::OwnedSet { account: alice, token: 9, held: 1 }]);
+    assert!(out.iter().all(|e| e.method != "sleep"), "no timer");
+    // The read is made because of an event of block 41: it asks for that
+    // block or later (the client asks again while the node answers below it).
+    let asked = one(out, "read_at");
+    let read = psio::from_pssz::<args::read_at>(&asked.body).unwrap();
+    assert_eq!(read.at_least, 41);
+    assert!(String::from_utf8(read.request.body).unwrap().contains("token(tokenId: 9)"));
+    let answer = psibase_client_plugin::stamp::Stamped {
+        body: format!(r#"{{"data":{{"token":{}}}}}"#, token(9, "dog")).into_bytes(),
+        block: Some(psibase_client_plugin::stamp::Stamp { number: 41, id: "ab".repeat(32) }),
+    };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
+    let out = sent();
+    assert!(events_of(&out).contains(&"owned_changed"));
+    let list: Connection<api::OwnedToken> = call("owned_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
+    let rows: Vec<(u32, bool, u32)> = list.edges.iter().map(|e| (e.node.token.id, e.node.ownership_pending, e.node.nft)).collect();
+    assert_eq!(rows, [(7, false, 107), (9, true, 109)]);
+    // She takes it: controlled. Then she gives token 7 away: gone. Neither asks the node anything.
+    let out = block(subscription, 42, vec![Event::OwnedSet { account: alice, token: 9, held: 2 }, Event::OwnedSet { account: alice, token: 7, held: 0 }]);
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read_at" && e.method != "sleep"), "{out:?}");
+    assert!(events_of(&out).contains(&"owned_changed"));
+    let list: Connection<api::OwnedToken> = call("owned_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
+    let rows: Vec<(u32, bool)> = list.edges.iter().map(|e| (e.node.token.id, e.node.ownership_pending)).collect();
+    assert_eq!(rows, [(9, false)]);
+    // Somebody else's list changing is not alice's.
+    let out = block(subscription, 43, vec![Event::OwnedSet { account: account("bob"), token: 9, held: 1 }]);
+    assert!(!events_of(&out).contains(&"owned_changed"));
+}
+
+/// The transfer an app's addition to a shared transaction is: its packed arguments.
+fn added_transfer(out: Vec<Envelope>, handle: u64) -> Vec<u8> {
+    let add = one(out, "tx_add");
+    assert_eq!(add.to, HOST);
+    broker::reply(plugin, add.request, OK, Vec::new());
+    let add = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
+    assert_eq!(add.handle, handle, "into the transaction the caller opened");
+    assert_eq!(add.actions.len(), 1);
+    assert_eq!(add.actions[0].method, "transfer");
+    add.actions[0].data.clone()
+}
+
+/// The service's transfer of token 1, packed as the service's own wrapper packs it.
+fn transfer(from: tokens2::Address, to: tokens2::Address, units: u64, memo: &str) -> Vec<u8> {
+    use psibase::ServiceWrapper;
+    let memo = psibase::Memo::try_from(memo.to_string()).unwrap();
+    let action = tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::tokens::Quantity::new(units), memo, vec![], false);
+    action.rawData.to_vec()
+}
+
+fn held_by(app: &str, kind: u8) -> tokens2::Address {
+    let user = psibase::AccountNumber::new(account("alice"));
+    tokens2::Address { trustee: psibase::AccountNumber::new(account(app)), beneficiary: user, kind, tag: String::new() }
+}
+
+fn own() -> tokens2::Address {
+    tokens2::Address::own(psibase::AccountNumber::new(account("alice")))
+}
+
+#[test]
+fn an_app_withdraws_into_its_transaction_only_from_what_it_holds_for_the_user_itself() {
+    let subscription = start();
+    answer(subscription, 40);
+    // The deposit, and its mirror: the custodian is the CALLER both times.
+    broker::request(plugin, "shop", 31, "deposit_into", psio::to_pssz(&(77u64, 1u32, 16u8, "250".to_string(), String::new())));
+    assert_eq!(added_transfer(sent(), 77), transfer(own(), held_by("shop", 16), 250, ""));
+
+    broker::request(plugin, "shop", 32, "withdraw_from", psio::to_pssz(&(78u64, 1u32, 16u8, "250".to_string(), "back".to_string())));
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "nothing is sent and nobody is asked: {out:?}");
+    assert_eq!(
+        added_transfer(out, 78),
+        transfer(held_by("shop", 16), own(), 250, "back"),
+        "out of what the caller holds for the user, to the user's own balance"
+    );
+    let out = sent();
+    let reply = out.iter().find(|e| e.in_reply_to == Some(32)).unwrap();
+    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "{out:?}");
+
+    // Another caller: another custodian. There is no argument that names one.
+    broker::request(plugin, "bank", 33, "withdraw_from", psio::to_pssz(&(79u64, 1u32, 17u8, "1".to_string(), String::new())));
+    assert_eq!(added_transfer(sent(), 79), transfer(held_by("bank", 17), own(), 1, ""));
+
+    // Refused before anything is added: nothing, a kind that is not an
+    // app's own, an amount that is not units, and the wallet's own view
+    // (which is no app).
+    for (sender, request, kind, amount) in [("shop", 34u64, 16u8, "0"), ("shop", 35, 2, "5"), ("shop", 36, 16, "1.5"), (VIEW, 37, 16, "5")] {
+        broker::request(plugin, sender, request, "withdraw_from", psio::to_pssz(&(80u64, 1u32, kind, amount.to_string(), String::new())));
+        let out = sent();
+        assert!(out.iter().all(|e| e.method != "tx_add"), "{sender} {kind} {amount}: {out:?}");
+        assert_eq!(out.iter().find(|e| e.in_reply_to == Some(request)).unwrap().method, ERROR);
+    }
+}
+
+#[test]
+fn an_app_reads_one_balance_of_the_users_only_after_the_user_let_it_see_them() {
+    let subscription = start();
+    answer(subscription, 40);
+    // Not decided: the request goes to the user (the wallet's own record
+    // and view), and the caller gets no figure.
+    broker::request(plugin, "shop", 41, "balance_of_user", psio::to_pssz(&(1u32,)));
+    let mut reply = None;
+    for _ in 0..8 {
+        let out = sent();
+        if let Some(found) = out.iter().find(|e| e.in_reply_to == Some(41)) {
+            reply = Some(found.clone());
+            break;
+        }
+        // The host's storage (the wallet's persistent tables) and its
+        // presenting of the wallet's view: answered as an empty device would.
+        for asked in out.iter().filter(|e| e.to == HOST && e.in_reply_to.is_none() && e.request != 0) {
+            match asked.method.as_str() {
+                "table_range" => broker::reply(plugin, asked.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default())),
+                "table_get" => broker::reply(plugin, asked.request, OK, psio::to_pssz(&None::<Vec<u8>>)),
+                _ => broker::reply(plugin, asked.request, OK, psio::to_pssz(&())),
+            }
+        }
+    }
+    let reply = reply.expect("an answer to the app");
+    assert_eq!(reply.method, ERROR);
+    let said = psio::from_pssz::<String>(&reply.body).unwrap();
+    // The request is shown to the user; the app gets that, and no figure.
+    assert!(said.starts_with("needs-user: tokens2 shop-") && said.contains("whether it may see your balances"), "{said}");
+    // The wallet's own view is no app: it has the balances already.
+    broker::request(plugin, VIEW, 42, "balance_of_user", psio::to_pssz(&(1u32,)));
+    assert_eq!(sent().iter().find(|e| e.in_reply_to == Some(42)).unwrap().method, ERROR);
 }

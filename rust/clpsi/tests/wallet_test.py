@@ -582,6 +582,9 @@ def c4_issuer(alice, bob):
     a.drain()
     receipt = a.call('create', {'precision': 2, 'max_issued': '1000000'})
     check(len(receipt['transaction']) == 64, 'create: one transaction')
+    # The list follows the service's event (OwnedSet), which comes with the
+    # block the transaction is in: waited for, not read again on a timer.
+    a.wait('owned_changed', 20)
     owned = a.call('owned_tokens', PAGE)['edges']
     check(len(owned) == 1 and owned[0]['node']['ownership_pending'] is False and owned[0]['node']['token']['precision'] == 2,
           'the new token is in the table of owned tokens, kept current')
@@ -649,7 +652,10 @@ def c4_issuer(alice, bob):
 
     # Ownership: bob makes a token and offers it to alice (the offer is
     # bob's own action of the nft service, pushed with the psibase tool).
+    b.call('owned_tokens', PAGE)
+    b.drain()
     b.call('create', {'precision': 0, 'max_issued': '100'})
+    b.wait('owned_changed', 20)
     theirs = b.call('owned_tokens', PAGE)['edges'][0]['node']
     key = bob.home + '/bob.pem'
     open(key, 'w').write(bob.clpsi('key', 'export', 'bob'))
@@ -662,7 +668,9 @@ def c4_issuer(alice, bob):
     a = alice.session(yes=True)
     pending = [e['node'] for e in a.call('owned_tokens', PAGE)['edges'] if e['node']['ownership_pending']]
     check(len(pending) == 1 and pending[0]['token']['id'] == theirs['token']['id'], 'owned_tokens: one offered to alice')
+    a.drain()
     a.call('accept_ownership', {'token': theirs['token']['id']})
+    a.wait('owned_changed', 20)
     check('transaction for tokens2 (origin tokens2, the user is asked): nft.debit' in log_of(alice),
           'accept_ownership: the nft service\'s action, added by its plugin')
     check(not [e for e in a.call('owned_tokens', PAGE)['edges'] if e['node']['ownership_pending']] and
@@ -1380,6 +1388,16 @@ def c13_sub_accounts(alice):
     w.call('sub_move', {'token': 1, 'from': 'rent', 'to': 'trip', 'amount': '1'})
     until_sub('trip', '7.0000', 'sub_move: from one sub-account to another')
     until_sub('rent', '10.0000', 'and out of the first')
+    # One token's sub-accounts: the service's own list of exactly those
+    # (heldForMe within the token and the trustee), a page at a time.
+    of_one = w.call('sub_accounts_of', {'token': 1, 'page': {'first': 1}})
+    names = [e['node']['name'] for e in of_one['edges']]
+    check(len(names) == 1 and of_one['pageInfo']['hasNextPage'], 'sub_accounts_of(1), first 1: one row and more to follow: %s' % names)
+    rest = w.call('sub_accounts_of', {'token': 1, 'page': {'first': 5, 'after': of_one['pageInfo']['endCursor']}})
+    names += [e['node']['name'] for e in rest['edges']]
+    check(sorted(names) == ['rent', 'trip'] and not rest['pageInfo']['hasNextPage'] and rest['block'] > 0,
+          'and the page after it: both, each once, and no more (block %s): %s' % (rest['block'], names))
+    check(w.call('sub_accounts_of', {'token': 2, 'page': {'first': 5}})['edges'] == [], 'of a token alice has none in: none')
     error = w.fails('sub_move', {'token': 1, 'from': 'rent', 'to': 'rent', 'amount': '1'})
     check(error and 'itself' in error, 'to itself is refused')
     error = w.fails('sub_deposit', {'token': 1, 'name': 'nosuch', 'amount': '1'})
@@ -1543,6 +1561,13 @@ def c16_block_tags(alice):
         p.call('profile', {'account': 'bob'})
         check(p.call('my_profile')['display_name'] == name, 'and still so after another read')
     p.close()
+    # Another process reads this one's write: a token made by one call is
+    # in the list the next call reads, no earlier than the block it is in.
+    had = len(alice.call('tokens2', 'owned_tokens', PAGE)['edges'])
+    made, block = alice.call_applied('tokens2', 'create', {'precision': 1, 'max_issued': '10'})
+    check(made.get('block') == block and block > 0, 'create says the block its transaction is in: %s' % made.get('block'))
+    listed = alice.call('tokens2', 'owned_tokens', PAGE, at_least=block)['edges']
+    check(len(listed) == had + 1, 'owned_tokens --at-least-block %d in another process has the new token: %d -> %d' % (block, had, len(listed)))
     # The same in Resources: what the buffer is set to is what a read at once says.
     dev = alice.dev
     alice.dev = dev + ['--dev', 'vserver=' + APPS + '/vserver']
