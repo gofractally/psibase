@@ -71,6 +71,68 @@ that only it may call (`heldFor(account, token)`, `bookFunds(market, token)`),
 each a `tokens2.getEscrow` made by the exchange as the escrow's trustee, and a
 token's details from `tokens2.getToken`.
 
+## Events: what a client follows
+
+A client reads a market once and then follows the service's events; nothing
+is polled. The events of an action are gathered while it runs and emitted once
+at its end (`service/src/outbox.rs`), so that each thing is told once, as it is
+after the action. Every one has its audience as its FIRST ARGUMENT, which is
+what makes a node send it (the declaration's `public` only says who may query
+the stored copy).
+
+| Event | Sent to | When, and how many an action |
+|---|---|---|
+| `marketCreated(market, base, quote, base_lot, quote_tick, margin_enabled)` | everybody | `create` |
+| `marketChanged(market, x, y, k, lp_supply, vaults, debts, lending shares, maturity, time)` | everybody | the market's row was written: at most ONE |
+| `levelsChanged(market, levels)` | everybody | each level the action touched, once, with its final state; at most 36 levels a record |
+| `traded(market, sell_base, input, output, time)` | everybody | a taker's execution, whole |
+| `liquidated(market, long, price, collateral, debt, surplus, units, time)` | everybody | one per cohort liquidated |
+| `stoptraded(market, sell_base, input, output, batch, margin_first, work_steps, time)` | everybody | one per side of a stop auction that executed |
+| `stopBatch(market, generation, batch, input_total, output_total, refund_total)` | everybody | one per stop generation that triggered |
+| `positionChanged(kind, market, side, key, a, b, generation, gone)` | the owner alone | one per own row written or erased: an order, units of a loan, lending shares, relay shares, a stop |
+| `fundsMoved(moves)` | the account alone | what the action moved between its trading balance and the book, net per token |
+
+- **Nothing sent to everybody names an account**: not who traded, whose order
+  filled, whose loan was liquidated or whose stop triggered. (`traded` used to
+  carry the taker; it no longer does.) Which stops are armed is told to nobody
+  but their owner.
+- **A fill writes no maker's row and tells no maker.** A level in
+  `levelsChanged` carries the level's `shares` and proceeds `index`; a maker
+  holds its own `shares` and `debt` from `positionChanged` and computes what
+  its order still offers and has earned. That arithmetic is in ONE crate,
+  `core/` (`exchange-core`), which the service pays with and the client plugin
+  shows with; a chain test (`service/src/event_tests.rs`) follows two makers
+  from events alone and checks that their figures are the tables' and what
+  `settle` and `cancel` then pay. The same crate has the claims of a stop
+  (from `stopBatch`), of a liquidated loan (from `liquidated`), of lending and
+  of relay shares, and the events' records as a client unpacks them.
+- `time` is the block's, in seconds: a client folds `traded` into the bar that
+  is still open. Completed bars (`candle5s` … `candle1d`) and `auctionwork`
+  are stored history with no audience: kept, queried, streamed to nobody.
+- A bare deposit or withdrawal is the user's own transfer in the token ledger:
+  the exchange is not told and emits nothing. The client that made it reads
+  the trading balance again at the block it was applied in.
+- An event's arguments are at most 2,040 bytes. Each event is of fixed size or
+  carries one bounded list; a new fact later is a new event, not a new member.
+
+What it costs, measured (`service/src/cost_benchmark_tests.rs`; psitest on an
+aarch64 Mac under load, median of 9 forks; "off" is the same build with
+`EXCHANGE_NO_EVENT_FLUSH` set, which compiles the gathering and the emitting
+out):
+
+| Action | Billable time, events off | on | Streamed events | Bytes |
+|---|---|---|---|---|
+| Market order, 1 level | 563 µs | 479–500 µs | 4 | 590 |
+| Market order, 16 levels | 952 µs | 894–928 µs | 4 | 1,415 |
+| Market order, 128 levels | 4.52 ms | 4.50–4.51 ms | 7 | 7,863 |
+| Worst stop cascade (64 stops, 64 loans, 128 prices) | 3.76 ms | 3.74–3.83 ms | 134 | 21,757 |
+| 100 small trades (a busy block) | 39.1 ms | 40.7–46.6 ms | 300 | 43,900 |
+
+The difference between on and off is inside the run-to-run noise of the
+machine (a few percent either way) for every action: gathering is a few map
+insertions and emitting is one host call an event. The bytes are what a block
+carries and a subscriber is sent: about 440 a small trade.
+
 ## Order allocation and routing
 
 At a maker price, the service holds one outgoing escrow and one per-share

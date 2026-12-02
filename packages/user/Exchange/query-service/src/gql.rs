@@ -20,7 +20,7 @@
 use async_graphql::connection::{Connection, Edge};
 use async_graphql::{Object, OutputType, SimpleObject};
 use core::ops::Bound;
-use exchange::math::Q;
+use exchange_core::claims;
 use exchange::tables::tables::*;
 use psibase::{AccountNumber, Table};
 use serde_json::Value;
@@ -250,14 +250,9 @@ fn order_of(p: &Maker) -> Option<Order> {
     if g.shares == 0 {
         return None;
     }
-    let remaining = p.shares as u128 * g.outgoing as u128 / g.shares as u128;
-    let proceeds = (p.shares as u128 * g.index.get()).checked_sub(p.debt.get())? / Q;
-    let per_lot = p.price as u128 * m.quote_tick as u128;
-    let (base, quote) = if p.bid {
-        (remaining * m.base_lot as u128 / per_lot, remaining)
-    } else {
-        (remaining, remaining * per_lot / m.base_lot as u128)
-    };
+    let remaining = claims::remaining(p.shares, g.outgoing, g.shares);
+    let proceeds = claims::proceeds(p.shares, g.index.get(), p.debt.get())?;
+    let (base, quote) = claims::remaining_both(p.bid, remaining, p.price, m.base_lot, m.quote_tick);
     Some(Order {
         market: p.market.to_string(),
         bid: p.bid,
@@ -282,11 +277,7 @@ fn order_of(p: &Maker) -> Option<Order> {
 
 fn loan_of(p: &Borrower) -> Option<LoanPosition> {
     let g = LoanTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
-    let claim = if g.active || g.original_units == 0 {
-        0
-    } else {
-        p.units as u128 * g.original_surplus as u128 / g.original_units as u128
-    };
+    let claim = if g.active { 0 } else { claims::loan_claim(p.units, g.original_surplus, g.original_units) };
     Some(LoanPosition {
         market: p.market.to_string(),
         long: p.long,
@@ -308,8 +299,7 @@ fn stop_of(p: &StopPosition) -> Option<Stop> {
     };
     let (remaining, refund, output, status) = match &batch {
         Some(b) if b.input_total > 0 => {
-            let refund = p.shares as u128 * b.refund_total as u128 / b.input_total as u128;
-            let output = p.shares as u128 * b.output_total as u128 / b.input_total as u128;
+            let (refund, output) = claims::stop_claim(p.shares, b.refund_total, b.output_total, b.input_total);
             let status = if refund == 0 {
                 "filled"
             } else if output == 0 {
@@ -320,7 +310,7 @@ fn stop_of(p: &StopPosition) -> Option<Stop> {
             (0, refund, output, status)
         }
         Some(_) => return None,
-        None => (p.shares as u128, 0, 0, "armed"),
+        None => (p.shares, 0, 0, "armed"),
     };
     Some(Stop {
         generation: p.generation.to_string(),

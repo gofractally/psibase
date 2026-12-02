@@ -10,9 +10,9 @@ plugins = ["exchange-plugin"]
 data = [{ src = "../ui/dist", dst = "/" }]
 postinstall = [
     { sender = "exchange", service = "exchange", method = "init", data = {} },
-    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "traded", column = 0 } },
-    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "liquidated", column = 0 } },
-    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "stoptraded", column = 0 } },
+    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "traded", column = 1 } },
+    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "liquidated", column = 1 } },
+    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "stoptraded", column = 1 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle5s", column = 0 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle15s", column = 0 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle1m", column = 0 } },
@@ -26,8 +26,13 @@ psibase_service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-graphql.workspace = true
+# The arithmetic of claims and the events' records, shared with the client plugin.
+exchange-core = { path = "../core", features = ["graphql"] }
 [dev-dependencies]
 exchange-pkg = { path = ".." }
 # The chain tests compare the token ledger's rows before and after a refused
 # action (never interpreting them). Nothing but the tests reads them.
 tokens2 = { path = "../../Tokens2/service" }
+# The envelope of an emitted event (its audience and body), to read what
+# the test chain's blocks carry.
+event-wire = { path = "../../EventWire" }

@@ -26,6 +26,7 @@ members = [
     "BtcBridge/query-service",
     "BtcRelay/service",
     "Exchange",
+    "Exchange/core",
     "Exchange/service",
     "Exchange/query-service",
     "Exchange/plugin",

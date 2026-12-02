@@ -20,9 +20,13 @@ struct ReadyIndex {
     indexes: Vec<IndexInfo>,
 }
 
+/// The ids of an event's rows for a market, newest first, from the index
+/// over the event's `column` (the argument that is the market: 0 for a
+/// candle, 1 for an execution, whose first argument is its audience).
 pub(crate) fn indexed_ids(
     market: u64,
     method: &str,
+    column: u8,
     limit: u32,
     before: Option<u64>,
     after: Option<u64>,
@@ -38,14 +42,14 @@ pub(crate) fn indexed_ids(
             row.db == 0
                 && row.service == crate::SERVICE
                 && row.event == event
-                && row.indexes.iter().any(|i| i.index_num == 0)
+                && row.indexes.iter().any(|i| i.index_num == column)
         })
         .unwrap_or(false);
     if !is_ready {
         return Err("Native trade history index is synchronizing".into());
     }
     let handle = KvHandle::open_direct(DbId::WriteOnly, &psio::to_key(&(service, 1_u16)), KvMode::Read);
-    let prefix = psio::to_key(&(0_u8, crate::SERVICE, event, 0_u8, market));
+    let prefix = psio::to_key(&(0_u8, crate::SERVICE, event, column, market));
     let mut cursor = prefix.clone();
     let mut found = if let Some(id) = before {
         cursor.extend_from_slice(&id.to_be_bytes());
@@ -204,9 +208,9 @@ pub fn read(
     {
         return normalize("[]", market, limit);
     }
-    let normal = indexed_ids(market, "traded", limit, before, after)?;
-    let liquidations = indexed_ids(market, "liquidated", limit, before, after)?;
-    let stops = indexed_ids(market, "stoptraded", limit, before, after)?;
+    let normal = indexed_ids(market, "traded", 1, limit, before, after)?;
+    let liquidations = indexed_ids(market, "liquidated", 1, limit, before, after)?;
+    let stops = indexed_ids(market, "stoptraded", 1, limit, before, after)?;
     if normal.is_empty() && liquidations.is_empty() && stops.is_empty() {
         return normalize("[]", market, limit);
     }
