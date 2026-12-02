@@ -262,8 +262,8 @@ transpiling in a browser. The typed interface is the psio schema.
 - **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
   head the answer was read at. A write's block is the block the transaction is IN:
   `Psibase-In-Block` (a number only: the block is not finished and has no id yet), which a
-  node adds to a reply sent by a run that executes inside a block; from a node that does not
-  say it, the reply's `Psibase-Block` + 1 (the "applied" reply is sent from inside that
+  node adds to the reply that says a transaction was applied (on head since 56a65f1fc); from
+  a node older than that, the reply's `Psibase-Block` + 1 (the "applied" reply is sent from inside that
   block, whose parent is the head the reply is stamped with). A row a plugin changed by its
   own transaction is tagged (inBlock, no id): a read stamped BELOW inBlock is older and is
   dropped; one stamped at inBlock or above replaces it and supplies the id.
