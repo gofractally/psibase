@@ -14,3 +14,4 @@ ethbridge = { path = "../service" }
 ethrelay = { path = "../../EthRelay/service" }
 signing = { path = "../../Signing/service" }
 serde.workspace = true
+async-graphql.workspace = true
