@@ -6,7 +6,7 @@
 //! supervisor's page with the public key, the port and the nonce in its
 //! FRAGMENT, and a code that is a checksum of those three. The page seals
 //! the account's key to the one-time public key (HPKE, RFC 9180, base
-//! mode: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM) and posts it
+//! mode: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM) and posts it
 //! to the port; or, where it cannot reach the port, shows it as a text
 //! for the user to paste into this terminal.
 //!
@@ -68,10 +68,18 @@ pub fn unb64(text: &str) -> Result<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------------
-// HPKE, base mode, DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-256-GCM
+// HPKE (RFC 9180), base mode, the suite of the RFC's appendix A.3:
+// DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM
+// (kem_id 0x0010, kdf_id 0x0001, aead_id 0x0001). Written out here over
+// P-256, HMAC-SHA-256 and AES-GCM, and held to the RFC's own test vectors
+// (A.3.1) by the tests below: conformance, not only agreement with the
+// stand-in page.
 
 const KEM_SUITE: &[u8] = b"KEM\x00\x10";
-const HPKE_SUITE: &[u8] = b"HPKE\x00\x10\x00\x01\x00\x02";
+const HPKE_SUITE: &[u8] = b"HPKE\x00\x10\x00\x01\x00\x01";
+/// Nk and Nn of AES-128-GCM.
+const KEY_LEN: usize = 16;
+const NONCE_LEN: usize = 12;
 
 fn extract(salt: &[u8], ikm: &[u8]) -> Vec<u8> {
     let salt = if salt.is_empty() { &[0u8; 32][..] } else { salt };
@@ -107,35 +115,108 @@ pub fn point(public: &PublicKey) -> Vec<u8> {
     public.to_encoded_point(false).as_bytes().to_vec()
 }
 
-/// The AEAD key and nonce both sides derive: from the Diffie-Hellman of
-/// the ephemeral key and the recipient's, the two public keys, and `info`.
-fn key_schedule(dh: &[u8], enc: &[u8], recipient: &[u8], info: &[u8]) -> (Vec<u8>, Vec<u8>) {
+/// DeriveKeyPair of DHKEM(P-256) (RFC 9180, 7.1.3): a key pair from input
+/// keying material, the same on every implementation. The test vectors
+/// are made with it; a sign-in's own keys come from the system's
+/// randomness through it.
+pub fn derive_key_pair(ikm: &[u8]) -> Result<SecretKey> {
+    let prk = labeled_extract(KEM_SUITE, b"", b"dkp_prk", ikm);
+    for counter in 0u8..=255 {
+        // (The bitmask of P-256 is 0xff: the candidate is taken whole.)
+        let candidate = labeled_expand(KEM_SUITE, &prk, b"candidate", &[counter], 32);
+        if let Ok(key) = SecretKey::from_slice(&candidate) {
+            return Ok(key);
+        }
+    }
+    bail!("no key could be derived")
+}
+
+/// The KEM's shared secret (ExtractAndExpand, RFC 9180, 4.1): from the
+/// Diffie-Hellman of the ephemeral key and the recipient's, and the two
+/// public keys.
+fn shared_secret(dh: &[u8], enc: &[u8], recipient: &[u8]) -> Vec<u8> {
     let eae_prk = labeled_extract(KEM_SUITE, b"", b"eae_prk", dh);
-    let shared = labeled_expand(KEM_SUITE, &eae_prk, b"shared_secret", &[enc, recipient].concat(), 32);
+    labeled_expand(KEM_SUITE, &eae_prk, b"shared_secret", &[enc, recipient].concat(), 32)
+}
+
+/// What KeySchedule gives in base mode (RFC 9180, 5.1).
+struct Schedule {
+    context: Vec<u8>,
+    secret: Vec<u8>,
+    key: Vec<u8>,
+    base_nonce: Vec<u8>,
+    exporter_secret: Vec<u8>,
+}
+
+fn key_schedule(shared: &[u8], info: &[u8]) -> Schedule {
     let psk_id_hash = labeled_extract(HPKE_SUITE, b"", b"psk_id_hash", b"");
     let info_hash = labeled_extract(HPKE_SUITE, b"", b"info_hash", info);
+    // mode_base = 0x00; the default psk is empty.
     let context = [&[0u8][..], &psk_id_hash, &info_hash].concat();
-    let secret = labeled_extract(HPKE_SUITE, &shared, b"secret", b"");
-    (labeled_expand(HPKE_SUITE, &secret, b"key", &context, 32), labeled_expand(HPKE_SUITE, &secret, b"base_nonce", &context, 12))
+    let secret = labeled_extract(HPKE_SUITE, shared, b"secret", b"");
+    Schedule {
+        key: labeled_expand(HPKE_SUITE, &secret, b"key", &context, KEY_LEN),
+        base_nonce: labeled_expand(HPKE_SUITE, &secret, b"base_nonce", &context, NONCE_LEN),
+        exporter_secret: labeled_expand(HPKE_SUITE, &secret, b"exp", &context, 32),
+        context,
+        secret,
+    }
+}
+
+/// The nonce of the message with sequence number `seq`: the base nonce
+/// with the number xor-ed into its end (RFC 9180, 5.2).
+fn nonce_of(base_nonce: &[u8], seq: u64) -> [u8; NONCE_LEN] {
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(base_nonce);
+    for (byte, n) in nonce[NONCE_LEN - 8..].iter_mut().zip(seq.to_be_bytes()) {
+        *byte ^= n;
+    }
+    nonce
 }
 
 fn aead_key(key: &[u8]) -> Result<aead::LessSafeKey> {
-    Ok(aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| anyhow!("the sealing key"))?))
+    Ok(aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, key).map_err(|_| anyhow!("the sealing key"))?))
+}
+
+fn aead_seal(schedule: &Schedule, seq: u64, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+    let mut sealed = plaintext.to_vec();
+    aead_key(&schedule.key)?
+        .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce_of(&schedule.base_nonce, seq)), aead::Aad::from(aad), &mut sealed)
+        .map_err(|_| anyhow!("sealing"))?;
+    Ok(sealed)
+}
+
+fn aead_open(schedule: &Schedule, seq: u64, aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
+    let mut buffer = ciphertext.to_vec();
+    let plain = aead_key(&schedule.key)?
+        .open_in_place(aead::Nonce::assume_unique_for_key(nonce_of(&schedule.base_nonce, seq)), aead::Aad::from(aad), &mut buffer)
+        .map_err(|_| anyhow!("it does not open with this terminal's one-time key"))?;
+    Ok(plain.to_vec())
+}
+
+/// The sender's side of the KEM and the key schedule (SetupBaseS): the
+/// encapsulated key and the schedule.
+fn setup_sender(recipient: &PublicKey, info: &[u8], ephemeral: &SecretKey) -> (Vec<u8>, Schedule) {
+    let enc = point(&ephemeral.public_key());
+    let dh = p256::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.as_affine());
+    let shared = shared_secret(dh.raw_secret_bytes(), &enc, &point(recipient));
+    (enc, key_schedule(&shared, info))
+}
+
+/// The recipient's side (SetupBaseR).
+fn setup_recipient(recipient: &SecretKey, info: &[u8], enc: &[u8]) -> Result<Schedule> {
+    let ephemeral = PublicKey::from_sec1_bytes(enc).map_err(|_| anyhow!("not a sealed record"))?;
+    let dh = p256::ecdh::diffie_hellman(recipient.to_nonzero_scalar(), ephemeral.as_affine());
+    Ok(key_schedule(&shared_secret(dh.raw_secret_bytes(), enc, &point(&recipient.public_key())), info))
 }
 
 /// Seals `plaintext` to `recipient` (what the PAGE does; here for tests,
 /// the test vector and the stand-in). The sealed bytes are the ephemeral
 /// public key (65 bytes) followed by the ciphertext and its 16-byte tag;
-/// one message per key, no associated data.
+/// one message per key (sequence number 0), no associated data.
 pub fn seal(recipient: &PublicKey, info: &[u8], plaintext: &[u8], ephemeral: &SecretKey) -> Result<Vec<u8>> {
-    let enc = point(&ephemeral.public_key());
-    let dh = p256::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.as_affine());
-    let (key, nonce) = key_schedule(dh.raw_secret_bytes(), &enc, &point(recipient), info);
-    let mut sealed = plaintext.to_vec();
-    aead_key(&key)?
-        .seal_in_place_append_tag(aead::Nonce::try_assume_unique_for_key(&nonce).unwrap(), aead::Aad::empty(), &mut sealed)
-        .map_err(|_| anyhow!("sealing"))?;
-    Ok([enc, sealed].concat())
+    let (enc, schedule) = setup_sender(recipient, info, ephemeral);
+    Ok([enc, aead_seal(&schedule, 0, b"", plaintext)?].concat())
 }
 
 /// Opens what was sealed to `recipient`'s public key with the same `info`.
@@ -144,14 +225,7 @@ pub fn open(recipient: &SecretKey, info: &[u8], sealed: &[u8]) -> Result<Vec<u8>
         bail!("too short to be a sealed record");
     }
     let (enc, ciphertext) = sealed.split_at(65);
-    let ephemeral = PublicKey::from_sec1_bytes(enc).map_err(|_| anyhow!("not a sealed record"))?;
-    let dh = p256::ecdh::diffie_hellman(recipient.to_nonzero_scalar(), ephemeral.as_affine());
-    let (key, nonce) = key_schedule(dh.raw_secret_bytes(), enc, &point(&recipient.public_key()), info);
-    let mut buffer = ciphertext.to_vec();
-    let plain = aead_key(&key)?
-        .open_in_place(aead::Nonce::try_assume_unique_for_key(&nonce).unwrap(), aead::Aad::empty(), &mut buffer)
-        .map_err(|_| anyhow!("it does not open with this terminal's one-time key"))?;
-    Ok(plain.to_vec())
+    aead_open(&setup_recipient(recipient, info, enc)?, 0, b"", ciphertext)
 }
 
 // ---------------------------------------------------------------------
@@ -434,6 +508,94 @@ mod tests {
             expires: 2_000_000_000,
         };
         (offer, ephemeral, record)
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// RFC 9180, Appendix A.3.1 ("DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
+    /// AES-128-GCM", "Base Setup Information"), A.3.1.1 ("Encryptions")
+    /// and A.3.1.2 ("Exported Values"): the numbers as the published text
+    /// has them (https://www.rfc-editor.org/rfc/rfc9180.txt). Every step
+    /// of the hand-written HPKE is held to them: DeriveKeyPair, Encap and
+    /// Decap with the shared secret, the key schedule, the encryptions
+    /// with their sequence numbers and associated data, and the exporter.
+    #[test]
+    fn hpke_is_rfc_9180s_by_its_appendix_a_3_1() {
+        // A.3.1: mode 0, kem_id 16, kdf_id 1, aead_id 1.
+        assert_eq!((KEM_SUITE, HPKE_SUITE), (&b"KEM\x00\x10"[..], &b"HPKE\x00\x10\x00\x01\x00\x01"[..]));
+        let info = unhex("4f6465206f6e2061204772656369616e2055726e");
+        // DeriveKeyPair(ikmE), DeriveKeyPair(ikmR).
+        let ephemeral = derive_key_pair(&unhex("4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e")).unwrap();
+        assert_eq!(hex(&ephemeral.to_bytes()), "4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb", "skEm");
+        let pk_e = "04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4";
+        assert_eq!(hex(&point(&ephemeral.public_key())), pk_e, "pkEm");
+        let recipient = derive_key_pair(&unhex("668b37171f1072f3cf12ea8a236a45df23fc13b82af3609ad1e354f6ef817550")).unwrap();
+        assert_eq!(hex(&recipient.to_bytes()), "f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29de4b8ffd2", "skRm");
+        assert_eq!(
+            hex(&point(&recipient.public_key())),
+            "04fe8c19ce0905191ebc298a9245792531f26f0cece2460639e8bc39cb7f706a826a779b4cf969b8a0e539c7f62fb3d30ad6aa8f80e30f1d128aafd68a2ce72ea0",
+            "pkRm"
+        );
+        // Encap: enc and the shared secret; Decap gives the same.
+        let enc = point(&ephemeral.public_key());
+        assert_eq!(hex(&enc), pk_e, "enc");
+        let shared_hex = "c0d26aeab536609a572b07695d933b589dcf363ff9d93c93adea537aeabb8cb8";
+        let dh_s = p256::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.public_key().as_affine());
+        let shared = shared_secret(dh_s.raw_secret_bytes(), &enc, &point(&recipient.public_key()));
+        assert_eq!(hex(&shared), shared_hex, "shared_secret (Encap)");
+        let dh_r = p256::ecdh::diffie_hellman(recipient.to_nonzero_scalar(), ephemeral.public_key().as_affine());
+        assert_eq!(hex(&shared_secret(dh_r.raw_secret_bytes(), &enc, &point(&recipient.public_key()))), shared_hex, "shared_secret (Decap)");
+        // The key schedule.
+        let (sent_enc, sender) = setup_sender(&recipient.public_key(), &info, &ephemeral);
+        assert_eq!(sent_enc, enc);
+        assert_eq!(
+            hex(&sender.context),
+            "00b88d4e6d91759e65e87c470e8b9141113e9ad5f0c8ceefc1e088c82e6980500798e486f9c9c09c9b5c753ac72d6005de254c607d1b534ed11d493ae1c1d9ac85",
+            "key_schedule_context"
+        );
+        assert_eq!(hex(&sender.secret), "2eb7b6bf138f6b5aff857414a058a3f1750054a9ba1f72c2cf0684a6f20b10e1", "secret");
+        assert_eq!(hex(&sender.key), "868c066ef58aae6dc589b6cfdd18f97e", "key");
+        assert_eq!(hex(&sender.base_nonce), "4e0bc5018beba4bf004cca59", "base_nonce");
+        assert_eq!(hex(&sender.exporter_secret), "14ad94af484a7ad3ef40e9f3be99ecc6fa9036df9d4920548424df127ee0d99f", "exporter_secret");
+        let receiver = setup_recipient(&recipient, &info, &enc).unwrap();
+        assert_eq!((&receiver.key, &receiver.base_nonce, &receiver.exporter_secret), (&sender.key, &sender.base_nonce, &sender.exporter_secret));
+        // A.3.1.1: the encryptions: (sequence number, aad, nonce, ct). The
+        // plaintext is the same in each.
+        let pt = unhex("4265617574792069732074727574682c20747275746820626561757479");
+        let encryptions = [
+            (0u64, "436f756e742d30", "4e0bc5018beba4bf004cca59", "5ad590bb8baa577f8619db35a36311226a896e7342a6d836d8b7bcd2f20b6c7f9076ac232e3ab2523f39513434"),
+            (1, "436f756e742d31", "4e0bc5018beba4bf004cca58", "fa6f037b47fc21826b610172ca9637e82d6e5801eb31cbd3748271affd4ecb06646e0329cbdf3c3cd655b28e82"),
+            (2, "436f756e742d32", "4e0bc5018beba4bf004cca5b", "895cabfac50ce6c6eb02ffe6c048bf53b7f7be9a91fc559402cbc5b8dcaeb52b2ccc93e466c28fb55fed7a7fec"),
+            (4, "436f756e742d34", "4e0bc5018beba4bf004cca5d", "8787491ee8df99bc99a246c4b3216d3d57ab5076e18fa27133f520703bc70ec999dd36ce042e44f0c3169a6a8f"),
+            (255, "436f756e742d323535", "4e0bc5018beba4bf004ccaa6", "2ad71c85bf3f45c6eca301426289854b31448bcf8a8ccb1deef3ebd87f60848aa53c538c30a4dac71d619ee2cd"),
+            (256, "436f756e742d323536", "4e0bc5018beba4bf004ccb59", "10f179686aa2caec1758c8e554513f16472bd0a11e2a907dde0b212cbe87d74f367f8ffe5e41cd3e9962a6afb2"),
+        ];
+        for (seq, aad, nonce, ct) in encryptions {
+            assert_eq!(hex(&nonce_of(&sender.base_nonce, seq)), nonce, "the nonce of sequence number {seq}");
+            assert_eq!(hex(&aead_seal(&sender, seq, &unhex(aad), &pt).unwrap()), ct, "the ciphertext of sequence number {seq}");
+            assert_eq!(aead_open(&receiver, seq, &unhex(aad), &unhex(ct)).unwrap(), pt, "opening sequence number {seq}");
+            // Another sequence number, or other associated data, does not open it.
+            assert!(aead_open(&receiver, seq + 1, &unhex(aad), &unhex(ct)).is_err());
+            assert!(aead_open(&receiver, seq, b"Count-x", &unhex(ct)).is_err());
+        }
+        // A.3.1.2: the exported values (L = 32): Export(exporter_context, L)
+        // = LabeledExpand(exporter_secret, "sec", exporter_context, L).
+        let exports = [
+            ("", "5e9bc3d236e1911d95e65b576a8a86d478fb827e8bdfe77b741b289890490d4d"),
+            ("00", "6cff87658931bda83dc857e6353efe4987a201b849658d9b047aab4cf216e796"),
+            ("54657374436f6e74657874", "d8f1ea7942adbba7412c6d431c62d01371ea476b823eb697e1f6e6cae1dab85a"),
+        ];
+        for (context, value) in exports {
+            assert_eq!(hex(&labeled_expand(HPKE_SUITE, &sender.exporter_secret, b"sec", &unhex(context), 32)), value, "exported value for {context:?}");
+        }
+        // And the two calls a sign-in uses are those steps: sealed with no
+        // associated data at sequence number 0, the encapsulated key first.
+        let sealed = seal(&recipient.public_key(), &info, &pt, &ephemeral).unwrap();
+        assert_eq!(&sealed[..65], &enc[..]);
+        assert_eq!(sealed[65..], aead_seal(&sender, 0, b"", &pt).unwrap()[..]);
+        assert_eq!(open(&recipient, &info, &sealed).unwrap(), pt);
     }
 
     /// The vector of the design page: `cargo test -p clpsi vector -- --nocapture` prints it.

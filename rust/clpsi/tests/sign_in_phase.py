@@ -146,7 +146,9 @@ def c10_browser_sign_in(t, alice):
     check('p   the browser is on another computer, or this did not work: paste the response' in parts[1],
           'after a while the waiting screen offers the paste')
     check('That text is this account\'s signing key, sealed for this terminal. Paste it only here.' in parts[2]
-          and 'Anybody who asks you to send it to them is trying to take the account.' in parts[2] and seen['code'] in parts[2],
+          and 'Anybody who asks you to send it to them is trying to take the account.' in parts[2] and seen['code'] in parts[2]
+          and 'If a website, a message or a person gave you the link or the code, stop:' in parts[2]
+          and 'only a terminal you started yourself shows them.' in parts[2],
           'the paste screen says what the text is, where it belongs, and names the code the page asks for first')
     check(seen['code'] == seen['computed'], 'the code is the checksum of that link too')
     check('signed in as dora' in result.stderr and 'dora on' in dora.clpsi('whoami'),

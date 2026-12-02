@@ -294,7 +294,8 @@ only the key, the port and the nonce.
    code"), does the page show **the text to paste** (the same `b`), with the warning: *this
    text lets whoever has it act as `<account>` until its key is replaced; paste it only into
    the terminal that showed you the code; anybody who asks you to send it to them is trying
-   to take the account.* It is never shown up front.
+   to take the account. If a website, a message or a person gave you the link or the code,
+   stop: only a terminal you started yourself shows them.* It is never shown up front.
 
 **The record** is JSON, UTF-8, these members:
 
@@ -302,10 +303,16 @@ only the key, the port and the nonce.
 {"v":1,"chain":"<the network's chain id, hex>","account":"alice","keyType":"secp256k1","privateKey":"<WIF, or a PKCS #8 PEM document>","expires":<seconds since 1970>}
 ```
 
-`expires` should be a few minutes ahead. **The sealing** is HPKE (RFC 9180) in base mode with
-DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM (`kem_id` 0x0010, `kdf_id` 0x0001,
-`aead_id` 0x0002), all of it in WebCrypto: `info = "psibase cli-login v1" || N` (the 16
-bytes), no associated data, one message. What is sent is `enc || ciphertext || tag`: the
+`expires` should be a few minutes ahead. It limits how long a sealed record that was made but
+not delivered (a tab left open, a text copied and not pasted) can still sign a terminal in: a
+record past it is refused. The TERMINAL's clock judges it (the page's clock only wrote it), so
+a terminal whose clock is far off refuses good records or takes old ones: the terminal says
+"expired" in words, and the remedy is to start the sign-in again.
+
+**The sealing** is HPKE (RFC 9180) in base mode with the suite of the RFC's own appendix A.3:
+DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM (`kem_id` 0x0010, `kdf_id` 0x0001,
+`aead_id` 0x0001), all of it in WebCrypto: `info = "psibase cli-login v1" || N` (the 16
+bytes), no associated data, one message (sequence number 0). What is sent is `enc || ciphertext || tag`: the
 page's ephemeral public key (65 bytes, uncompressed), then the AES-GCM output with its 16-byte
 tag. A record sealed for another sign-in (another nonce) or another terminal does not open.
 
@@ -316,10 +323,14 @@ outside resource, `Cache-Control: no-store`:
 
 - a POST whose `n` is not this sign-in's nonce: 403, "This did not sign the terminal in. Look
   at the terminal…"; the terminal goes on waiting;
-- the first POST with the right nonce is THE delivery. The terminal opens it, checks the
-  version, the expiry, that `chain` is the network it is connected to, puts the key in its
-  vault (under a passphrase of the terminal's own, asked before the link is shown) and asks
-  the node for a sign-in signed with it, which is the check that the key is that account's.
+- the first POST with the right nonce is THE delivery. The terminal does not know beforehand
+  which account it will be given: it learns it from the record. It opens the record, checks
+  the version, the expiry, that `chain` is the network it is connected to, shows the account
+  and the key type it received, and asks the node for a sign-in signed with the key, which is
+  the check that the key is that account's key on chain. Only a key that passed is kept in
+  the vault; one that did not is put aside and signs nothing. (The vault's passphrase is
+  asked BEFORE the link is shown, so that a delivery never arrives with nowhere to go and the
+  tab can be answered with the real verdict without waiting for somebody to type.)
   Then the tab is answered: "The terminal is signed in as `<account>` on `<network>`. You can
   close this tab." (both from the record it unsealed, never from the request), or the same
   "did not sign the terminal in" page; the terminal says why in words (expired; another
@@ -330,20 +341,28 @@ outside resource, `Cache-Control: no-store`:
 short while (20 s) or when the wait ran out or the terminal could not listen, on a screen of
 its own that names the code and says what the text is (*this account's signing key, sealed
 for this terminal; paste it only here; anybody who asks you to send it to them is trying to
-take the account*). It is the same record with the same checks. Whichever comes first, the
+take the account; if a website, a message or a person gave you the link or the code, stop:
+only a terminal you started yourself shows them*). It is the same record with the same checks. Whichever comes first, the
 POST or the paste, is the one; the other then reaches nobody.
 
 **Afterwards.** The one-time key is gone with the screen. Taking the terminal's access back is
 replacing the account's active key in the browser; the terminal then says "this account's key
 was replaced; sign in again".
 
-**Test vector** (`rust/clpsi/tests/cli-login-vector.txt`). RFC 9180 prints no vector for this
-exact suite (its P-256 vectors use AES-128-GCM or HKDF-SHA512), so the check is two
-implementations written apart from the RFC's text that must agree byte for byte: the Python
-stand-in (standard library only; its AES-GCM passes the GCM specification's AES-256 test
-cases 13 and 14) made the vector, and a test holds clpsi's Rust to the same bytes:
+**Conformance and the test vector.** The suite is one RFC 9180 prints test vectors for
+(Appendix A.3.1, "DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM", base mode). clpsi's
+HPKE is written out over P-256, HMAC-SHA-256 and AES-GCM, and a unit test
+(`hpke_is_rfc_9180s_by_its_appendix_a_3_1` in `rust/clpsi/src/handoff.rs`) holds every step to
+the published numbers: DeriveKeyPair for both key pairs, the encapsulated key and the shared
+secret from both sides, the key schedule (context, secret, key, base nonce, exporter secret),
+the encryptions with sequence numbers 0, 1, 2, 4, 255 and 256 with their associated data, and
+the exported values. The Python stand-in checks itself against the same appendix
+(`cli_login_page.py --rfc`). The page's JavaScript should be held to the appendix the same
+way, and then to this vector of the sign-in itself (`rust/clpsi/tests/cli-login-vector.txt`,
+printed by `cli_login_page.py --vector`; a test holds clpsi's Rust to the same bytes):
 
 ```
+suite     DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, base mode (0x0010 / 0x0001 / 0x0001)
 recipient (one-time) private key  1111111111111111111111111111111111111111111111111111111111111111
 k    BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q
 n    AAECAwQFBgcICQoLDA0ODw          (nonce 000102030405060708090a0b0c0d0e0f)
@@ -352,17 +371,19 @@ code TGW9-U6SL
 info 7073696261736520636c692d6c6f67696e207631000102030405060708090a0b0c0d0e0f
 ephemeral private key             2222222222222222222222222222222222222222222222222222222222222222
 plaintext {"v":1,"chain":"c0ffee","account":"alice","keyType":"secp256k1","privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000}
-b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoUOFl94VW
-     Q9jXgP69o6-cHgXvQMs8VXkgtv6lBWqJpXdZgBO90u8ihuPGUJf9KpZ2h0eC2Xqso-HQ2szxomiHPF33wJZp1o8Xe8FwxL8u
-     goso3lQyyu2MEq74V7T_wwFtRlA2Z-cSDTyL9-RuY6PMNT5D0RvK4k-yEJHaRaU8LHwB2rnk2R7U-6He4Wq3t9JxeP_axbZI
-     IfN8455I_-TtIEGYXJ4xB6xH9h      (one line; the ephemeral key is random in use)
+b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoUqRFYOhzeA
+     1OIvtnhflq2JBn7SoEOKZX38q6mQR7doV5TRcbwPBnyNG4_MkcYmoOeOA9hMlNq1vlIjS9SP-f9kOtSInqMzz4kje7f2fBSj
+     GqHhAlPWsPU70MaEqR0Is5qsHOkUwL0aJymkRxXM10EZ793qDtRAbZsL1fOMbWDolnGD7h7fsPGya5cwu6xKnr8kdK2e-KPN
+     PrET888eI1mfgf3zhIXswLLF
+     (one line; `sealed` in the file is the same bytes in hex; the ephemeral key is random in use)
 ```
 
 **Tools for the page's tests.**
 
 - `rust/clpsi/tests/cli_login_page.py`: the page's part with Python's standard library only
   (P-256, HKDF, AES-GCM, the code, the POST): a reference to compare JavaScript against, and
-  the stand-in `wallet_test.py` uses.
+  the stand-in `wallet_test.py` uses. `--rfc` checks it against RFC 9180's appendix A.3.1;
+  `--vector` prints the vector above.
 - `CLPSI_TEST_SIGN_IN=1 clpsi sign-in --test-key <file> --port <n> [--nonce <N>] [--chain <id>]
   [--root <host>] --json`: the REAL listener and unsealing with a GIVEN one-time key (a PKCS #8
   PEM file or 64 hex digits) and port. It prints one JSON line with the link and the code,
@@ -370,23 +391,43 @@ b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9U
   private key, `expires`) or why it was refused; it answers the tab as the real one does. It
   touches no vault and no node, and refuses to run without the environment variable.
 
-**What this does and does not defend against.**
+**What this does and does not defend against** (written for a reader who is not a
+cryptographer; the first item is the one that matters most).
 
-- *Somebody remote sends a user the link and the code.* The delivery goes to the USER's own
-  `127.0.0.1`, where the attacker does not listen: he gets nothing. That is what the loopback
-  is for.
-- *The code* catches a typo and a link whose key, nonce or port was altered on the way, and
-  makes the user pair this tab with this terminal on purpose. It is NOT a secret: anyone who
-  has the link can compute it.
-- *The paste.* Somebody who starts a sign-in himself and talks a user into typing his code
-  and sending him the text has the account's key. Nothing cryptographic stops that; the
-  wording on both sides is the defence, which is why the text is shown only after the
-  loopback failed, only after the account's name and the code were typed, and with the
-  warning; and why the terminal says where a text goes before it shows any link.
+- *The danger that remains: somebody talks a user into pasting the text to them.* An attacker
+  starts a sign-in on HIS OWN terminal. He shows the victim a link to the REAL page (the
+  address is genuine, which is what makes it convincing) carrying the attacker's public key
+  and any port, tells them the matching code, and asks them to "send back the text the page
+  shows". Nothing listens on the victim's own machine, so the page's delivery goes nowhere and
+  the page offers the code box. If the victim types the code, approves with the passkey and
+  sends the text, the attacker's terminal opens it: he holds the account's signing key and can
+  act as the account until the key is replaced.
+  **No property of the code prevents this.** Whoever made the link also knows its code,
+  whether the code is a checksum (as here) or a secret mixed into the encryption: the
+  attacker is the legitimate other end of that sign-in. What stands in the way is only what
+  the two screens SAY, which is why the wording is part of this specification and not
+  decoration: the terminal says, before it shows any link, that a text is pasted HERE and
+  nowhere else; the page shows the text only after the delivery failed, only after the
+  account's name and the code were typed, and with the warning that names the scenario (*if a
+  website, a message or a person gave you the link or the code, stop: only a terminal you
+  started yourself shows them*).
+  What would remove the risk and not only warn of it: having no paste at all (then a terminal
+  on another machine than the browser needs a key file); or accounts with several keys, where
+  the TERMINAL makes its own key and the browser merely approves its public half: then no
+  secret is ever shown to the user, and there is nothing to be talked out of.
+- *Somebody remote sends a user the link and the code, and the user does NOT paste anything.*
+  The page delivers to the user's own computer (`127.0.0.1`), where the attacker is not
+  listening: he gets nothing. That is what delivering to the same machine is for.
+- *What the code is.* A checksum of the link: it catches a typing mistake and a link whose
+  key, nonce or port was changed on the way, and it makes the user consciously pair this
+  browser tab with this terminal. It is NOT a secret: anyone who has the link can compute it.
 - *A program already running as the user on the same machine* can read the terminal's files
-  and memory, or listen first: it is not stopped, here or by any sign-in.
-- *A record replayed or meant for elsewhere:* the nonce is in the sealing's `info`, the chain
-  id and the expiry are in the record, and the node decides whether the key is the account's.
+  and memory, or listen on the port first: it is not stopped, here or by any sign-in.
+- *An old or misdirected record.* The nonce is part of the sealing (`info`), so a record made
+  for another sign-in does not open; the chain id and the expiry are inside the record (the
+  terminal's clock judges the expiry); and the node decides whether the key is the account's
+  before anything is kept. The terminal is not told beforehand which account to expect: it
+  shows the one it was given.
 
 ## While legacy plugins exist
 
