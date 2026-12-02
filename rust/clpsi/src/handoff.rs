@@ -344,21 +344,48 @@ pub struct Listener {
     stop: mpsc::Sender<()>,
 }
 
+/// The page the browser's new tab shows. It is whole in itself: no script, no
+/// file fetched, and the reply's policy allows nothing but its own style.
 fn html(title: &str, text: &str) -> String {
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let good = title == "Signed in";
+    let mark = if good {
+        "<path d=\"M7 12.5l3.2 3.2L17 9\"/>"
+    } else {
+        "<path d=\"M12 7v6\"/><path d=\"M12 16.5v.5\"/>"
+    };
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{}</title></head>\
-         <body style=\"font-family: sans-serif; margin: 3em\"><h1>{}</h1><p>{}</p></body></html>",
-        escape(title),
-        escape(title),
-        escape(text)
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <meta name=\"color-scheme\" content=\"light dark\"><title>{title} · psibase</title><style>\
+         :root{{--bg:#f6f7f9;--card:#fff;--ink:#16181d;--soft:#5b6270;--line:#e3e6eb;--mark:{light}}}\
+         @media(prefers-color-scheme:dark){{:root{{--bg:#0f1115;--card:#181b21;--ink:#eceef2;--soft:#9aa3b2;--line:#272b33;--mark:{dark}}}}}\
+         *{{box-sizing:border-box}}\
+         body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--ink);\
+         font:16px/1.5 system-ui,-apple-system,\"Segoe UI\",sans-serif}}\
+         main{{width:100%;max-width:26rem;padding:40px 32px 28px;text-align:center;background:var(--card);\
+         border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,.06)}}\
+         svg{{width:56px;height:56px;fill:none;stroke:var(--mark);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}}\
+         h1{{margin:16px 0 8px;font-size:1.5rem;font-weight:650;letter-spacing:-.01em}}\
+         p{{margin:0;color:var(--soft)}}\
+         footer{{margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font-size:.8rem;color:var(--soft)}}\
+         code{{font:inherit;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}\
+         </style></head><body><main>\
+         <svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/>{mark}</svg>\
+         <h1>{title}</h1><p>{text}</p>\
+         <footer>This page came from <code>clpsi</code>, running in your terminal on this computer.</footer>\
+         </main></body></html>",
+        title = escape(title),
+        text = escape(text),
+        light = if good { "#1a8f5c" } else { "#c2410c" },
+        dark = if good { "#4cc38a" } else { "#fb923c" },
     )
 }
 
 fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.flush();
