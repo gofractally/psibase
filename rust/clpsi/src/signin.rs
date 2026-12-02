@@ -107,6 +107,9 @@ pub struct SignIn {
     pub attempt: Option<Attempt>,
     /// The network as the frame names it, and its id.
     network: String,
+    /// The root the sign-in page's link names: the network's host, with
+    /// the node's port where its address has one.
+    root: String,
     chain: String,
     /// The browser's tab that waits to be told how its delivery went.
     verdict: Option<mpsc::Sender<std::result::Result<(String, String), String>>>,
@@ -133,14 +136,26 @@ impl SignIn {
             message: String::new(),
             attempt: None,
             network: String::new(),
+            root: String::new(),
             chain: String::new(),
             verdict: None,
         }
     }
 
     /// Which network this terminal is connected to: its name, and its id.
+    /// `root`: the network's root as a browser names it (with the port,
+    /// where the node's address has one): what the sign-in page's link is
+    /// built on.
+    pub fn at(mut self, root: &str) -> SignIn {
+        self.root = root.to_string();
+        self
+    }
+
     pub fn on(mut self, network: &str, chain: &str) -> SignIn {
         self.network = network.to_string();
+        if self.root.is_empty() {
+            self.root = network.to_string();
+        }
         self.chain = chain.to_string();
         self
     }
@@ -192,7 +207,7 @@ impl SignIn {
                 return;
             }
         };
-        let link = offer.link(&self.network);
+        let link = offer.link(&self.root);
         if let Ok(path) = std::env::var("CLPSI_SIGNIN_LINK_FILE") {
             // For whoever cannot read the screen (a test's stand-in page).
             let _ = std::fs::write(&path, format!("{link}\n{}\n", offer.code()));
