@@ -12,9 +12,10 @@ fixture's throwaway seeds. No Ethereum node, no Ethereum key.
 What goes through the client plugin (`clpsi call`, `clpsi session`, the
 headless terminal) and what does not is said in each phase:
 
-  E0  the node's proof watchdog: with psinode's default (200 ms) a
-      transaction carrying an Ethereum proof is refused; the refusal is
-      printed. The node is then started again with --proof-timeout-ms.
+  E0  the node's proof watchdog: what psinode's DEFAULT (200 ms) does with a
+      transaction that carries an Ethereum proof, printed with the time it
+      took: a bootstrap proof, and a finality update with its BLS signature.
+      (Both are applied on this engine: the test needs no --proof-timeout-ms.)
   E1  summary and card: a bridge that is not set up says so; set up, the
       vault, the chain, the fees, the three signers; as of a block
   E2  the deposit is DESCRIBED for the user's own Ethereum wallet: to, value,
@@ -45,7 +46,15 @@ Environment (defaults in brackets):
   BRIDGE_DEV     a directory with ethbridge/client-plugin.wasm and cli.view.wasm   [/tmp/bridge-dev]
   CLPSI_PORT     [8763] (and the next one, plain HTTP on loopback, for the tools)
   CLPSI_CHAIN    [/tmp/bridge-chain]
-  BRIDGE_PROOF_MS  the node's proof watchdog for the run   [60000]
+  BRIDGE_PROOF_MS  a proof watchdog other than psinode's default (200), if a
+                 slower engine needs one   [unset]
+
+REAL here: psinode and the packages; the EVM receipts and account proofs
+(recorded once from a local EVM); verify-eth's checks, the BLS signature
+included; the three signing daemons; clpsi, its broker and its vault.
+SYNTHETIC: the beacon committee (a test key, 512 times) and its slots; and
+there is no Ethereum node, so nothing is broadcast: the batch's completion is
+the fixture's recorded receipt.
 
 --keep leaves the node running when the script ends.
 """
@@ -73,7 +82,7 @@ PORT = int(w.PORT)
 HTTP_PORT = PORT + 1
 TARGET = os.environ.get('BRIDGE_TARGET', HOME + '/psibase-bridges-target')
 DEV = os.environ.get('BRIDGE_DEV', '/tmp/bridge-dev')
-PROOF_MS = os.environ.get('BRIDGE_PROOF_MS', '60000')
+PROOF_MS = os.environ.get('BRIDGE_PROOF_MS')
 HOST = subprocess.check_output(['rustc', '-vV'], text=True).split('host: ')[1].splitlines()[0]
 TOOLS = TARGET + '/tools/' + HOST + '/debug'
 RELAYER = TOOLS + '/ethbridge-relayer'
@@ -525,12 +534,12 @@ def main():
                    'forks': [{'epoch': 0, 'version': '05000000', 'electra': True}]}
         for name in PROVIDERS + ['treasury', 'publisher']:
             account(name)
-        # The plain HTTP listener the tools use, with the node's default watchdog.
-        start_node(None)
+        # Started again with the plain HTTP listener the tools use (and the
+        # node's default proof watchdog, unless BRIDGE_PROOF_MS says another).
+        start_node(PROOF_MS)
         init, proof, error, updated = e0_watchdog(network)
         if '--watchdog-only' in sys.argv:
             return
-        start_node(PROOF_MS)
         alice = Alice('alice')
         alice.create()
         e1_summary(alice, initialized=False)

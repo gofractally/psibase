@@ -17,13 +17,14 @@ It is a plain wasm module for `wasm32-unknown-unknown` with no dependency on
 the chain's crates (an action's arguments are packed by hand), and a cargo
 workspace of its own.
 
-## It needs the query service's GraphQL
+## What it reads
 
-A host sends a plugin's reads to `POST /graphql` of the plugin's own service.
-The ETH bridge's query service on head answers REST only; the GraphQL this
-plugin asks is the candidate branch `claude/ethbridge-query-graphql`
-(`../query-service/src/graphql.rs`). On a chain without it every read fails
-and the summary says `stale`, with the node's word.
+A host sends a plugin's reads to `POST /graphql` of the plugin's own service:
+the ETH bridge's query service answers them (`../query-service/src/graphql.rs`:
+every list a connection, at most 100 rows, no counts; `owner` reads that
+account's own stretch of the index). On a chain whose `EthBridge` package is
+older than that every read fails and the summary says `stale`, with the
+node's word.
 
 ## It is not live, and why
 

@@ -907,6 +907,16 @@ tests):
   the query service's GraphQL (`claude/exchange-query-entry`, a candidate, not on head). The
   commands follow the service's port to `tokens2`.
 
+- The ETH bridge (`packages/user/EthBridge/client-plugin`, `cli-view`; tested against a node by
+  `rust/clpsi/tests/bridge_test.py`, not in ctest): the bridge's state, deposits, withdrawals
+  and batches as connections read at a block, cancel / make a batch / gather, and the three
+  transactions that happen on Ethereum DESCRIBED (to, value, data, a command line) for the
+  user's own Ethereum wallet: a plugin has no network and holds no Ethereum key. It is NOT
+  live: `ethbridge`, `ethrelay` and `signhash` emit no event (a gap in the services; the events
+  come with the bridge's move to tokens2). Not built: asking for a withdrawal (it moves
+  tokens of the legacy ledger), and proofs (a client plugin cannot attach evidence, a verify
+  service's claim and its proof, to a transaction yet).
+
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
 `end_presentation`. Written and not wired to anything: the view API for a web page

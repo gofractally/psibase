@@ -52,6 +52,12 @@ objective admission. This layout permits independent parallel preverification.
 It does not implement a parallel scheduler or the planned faster Mac engine;
 the existing block replay path still has a concurrency TODO.
 
+(Measured on 2 December 2026 with psinode of `bytemaster/head` on an arm64 Mac,
+by `rust/clpsi/tests/bridge_test.py`, phase E0: a bootstrap proof and a finality
+update with its 512-key BLS sync-committee signature are both APPLIED under the
+DEFAULT 200 ms proof watchdog. The "old arm64 interpreter" and the 15 seconds
+below describe an earlier engine; `--proof-timeout-ms` is not needed here.)
+
 The current node's default proof-admission watchdog is **200 ms**, separate
 from the default **196 ms** objective block budget. The old arm64 interpreter
 exceeds that proof watchdog. Production admission on the intended new engine
@@ -233,3 +239,14 @@ reviewed bootstrap/fork configuration, independent provider operations, browser
 wallet E2E qualification, a keeper/recovery policy, and an independent audit of
 both the vault and proof/state binding. The implementation does not claim those
 remaining deployment steps have been completed.
+
+## The client plugin and the terminal view
+
+`client-plugin/` is the bridge's `/client-plugin.wasm` and `cli-view/` its
+`/cli.view.wasm` for `clpsi` (`doc/src/specifications/app-architecture/client-plugins.md`):
+the bridge's state, the user's deposits and withdrawals, batches and their
+signatures, cancel / make a batch / gather, and the three Ethereum
+transactions described for the user's own Ethereum wallet (never sent from
+here). `client-plugin/README.md` has the table of every action and where it
+is, and what is not built (asking for a withdrawal, proofs). Tested against a
+node by `rust/clpsi/tests/bridge_test.py`.
