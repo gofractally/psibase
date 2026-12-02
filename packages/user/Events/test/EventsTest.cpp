@@ -1,6 +1,8 @@
 #include <services/user/Events.hpp>
 #include <services/user/REvents.hpp>
 
+#include <algorithm>
+#include <functional>
 #include <iomanip>
 #include <services/system/HttpServer.hpp>
 #include <services/system/Transact.hpp>
@@ -383,6 +385,48 @@ namespace
    }
 }  // namespace
 
+// An integer bound on a real column is compared exactly, as SQLite compares
+// them: 2^53 is below 2^53 + 1, though no double is 2^53 + 1. An indexed
+// query (d is indexed) answers what the same query answers without the index.
+TEST_CASE("events: an integer bound on an indexed real column is exact")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+   expect(testService.to<Events>()
+              .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"testevent"}, 1)
+              .trace());
+   const double below = 9007199254740992.0;   // 2^53
+   const double above = 9007199254740994.0;   // the next double
+   const double top   = 9223372036854775808.0;  // 2^63, above every integer
+   expect(testService.to<TestService>().send(1, 1.5, std::vector{1}, "a").trace());
+   expect(testService.to<TestService>().send(2, below, std::vector{2}, "b").trace());
+   expect(testService.to<TestService>().send(3, above, std::vector{3}, "c").trace());
+   expect(testService.to<TestService>().send(4, top, std::vector{4}, "d").trace());
+   const std::string from = R"""(SELECT i FROM "history.test-svc.testevent" WHERE )""";
+   const auto        ints = [&](const std::string& where)
+   {
+      std::vector<int> out;
+      for (const auto& row : query<TestEventInt>(chain, from + where + " ORDER BY d"))
+         out.push_back(row.i);
+      return out;
+   };
+   using V = std::vector<int>;
+   CHECK(ints("d < 9007199254740993") == V{1, 2});
+   CHECK(ints("d <= 9007199254740993") == V{1, 2});
+   CHECK(ints("d > 9007199254740993") == V{3, 4});
+   CHECK(ints("d >= 9007199254740993") == V{3, 4});
+   CHECK(ints("d = 9007199254740993") == V{});
+   CHECK(ints("d < 9007199254740992") == V{1});
+   CHECK(ints("d <= 9007199254740992") == V{1, 2});
+   CHECK(ints("d = 9007199254740992") == V{2});
+   // The largest integer is below 2^63
+   CHECK(ints("d < 9223372036854775807") == V{1, 2, 3});
+   CHECK(ints("d <= 9223372036854775807") == V{1, 2, 3});
+   CHECK(ints("d > 9223372036854775807") == V{4});
+   CHECK(ints("d >= 9223372036854775807") == V{4});
+}
+
 TEST_CASE("events: a wallet's history query comes to the rows it returns, not to the table")
 {
    DefaultTestChain chain;
@@ -463,6 +507,31 @@ TEST_CASE("events: a wallet's history query comes to the rows it returns, not to
       REQUIRE(got.rows.size() == 10);
       CHECK(memos(got) == std::vector<std::string>(all.begin(), all.begin() + 10));
       CHECK(got.visited <= 10);
+      // A bound that is no row number: ROWID < 2.5 is ROWID < 3
+      {
+         const auto third = std::to_string(got.rows[2].rowid);
+         const auto upTo  = [&](const std::string& bound)
+         {
+            auto some = ask(chain, cols + "any_account = 'alice' AND ROWID " + bound +
+                                       " ORDER BY ROWID ASC LIMIT 10");
+            INFO(some.body);
+            REQUIRE(some.status == HttpStatus::ok);
+            return memos(some);
+         };
+         const std::vector<std::string> three(all.begin(), all.begin() + 3);
+         const std::vector<std::string> two(all.begin(), all.begin() + 2);
+         CHECK(upTo("< " + third + ".5") == three);
+         CHECK(upTo("<= " + third + ".5") == three);
+         CHECK(upTo("< " + third + ".0") == two);
+         CHECK(upTo("<= " + third + ".0") == three);
+         CHECK(upTo("< " + third) == two);
+         CHECK(upTo("= " + third + ".5").empty());
+         CHECK(upTo("= " + third + ".0") == std::vector<std::string>{all[2]});
+         CHECK(upTo(">= " + third + ".5") == std::vector<std::string>(all.begin() + 3, all.begin() + 13));
+         CHECK(upTo("> " + third + ".5") == std::vector<std::string>(all.begin() + 3, all.begin() + 13));
+         CHECK(upTo("< 1e30") == std::vector<std::string>(all.begin(), all.begin() + 10));
+         CHECK(upTo("> 1e30").empty());
+      }
       auto next = ask(chain, cols + "any_account = 'alice' AND ROWID > " +
                                  std::to_string(got.rows.back().rowid) + " ORDER BY ROWID ASC LIMIT 10");
       INFO(next.body);
@@ -556,5 +625,201 @@ TEST_CASE("events: a wallet's history query comes to the rows it returns, not to
       CHECK(got.status != HttpStatus::ok);
       CHECK(got.body.find("would read the whole table") != std::string::npos);
       CHECK(got.body.find("any_account") != std::string::npos);
+   }
+}
+
+// What a query asks is what it is answered, whatever values it asks with
+// (gofractally/psibase#2342): a bound on the row number that is not a whole
+// number, or not a number, admits the rows SQL says it admits; and an
+// account is asked for by its name, so that NULL, a number, the empty text
+// and a text that is no name are in no row, though rows there are that
+// name nobody in a column (account zero: what is minted comes from nowhere).
+namespace
+{
+   struct Bound
+   {
+      std::string                        sql;   // what follows "ROWID "
+      std::function<bool(std::uint64_t)> keep;  // of a row's number
+   };
+   // The bounds around the row `at`, and the ones that are no number
+   std::vector<Bound> bounds(std::uint64_t at)
+   {
+      const auto whole = std::to_string(at);
+      const auto above = whole + ".5";
+      const auto below = std::to_string(at - 1) + ".5";
+      const auto all   = [](std::uint64_t) { return true; };
+      const auto none  = [](std::uint64_t) { return false; };
+      return {
+          {"< " + whole, [=](auto id) { return id < at; }},
+          {"<= " + whole, [=](auto id) { return id <= at; }},
+          {"> " + whole, [=](auto id) { return id > at; }},
+          {">= " + whole, [=](auto id) { return id >= at; }},
+          {"= " + whole, [=](auto id) { return id == at; }},
+          // not a whole number
+          {"< " + above, [=](auto id) { return id <= at; }},
+          {"<= " + above, [=](auto id) { return id <= at; }},
+          {"> " + above, [=](auto id) { return id > at; }},
+          {">= " + above, [=](auto id) { return id > at; }},
+          {"= " + above, none},
+          {"< " + below, [=](auto id) { return id < at; }},
+          {"<= " + below, [=](auto id) { return id < at; }},
+          {"> " + below, [=](auto id) { return id >= at; }},
+          {">= " + below, [=](auto id) { return id >= at; }},
+          // a whole number written as a real, and as text
+          {"< " + whole + ".0", [=](auto id) { return id < at; }},
+          {">= " + whole + ".0", [=](auto id) { return id >= at; }},
+          {"= " + whole + ".0", [=](auto id) { return id == at; }},
+          {"<= '" + whole + "'", [=](auto id) { return id <= at; }},
+          {"> '" + above + "'", [=](auto id) { return id > at; }},
+          // beyond every row number
+          {"< 1e30", all},
+          {"<= 1e30", all},
+          {"> 1e30", none},
+          {">= 1e30", none},
+          {"= 1e30", none},
+          {"< -1e30", none},
+          {"> -1e30", all},
+          {"< 9223372036854775807", all},
+          {"> 9223372036854775807", none},
+          {"< -1", none},
+          {"> -1", all},
+          {">= -0.5", all},
+          {"< 0.5", none},
+          {"< 0", none},
+          // NULL: no comparison with it holds
+          {"< NULL", none},
+          {"<= NULL", none},
+          {"> NULL", none},
+          {">= NULL", none},
+          {"= NULL", none},
+          // a text that is no number, and a blob, come after every number
+          {"< 'abc'", all},
+          {"<= 'abc'", all},
+          {"> 'abc'", none},
+          {">= 'abc'", none},
+          {"= 'abc'", none},
+          {"< x'00'", all},
+          {"> x'00'", none},
+      };
+   }
+   // `where` asked with every bound, both orders: the rows of `rows` (in
+   // row order) that the bound admits
+   void checkBounds(TestChain&                      chain,
+                    const std::string&              where,
+                    const std::vector<ActivityOut>& rows,
+                    std::uint64_t                   at)
+   {
+      for (const auto& bound : bounds(at))
+         for (bool descending : {false, true})
+         {
+            std::vector<std::uint64_t> want;
+            for (const auto& row : rows)
+               if (bound.keep(row.rowid))
+                  want.push_back(row.rowid);
+            if (descending)
+               std::ranges::reverse(want);
+            auto got = ask(chain, where + " AND ROWID " + bound.sql + " ORDER BY ROWID " +
+                                      (descending ? "DESC" : "ASC"));
+            INFO(where << " AND ROWID " << bound.sql << (descending ? " DESC" : " ASC") << ": "
+                       << got.body);
+            REQUIRE(got.status == HttpStatus::ok);
+            std::vector<std::uint64_t> ids;
+            for (const auto& row : got.rows)
+               ids.push_back(row.rowid);
+            CHECK(ids == want);
+            // sought, not filtered: the rows it returns are the rows read
+            CHECK(got.visited == want.size());
+         }
+   }
+}  // namespace
+
+TEST_CASE("events: a query is answered as SQL says, whatever its values are")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+   expect(testService.to<Events>()
+              .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"account"}, 0)
+              .trace());
+   // Rows that name alice, bob, and nobody (account zero)
+   const AccountNumber nobody{};
+   const AccountNumber alice{"alice"};
+   const AccountNumber bob{"bob"};
+   for (auto who : {alice, nobody, alice, bob, alice, nobody, alice, alice, bob, nobody, alice})
+      expect(testService.to<TestService>().sendAccount(who).trace());
+   chain.finishBlock();
+
+   const std::string cols = R"(SELECT ROWID AS rowid, a AS memo FROM "history.test-svc.account" WHERE )";
+   const std::string order = " ORDER BY ROWID";
+   auto              all   = ask(chain, cols + "ROWID >= 0" + order);
+   REQUIRE(all.status == HttpStatus::ok);
+   REQUIRE(all.rows.size() == 11);
+   std::vector<ActivityOut> ofAlice, ofNobody;
+   for (const auto& row : all.rows)
+   {
+      if (row.memo == "alice")
+         ofAlice.push_back(row);
+      if (row.memo == "")
+         ofNobody.push_back(row);
+   }
+   REQUIRE(ofAlice.size() == 6);
+   REQUIRE(ofNobody.size() == 3);
+
+   // ---- an account is asked for by its name ----
+   {
+      auto got = ask(chain, cols + "any_account = 'alice'" + order);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows == ofAlice);
+      CHECK(got.visited == 6);
+   }
+   // NULL equals nothing; a number is no name; nor is the empty text, nor
+   // a text that is not a name: no row, and none read
+   for (const char* value :
+        {"NULL", "0", "0.0", "''", "'Not A Name'", "'ALICE'", "x'00'", "x''", "5", "-1"})
+   {
+      auto got = ask(chain, cols + "any_account = " + value + order);
+      INFO("any_account = " << value << ": " << got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows.empty());
+      CHECK(got.visited == 0);
+   }
+   // One column by equality. NULL equals nothing, and a text that is no
+   // name is no account's: none, and none read.
+   for (const char* value : {"NULL", "'Not A Name'", "'ALICE'", "0", "0.0", "-1"})
+   {
+      auto got = ask(chain, cols + "a = " + value + order);
+      INFO("a = " << value << ": " << got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows.empty());
+      CHECK(got.visited == 0);
+   }
+   {
+      auto got = ask(chain, cols + "a = 'alice'" + order);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows == ofAlice);
+      CHECK(got.visited == 6);
+      // The column's text in a row that names nobody is the empty text,
+      // and that is what the empty text equals: a column's own value
+      auto empty = ask(chain, cols + "a = ''" + order);
+      REQUIRE(empty.status == HttpStatus::ok);
+      CHECK(empty.rows == ofNobody);
+      CHECK(empty.visited == 3);
+   }
+
+   // ---- bounds on the row number ----
+   // the rows that name an account (the indexes, merged)
+   checkBounds(chain, cols + "any_account = 'alice'", ofAlice, ofAlice[2].rowid);
+   checkBounds(chain, cols + "any_account = 'alice'", ofAlice, ofAlice[2].rowid + 1);
+   // the rows themselves
+   checkBounds(chain, cols + "a IS NOT NULL", all.rows, all.rows[4].rowid);
+   // Two bounds, neither a whole number
+   {
+      auto got = ask(chain, cols + "any_account = 'alice' AND ROWID > " +
+                                std::to_string(ofAlice[0].rowid) + ".5 AND ROWID < " +
+                                std::to_string(ofAlice[4].rowid) + ".5 ORDER BY ROWID DESC");
+      INFO(got.body);
+      REQUIRE(got.status == HttpStatus::ok);
+      CHECK(got.rows == std::vector<ActivityOut>{ofAlice[4], ofAlice[3], ofAlice[2], ofAlice[1]});
+      CHECK(got.visited == 4);
    }
 }

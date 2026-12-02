@@ -184,6 +184,16 @@ target_include_directories(NativeAotCacheTests PRIVATE ../include)
 target_compile_definitions(NativeAotCacheTests PRIVATE PSIBASE_NATIVE_AOT_CACHE_TEST_IO)
 target_link_libraries(NativeAotCacheTests PRIVATE Threads::Threads)
 add_test(NAME NativeAotCacheTests COMMAND NativeAotCacheTests)
+
+# The events reader's conversions of a bound of one numeric type into the
+# keys of a column of another (packages/user/Events/src/numericBounds.hpp),
+# against exact arithmetic. The header depends on nothing; the reader itself
+# is a service (wasm).
+set(EVENTS_SERVICE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/user/Events)
+add_executable(EventsNumericBoundsTests ${EVENTS_SERVICE_DIR}/test/numericBoundsTest.cpp)
+target_include_directories(EventsNumericBoundsTests PRIVATE ${EVENTS_SERVICE_DIR}/src)
+set_target_properties(EventsNumericBoundsTests PROPERTIES CXX_STANDARD 20)
+add_test(NAME EventsNumericBoundsTests COMMAND EventsNumericBoundsTests)
 set_tests_properties(NativeAotCacheTests PROPERTIES TIMEOUT 30 PROCESSORS 2)
 
 add_executable(NativeAotDatabaseTests NativeAotDatabaseTests.cpp)
