@@ -6,7 +6,9 @@ import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NO_ARGUMENTS, accountNumber, actionsOf, packSignedTransaction, packTransaction, packTransfer, transactionOfSigned } from "./host/transaction";
+import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
+import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -617,18 +619,38 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "holdings", params: [] });
         const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b")])).then(() => order.push("second submit done"));
         const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]).then(() => order.push("preload done"));
+        const json = supervisor.getJson(ORIGIN, "id-3", { service: "tokens2", plugin: "plugin" }).then(() => order.push("getJson done"));
         expect(await settled(legacy)).toBe(false);
         expect(await settled(two)).toBe(false);
         expect(await settled(preload)).toBe(false);
+        expect(await settled(json)).toBe(false);
         // Nothing of theirs has reached a plugin, and nothing was pushed.
         expect(order).toEqual([]);
         expect(calls.length).toBe(before);
         expect(pushed).toEqual([]);
         first.resolve(SIGNED);
-        await Promise.all([one, legacy, two, preload]);
-        expect(order).toEqual(["first submit done", "legacy call runs", "second submit done", "preload done"]);
+        await Promise.all([one, legacy, two, preload, json]);
+        expect(order).toEqual(["first submit done", "legacy call runs", "second submit done", "preload done", "getJson done"]);
         // Two transactions, each its own, in the order they were asked for.
         expect(pushed.map((p) => actionsOf(transactionOfSigned(p)).map((a) => a.method))).toEqual([[methodNumber("a")], [methodNumber("b")]]);
+    });
+
+    it("NO QUEUE WITHOUT A HOST TRANSACTION: a preload issued while a legacy call runs is not held behind it (as before)", async () => {
+        const { supervisor } = signingSupervisor("alice");
+        vi.spyOn(supervisor as unknown as { replyToParent: () => void }, "replyToParent").mockImplementation(() => undefined);
+        const running = deferred<void>();
+        vi.spyOn(supervisor as unknown as { lockedEntry: () => Promise<void> }, "lockedEntry").mockImplementation(() => running.promise);
+        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "holdings", params: [] });
+        expect(await settled(legacy)).toBe(false);
+        expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
+        const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]);
+        const json = supervisor.getJson(ORIGIN, "id-3", { service: "tokens2", plugin: "plugin" });
+        // Both are over while the legacy call is still running.
+        expect(await settled(preload)).toBe(true);
+        expect(await settled(json)).toBe(true);
+        expect(await settled(legacy)).toBe(false);
+        running.resolve();
+        await legacy;
     });
 
     it("QUEUE: the same when the first submit FAILS at the vault: what waited runs after it, and is not harmed by it", async () => {
@@ -672,5 +694,204 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(vault.noteLocked).not.toHaveBeenCalled();
         expect(signatures).toEqual([]);
         expect(pushed).toEqual([]);
+    });
+
+    it("QUEUE: the turns that ask who is signed in, the feed's turn and the turn before fetching ahead, issued while the vault is asked, run only after the submit", async () => {
+        const { supervisor, calls } = signingSupervisor("alice");
+        const first = deferred<typeof SIGNED>();
+        vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
+        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a")]));
+        await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
+        const before = calls.length;
+        const s = supervisor as unknown as {
+            signedIn(origin: string): Promise<boolean>;
+            asPage(origin: string, app: string | undefined, run: (turn: { user?: string }) => unknown): Promise<unknown>;
+        };
+        const turns = [
+            supervisor.hostIdentity(ORIGIN),
+            supervisor.ownEventsIdentity(ORIGIN).catch(() => undefined),
+            s.signedIn(ORIGIN).catch(() => undefined),
+            s.asPage(ORIGIN, undefined, (turn) => turn.user).catch(() => undefined),
+        ];
+        for (const turn of turns) expect(await settled(turn)).toBe(false);
+        // None of them has asked a plugin anything.
+        expect(calls.length).toBe(before);
+        first.resolve(SIGNED);
+        await one;
+        await Promise.all(turns);
+        expect(calls.length).toBeGreaterThan(before);
+    });
+
+    it("NOT QUEUED, AND HARMLESS: fetching another app's plugins ahead and the chain moving, while the vault is asked, run no plugin of the page's, leave the state alone and push nothing", async () => {
+        const { supervisor, calls, pushed } = signingSupervisor("alice");
+        const first = deferred<typeof SIGNED>();
+        vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
+        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a")]));
+        await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
+        const before = calls.length;
+        const state = () => (supervisor as unknown as { hostTx?: object }).hostTx;
+        const held = state();
+        // warm.ts: another app's plugins, loaded in a set of their own and never run.
+        const prepared = (supervisor as unknown as { prepareFor(app: string, roots: { service: string; plugin: string }[]): Promise<number> }).prepareFor(
+            "symbol",
+            [{ service: "symbol", plugin: "plugin" }],
+        );
+        expect(await settled(prepared)).toBe(true);
+        // own-events.ts: the chain moved (what queries answered a moment ago is forgotten).
+        chainMoved();
+        expect(calls.length).toBe(before);
+        expect(state()).toBe(held);
+        expect(pushed).toEqual([]);
+        first.resolve(SIGNED);
+        await one;
+        expect(pushed).toHaveLength(1);
+    });
+
+    it("A SIGNATURE IS FOR ONE DIGEST: a round whose transaction differs asks the vault again, and the first answer is not used", async () => {
+        const digests = [new Uint8Array(32).fill(1), new Uint8Array(32).fill(2), new Uint8Array(32).fill(2)];
+        const signatures: string[] = [];
+        let round = 0;
+        const made = supervisorWith("alice", -1, (added, push) => {
+            signatures.push(hex(made.supervisor.sign(digests[round++], PUBLIC_KEY)));
+            push(added);
+        });
+        vault.request
+            .mockResolvedValueOnce({ ok: true, value: { signature: "11".repeat(64) } })
+            .mockResolvedValueOnce({ ok: true, value: { signature: "22".repeat(64) } });
+        await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        expect(vault.request).toHaveBeenCalledTimes(2);
+        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(digests[0]), hex(digests[1])]);
+        // The signature that was used is the one made for the transaction that was pushed.
+        expect(signatures).toEqual(["22".repeat(64)]);
+        expect(made.pushed).toHaveLength(1);
+    });
+});
+
+// ------------------------------------------------ what a call leaves behind
+//
+// A submit, and a legacy call, hold the plugins' clock, keep the vault's
+// answers and the keys handed in for the transaction, and keep their
+// queries' answers for their rounds. However they end, none of it is left
+// for the next call.
+
+describe("what is left when a call is over", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vouches.rows.clear();
+        sealed.users = {};
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    const left = (supervisor: Supervisor) => {
+        const s = supervisor as unknown as { hostTx?: unknown; vaultAnswers: Map<string, unknown>; transientKeys: Map<string, unknown> };
+        return { clock: heldPluginClock(), hostTx: s.hostTx, answers: s.vaultAnswers.size, transient: s.transientKeys.size, rounds: queryRoundsOpen() };
+    };
+    const NOTHING = { clock: undefined, hostTx: undefined, answers: 0, transient: 0, rounds: false };
+    /** A legacy call made after `began`: the time its plugins are told is that call's own. */
+    const nextCallSeesItsOwnTime = async (supervisor: Supervisor, began: number) => {
+        vi.spyOn(supervisor as unknown as { replyToParent: () => void }, "replyToParent").mockImplementation(() => undefined);
+        let during: number | undefined;
+        vi.spyOn(supervisor as unknown as { call: (args: unknown) => unknown }, "call").mockImplementation(() => {
+            during = heldPluginClock();
+            return null;
+        });
+        await new Promise((r) => setTimeout(r, 5));
+        const now = Date.now();
+        await supervisor.entry(ORIGIN, "id-next", { service: "tokens2", plugin: "plugin", intf: "queries", method: "holdings", params: [] });
+        expect(during).toBeGreaterThanOrEqual(now);
+        expect(during).toBeGreaterThan(began);
+        expect(left(supervisor)).toEqual(NOTHING);
+    };
+
+    it("a submit that succeeds: while the vault is asked the clock is held, the state is set and the answers are kept; afterwards nothing is", async () => {
+        const { supervisor } = signingSupervisor("alice");
+        const answer = deferred<typeof SIGNED>();
+        vault.request.mockReturnValue(answer.promise);
+        const began = Date.now();
+        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
+        const during = left(supervisor);
+        expect(during.clock).toBeGreaterThanOrEqual(began);
+        expect(during.hostTx).toBeDefined();
+        expect(during.rounds).toBe(true);
+        answer.resolve(SIGNED);
+        await submit;
+        expect(left(supervisor)).toEqual(NOTHING);
+        await nextCallSeesItsOwnTime(supervisor, during.clock!);
+    });
+
+    it.each([
+        ["locked", { ok: false, code: "locked", detail: { account: "alice" } }, /^needs-user/],
+        ["no-key", { ok: false, code: "no-key", detail: { publicKey: "" } }, /alice/],
+        ["another failure", { ok: false, code: "failed", message: "the vault could not be reached" }, /^host: the vault could not be reached/],
+    ])("a submit the vault refuses (%s)", async (_name, answer, says) => {
+        const { supervisor } = signingSupervisor("alice");
+        vault.request.mockResolvedValue(answer);
+        const began = Date.now();
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(says);
+        expect(left(supervisor)).toEqual(NOTHING);
+        await nextCallSeesItsOwnTime(supervisor, began - 1);
+    });
+
+    it("a submit in which a round throws (an action cannot be added), in the first round and in the round after the signature", async () => {
+        const first = supervisorWith("alice", 0);
+        await expect(first.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/could not be added/);
+        expect(left(first.supervisor)).toEqual(NOTHING);
+        // The add of the SECOND round fails: the first was cut off for the signature.
+        const signatures: string[] = [];
+        const second = supervisorWith("alice", 1, (added, push) => {
+            signatures.push(hex(second.supervisor.sign(DIGEST, PUBLIC_KEY)));
+            push(added);
+        });
+        vault.request.mockResolvedValue(SIGNED);
+        const began = Date.now();
+        await expect(second.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/could not be added/);
+        expect(vault.request).toHaveBeenCalledTimes(1);
+        expect(left(second.supervisor)).toEqual(NOTHING);
+        await nextCallSeesItsOwnTime(second.supervisor, began - 1);
+    });
+
+    it("a submit that needs a question nobody here can ask (needs-user)", async () => {
+        const made = supervisorWith("alice", -1, () => made.supervisor.requestPrompt());
+        const began = Date.now();
+        await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^needs-user/);
+        expect(left(made.supervisor)).toEqual(NOTHING);
+        await nextCallSeesItsOwnTime(made.supervisor, began - 1);
+    });
+
+    it("a LEGACY call, each way it ends: done, a plugin's error, the vault refusing, a prompt", async () => {
+        const run = async (plugin: (supervisor: Supervisor) => unknown, answer?: object) => {
+            const { supervisor } = supervisorWith("alice");
+            const replies: unknown[] = [];
+            vi.spyOn(supervisor as unknown as { replyToParent: (id: string, result: unknown) => void }, "replyToParent").mockImplementation((_id, result) => {
+                replies.push(result);
+            });
+            let during: ReturnType<typeof left> | undefined;
+            vi.spyOn(supervisor as unknown as { call: (args: unknown) => unknown }, "call").mockImplementation(() => {
+                during = left(supervisor);
+                return plugin(supervisor);
+            });
+            if (answer) vault.request.mockResolvedValue(answer);
+            const began = Date.now();
+            await supervisor.entry(ORIGIN, "id", { service: "tokens2", plugin: "plugin", intf: "transfer", method: "send", params: [] });
+            expect(during?.clock).toBeGreaterThanOrEqual(began);
+            expect(during?.rounds).toBe(true);
+            expect(left(supervisor)).toEqual(NOTHING);
+            expect(replies).toHaveLength(1);
+            await nextCallSeesItsOwnTime(supervisor, began - 1);
+            return replies[0];
+        };
+        // Done, with a signature from the vault on the way.
+        expect(await run((s) => hex(s.sign(DIGEST, PUBLIC_KEY)), SIGNED)).toBe("ab".repeat(64));
+        expect(vault.request).toHaveBeenCalledTimes(1);
+        // A plugin's error.
+        await run(() => {
+            throw new Error("the plugin failed");
+        });
+        // The vault refuses: locked, and no key.
+        await run((s) => s.sign(DIGEST, PUBLIC_KEY), { ok: false, code: "locked", detail: { account: "alice" } });
+        await run((s) => s.sign(DIGEST, PUBLIC_KEY), { ok: false, code: "no-key", detail: { publicKey: "" } });
+        // A prompt.
+        await run((s) => s.requestPrompt());
     });
 });

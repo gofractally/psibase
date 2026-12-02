@@ -113,6 +113,8 @@ export const beginQueryRound = (again: boolean) => {
 export const endQueryRounds = () => {
     lastRound = thisRound = undefined;
 };
+/** Whether a call's query answers are being kept for its rounds (for tests of who drops them). */
+export const queryRoundsOpen = (): boolean => thisRound !== undefined || lastRound !== undefined;
 
 // What the plugins write to their storage during a round is kept aside and
 // written when the round is over: if the round is cut off to ask the vault

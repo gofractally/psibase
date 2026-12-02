@@ -626,8 +626,8 @@ export class Supervisor implements AppInterface {
     }
 
     // This is an entrypoint that returns the JSON interface for a plugin.
-    // (It takes its turn in `entryQueue`, like every way into the plugins:
-    // see there.)
+    // (While a client plugin's transaction is open it waits behind it:
+    // see `behindHostTransaction`.)
     getJson(callerOrigin: string, id: string, plugin: QualifiedPluginId): Promise<void> {
         const run = async () => {
             try {
@@ -646,9 +646,7 @@ export class Supervisor implements AppInterface {
                 this.cleanupSessionState();
             }
         };
-        const next = this.entryQueue.then(run, run);
-        this.entryQueue = next.catch(() => undefined);
-        return next;
+        return this.behindHostTransaction(run);
     }
 
     // This is an entrypoint for apps to preload plugins.
@@ -675,18 +673,31 @@ export class Supervisor implements AppInterface {
                 this.cleanupSessionState();
             }
         };
+        return this.behindHostTransaction(run);
+    }
+
+    // A page's preload and its getJson run at once, as they always have:
+    // they are on every page's load path, and a preload overlaps the
+    // page's first call. The one time they wait is while a client plugin's
+    // transaction is open (`hostTx` set: from its first check to its end,
+    // the wait for the vault's signature included): then they take a turn
+    // in `entryQueue`, behind the whole of it, so that nothing of theirs
+    // (they dispose the plugins and clear the call context when they end)
+    // runs between two rounds of the transaction.
+    private behindHostTransaction(run: () => Promise<void>): Promise<void> {
+        if (!this.hostTx) return run();
         const next = this.entryQueue.then(run, run);
         this.entryQueue = next.catch(() => undefined);
         return next;
     }
 
     // Calls from this tab run one at a time: the loader and the call context
-    // belong to the tab and are not re-entrant. EVERY way into the plugins
-    // is an entry of this queue: a page's call, its preload and getJson,
-    // the feed's turns, the questions about who is signed in, and a client
-    // plugin's transaction (`hostSubmit`, which is one entry from its first
-    // check to its end, the wait for the vault's signature included: what
-    // is issued meanwhile runs after it, never inside it).
+    // belong to the tab and are not re-entrant. A page's call, the feed's
+    // turns, the questions about who is signed in and a client plugin's
+    // transaction (`hostSubmit`, which is one entry from its first check to
+    // its end, the wait for the vault's signature included) are entries of
+    // this queue. A page's preload and getJson are not, except while a
+    // client plugin's transaction is open (`behindHostTransaction`).
     private entryQueue: Promise<unknown> = Promise.resolve();
 
     // ------------------------------------------------ fetching ahead
@@ -1094,18 +1105,27 @@ export class Supervisor implements AppInterface {
                         //     is still what is required at the end.
                         // (b) NOTHING RUNS BETWEEN ROUNDS. This whole
                         //     function body is one entry of `entryQueue`,
-                        //     the wait below included; every way into the
-                        //     plugins is an entry of that queue (a legacy
-                        //     page's call, its preload and getJson, the
-                        //     feed's turns, the identity questions, another
-                        //     `hostSubmit`). One issued now waits for this
-                        //     submit to finish or fail; none runs between
-                        //     two of its rounds (host-submit.test.ts holds
-                        //     this). The Web Lock, which the rounds take
-                        //     and give back, is what keeps other tabs and
-                        //     frames of this origin out of a round; they
-                        //     have their own supervisor, their own
-                        //     plugins and their own `hostTx`.
+                        //     the wait below included. A legacy page's
+                        //     call, the feed's turns, the identity
+                        //     questions and another `hostSubmit` are
+                        //     entries of that queue always. A page's
+                        //     preload and getJson are not (they are on the
+                        //     load path and overlap a first call, as on
+                        //     head), EXCEPT while `hostTx` is set: then
+                        //     they queue too (`behindHostTransaction`). So
+                        //     whatever is issued while this transaction is
+                        //     open waits for it to finish or fail; none
+                        //     runs between two of its rounds
+                        //     (host-submit.test.ts holds this). A preload
+                        //     that was already running when the
+                        //     transaction opened is as on head: it adds
+                        //     nothing to a transaction, and what it could
+                        //     disturb is this call's context, which fails
+                        //     the submit and sends nothing. The Web Lock,
+                        //     which the rounds take and give back, is what
+                        //     keeps other tabs and frames of this origin
+                        //     out of a round; they have their own
+                        //     supervisor, plugins and `hostTx`.
                         // (c) EVERY ROUND IS CHECKED, ON THE SAME THING.
                         //     `checkHostSubmit` runs at the start of each
                         //     round on `transaction`, which is this

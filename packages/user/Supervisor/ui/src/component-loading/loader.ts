@@ -32,6 +32,8 @@ let turnTime: number | undefined;
 export const holdPluginClock = (ms?: number) => {
     turnTime = ms;
 };
+/** What the plugins' clock is held at, if it is held (for tests of who releases it). */
+export const heldPluginClock = (): number | undefined => turnTime;
 const wallClock = {
     ...clocks.wallClock,
     now: () =>
