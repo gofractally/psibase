@@ -225,12 +225,27 @@ transpiling in a browser. The typed interface is the psio schema.
 - **`clpsi`**: full-screen terminal. It owns the frame around the view in front, the event
   socket, HTTP, storage under `~/.clpsi`, and its vault process. Keys in its vault are
   exportable to start with.
-- **Browser** (not built): one code base, two modes chosen by feature detection.
-  *Plan A,* a shared worker per signed-in user: one set of plugins and one socket for all of
-  that user's tabs. *Plan B,* one elected tab (Web Locks and BroadcastChannel); the others
-  relay; when it closes another takes over and plugins rebuild. Nothing may assume the host
-  survives a navigation. Shared workers are recent on Chrome for Android (2026), and whether
-  one worker is shared across a network's app subdomains must be tested per browser.
+- **Browser** (`packages/user/Supervisor/ui/src/host/`; the first part is built): one code
+  base, written against the things a host is given (`HostDeps`), so that where it runs is a
+  choice and not a rewrite. It instantiates `supervisor.wasm` (the broker, the same bytes of
+  policy `clpsi` links) and each app's `/client-plugin.wasm`, owns the one event socket and the
+  persistent tables, and answers the pages through the supervisor's frame. **Built:** it runs
+  in the supervisor's frame, one host per tab and user. **Not built, the design:** two modes
+  chosen by feature detection. *Plan A,* a shared worker per signed-in user: one set of
+  plugins and one socket for all of that user's tabs. *Plan B,* one elected tab (Web Locks
+  and BroadcastChannel); the others relay; when it closes another takes over and plugins
+  rebuild. Nothing may assume the host survives a navigation. Shared workers are recent on
+  Chrome for Android (2026), and whether one worker is shared across a network's app
+  subdomains must be tested per browser.
+  - *What only a document of the supervisor's origin has stays with the frame* in either
+    plan, and the host asks the frame for it: who an app is entered as and their token, the
+    key store that signs, and any table bound to a store a worker cannot read (below). A
+    worker has no `localStorage` and, on WebKit, no cookie. When no tab is open no page is
+    asking either, so nothing is needed then.
+  - *Signing in the browser stays where it is for now:* the user's keys are in the legacy key
+    store, and a client plugin's transaction is handed to it (`Supervisor.hostSubmit`). The
+    vault as its own origin (`vault.<network>`, running `vault.wasm`) is the design and is
+    not built.
 - **Signing in to `clpsi` with an account made by passkey in a browser** is a hand-off as
   `gh auth login` does: the terminal shows a link and a code; the sign-in page seals the
   account's active key to a one-time key and delivers it to a port on `127.0.0.1`. The next
@@ -431,6 +446,69 @@ cryptographer; the first item is the one that matters most).
   before anything is kept. The terminal is not told beforehand which account to expect: it
   shows the one it was given.
 
+## Adopting the host in a web page
+
+A page is a view: it draws what its app's client plugin answers and tells it what the user
+did. Everything a page has is `clientPlugin()` of `@psibase/common-lib` (the file
+`common-lib/src/client-plugin.ts` is the reference and says every rule):
+
+```ts
+import { clientPlugin } from "@psibase/common-lib";
+
+const tokens = clientPlugin<Methods, Events>();   // this page's own app; nothing names a service
+
+// Subscribe first, then read: events are not replayed, and both come through one ordered channel.
+tokens.on("balance_changed", ({ balance }) => apply(balance));
+tokens.on("synced", ({ block }) => asOf(block));        // the plugin's state is current as of `block`
+tokens.on("stale", ({ reason }) => banner(reason));     // what is shown is from before; it recovers by itself
+tokens.onState((s) => banner(s.status, s.reason));      // "starting" | "live" | "stale" | "not live"
+tokens.onSession(() => readEverythingAgain());           // another account, or the plugin was started again
+
+const page = await tokens.call("balances", { page: { first: 20, after: null, last: null, before: null } });
+// page.edges[].node, page.pageInfo.hasNextPage ("more"), page.block (the block it was read at)
+
+const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000", memo: "", require_ack: false });
+// resolves when the transaction was APPLIED in a block; rejects with the reason (a ClientPluginError)
+```
+
+- **A page holds no credential and opens no connection.** No `fetch`, no GraphQL, no socket,
+  no other plugin. The supervisor reads the app from the page's origin.
+- **Arguments and results are JSON by the plugin's schema** (`clpsi describe <service>
+  --typescript` writes the two type maps). Bytes are hex text; an absent optional is `null`,
+  and is written, not left out.
+- **Every list is a connection**: `edges`, `pageInfo.hasNextPage` / `hasPreviousPage` (the
+  "more" flags), and `block`, the block the answer is as of. A page that also holds events
+  never replaces what it has with an answer of an earlier block.
+- **Nothing is shown from a trial run.** A command resolves when its transaction was applied;
+  what the page shows changes by the plugin's events, which come from blocks. "Sent" is not
+  "done".
+- **Stale is shown as stale.** `state().status` other than `"live"` means what is on screen may
+  be behind; the page says so and does not hide it.
+- **An app without `/client-plugin.wasm`** gets the state `stale` with the reason "no client
+  plugin", and every call fails as `unavailable`. Nothing else on the page is affected: the
+  legacy supervisor and its plugins work beside the host, in the same frame.
+- **A request about this app's data from another app** arrives as `onPresent`: only this
+  app's page can explain it, so the page shows it from what its plugin recorded and tells the
+  plugin the decision. (Bringing this app's page to the front from another app's page is a
+  navigation and is not built.)
+
+To prove a page against a node: `packages/user/Supervisor/ui/e2e/client-host.mjs` (Chromium,
+a virtual passkey, harness pages at the apps' origins).
+
+### A table kept by another store
+
+A persistent table is kept by the host in IndexedDB, per user and app, unless it is **bound**
+to an adapter (`createTableStore(...).bind(app, table, adapter)`, `host/tables.ts`): three
+calls (`rows`, `get`, `put`) over records that already exist elsewhere, read and written in
+place. It is how a client plugin and a legacy plugin of one app share ONE store with no copy
+and no migration. The case it is for: tokens2's standing permissions, which are `host:db`
+records in the supervisor origin's `localStorage` (HMAC-named, AES-GCM, under the device's
+client key). The adapter lives in the supervisor's frame, because only a document there can
+read that storage; a host in a worker reaches it through the frame. A read-modify-write of
+one record is made under a Web Lock named for the record, and an app served by the host does
+not reach the legacy plugin for the same record. **The binding is built; that adapter is
+not.**
+
 ## While legacy plugins exist
 
 The file name selects (`/plugin.wasm` is legacy; `/client-plugin.wasm` is this), the module's
@@ -441,7 +519,7 @@ plugin first.
 
 ## What is built (keep this current)
 
-On `bytemaster/head` as of 1 December 2026:
+On `bytemaster/head` as of 2 December 2026:
 
 - `rust/psibase_client_plugin` (runtime), `rust/clpsi` (terminal host), the tokens2 client
   plugin and terminal view (`packages/user/Tokens2/client-plugin`, `cli-view`): live balances,
@@ -450,6 +528,23 @@ On `bytemaster/head` as of 1 December 2026:
 - `rust/psibase_broker`: the broker as its own crate, linked by `clpsi` and built as
   `supervisor.wasm`; no question per transaction for a user's own view on its own service; one
   transaction across plugins.
+
+In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, and by
+`src/host/*.test.ts`):
+
+- `packages/user/Supervisor/ui/src/host/`: `supervisor.wasm` driven as wasm (it had only been
+  linked natively before), a client plugin over the plain boundary with the six inert WASI
+  imports, the one event socket (packed, not JSON), persistent tables in IndexedDB with
+  binding to an adapter, and the frame's side: identity remembered so that a page is answered
+  without one legacy plugin being fetched, a transaction signed by the legacy key store.
+- `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
+- **Not built in the browser:** the shared worker and the elected tab (each tab has its own
+  host); the vault as its own origin; the question to the user for a transaction that crosses
+  apps (such a transaction is refused, not sent unasked) and `host.ask`; bringing another
+  app's page to the front for `present`; loading a plugin that another plugin addresses and no
+  page has opened; the modules in the packages (`supervisor.wasm` in Supervisor,
+  `/client-plugin.wasm` in each app: they are uploaded by hand to try it); a query in a form
+  other than GraphQL text on the socket.
 
 Also on head, terminal only (every item is covered by `wallet_test.py` against a node):
 
