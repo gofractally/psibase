@@ -1325,6 +1325,8 @@ mod metrics;
 mod stop_benchmark_tests;
 #[path = "cost_benchmark_tests.rs"]
 mod cost_benchmark_tests;
+#[path = "event_tests.rs"]
+mod event_tests;
 #[path = "stop_security_tests.rs"]
 mod stop_security_tests;
 
