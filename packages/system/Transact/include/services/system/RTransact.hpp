@@ -19,11 +19,8 @@ namespace SystemService
    {
       psibase::Checksum256       id;
       psibase::SignedTransaction trx;
-      // The block the transaction asked to be tried at or after (0: none).
-      // It goes with the transaction to the other producers (recv).
-      psibase::BlockNum after = 0;
    };
-   PSIO_REFLECT(TransactionData, id, trx, after)
+   PSIO_REFLECT(TransactionData, id, trx)
 
    using TransactionDataTable = psibase::Table<TransactionData, &TransactionData::id>;
    PSIO_REFLECT_TYPENAME(TransactionDataTable)
@@ -34,9 +31,8 @@ namespace SystemService
    {
       psibase::Checksum256                        id;
       psio::pssz_view<psibase::SignedTransaction> trx;
-      psibase::BlockNum                           after = 0;
    };
-   PSIO_REFLECT(TransactionDataView, id, trx, after)
+   PSIO_REFLECT(TransactionDataView, id, trx)
 
    struct PendingTransactionRecord
    {
@@ -190,16 +186,24 @@ namespace SystemService
    // timer that gives it up.
    struct HeldTransactionRecord
    {
-      psibase::Checksum256            id;
+      psibase::Checksum256 id;
+      // The account whose session the push came with. Only a request that
+      // says who it is from is held for, and each account for a few.
+      psibase::AccountNumber          user;
       psibase::BlockNum               after;
       // When it is given up if the head has not arrived
       psibase::MonotonicTimePointUSec deadline;
       psibase::TimePointSec           expiration;
       std::uint32_t                   size;
-      // Set once the head has arrived: the run that tries it
+      // Set once the head has arrived: the run that tries it (release)
       std::optional<std::uint64_t> run;
+      // Set by that run before it looks at the transaction. From then on
+      // the transaction is an ordinary pushed one and nobody is told it
+      // was not tried; the row stays until the run has ended (onRelease),
+      // which is where a run that failed is answered.
+      bool tried = false;
    };
-   PSIO_REFLECT(HeldTransactionRecord, id, after, deadline, expiration, size, run)
+   PSIO_REFLECT(HeldTransactionRecord, id, user, after, deadline, expiration, size, run, tried)
    using HeldTransactionTable =
        psibase::Table<HeldTransactionRecord, &HeldTransactionRecord::id>;
    PSIO_REFLECT_TYPENAME(HeldTransactionTable)
@@ -394,11 +398,10 @@ namespace SystemService
       std::optional<psibase::SignedTransaction>                    next();
       std::optional<std::vector<std::optional<psibase::RunToken>>> preverify(
           psio::pssz_view<psibase::SignedTransaction> transaction);
-      // Handles transactions coming over P2P
-      // A transaction from another node. `after` is the block it asked to
-      // be tried at or after (0: none): a node whose head is below it holds
-      // the transaction as the node it was pushed to did.
-      void recv(psio::pssz_view<psibase::SignedTransaction> transaction, psibase::BlockNum after);
+      // Handles transactions coming over P2P. A transaction that was held
+      // for a later block (push_transaction?after=N) is handed on when it
+      // is released and not before: `after` does not travel between nodes.
+      void recv(psio::pssz_view<psibase::SignedTransaction> transaction);
       // The head has changed, or a held transaction's time is up (x-timer)
       void onHeld(std::uint64_t timer);
       // Puts a held transaction through what a pushed one goes through
@@ -443,7 +446,7 @@ namespace SystemService
    PSIO_REFLECT(RTransact,
                 method(next),
                 method(preverify, transaction),
-                method(recv, transaction, after),
+                method(recv, transaction),
                 method(onHeld, timer),
                 method(release, id),
                 method(onRelease, id, trace),

@@ -202,6 +202,7 @@ namespace psibase
       misdirectedRequest          = 421,
       unprocessableContent        = 422,
       upgradeRequired             = 426,
+      tooManyRequests             = 429,
       internalServerError         = 500,
       notImplemented              = 501,
       badGateway                  = 502,
