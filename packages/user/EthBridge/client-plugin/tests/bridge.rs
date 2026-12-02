@@ -82,13 +82,18 @@ fn the_state_is_read_once_at_a_block_and_said() {
 }
 
 #[test]
-fn before_the_first_answer_a_summary_says_starting_and_a_failed_read_says_stale() {
+fn a_summary_before_the_first_answer_waits_for_it_and_a_failed_read_says_stale() {
     broker::reset();
     broker::login(plugin, "", "ethbridge", "c0ffee");
     let read = one(sent(), "read");
-    assert_eq!(summary().sync, sync::STARTING);
+    // Asked before the node answered: not answered "nothing yet", and the node is not asked twice.
+    broker::request(plugin, VIEW, 7, "summary", psio::to_pssz(&()));
+    assert!(sent().is_empty());
     broker::reply(plugin, read.request, ERROR, psio::to_pssz(&"the node is away".to_string()));
-    assert_eq!(events_of(&sent()), ["stale"]);
+    let out = sent();
+    assert_eq!(events_of(&out), ["stale"]);
+    let waited: api::Summary = psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(7)).expect("the summary").body).unwrap();
+    assert_eq!(waited.sync, sync::STALE);
     let s = summary();
     assert_eq!((s.sync.as_str(), s.reason.as_str()), (sync::STALE, "the node is away"));
 }

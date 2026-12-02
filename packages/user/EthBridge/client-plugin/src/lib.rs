@@ -38,10 +38,27 @@ struct Memory {
     stamp: Option<stamp::Stamp>,
     /// Why the last read failed, if it did.
     stale: Option<String>,
+    /// The first read has come back, with an answer or a failure.
+    read_once: bool,
 }
 
 thread_local! {
     static MEMORY: RefCell<Memory> = RefCell::new(Memory::default());
+    /// Announced when the first read has come back.
+    static FIRST_READ: pcp::Signal = pcp::Signal::new();
+}
+
+/// Until the first read has come back: a read asked for before then waits
+/// for it instead of answering "nothing yet" (or asking the node twice).
+async fn first_read() {
+    if !MEMORY.with(|m| m.borrow().read_once) {
+        FIRST_READ.with(|s| s.wait()).await;
+    }
+}
+
+fn read_came_back() {
+    MEMORY.with(|m| m.borrow_mut().read_once = true);
+    FIRST_READ.with(|s| s.notify_all());
 }
 
 struct Bridge;
@@ -103,6 +120,7 @@ async fn read_state() -> Result<()> {
         Ok(answer) => answer,
         Err(error) => {
             MEMORY.with(|m| m.borrow_mut().stale = Some(error.text().to_string()));
+            read_came_back();
             emit().stale(error.text().to_string());
             return Err(error);
         }
@@ -120,6 +138,7 @@ async fn read_state() -> Result<()> {
         m.state = Some(state.clone());
         Some(changed)
     });
+    read_came_back();
     let Some(changed) = kept else { return Ok(()) };
     if changed {
         Table::<Held>::new().put(&Held { key: 0, summary: state.summary.clone() }).await?;
@@ -129,8 +148,9 @@ async fn read_state() -> Result<()> {
     Ok(())
 }
 
-/// The state, read if it never was.
+/// The state: what is held, or read now if the first read failed.
 async fn state() -> Result<State> {
+    first_read().await;
     if let Some(state) = MEMORY.with(|m| m.borrow().state.clone()) {
         return Ok(state);
     }
@@ -162,6 +182,7 @@ impl ApiHandler for Bridge {
         if !pcp::card::for_this_caller() {
             return Err(Error::new("a card is for the landing page"));
         }
+        first_read().await;
         let s = summary();
         let mut card = pcp::card::Card { title: "ETH Bridge".to_string(), ..Default::default() };
         if s.sync == api::sync::STARTING {
@@ -182,6 +203,7 @@ impl ApiHandler for Bridge {
     }
 
     async fn summary(&self) -> Result<Summary> {
+        first_read().await;
         Ok(summary())
     }
 
