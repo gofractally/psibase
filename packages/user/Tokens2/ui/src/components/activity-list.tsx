@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 
+import { useAfterPaint } from "@/hooks/use-after-paint";
 import { useHistory } from "@/hooks/use-history";
 import { describeActivity } from "@/lib/activity";
 import { formatAmount } from "@/lib/decimal";
@@ -58,7 +59,13 @@ export const ActivityList = ({
     wallet: Wallet;
     tokenId: number;
 }) => {
-    const history = useHistory(user, tokenId);
+    // Asked for once this list's place on the screen has been painted. On
+    // a wide screen the first token's history is beside the balances, in
+    // the render that first shows them: asked at once, it sometimes held
+    // that first paint back by its whole round trip (two requests, about
+    // 470 ms at 150 ms a request).
+    const painted = useAfterPaint();
+    const history = useHistory(user, tokenId, painted);
     const items = history.data?.pages.flatMap((page) => page.items) ?? [];
 
     if (history.isPending) {

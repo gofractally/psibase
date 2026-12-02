@@ -1,5 +1,5 @@
 import { Coins, List, Plus, Settings, Wallet } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
@@ -9,6 +9,7 @@ import { SignInCard } from "@/components/sign-in-card";
 import { TokenIcon } from "@/components/token-icon";
 import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
 
+import { useAfterPaint } from "@/hooks/use-after-paint";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useLiveWallet } from "@/hooks/use-live-wallet";
 import { useOwnedTokens } from "@/hooks/use-tokens";
@@ -111,24 +112,6 @@ const TopNav = () => {
     );
 };
 
-/** True once the browser has painted what this component was rendered with. */
-const useAfterPaint = () => {
-    const [painted, setPainted] = useState(false);
-    useEffect(() => {
-        // The first frame after a render is the one that paints it; the
-        // second comes when that paint is done.
-        let second = 0;
-        const first = requestAnimationFrame(() => {
-            second = requestAnimationFrame(() => setPainted(true));
-        });
-        return () => {
-            cancelAnimationFrame(first);
-            cancelAnimationFrame(second);
-        };
-    }, []);
-    return painted;
-};
-
 /**
  * Under the user's tokens, the tokens they issue: each with how much of it
  * is out, and the way to make another. They lead to Issue, where a token
@@ -136,12 +119,9 @@ const useAfterPaint = () => {
  */
 const Issued = ({ user }: { user: string }) => {
     // This list is asked for only once the wallet beside it has been
-    // PAINTED. It mounts in the same render as the first balances, and a
-    // question to the plugin holds the browser's thread, which this page
-    // shares with the supervisor's frame, for as long as the node takes to
-    // answer: asked at once, it sometimes began a few milliseconds before
-    // that first paint and held it back by the whole round trip (about
-    // 300 ms at 150 ms a request; seen as two speeds of cold load).
+    // PAINTED: it mounts in the same render as the first balances, and
+    // asked at once it sometimes held that first paint back by the whole
+    // round trip (about 300 ms at 150 ms a request; see useAfterPaint).
     const painted = useAfterPaint();
     const owned = useOwnedTokens(user, painted);
     return (
