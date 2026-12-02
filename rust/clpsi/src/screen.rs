@@ -244,6 +244,17 @@ pub struct Chrome<'a> {
     pub typed: &'a str,
 }
 
+/// Where on the title bar the client's own regions are, by column:
+/// `clpsi` (the way home), the name of what is in front, and the account.
+/// They are the client's: a press there never reaches a view.
+pub fn bar_regions(app: &str, user: &str, network: &str) -> (std::ops::Range<u16>, std::ops::Range<u16>, std::ops::Range<u16>) {
+    let width = |text: &str| text.chars().count() as u16;
+    let who = if user.is_empty() { "not signed in" } else { user };
+    let app_at = 1 + width("clpsi") + 2;
+    let account_at = app_at + width(app) + 1;
+    (0..app_at - 1, app_at..app_at + width(app), account_at..account_at + width(&format!("│ {who} @ {network}")))
+}
+
 /// The view's region on a terminal of this size: (x, y, cols, rows).
 pub fn view_region(cols: u16, rows: u16) -> (u16, u16, u16, u16) {
     (0, 1, cols, rows.saturating_sub(2))
@@ -445,6 +456,7 @@ mod tests {
                 Run { x: 76, y: 1, text: "overflowing".into(), fg: 0, bg: RESERVED, style: 0 },
             ],
             cursor: None,
+            hits: Vec::new(),
         };
         let grid = compose(80, 10, &chrome(&live, None), Some(&frame));
         let text = grid.to_text();

@@ -6,7 +6,7 @@
 
 use crate::driver::{Answer, Driver};
 use crate::screen::{self, Chrome, Grid};
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use crossterm::event::{self as ct, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use psibase_client_plugin::envelope::view_address;
 use psibase_client_plugin::term::{self, Key, Mouse};
@@ -55,6 +55,11 @@ pub struct App {
     home: Option<String>,
     /// The client's own sign-in screen, while it is shown.
     signin: Option<crate::signin::SignIn>,
+    /// The app the user came home from: the home key, pressed at home,
+    /// goes back to it.
+    back: Option<String>,
+    /// How many Esc in a row the view in front did nothing with.
+    esc_idle: u8,
 }
 
 impl App {
@@ -85,6 +90,8 @@ impl App {
             typed: String::new(),
             home,
             signin: None,
+            back: None,
+            esc_idle: 0,
         };
         match first {
             Some(service) => app.open(service)?,
@@ -126,6 +133,29 @@ impl App {
                 self.notice = format!("{home} could not be opened: {error:#}");
                 self.home = None;
             }
+        }
+    }
+
+    /// Whether the landing page (or clpsi's own list) is in front.
+    fn at_home(&self) -> bool {
+        self.front.is_none() || self.front == self.home
+    }
+
+    /// The home key (F1, Ctrl-G, a press on the bar's `clpsi`): from an
+    /// app to the landing page; from the landing page back to the app the
+    /// user came from. It is the client's: no view is sent it, so no view
+    /// can take the way home away.
+    fn toggle_home(&mut self) {
+        self.esc_idle = 0;
+        if self.at_home() {
+            if let Some(back) = self.back.take() {
+                if let Err(error) = self.open(&back) {
+                    self.notice = format!("{back} could not be opened: {error:#}");
+                }
+            }
+        } else {
+            self.back = self.front.clone();
+            self.go_home();
         }
     }
 
@@ -298,20 +328,44 @@ impl App {
                 }
                 return;
             }
-            if key.code == "F1" && self.presenting.is_some() {
+            // The client's own keys: F1 and Ctrl-G. Never sent to a view.
+            let home_key = key.code == "F1" || (key.ctrl && key.code.eq_ignore_ascii_case("g"));
+            if home_key && self.presenting.is_some() {
                 // Out of the presented view, undecided.
                 self.leave_presentation();
                 self.settle();
                 return;
             }
-            if key.code == "F1" && !self.direct {
-                self.go_home();
+            if home_key {
+                if !self.direct {
+                    self.toggle_home();
+                }
                 return;
             }
             match self.view() {
                 Some(view) => {
+                    // Esc is the view's: back one level, and at its top
+                    // level it leaves (the contract). A view that does
+                    // nothing with it twice in a row is left by the client:
+                    // no view can keep the user in.
+                    let app = self.front.clone().unwrap_or_default();
+                    let before = (key.code == "Esc").then(|| self.driver.frames.get(&app).cloned());
                     self.driver.broker.notify(&view, "key", psio::to_pssz(&(key,)));
                     self.settle();
+                    match before {
+                        Some(before) => {
+                            let nothing = self.front.as_deref() == Some(app.as_str())
+                                && self.driver.frames.get(&app).cloned() == before
+                                && self.signin.is_none()
+                                && self.driver.question().is_none()
+                                && !self.driver.quit;
+                            self.esc_idle = if nothing { self.esc_idle + 1 } else { 0 };
+                            if self.esc_idle >= 2 && !self.direct && !self.at_home() && self.presenting.is_none() {
+                                self.toggle_home();
+                            }
+                        }
+                        None => self.esc_idle = 0,
+                    }
                 }
                 None => self.home_key(&key),
             }
@@ -394,7 +448,17 @@ impl App {
     }
 
     pub fn mouse(&mut self, kind: &str, x: u16, y: u16) {
-        if self.driver.question().is_some() || self.signin.is_some() {
+        if self.driver.question().is_some() {
+            return;
+        }
+        // The client's bar: its own regions, which no view declares or sees.
+        if y == 0 {
+            if kind == "down" && self.presenting.is_none() {
+                self.bar_press(x);
+            }
+            return;
+        }
+        if self.signin.is_some() {
             return;
         }
         let (vx, vy, cols, rows) = screen::view_region(self.size.0, self.size.1);
@@ -403,6 +467,20 @@ impl App {
         }
         match self.view() {
             Some(view) => {
+                // A press on a region the view declared for what it drew
+                // is the key that region stands for: the same message.
+                let key = match kind {
+                    "down" => self
+                        .front
+                        .as_ref()
+                        .and_then(|app| self.driver.frames.get(app))
+                        .and_then(|frame| frame.hit_at(x - vx, y - vy))
+                        .map(str::to_string),
+                    _ => None,
+                };
+                if let Some(code) = key {
+                    return self.key(Key { code, ctrl: false, alt: false });
+                }
                 let mouse = Mouse { kind: kind.to_string(), x: x - vx, y: y - vy };
                 self.driver.broker.notify(&view, "mouse", psio::to_pssz(&(mouse,)));
                 self.settle();
@@ -414,6 +492,30 @@ impl App {
                 }
             }
             None => {}
+        }
+    }
+
+    /// A press on the bar: `clpsi` is the home key; the account opens the
+    /// client's sign-in screen (another account, or signing in).
+    fn bar_press(&mut self, x: u16) {
+        let app = self.bar_name();
+        let (home, _, account) = screen::bar_regions(&app, &self.driver.user, &self.network);
+        if home.contains(&x) {
+            if self.signin.take().is_none() && !self.direct {
+                self.toggle_home();
+            }
+        } else if account.contains(&x) && self.signin.is_none() {
+            self.driver.sign_in_request = Some(String::new());
+            self.settle();
+        }
+    }
+
+    /// What the bar calls what is in front.
+    fn bar_name(&self) -> String {
+        match (&self.signin, &self.front) {
+            (Some(_), _) => "sign in".to_string(),
+            (None, Some(service)) => service.clone(),
+            (None, None) => "home".to_string(),
         }
     }
 
@@ -444,7 +546,7 @@ impl App {
             _ => format!("Also in the vault: {}.  u switches to the next.", others.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")),
         };
         line(below + 1, text, 9, 0);
-        term::Frame { cols, rows, runs, cursor: None }
+        term::Frame { cols, rows, runs, cursor: None, hits: Vec::new() }
     }
 
     pub fn grid(&self) -> Grid {
@@ -467,6 +569,21 @@ impl App {
             }
             },
         };
+        // The way out is always said, and is always the client's.
+        let leave = if self.presenting.is_some() {
+            "F1 back, undecided".to_string()
+        } else if self.signin.is_some() {
+            "Esc back  Ctrl-C leaves".to_string()
+        } else if self.direct {
+            "Ctrl-C leaves".to_string()
+        } else if self.at_home() {
+            match &self.back {
+                Some(back) => format!("F1 back to {back}  Ctrl-C leaves"),
+                None => "Ctrl-C leaves".to_string(),
+            }
+        } else {
+            "Esc back  F1 or ^G home  Ctrl-C leaves".to_string()
+        };
         let chrome = Chrome {
             app: name,
             user: &self.driver.user,
@@ -476,15 +593,7 @@ impl App {
             hint,
             notice: &self.notice,
             presenting: self.presenting.as_ref().map(|(p, _)| (p.asker.as_str(), p.app.as_str())),
-            leave: if self.presenting.is_some() {
-                "F1 back, undecided"
-            } else if self.signin.is_some() {
-                "Esc back  Ctrl-C leaves"
-            } else if self.direct || self.front.is_none() || self.front == self.home {
-                "Ctrl-C leaves"
-            } else {
-                "F1 home  Ctrl-C leaves"
-            },
+            leave: &leave,
             question: self.driver.question(),
             selected: self.selected,
             typed: &self.typed,
@@ -773,12 +882,24 @@ pub async fn headless(
                 let ch = if ch == '_' { ' ' } else { ch };
                 app.key(Key { code: ch.to_string(), ctrl: false, alt: false });
             }
+        } else if let Some(at) = token.strip_prefix("click:") {
+            // A press of the pointer at a cell of the terminal: `click:x,y`.
+            let (x, y) = at.split_once(',').ok_or_else(|| anyhow!("click:x,y"))?;
+            app.mouse("down", x.parse()?, y.parse()?);
+        } else if let Some(text) = token.strip_prefix("clickon:") {
+            // A press on the first place the screen shows a text.
+            let text = text.replace('_', " ");
+            let screen = app.grid().to_text();
+            let found = screen.lines().enumerate().find_map(|(y, line)| line.find(&text).map(|at| (line[..at].chars().count() as u16, y as u16)));
+            let (x, y) = found.ok_or_else(|| anyhow!("the screen does not show `{text}` to press on"))?;
+            app.mouse("down", x, y);
         } else {
-            let code = match token {
-                "Space" => " ".to_string(),
-                other => other.to_string(),
+            let (code, ctrl) = match token {
+                "Space" => (" ".to_string(), false),
+                "Ctrl-G" => ("g".to_string(), true),
+                other => (other.to_string(), false),
             };
-            app.key(Key { code, ctrl: false, alt: false });
+            app.key(Key { code, ctrl, alt: false });
         }
         idle(&mut app, Duration::from_millis(60), Duration::from_secs(2)).await;
         if app.driver.quit {

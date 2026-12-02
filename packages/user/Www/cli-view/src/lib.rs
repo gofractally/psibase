@@ -101,7 +101,10 @@ fn redraw() {
         lines.push(Line::from(""));
         let mark = |row: &Row| if rows.get(h.selected) == Some(row) { "▸" } else { " " };
         let style = |row: &Row| if rows.get(h.selected) == Some(row) { bold } else { Style::new() };
+        let mut hits: Vec<(usize, usize, String)> = Vec::new();
         if h.identity.is_some() && !h.signed_in() {
+            // What can be pointed at: (first line, lines, the key it stands for).
+            hits.push((lines.len(), 1, "s".to_string()));
             lines.push(Line::styled(format!("{} Sign in", mark(&Row::SignIn)), style(&Row::SignIn)));
             lines.push(Line::styled(format!("{} Create an account", mark(&Row::Create)), style(&Row::Create)));
             lines.push(Line::from(""));
@@ -114,6 +117,7 @@ fn redraw() {
         }
         for (i, app) in h.apps.iter().enumerate() {
             let row = Row::App(i);
+            let first = lines.len();
             let card = h.card(&app.name);
             let title = card.map(|c| c.title.clone()).unwrap_or_else(|| app.name.clone());
             let open = if app.open { "open, live in the background" } else { "" };
@@ -129,6 +133,10 @@ fn redraw() {
                     lines.push(Line::styled(format!("       ⚑ {}", card.notice), Style::new().fg(Color::Yellow)));
                 }
             }
+            // The whole card opens the app, as its number does.
+            if i < 9 {
+                hits.push((first, lines.len() - first, (i + 1).to_string()));
+            }
         }
         if let Some(identity) = h.identity.as_ref().filter(|i| !i.user.is_empty()) {
             let others: Vec<&str> = identity.accounts.iter().map(String::as_str).filter(|a| *a != identity.user).collect();
@@ -143,7 +151,16 @@ fn redraw() {
         }
         lines.push(Line::from(""));
         lines.push(Line::styled(format!("  {}", h.message), Style::new().fg(Color::Yellow)));
-        screen.draw(|frame| frame.render_widget(Paragraph::new(lines), frame.area()));
+        screen.draw(|frame| {
+            let area = frame.area();
+            for (first, count, key) in hits {
+                let (first, count) = (first as u16, count as u16);
+                if first < area.height {
+                    term::hit(ratatui::layout::Rect::new(area.x, area.y + first, area.width, count.min(area.height - first)), key);
+                }
+            }
+            frame.render_widget(Paragraph::new(lines), area)
+        });
         h.screen = Some(screen);
     });
 }
@@ -231,7 +248,8 @@ impl ViewHandler for View {
         let rows = with(|h| h.rows());
         with(|h| h.message.clear());
         match key.code.as_str() {
-            "q" | "Esc" => term::client().quit(),
+            // (Esc does nothing here: this is where Esc leads to. q leaves clpsi.)
+            "q" => term::client().quit(),
             "Up" | "k" => with(|h| h.selected = h.selected.saturating_sub(1)),
             "Down" | "j" => with(|h| h.selected = (h.selected + 1).min(rows.len().saturating_sub(1))),
             "Enter" => {

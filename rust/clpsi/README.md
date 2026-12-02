@@ -109,11 +109,23 @@ tool, the packages), makes and funds two accounts, and checks the runtime
 (echo plugin), the wallet's reads live, its commands, and the terminal
 wallet through the headless mode. It is not wired into ctest.
 
+## Finding the way
+
+F1 (or Ctrl-G) is the way home: from any app to the landing page, and from
+the landing page back to the app you came from. It is clpsi's own key: no
+view is sent it. Esc is the view's: back one level, and at an app's top
+level out to the landing page (a view that does nothing with Esc twice is
+left by clpsi). The pointer works too: on clpsi's bar, `clpsi` is the home
+key and the account opens the sign-in screen; in a view, what the view
+declared as a hit region (the wallet's tabs, the landing page's cards) is
+the key it stands for, and anything else reaches the view as a mouse
+message (rows of the wallet's lists).
+
 ## The headless mode
 
 `--keys` is keys and waits, separated by spaces: a key (`a`, `:`, `Enter`,
 `Esc`, `Tab`, `Up`, `Down`, `Space`, ...), `text:alice` (the characters;
-`_` is a space), `wait:500` (ms), `until:TEXT` / `gone:TEXT` (wait, at most
+`_` is a space), `wait:500` (ms), `Ctrl-G`, `click:X,Y` (a press of the pointer at a cell), `clickon:TEXT` (a press where the screen first shows it), `until:TEXT` / `gone:TEXT` (wait, at most
 30 s, until the screen shows / no longer shows it), `dump` (write the screen
 now, then a line `----`), `colours` (write where the reserved colour is).
 The final screen is always written.

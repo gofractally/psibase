@@ -82,7 +82,10 @@ impl ViewHandler for View {
 
     async fn key(&self, key: Key) -> Result<()> {
         match key.code.as_str() {
-            "q" | "Esc" => term::client().quit(),
+            // Esc does NOTHING here, on purpose: this is the view that does
+            // not keep the contract (Esc at the top level leaves), for the
+            // test that the client then leaves it itself.
+            "q" => term::client().quit(),
             "p" => {
                 say("asking the wallet for a permission…".to_string());
                 let args = psio::to_pssz(&(1u32, "2".to_string(), "5".to_string(), 30u32));

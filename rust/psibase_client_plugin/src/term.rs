@@ -59,6 +59,40 @@ pub struct Frame {
     pub runs: Vec<Run>,
     /// Where the text cursor is shown, if it is.
     pub cursor: Option<(u16, u16)>,
+    /// What of this frame can be pointed at: see [`Hit`].
+    pub hits: Vec<Hit>,
+}
+
+/// A part of what a view drew that can be pointed at (clicked, tapped),
+/// and the key it stands for. The client that shows the frame turns a
+/// press inside the region into the SAME message that key would send
+/// (`key`), so a view has one path for what the user asks, whatever they
+/// asked it with, and a client with no keyboard (a window, a page) can
+/// drive a view that was written for keys. `key` is a key's `code`: a
+/// character or a name ("1", "a", "Enter"), or a word of the view's own
+/// that no keyboard sends ("row:7"), which its `key` handler understands.
+/// Where regions overlap, the last one declared is on top. A press
+/// outside every region reaches the view as a `mouse` message, as before.
+/// The client's own frame around the view is the client's: no region of
+/// a view reaches it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Hit {
+    pub x: u16,
+    pub y: u16,
+    pub cols: u16,
+    pub rows: u16,
+    pub key: String,
+}
+
+impl Frame {
+    /// The key of the region at a cell of the view's region, if one is there.
+    pub fn hit_at(&self, x: u16, y: u16) -> Option<&str> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| x >= h.x && x < h.x.saturating_add(h.cols) && y >= h.y && y < h.y.saturating_add(h.rows))
+            .map(|h| h.key.as_str())
+    }
 }
 
 /// A key. `code` is the character typed ("a", "A", ":", " ") or a name:
@@ -174,7 +208,7 @@ pub fn ask_client() -> screen::api::Proxy<crate::call::Remote> {
 }
 
 #[cfg(feature = "view")]
-pub use ratatui_backend::{FrameBackend, Screen};
+pub use ratatui_backend::{hit, FrameBackend, Screen};
 
 #[cfg(feature = "view")]
 mod ratatui_backend {
@@ -261,7 +295,7 @@ mod ratatui_backend {
                 runs.push(run);
             }
         }
-        Frame { cols: area.width, rows: area.height, runs, cursor }
+        Frame { cols: area.width, rows: area.height, runs, cursor, hits: Vec::new() }
     }
 
     /// A ratatui back end that draws into a buffer and, when flushed, sends
@@ -284,7 +318,9 @@ mod ratatui_backend {
             self.buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         }
         pub fn frame(&self) -> Frame {
-            frame_of(&self.buffer, self.cursor_shown.then_some((self.cursor.x, self.cursor.y)))
+            let mut frame = frame_of(&self.buffer, self.cursor_shown.then_some((self.cursor.x, self.cursor.y)));
+            frame.hits = HITS.with(|hits| hits.borrow().clone());
+            frame
         }
     }
 
@@ -337,6 +373,20 @@ mod ratatui_backend {
         }
     }
 
+    thread_local! {
+        /// The regions declared while the frame that is being drawn was drawn.
+        static HITS: std::cell::RefCell<Vec<Hit>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Declares, while drawing, that `area` of what is drawn stands for the
+    /// key `key`: a press there is that key. See [`Hit`].
+    pub fn hit(area: Rect, key: impl Into<String>) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        HITS.with(|hits| hits.borrow_mut().push(Hit { x: area.x, y: area.y, cols: area.width, rows: area.height, key: key.into() }));
+    }
+
     /// A view's screen: a ratatui terminal on the client's region.
     pub struct Screen {
         terminal: ratatui::Terminal<FrameBackend>,
@@ -356,6 +406,8 @@ mod ratatui_backend {
         }
         /// Draws and sends the frame.
         pub fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) {
+            // The regions are of this frame: what an earlier one declared is gone.
+            HITS.with(|hits| hits.borrow_mut().clear());
             let _ = self.terminal.draw(render);
         }
     }
