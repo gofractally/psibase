@@ -46,6 +46,23 @@ pub mod term;
 
 pub use call::{Call, Notify, Remote, Signal, Stream, Streaming, Watcher};
 pub use envelope::Envelope;
+
+/// The version of the contract between a module (a client plugin, a view)
+/// and the client that runs it: the envelope, the host's services, a
+/// view's frame and messages. A module says the version it was built for
+/// with the export `contract() -> u32` (which `export!` makes; a module
+/// without it is of version 1). A client runs the versions it knows and
+/// REFUSES any other, in words, where the app would have been shown; the
+/// other apps keep working.
+///
+/// The number changes only for a change an older reader cannot ignore.
+/// Everything else is ADDITIVE and keeps the number: a new member is a
+/// trailing optional of its record (pssz: a reader that does not know it
+/// skips it, and a record without it reads as none), a new method or host
+/// service is one more name (asked of something older, it is answered
+/// "no such method", which the asker handles), a new failure kind is one
+/// more word. `Frame::hits` was added that way.
+pub const CONTRACT: u32 = 1;
 pub use page::{Connection, Edge, Page, PageInfo};
 pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
 pub use table::{Batch, Row, Table};

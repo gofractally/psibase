@@ -253,6 +253,30 @@ envelope (pssz): { instance, request, in_reply_to?, from, to, method, body, … 
 out, WIT typing adds nothing; a plain module needs no WASI, no `cargo component`, and no
 transpiling in a browser. The typed interface is the psio schema.
 
+### The contract has a version, and grows by adding
+
+Views and plugins are deployed by app authors; clients are upgraded by users; neither waits
+for the other. So:
+
+- **A version.** A module says the contract it was built for with one more export,
+  `contract() -> u32` (`psibase_client_plugin::CONTRACT`, today 1; a module without the
+  export is of version 1). A host checks it once, right after instantiating the module and
+  before anything is delivered to it.
+- **A host refuses what it does not know, in words.** A module of a version the host does not
+  run is not started. Where the app would have been shown the host says, in its own words
+  and its own region, which side is behind ("built for a newer client: update the client" /
+  "built for an older contract: ask the app's author"); the way home is the host's; every
+  other app keeps working. Never a garbled screen, never silence.
+- **Changes are additive, and then the number stays.** A new member of a record is a
+  *trailing optional* (pssz records carry their writer's header: a reader that does not know
+  the member skips it, and a record without it reads as none); a new method or host service
+  is one more name (something older answers "no such method", which the asker handles); a
+  new failure kind is one more word. A frame's hit regions were added this way: a client
+  built before them shows the views of now, and the client of now shows views built before.
+  The number changes only for what an older reader cannot ignore.
+
+Every host follows the same rule: the browser host checks the same export.
+
 ## The hosts
 
 - **`supervisor.wasm`** is the policy and is the same code everywhere; a host only
@@ -731,6 +755,13 @@ tests):
   is to re-send a refused transaction, a bounded number of times, when the refusal is of an
   older block than its own state. Interim: the node does not say yet which block a trial ran
   on (gofractally/psibase#2311, 9a), so every refusal is re-sent twice, a block apart.
+- The contract's version (`contract()`, refused in words on a mismatch) and `Frame::hits`
+  as a trailing optional, with a test that an older clpsi runs today's views and today's
+  clpsi runs older views.
+- Resources (`vserver`'s client plugin: `fuel`, `card`, `fill`, `set_auto_fill`; its terminal
+  view; a card on the landing page). It is NOT live: `vserver` emits no event when fuel is
+  used, so the page reads when opened, after a command, and on `r`. That is a gap in the
+  service against "a service whose state a client shows emits a UI event when it changes".
 - Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
   `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
   wallet's screen 7): an amount set apart under a name is an escrow the user holds for

@@ -561,7 +561,7 @@ impl SignIn {
         if !self.message.is_empty() {
             line(y + 2, self.message.clone(), 11, 0);
         }
-        term::Frame { cols, rows, runs, cursor, hits: Vec::new() }
+        term::Frame { cols, rows, runs, cursor, hits: None }
     }
 }
 

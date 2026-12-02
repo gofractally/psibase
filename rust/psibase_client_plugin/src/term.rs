@@ -59,8 +59,12 @@ pub struct Frame {
     pub runs: Vec<Run>,
     /// Where the text cursor is shown, if it is.
     pub cursor: Option<(u16, u16)>,
-    /// What of this frame can be pointed at: see [`Hit`].
-    pub hits: Vec<Hit>,
+    /// What of this frame can be pointed at: see [`Hit`]. A trailing
+    /// optional member, added after the first frames were in use: a
+    /// client that does not know it reads the frame without it, and a
+    /// frame without it reads here as none (see `CONTRACT` in the crate's
+    /// root for the rule).
+    pub hits: Option<Vec<Hit>>,
 }
 
 /// A part of what a view drew that can be pointed at (clicked, tapped),
@@ -89,6 +93,7 @@ impl Frame {
     pub fn hit_at(&self, x: u16, y: u16) -> Option<&str> {
         self.hits
             .iter()
+            .flatten()
             .rev()
             .find(|h| x >= h.x && x < h.x.saturating_add(h.cols) && y >= h.y && y < h.y.saturating_add(h.rows))
             .map(|h| h.key.as_str())
@@ -295,7 +300,7 @@ mod ratatui_backend {
                 runs.push(run);
             }
         }
-        Frame { cols: area.width, rows: area.height, runs, cursor, hits: Vec::new() }
+        Frame { cols: area.width, rows: area.height, runs, cursor, hits: None }
     }
 
     /// A ratatui back end that draws into a buffer and, when flushed, sends
@@ -319,7 +324,7 @@ mod ratatui_backend {
         }
         pub fn frame(&self) -> Frame {
             let mut frame = frame_of(&self.buffer, self.cursor_shown.then_some((self.cursor.x, self.cursor.y)));
-            frame.hits = HITS.with(|hits| hits.borrow().clone());
+            frame.hits = HITS.with(|hits| Some(hits.borrow().clone()).filter(|hits| !hits.is_empty()));
             frame
         }
     }

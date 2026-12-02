@@ -320,3 +320,35 @@ fn the_schema_lists_methods_and_tables_and_drives_json() {
     let packed = psio::pssz_dynamic::json::json_to_pssz::<Json>(&schema, page, br#"{"page":{"first":2}}"#).unwrap();
     assert_eq!(packed, psio::to_pssz(&(Page::first(2),)));
 }
+
+/// The frame as it was before hit regions were added.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct FrameBefore {
+    cols: u16,
+    rows: u16,
+    runs: Vec<pcp::term::Run>,
+    cursor: Option<(u16, u16)>,
+}
+
+#[test]
+fn a_member_added_to_a_frame_is_a_trailing_optional_old_and_new_read_each_other() {
+    use pcp::term::{Frame, Hit, Run};
+    let run = Run { x: 1, y: 2, text: "Balances".into(), fg: 0, bg: 0, style: 0 };
+    // A frame of a view built before: a client of now reads it, with no regions.
+    let before = FrameBefore { cols: 80, rows: 24, runs: vec![run.clone()], cursor: Some((3, 4)) };
+    let read: Frame = psio::from_pssz(&psio::to_pssz(&before)).expect("an older frame is read");
+    assert_eq!((read.cols, read.rows, read.runs.len(), read.cursor, read.hits), (80, 24, 1, Some((3, 4)), None));
+    // A frame of a view built now, with regions: a client built before reads all it knows of it.
+    let now = Frame {
+        cols: 80,
+        rows: 24,
+        runs: vec![run.clone()],
+        cursor: None,
+        hits: Some(vec![Hit { x: 0, y: 0, cols: 12, rows: 1, key: "1".into() }]),
+    };
+    let read: FrameBefore = psio::from_pssz(&psio::to_pssz(&now)).expect("a newer frame is read by an older client");
+    assert_eq!(read, FrameBefore { cols: 80, rows: 24, runs: vec![run], cursor: None });
+    // And one with no regions is the same bytes as before the member existed.
+    let plain = Frame { hits: None, ..now };
+    assert_eq!(psio::to_pssz(&plain), psio::to_pssz(&FrameBefore { cols: 80, rows: 24, runs: plain.runs.clone(), cursor: None }));
+}

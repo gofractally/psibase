@@ -149,6 +149,18 @@ macro_rules! export {
             $crate::rt::deliver_raw(ptr, len, __dispatcher)
         }
 
+        /// The version of the contract this module was built for.
+        #[cfg(target_arch = "wasm32")]
+        #[no_mangle]
+        pub extern "C" fn contract() -> u32 {
+            // (A build may say another number, for the test of a client
+            // refusing a module it does not know: PSIBASE_CLIENT_CONTRACT.)
+            match ::core::option_env!("PSIBASE_CLIENT_CONTRACT") {
+                ::core::option::Option::Some(text) => text.parse().unwrap_or($crate::CONTRACT),
+                ::core::option::Option::None => $crate::CONTRACT,
+            }
+        }
+
         #[cfg(target_arch = "wasm32")]
         #[no_mangle]
         pub unsafe extern "C" fn schema(out: *mut u8) -> usize {

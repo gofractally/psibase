@@ -104,11 +104,42 @@ impl App {
     /// if this is the first time. What was in front stays live behind it.
     pub fn open(&mut self, service: &str) -> Result<()> {
         if !self.open.iter().any(|open| open == service) {
-            if !self.driver.broker.has(service) {
-                let plugin = self.driver.apps.plugin(service)?.start()?;
+            let modules = (|| -> Result<_> {
+                let plugin = match self.driver.broker.has(service) {
+                    true => None,
+                    false => Some(self.driver.apps.plugin(service)?.start()?),
+                };
+                Ok((plugin, self.driver.apps.view(service)?.start()?))
+            })();
+            let (plugin, view) = match modules {
+                Ok(modules) => modules,
+                Err(error) => {
+                    let text = format!("{error:#}");
+                    let Some(why) = [crate::wasm::BUILT_FOR_NEWER, crate::wasm::BUILT_FOR_OLDER].into_iter().find(|why| text.contains(why)) else {
+                        return Err(error);
+                    };
+                    // A module of a contract this client does not run: the
+                    // app is not started, and where it would have been
+                    // shown the client says so, in its own words. Every
+                    // other app keeps working; the way home is the client's.
+                    let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                    let line = |y: u16, text: String, fg: term::Color, style: u16| term::Run { x: 2, y, text, fg, bg: 0, style };
+                    let runs = vec![
+                        line(1, format!("{service} cannot be shown here"), term::indexed(11), term::style::BOLD),
+                        line(3, format!("This app's part for a terminal does not fit this clpsi: {why}."), term::COLOR_DEFAULT, 0),
+                        line(4, "Nothing of it was started. Your other apps are not affected.".to_string(), term::COLOR_DEFAULT, 0),
+                        line(6, "F1 (or Esc twice): back.".to_string(), term::indexed(8), 0),
+                    ];
+                    self.driver.frames.insert(service.to_string(), term::Frame { cols, rows, runs, cursor: None, hits: None });
+                    self.driver.hints.insert(service.to_string(), String::new());
+                    self.front = Some(service.to_string());
+                    self.notice.clear();
+                    return Ok(());
+                }
+            };
+            if let Some(plugin) = plugin {
                 self.driver.broker.add_plugin(service, Box::new(plugin));
             }
-            let view = self.driver.apps.view(service)?.start()?;
             self.driver.broker.add_view(service, Box::new(view));
             // What its plugin tells its views is also clpsi's to hear: a
             // notice is shown on the frame while the app is in the background.
@@ -546,7 +577,7 @@ impl App {
             _ => format!("Also in the vault: {}.  u switches to the next.", others.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")),
         };
         line(below + 1, text, 9, 0);
-        term::Frame { cols, rows, runs, cursor: None, hits: Vec::new() }
+        term::Frame { cols, rows, runs, cursor: None, hits: None }
     }
 
     pub fn grid(&self) -> Grid {

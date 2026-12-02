@@ -122,6 +122,23 @@ fn linker(engine: &Engine) -> Result<Linker<State>> {
     Ok(linker)
 }
 
+/// The contract versions this client runs: see
+/// `psibase_client_plugin::CONTRACT`.
+pub const CONTRACTS: std::ops::RangeInclusive<u32> = 1..=psibase_client_plugin::CONTRACT;
+pub const BUILT_FOR_NEWER: &str = "it was built for a newer clpsi than this one: update clpsi";
+pub const BUILT_FOR_OLDER: &str = "it was built for an older contract than this clpsi runs: ask the app's author for a new build";
+
+/// Why a module of this contract version is not run here, if it is not.
+pub fn contract_refusal(contract: u32) -> Option<&'static str> {
+    if contract > *CONTRACTS.end() {
+        Some(BUILT_FOR_NEWER)
+    } else if contract < *CONTRACTS.start() {
+        Some(BUILT_FOR_OLDER)
+    } else {
+        None
+    }
+}
+
 /// A module's code, checked and compiled: instantiated once per start.
 #[derive(Clone)]
 pub struct Code {
@@ -187,6 +204,16 @@ impl Code {
     pub fn start(&self) -> Result<Running> {
         let mut store = Store::new(&self.engine, State { name: self.name.clone(), ..State::default() });
         let instance = linker(&self.engine)?.instantiate(&mut store, &self.module)?;
+        // The contract the module was built for (its export `contract`; a
+        // module without one is of version 1). One this client does not
+        // know is not run: it is refused in words.
+        let contract = match instance.get_typed_func::<(), u32>(&mut store, "contract") {
+            Ok(function) => function.call(&mut store, ())?,
+            Err(_) => 1,
+        };
+        if let Some(why) = contract_refusal(contract) {
+            bail!("{}: {why}", self.name);
+        }
         // A wasm32-wasip1 library sets itself up here.
         if let Some(initialize) = instance.get_func(&mut store, "_initialize") {
             initialize.typed::<(), ()>(&store)?.call(&mut store, ())?;

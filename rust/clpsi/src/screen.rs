@@ -456,7 +456,7 @@ mod tests {
                 Run { x: 76, y: 1, text: "overflowing".into(), fg: 0, bg: RESERVED, style: 0 },
             ],
             cursor: None,
-            hits: Vec::new(),
+            hits: None,
         };
         let grid = compose(80, 10, &chrome(&live, None), Some(&frame));
         let text = grid.to_text();
