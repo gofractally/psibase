@@ -333,6 +333,15 @@ def vault_process(alice):
     check('BEGIN PRIVATE KEY' in alice.clpsi('key', 'export', 'alice'), 'and comes out with its passphrase')
     said = alice.call('echo', 'poke_vault')
     check('only the broker talks to it' in said, 'a plugin that addresses the vault is refused by the broker: ' + said[:60])
+    # `vouch` on the terminal: its broker checks who says it and for whom,
+    # then answers it itself (this client keeps no record of vouches and
+    # asks the user in its own way): accepted means nothing was recorded.
+    took = json.dumps(alice.call('echo', 'vouch_as', {'app': 'tokens2'}))
+    check('true' in took, 'a plugin\'s vouch for another app, from its own view\'s chain: the terminal\'s broker answers ok and records nothing: ' + took[:60])
+    own = json.dumps(alice.call('echo', 'vouch_as', {'app': 'echo'}))
+    check('false' in own and 'a plugin\'s own app needs none' in own, 'a vouch for the plugin\'s own app is refused by the broker: ' + own[:110])
+    bad = json.dumps(alice.call('echo', 'vouch_as', {'app': 'Not/A-Name'}))
+    check('false' in bad and 'is not an account\'s name' in bad, 'and one for what is no account\'s name: ' + bad[:90])
     newer = json.dumps(alice.call('echo', 'ask_newer_host'))
     check('true' in newer and 'no such method: a_service_of_a_newer_host' in newer,
           'a plugin that asks a host service this client lacks is told so in the form it can tell (is_unknown_method): ' + newer[:90])

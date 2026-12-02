@@ -674,6 +674,9 @@ fn process_mod(
 
                     pub unsafe fn called(_this_service: u64, sender: u64) {
                         #begin_protection
+                        // Handles the db service grants are kept until the
+                        // outermost dispatch of this instance returns
+                        psibase_service::kv_open_dispatch_enter();
                         let prev = #psibase_mod::get_sender();
                         #psibase_mod::set_sender(#psibase_mod::AccountNumber::new(sender));
                         #psibase_mod::with_current_action(|act| {
@@ -681,6 +684,7 @@ fn process_mod(
                                     .unwrap_or_else(|_| #psibase_mod::abort_message("unpack action data failed"));
                         });
                         #psibase_mod::set_sender(prev);
+                        psibase_service::kv_open_dispatch_leave();
                         #end_protection
                     }
 

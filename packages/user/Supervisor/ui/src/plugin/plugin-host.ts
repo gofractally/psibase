@@ -267,6 +267,8 @@ export class PluginHost implements HostInterface {
             forgetAnswers();
         }
         const response = this.sendRequestNow(req, withCredentials);
+        // A client plugin's transaction was pushed: the block the node says it is in (Supervisor.hostSubmit).
+        this.supervisor.pushAnswered(req, response);
         if (cacheKey && response.status === 200) keepAnswer(cacheKey, response);
         return remember(response);
     }

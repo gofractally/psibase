@@ -947,16 +947,53 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   before any cross-app delivery, with a test) in the same change that builds loading such a
   plugin. If that check is ever not possible, the one-app logout must call
   `clearHostState(app)` instead.
-- **Consent step one:** the check above in host.ts, frame.ts and `Supervisor.hostSubmit`;
-  the host's record of vouches; the broker's `under`, `fuel`, `vouch` / `unvouch`; in the
-  browser the broker asks the fuel app's plugin, having the host load `vserver`'s and
-  `tokens2`'s plugins when a transaction first needs them. It closes what was a known gap
-  on a network that bills: the legacy `finish-tx` asked the legacy resource plugin for a
-  refill (`auto-fill-gas-tank`) and appended its actions AFTER every check, so what was
-  signed was not what was checked. Now the refill is in the checked list, the legacy refill
-  is answered "nothing" for a host transaction, and the pushed transaction is compared with
-  the checked list. Run on a billed chain by `e2e/client-host.mjs` (its FUEL steps read the
-  pushed transaction's actions).
+- **Reads and receipts say their block in the browser host too** (host.ts, as
+  `rust/clpsi/src/driver.rs`): `host.read` answers the bytes with the node's `Psibase-Block`
+  and `Psibase-Block-Id`; `host.read_at(query, block)` asks again while the node answers below
+  that block (34 times, 300 ms apart, about 10 s; then the answer is given as it is and its
+  stamp says so); `query`, `read` and `read_at` are never answered below the block of the
+  session's own last applied transaction. *A host transaction waits for application, not
+  for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
+  the transaction is in a block; finality is a later status), and that is the reply on
+  which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read
+  where the legacy `transact` plugin's push is answered: `Supervisor.pushAnswered`), the
+  node's own word. A reply that names no block gives a receipt that names none: the block
+  is never guessed (not "the reply's stamp + 1", which is true only of a reply sent from
+  inside the transaction's block), and the session then reads from that reply's stamp.
+- **A receipt through the host is of APPLICATION; a legacy page's is of finality.** A
+  transaction a client plugin submits through the browser host returns when it is applied,
+  in the block being produced; the same action sent by a legacy page returns at finality
+  (the legacy `transact` plugin asks for no wait and the node's default is `final`). So a
+  page that shows such a receipt treats it as PROVISIONAL (gofractally/psibase#2357, "A
+  write's block"): block N is still being produced when the reply is sent, and may never be
+  finished or may be replaced; it is confirmed by a read or an event stamped at or above N.
+  What the plugin runtime already does about it: a row a plugin changed by its own write is
+  tagged (N, no id) and is provisional; a read stamped below N is dropped, one at or above
+  N replaces it and supplies the id; and if nothing at or above N has come within the bound
+  (5 s) the row is read again rather than kept on the write's word. What is NOT built: the
+  status stream that would say `final` (or that the block was replaced) for a transaction
+  (#2311, section 9a): today nothing tells a page that a receipt's block became final.
+  A host service this host does not have is refused
+  as `no such method: <name>`, the one form a plugin recognises
+  (`Error::is_unknown_method`), in the browser host and in the broker's own arm.
+- **Consent step one (on head since 806d30335, 2 December 2026; the plugins' side and the standing-permission steps since dbf0298eb):** the check above in
+  host.ts, frame.ts and `Supervisor.hostSubmit`; the host's record of vouches; the broker's
+  `under`, `fuel`, `vouch` / `unvouch`; in the browser the broker asks the fuel app's plugin,
+  having the host load `vserver`'s and `tokens2`'s plugins when a transaction first needs
+  them. *Since that commit, what is signed for a client plugin through the browser host is
+  what was checked, on a network that bills too.* (Before it, the legacy `finish-tx` asked
+  the legacy resource plugin for a refill, `auto-fill-gas-tank`, and appended its actions
+  AFTER every check: the gap this closes.) The refill is in the checked list, the legacy
+  refill is answered "nothing" for a host transaction, and the pushed transaction is compared
+  with the checked list; `e2e/client-host.mjs` holds it to a billed chain (its FUEL steps
+  read the pushed transaction's actions: a page's own transaction with a refill due is
+  exactly the two pinned fuel actions and the page's; a legacy page keeps its refill; with
+  auto-fill off nothing is added). What remains, by name: a transaction under a STANDING
+  permission is refused on WebKit (the session of the app that keeps the permission cannot
+  be established there); a plugin that no page has opened is not loaded, so a payment under
+  a standing permission needs a page of the app that keeps the permission open in the same
+  browser; and CONFIRMED (the user is asked by the host) is not built: such a transaction
+  is refused, not sent unasked.
   The plugins' side: `host::vouch` / `host::unvouch` in `rust/psibase_client_plugin`;
   tokens2's plugin vouches where a standing permission is written on a request its own
   view started and unvouches when the last one of an app is taken back or given up;
@@ -964,6 +1001,20 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   for expiry or exhaustion today (tokens2's limits are counted over days and a permission
   stays), so there is no such unvouch. `clpsi` is unchanged: its broker keeps no such
   record and answers both itself.
+- **What step two owes for a standing permission to work without a tab of the app that
+  keeps it: loading a plugin no page has opened.** Today the shop's payment starts only
+  while a page of the wallet is open in the same browser (`e2e/client-host.mjs` keeps one
+  open and says so); otherwise the shop is answered "no client plugin tokens2". The design,
+  the same as the fuel app's path today (`load_fuel` / `fuel_loaded`): when a request is
+  addressed to an app whose plugin is not loaded, the broker PARKS that request (a bounded
+  number, for a bounded time) and tells the host by the notification host call `load`
+  { app }; the host asks `sites` for the version of that app's `/client-plugin.wasm`,
+  fetches it by version with the user's token, starts it under the SAME user's host, and
+  answers `loaded(app, added)`; the broker then delivers the parked request, or fails it
+  "no client plugin <app>". The condition that comes in the same change: before another
+  app's request is delivered to a plugin loaded this way, the host checks that the key
+  store has that app entered as the same user ("a kept grant needs its app's session"),
+  and loads nothing otherwise.
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
 - **Not built in the browser:** the elected tab (plan B); the vault as its own origin; the question to the user for a transaction that crosses
@@ -972,8 +1023,7 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   another app's plugin, the host checks that the user is signed in to that other app in
   this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
   app's page to the front for `present`; loading a plugin that another plugin addresses and no
-  page has opened; the modules in the packages (`supervisor.wasm` in Supervisor,
-  `/client-plugin.wasm` in each app: they are uploaded by hand to try it); a query in a form
+  page has opened; a query in a form
   other than GraphQL text on the socket.
 
 Also on head, terminal only (every item is covered by `wallet_test.py` against a node):

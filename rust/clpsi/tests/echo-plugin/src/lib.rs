@@ -66,6 +66,12 @@ interface! {
         fn shout(text: String, times: u32);
         /// Tries to reach the vault, which no module may: what came back.
         fn poke_vault() -> String;
+        /// Tells the host `vouch(app)` from wherever this was called (its
+        /// own app's view's chain, when its own view or page calls it):
+        /// a plugin trying to vouch for another service, or for itself,
+        /// with no permission given anywhere. Whether the host took it,
+        /// and the host's words if it did not.
+        fn vouch_as(app: String) -> (bool, String);
         /// Asks the host for a service it does not have, as a plugin built
         /// for a newer host would: whether the failure is recognised as
         /// "no such method" (`Error::is_unknown_method`), which is what a
@@ -164,6 +170,12 @@ impl ApiHandler for Echo {
         match Remote::to("vault").call_raw("sign", vec![0; 32]).await {
             Ok(bytes) => Ok(format!("the vault answered {} bytes", bytes.len())),
             Err(error) => Ok(error.message().to_string()),
+        }
+    }
+    async fn vouch_as(&self, app: String) -> Result<(bool, String)> {
+        match host::vouch(app).await {
+            Ok(()) => Ok((true, String::new())),
+            Err(error) => Ok((false, error.message().to_string())),
         }
     }
     async fn ask_newer_host(&self) -> Result<(bool, String)> {

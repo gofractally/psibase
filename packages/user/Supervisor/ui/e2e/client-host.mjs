@@ -200,6 +200,9 @@ context.on("request", (request) => {
         .then(async (response) => {
             const trace = await response?.json().catch(() => undefined);
             entry.error = trace?.error ?? null;
+            // What the node said of the block, as the browser's network layer saw it (a page reads only what is exposed).
+            const headers = response?.headers() ?? {};
+            entry.node = { inBlock: headers["psibase-in-block"], block: headers["psibase-block"], exposed: headers["access-control-expose-headers"] };
             entry.status = response?.status() ?? 0;
         })
         .catch(() => (entry.status = 0));
@@ -312,10 +315,20 @@ await step("a wrong method and wrong arguments are refused by the host, as value
 
 await step("send 1.5 PSI: the command resolves when applied; the balance changes by the block's event", async () => {
     await page.evaluate(() => (window.events.length = 0));
+    const sendBegan = Date.now();
     const receipt = await page.evaluate(() =>
         window.plugin.call("send", { token: 1, to: "prod", amount: "1.5000", memo: "from the browser host", require_ack: false }),
     );
+    const sendMs = Date.now() - sendBegan;
+    // (Said at once, whatever the assertions below find: how long a transaction takes from the call to its receipt.)
+    console.log(`TIMING the first transaction of the page (the legacy key store is loaded for it): ${sendMs} ms`);
     expect(receipt && typeof receipt === "object", `the receipt is ${JSON.stringify(receipt)}`);
+    // THE RECEIPT NAMES ITS BLOCK (the node's word for the block the transaction is in), and a read
+    // made right after it is of that block or later: the session never reads below its own write.
+    expect(Number.isInteger(receipt.block) && receipt.block > 0, `the receipt names no block: ${JSON.stringify(receipt)}`);
+    const after = await page.evaluate(() => window.plugin.call("history", { token: 1, page: window.page1.page }));
+    expect(Number.isInteger(after.block) && after.block >= receipt.block, `a read made after the write is of block ${after.block}, the write is in block ${receipt.block}`);
+    expect(after.edges.length > 0, "the history read after the write does not have it");
     await page.waitForFunction(
         () => window.events.some((e) => e.name === "balance_changed" && e.args.balance.token.id === 1 && e.args.balance.amount === "98.5000"),
         null,
@@ -324,6 +337,19 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
     expect(psi?.amount === "98.5000", `PSI is ${psi?.amount}`);
+    // THE NODE'S OWN WORD for the block, on the reply to the push, which waits for APPLICATION (not finality):
+    // it names the block the transaction is in, and says a page may read that header. Asserted, not assumed.
+    const pushed = pushes.at(-1);
+    expect(new URL(pushed.url).searchParams.get("wait_for") === "applied", `the push was sent to ${pushed.url}`);
+    const node = pushed.node ?? {};
+    expect(/^[0-9]+$/.test(node.inBlock ?? ""), `the node's reply to the push names no block: Psibase-In-Block ${node.inBlock ?? "absent"}, Psibase-Block ${node.block ?? "absent"}`);
+    expect(/psibase-in-block/i.test(node.exposed ?? ""), `the node does not let a page read Psibase-In-Block: Access-Control-Expose-Headers is ${node.exposed ?? "absent"}`);
+    expect(receipt.block === Number(node.inBlock), `the receipt names block ${receipt.block}, the node said ${node.inBlock}`);
+    expect(after.block >= Number(node.inBlock), `the history read after the write is of block ${after.block}, below ${node.inBlock}`);
+    // Which of the node's words the signing frame used, as it said it.
+    const source = log.map((l) => /the pushed transaction's block is \d+ \(([^)]+)\)/.exec(l)?.[1]).filter(Boolean).pop();
+    expect(source === "Psibase-In-Block", `the frame took the block from: ${source}`);
+    return `applied in block ${receipt.block} (the node's Psibase-In-Block ${node.inBlock}, exposed to a page: ${node.exposed}; the reply was stamped Psibase-Block ${node.block}); the push waited for application and took ${sendMs} ms; the history read right after it is of block ${after.block}`;
 });
 
 await step("that first transaction, and only it, loaded the legacy path into the host-only frame (the key store signs)", async () => {
@@ -579,10 +605,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     /** Runs `act` and answers the transactions pushed meanwhile, once the node has answered each. */
     const pushedBy = async (act) => {
         const from = pushes.length;
+        const called = Date.now();
         const result = await act().then((value) => ({ ok: true, value }), (error) => ({ ok: false, error: String(error?.message ?? error) }));
+        const took = Date.now() - called;
         const began = Date.now();
         while (pushes.slice(from).some((p) => p.status === undefined) && Date.now() - began < 10000) await page.waitForTimeout(100);
-        return { result, sent: pushes.slice(from) };
+        return { result, sent: pushes.slice(from), took };
     };
     const words = (sent) => sent.map((p) => `[${p.actions.map((a) => told(a, A)).join(", ")}]`).join(" ");
     const applied = (p) => p.status === 200 && p.error === null;
@@ -699,7 +727,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             });
 
             await step("FUEL: the fuel is at its capacity again, so the next transaction of the page carries no refill", async () => {
-                const { result, sent } = await hostSend("no refill is due");
+                const { result, sent, took } = await hostSend("no refill is due");
+                console.log(`TIMING a later transaction of the page (everything loaded): ${took} ms`);
                 expect(result.ok, `the send failed: ${result.error}`);
                 expect(sent.length === 1 && sent[0].actions.length === 1 && !isRefill(sent[0].actions[0]) && applied(sent[0]), `pushed: ${words(sent)}`);
                 return `pushed ${words(sent)}`;

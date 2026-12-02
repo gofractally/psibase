@@ -416,7 +416,14 @@ set(SUPERVISOR_WASM ${COMPONENT_BIN_DIR}/supervisor.wasm)
 ExternalProject_Add(SupervisorWasm
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/rust
     CONFIGURE_COMMAND   ""
+    # Built for size, as the client plugins are (packages/user/Cargo.toml's
+    # release profile): rust/'s workspace has no release profile of its own
+    # (it also builds the host's tools, which keep cargo's), so the four
+    # settings are given to THIS command only. Without them the module is
+    # cargo's default release build and carries its name section:
+    # 836,685 bytes (187,570 brotli -q 11) against 656,801 (162,289).
     BUILD_COMMAND       cargo build -r -p psibase_broker --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
+                        --config "profile.release.opt-level=\"s\"" --config profile.release.lto=true --config profile.release.strip=true --config profile.release.codegen-units=1
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/rust/wasm32-unknown-unknown/release/psibase_broker.wasm ${SUPERVISOR_WASM}
     BUILD_BYPRODUCTS    ${SUPERVISOR_WASM}
     BUILD_ALWAYS        1

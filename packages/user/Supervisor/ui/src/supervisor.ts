@@ -20,7 +20,7 @@ import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 
 import { AppInterface } from "./app-interface";
 import type { Checked, HostTransaction } from "./host/consent";
-import type { HttpRequest } from "./host-interface";
+import type { HttpRequest, HttpResponse } from "./host-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
 import {
@@ -836,7 +836,52 @@ export class Supervisor implements AppInterface {
     // The client plugin's transaction being signed, if one is: what the check
     // allowed, and how many transactions have left for it (one may).
     // `seen`: pushes that reached the door; `passed`: those let through.
-    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number } | undefined;
+    // `block`: the block the node said the pushed transaction is in (0: it did not say).
+    // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
+    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number; block: number; floor: number } | undefined;
+
+    // The node's answer to a request a plugin made (plugin/plugin-host.ts),
+    // for one thing only: while a client plugin's transaction is being
+    // signed, the block its push was applied in, which the plugin that
+    // submitted is told (`Applied.block`) and below which the host then
+    // reads nothing. The block is the NODE'S OWN WORD or it is not said:
+    //   - `Psibase-In-Block` is there: that block. (The node names it on
+    //     the reply it sends from inside the applied transaction's
+    //     callback, which is the reply to `wait_for=applied`, which
+    //     `checkOutgoing` asks for.)
+    //   - it is absent: NO block is named (a block is never guessed: not
+    //     "the reply's stamp + 1", which holds only for a reply sent from
+    //     inside the transaction's block and is wrong for any other), and
+    //     the session's floor is the reply's stamp: the write is in the
+    //     state as of that block.
+    // Like `checkOutgoing`, with no host
+    // transaction open this is one comparison and a return, and must stay
+    // so: it is on the path of every legacy plugin's request.
+    pushAnswered(req: HttpRequest, response: HttpResponse): void {
+        const guard = this.hostTx;
+        if (!guard) return;
+        try {
+            if (response.status !== 200 || !new URL(req.uri, window.location.href).pathname.endsWith("/push_transaction")) return;
+            const header = (name: string) => {
+                const text = response.headers.find(({ key }) => key.toLowerCase() === name)?.value ?? "";
+                const number = /^[0-9]{1,10}$/.test(text.trim()) ? Number(text.trim()) : 0;
+                return number > 0 && number <= 0xffffffff ? number : 0;
+            };
+            const inBlock = header("psibase-in-block");
+            const stamp = header("psibase-block");
+            guard.block = inBlock;
+            guard.floor = inBlock || stamp;
+            // (Said once per transaction, for whoever looks: which of the node's words it was.)
+            const source = inBlock
+                ? "Psibase-In-Block"
+                : stamp
+                  ? "none: the node named no block; the session reads from the reply's Psibase-Block"
+                  : "no header of the reply was readable";
+            console.debug(`client host: the pushed transaction's block is ${guard.block || "not said"} (${source})`);
+        } catch {
+            // What cannot be read is not said: the transaction's outcome does not depend on it.
+        }
+    }
 
     // Every request a plugin makes passes here before it is sent
     // (plugin/plugin-host.ts). While a client plugin's transaction is being
@@ -894,6 +939,21 @@ export class Supervisor implements AppInterface {
             val instanceof Uint8Array ? val : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
         if (guard.seen++ > 0) throw new Error("host: one transaction is sent for a client plugin's request, not two");
         if (!guard.same(body)) throw new Error("host: the transaction about to be sent is not the one that was checked");
+        // A CLIENT PLUGIN'S TRANSACTION WAITS FOR APPLICATION, NOT FINALITY:
+        // the push is sent with `wait_for=applied` (the body is untouched;
+        // only this one checked request's address gains the query). What
+        // counts for the plugin is that the transaction is in a block;
+        // finality is a later status. It is also what makes the reply name
+        // the block (`pushAnswered`). The legacy `transact` plugin sends no
+        // `wait_for` (the node then waits for finality); should its address
+        // ever ask for another wait, the request is refused, not rewritten.
+        // A legacy page's own push is not touched (no host transaction is open).
+        const address = new URL(req.uri, window.location.href);
+        const asked = address.searchParams.get("wait_for");
+        if (asked !== null && asked !== "applied")
+            throw new Error(`host: a client plugin's transaction waits for application, and the push asks to wait for \`${asked}\``);
+        address.searchParams.set("wait_for", "applied");
+        req.uri = address.toString();
         guard.passed++;
     }
 
@@ -976,7 +1036,7 @@ export class Supervisor implements AppInterface {
         callerOrigin: string,
         user: string,
         given: HostTransaction,
-    ): Promise<void> {
+    ): Promise<{ block: number; floor: number }> {
         // The transaction as it was handed over, and no other: every round
         // is checked on this one object and adds from it only. It is this
         // function's own copy (the caller keeps its bytes) and is frozen.
@@ -988,6 +1048,8 @@ export class Supervisor implements AppInterface {
         });
         const { actions } = transaction;
         const run = async () => {
+            // The block the node said the transaction is in (0: it did not say), and the block the session reads from afterwards.
+            let applied = { block: 0, floor: 0 };
             try {
                 await networkNamePromise;
                 // The page this frame belongs to, as the browser says it
@@ -1018,6 +1080,8 @@ export class Supervisor implements AppInterface {
                 const guard = (this.hostTx = {
                     seen: 0,
                     passed: 0,
+                    block: 0,
+                    floor: 0,
                     same: (signed) => {
                         try {
                             return checked !== undefined && sameActions(transactionOfSigned(signed), checked);
@@ -1044,15 +1108,19 @@ export class Supervisor implements AppInterface {
                             // THE CHECK, before anything is started: in
                             // every round, on the one transaction.
                             // What is about ONE PUSH is per round and is
-                            // reset here: today that is `checked` (what the
-                            // door compares the round's push with). The
-                            // counts `seen` and `passed` are the submit's.
-                            // (When a push's reply is read for its block,
-                            // what is read of it is per round too, and is
-                            // reset here: a transaction made again after a
-                            // slow signature carries nothing of the round
-                            // before.)
+                            // reset here, where a round begins: `checked`
+                            // (what the door compares the round's push
+                            // with) and what is read of the push's reply
+                            // (`block`, `floor`: `pushAnswered`). So a
+                            // transaction made again after a slow
+                            // signature carries nothing of the round
+                            // before; and since only the last round
+                            // pushes, "the one checked push" and its reply
+                            // are that round's. The counts `seen` and
+                            // `passed` are the submit's.
                             checked = undefined;
+                            guard.block = 0;
+                            guard.floor = 0;
                             checked = await this.checkHostSubmit(app, user, transaction);
                             const startTx = () =>
                                 this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
@@ -1089,6 +1157,7 @@ export class Supervisor implements AppInterface {
                                 // nothing, or sent it by a path the door does not see), or one that was refused there
                                 // and the refusal swallowed: this is not success, whatever the plugin answered.
                                 if (guard.seen !== 1 || guard.passed !== 1) throw new Error("host: the transaction was not sent through the checked door");
+                                applied = { block: guard.block, floor: guard.floor };
                             } catch (e) {
                                 asking = e instanceof VaultSignal;
                                 throw e;
@@ -1245,6 +1314,7 @@ export class Supervisor implements AppInterface {
                 this.plugins.disposeAll();
                 this.cleanupSessionState();
             }
+            return applied;
         };
         const next = this.entryQueue.then(run, run);
         this.entryQueue = next.catch(() => undefined);

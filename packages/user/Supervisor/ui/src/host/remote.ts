@@ -17,7 +17,7 @@
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
 import { failure } from "./failure";
-import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest } from "./host";
+import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest, Submitted } from "./host";
 
 export type ToHost =
     /**
@@ -30,7 +30,7 @@ export type ToHost =
     | { t: "call"; ch: string; id: number; method: string; args: string }
     /** The network's name, for the page `ch` (answered as a payload). */
     | { t: "network-name"; ch: string; id: number }
-    | { t: "submitted"; n: number; ok: true; id: string }
+    | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
     | { t: "submitted"; n: number; ok: false; error: string }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
     | { t: "token"; token: string | undefined };
@@ -89,7 +89,7 @@ export const serveHost = (
         services: {
             /** The user's token as it is now. */
             token(): string | undefined;
-            submit(request: SubmitRequest): Promise<{ id: string }>;
+            submit(request: SubmitRequest): Promise<Submitted>;
             /** The node refused the token. */
             refused(): void;
         },
@@ -112,13 +112,13 @@ export const serveHost = (
     /** What pages asked before there was a host. */
     let held: (() => void)[] = [];
     let lastSubmit = 0;
-    const waiting = new Map<number, { resolve(v: { id: string }): void; reject(e: Error): void; frame: Connected }>();
+    const waiting = new Map<number, { resolve(v: Submitted): void; reject(e: Error): void; frame: Connected }>();
 
     // The frame that signs is the one that owns the page the host found to
     // have asked (`request.channel`): never another frame, though it may
     // have a page of the same app. If that frame is gone, nobody signs.
     const submit = (request: SubmitRequest) =>
-        new Promise<{ id: string }>((resolve, reject) => {
+        new Promise<Submitted>((resolve, reject) => {
             let found: { frame: Connected; ch: string } | undefined;
             for (const frame of frames)
                 for (const [ch, channel] of frame.channels) if (channel === request.channel) found = { frame, ch };
@@ -240,7 +240,7 @@ export const serveHost = (
                 const asked = waiting.get(message.n);
                 if (!asked || asked.frame !== frame) return;
                 waiting.delete(message.n);
-                if (message.ok) asked.resolve({ id: message.id });
+                if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor });
                 else asked.reject(new Error(message.error));
                 return;
             }
@@ -313,7 +313,7 @@ export const remoteHost = (
     port: Port<FromHost, ToHost>,
     hello: Extract<ToHost, { t: "hello" }>,
     /** Has a transaction signed here, for `channel`: a page of this frame. */
-    sign: (request: SubmitRequest) => Promise<{ id: string }>,
+    sign: (request: SubmitRequest) => Promise<Submitted>,
     /** The user's token, read again from the key store. */
     renew: () => Promise<string | undefined>,
     refused: (reason: string) => void,
@@ -330,9 +330,9 @@ export const remoteHost = (
                 () => port.post({ t: "token", token: undefined }),
             );
         else if (message.t === "submit") {
-            const answer = (work: Promise<{ id: string }>) =>
+            const answer = (work: Promise<Submitted>) =>
                 work.then(
-                    ({ id }) => port.post({ t: "submitted", n: message.n, ok: true, id }),
+                    ({ id, block, floor }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor }),
                     (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
                 );
             // Signed only for a page this frame still has.
