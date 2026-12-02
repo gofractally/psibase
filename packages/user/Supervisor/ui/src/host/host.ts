@@ -114,7 +114,8 @@ export type HostDeps = {
     token(): string | undefined;
     /** Numbers this host among those a page may have talked to. */
     session: number;
-    broker: WebAssembly.Module;
+    /** `supervisor.wasm`, compiled. Asked for when the first plugin is (or before), so that both are on their way at once. */
+    broker(): Promise<WebAssembly.Module>;
     /** The app's `/client-plugin.wasm`; nothing if it has none. */
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
     /** POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text. */
@@ -321,13 +322,14 @@ export class ClientHost {
     // --------------------------------------------------------- plugins
 
     private start(): Promise<void> {
-        return (this.starting ??= Broker.start(this.deps.broker, this.deps.user, this.deps.chain, (line) =>
-            this.deps.log(`[broker] ${line}`),
-        ).then((broker) => {
-            this.broker = broker;
-            // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
-            if (this.deps.user) broker.setFuelApp(FUEL_APP);
-        }));
+        return (this.starting ??= this.deps
+            .broker()
+            .then((module) => Broker.start(module, this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)))
+            .then((broker) => {
+                this.broker = broker;
+                // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
+                if (this.deps.user) broker.setFuelApp(FUEL_APP);
+            }));
     }
 
     /** Starts `app`'s client plugin once. False: the app has none. */
@@ -337,7 +339,11 @@ export class ClientHost {
         let started = this.plugins.get(app);
         if (!started) {
             started = (async () => {
-                const [, source] = await Promise.all([this.start(), this.deps.loadPlugin(app)]);
+                // What a plugin needs before it can answer is asked for AT ONCE, not one after the
+                // other: its file, the broker (deps.ts), and the connection its subscription will
+                // travel on (a signed-in user's: a guest is told of blocks only, when a plugin asks).
+                if (this.deps.user) this.events().prepare();
+                const [source] = await Promise.all([this.deps.loadPlugin(app), this.start()]);
                 if (!source) return false;
                 const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
                 const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);

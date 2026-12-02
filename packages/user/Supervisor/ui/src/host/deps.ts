@@ -29,11 +29,22 @@ export type Environment = {
 
 let broker: Promise<WebAssembly.Module> | undefined;
 
+/**
+ * `supervisor.wasm`, compiled: one for every host of this context, asked for
+ * ONCE. It needs nobody's token (it is the supervisor's own file), so a
+ * context asks for it as soon as it runs (worker.ts: before a frame has said
+ * who the user is), and a host asks for an app's client plugin WHILE this is
+ * on its way instead of after it: the two files cost one round trip, not two.
+ */
+export const loadBroker = (url: string): Promise<WebAssembly.Module> => {
+    const loading = (broker ??= compileResponse(fetch(url)));
+    // A load that failed is tried again by the next host.
+    loading.catch(() => broker === loading && (broker = undefined));
+    return loading;
+};
+
 export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const { user, chain } = env;
-    const module = await (broker ??= compileResponse(fetch(env.sibling("supervisor", "/supervisor.wasm"))));
-    // A load that failed is tried again by the next host.
-    broker.catch(() => (broker = undefined));
     let tables;
     try {
         tables = createTableStore(user, indexedDbBackend(chain, user));
@@ -71,7 +82,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         chain,
         token: env.token,
         session: env.session,
-        broker: module,
+        broker: () => loadBroker(env.sibling("supervisor", "/supervisor.wasm")),
         loadPlugin: async (app) => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
