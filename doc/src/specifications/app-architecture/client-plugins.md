@@ -327,6 +327,16 @@ for the other. So:
   new failure kind is one more word. A frame's hit regions were added this way: a client
   built before them shows the views of now, and the client of now shows views built before.
   The number changes only for what an older reader cannot ignore.
+  **One limit of "a trailing optional"** (found by test, `host/wasm-module.test.ts`): a pssz
+  record whose size is BOUNDED (every member of fixed or bounded size) writes its offsets as
+  wide as that bound allows, and a reader takes the width from the record it knows. So the
+  rule holds for a record that is already of unbounded size (it has text, bytes or a list
+  without a bound), and for a bounded record when the added member is itself bounded within
+  the old offset width. Appending a member of unbounded size to a bounded record changes the
+  width of its header, an older reader cannot read it, and that IS a contract change. On the
+  event socket the bounded records today are `EventsSubscribed`, `EventsReset`, `EventsGap`,
+  `EventFilterRequest`, `UiEventBody` (its data is at most 2048 bytes) and `BlockEvent`;
+  `EventsOfBlock`, `QueryResult`, `EventQueryRequest` and `EventSocketRequest` are unbounded.
 
 Every host follows the same rule: the browser host checks the same export.
 
@@ -711,12 +721,27 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   store when a host starts and held in memory. What the host does keep is named in
   `host/storage-keys.ts` (the plugins' persistent tables, in IndexedDB, keyed by chain, user
   and app), and `clearHostState(app?)` there removes it: all of it when the browser is signed
-  out or the network's chain id changes, one app's when one app is signed out.
+  out or the network's chain id changes. With an app it removes one app's; logging one app
+  out does NOT call it (the next point says when it must).
 - `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
+- **Logging one app out does not clear what its plugin keeps on this device** (the user's
+  kept choices survive signing back in). Some of what is kept are grants another app relies
+  on: tokens2's standing permissions, profiles' Permission table. That is safe only because
+  a grant is honoured only while the user is signed in to the app that keeps it: the host
+  does not deliver another app's request to the plugin of an app the user is logged out of
+  in this browser, and that plugin does not act. TODAY nothing can exercise a kept grant
+  across apps in the browser host (a transaction that crosses apps is refused; a plugin no
+  page opened is not loaded), so the rule is not yet enforced by code; it MUST be enforced by
+  the host (a check of the granting app's session before any cross-app delivery, with a
+  test) in the same change that builds cross-app requests. If that check is ever not
+  possible, the one-app logout must call `clearHostState(app)` instead.
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
 - **Not built in the browser:** the elected tab (plan B); the vault as its own origin; the question to the user for a transaction that crosses
-  apps (such a transaction is refused, not sent unasked) and `host.ask`; bringing another
+  apps (such a transaction is refused, not sent unasked), and with it its NAMED CONDITION,
+  "a kept grant needs its app's session": before any request of one app is delivered to
+  another app's plugin, the host checks that the user is signed in to that other app in
+  this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
   app's page to the front for `present`; loading a plugin that another plugin addresses and no
   page has opened; the modules in the packages (`supervisor.wasm` in Supervisor,
   `/client-plugin.wasm` in each app: they are uploaded by hand to try it); a query in a form

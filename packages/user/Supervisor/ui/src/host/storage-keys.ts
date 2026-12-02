@@ -1,8 +1,9 @@
 // Everything the host of client plugins keeps AT REST in this browser, by
 // name, and the one function that removes all of it. This file imports
 // nothing, so that the sign-in pages can call `clearHostState()` from
-// "sign out of this browser", from a change of the network's chain id and
-// from logging one app out, without loading the host.
+// "sign out of this browser" and from a change of the network's chain id
+// without loading the host. (Logging ONE app out does not call it: see the
+// condition at `clearHostState`.)
 //
 // WHAT IS KEPT (on the supervisor's origin):
 //   - `HOST_TABLES_DB` (IndexedDB): the client plugins' persistent tables.
@@ -79,6 +80,22 @@ const removeRows = (idb: IDBFactory, app?: string) =>
  * not close, in a tab of an older version, cannot keep the sign-out
  * waiting: its rows are already gone).
  * With an app: removes only that app's rows, of every user and network.
+ *
+ * LOGGING ONE APP OUT DOES NOT CALL THIS. Logging one app out does not clear
+ * what its plugin keeps on this device (the user's kept choices survive
+ * signing back in). Some of what is kept are GRANTS another app relies on
+ * (tokens2's standing permissions, profiles' Permission table). That is safe
+ * only because a grant is honoured only while the user is signed in to the
+ * app that keeps it: the host does not deliver another app's request to the
+ * plugin of an app the user is logged out of in this browser, and that
+ * plugin does not act. TODAY nothing can exercise a kept grant across apps
+ * in the browser host (a transaction that crosses apps is refused; a plugin
+ * no page opened is not loaded), so the rule is not yet enforced by code;
+ * it MUST be enforced by the host (a check of the granting app's session
+ * before any cross-app delivery, with a test) in the same change that
+ * builds cross-app requests. If that check is ever not possible, the
+ * one-app logout must call `clearHostState(app)` instead.
+ *
  * Resolves when that is done; never rejects (what cannot be removed is
  * reported to the console).
  */
