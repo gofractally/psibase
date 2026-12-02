@@ -60,6 +60,8 @@ pub struct App {
     back: Option<String>,
     /// How many Esc in a row the view in front did nothing with.
     esc_idle: u8,
+    /// The sign-in screen was brought up once because the key was replaced.
+    key_replaced_shown: bool,
 }
 
 impl App {
@@ -74,6 +76,7 @@ impl App {
         let direct = first.is_some() && home.is_none();
         // A terminal is open: a view can be brought to the front.
         driver.can_present = true;
+        driver.check_key();
         let mut app = App {
             driver,
             available,
@@ -92,6 +95,7 @@ impl App {
             signin: None,
             back: None,
             esc_idle: 0,
+            key_replaced_shown: false,
         };
         match first {
             Some(service) => app.open(service)?,
@@ -224,6 +228,14 @@ impl App {
             let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then);
             self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
         }
+        // The account's key was replaced: said on the frame, and the
+        // client's sign-in screen comes up for signing in again.
+        if std::mem::take(&mut self.driver.key_replaced) && self.signin.is_none() && !self.key_replaced_shown {
+            self.key_replaced_shown = true;
+            self.notice = format!("{}'s key was replaced: sign in again", self.driver.user);
+            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), "").again();
+            self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
+        }
         // A module changed on the network. Its plugin was started again by
         // the driver; the view is started again here, so that it reads
         // everything anew (and is itself the new one, if it changed).
@@ -291,6 +303,8 @@ impl App {
                 // The app clpsi was started for, or the landing page: out.
                 self.driver.quit = true;
             } else if self.front.as_deref() == Some(done.as_str()) {
+                // Left with Esc: the home key, at home, goes back to it.
+                self.back = Some(done);
                 self.go_home();
             }
         }
@@ -489,11 +503,17 @@ impl App {
             }
             return;
         }
-        if self.signin.is_some() {
-            return;
-        }
         let (vx, vy, cols, rows) = screen::view_region(self.size.0, self.size.1);
         if x < vx || y < vy || x >= vx + cols || y >= vy + rows {
+            return;
+        }
+        // The client's own sign-in screen declares its rows as a view does.
+        if let Some(signin) = self.signin.as_ref() {
+            if kind == "down" {
+                if let Some(code) = signin.frame(cols, rows).hit_at(x - vx, y - vy).map(str::to_string) {
+                    self.key(Key { code, ctrl: false, alt: false });
+                }
+            }
             return;
         }
         match self.view() {

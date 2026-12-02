@@ -331,7 +331,14 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
                 _ => chrome.hint,
             };
             let leave = chrome.leave.chars().count() as u16 + 2;
-            grid.text(1, last, cols.saturating_sub(leave + 1), hint, BAR_FG, BAR_BG, 0);
+            // A hint longer than its room ends in an ellipsis, not mid-word
+            // against the client's own corner.
+            let room = cols.saturating_sub(leave + 2) as usize;
+            let shown: String = match hint.chars().count() > room {
+                true => hint.chars().take(room.saturating_sub(1)).chain(std::iter::once('…')).collect(),
+                false => hint.to_string(),
+            };
+            grid.text(1, last, cols.saturating_sub(leave + 1), &shown, BAR_FG, BAR_BG, 0);
             grid.text(cols.saturating_sub(leave), last, cols, chrome.leave, 9, BAR_BG, 0);
         }
         Some(question) => {

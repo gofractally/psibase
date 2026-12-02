@@ -77,6 +77,12 @@ fn redraw() {
             }
             let colour = if m.failed { Color::LightRed } else { Color::Green };
             lines.push(Line::styled(format!("  {}", m.message), Style::new().fg(colour)));
+            // The two fields can be pointed at (lines 2 and 3): `field:N`.
+            for field in 0..2u16 {
+                if 2 + field < area.height {
+                    term::hit(Rect::new(area.x, area.y + 2 + field, area.width, 1), format!("field:{field}"));
+                }
+            }
             frame.render_widget(Paragraph::new(lines), area);
             let x = 10 + m.fields[m.focus].chars().count() as u16;
             if area.height > 3 {
@@ -170,6 +176,8 @@ impl ViewHandler for View {
         let focus = with(|m| m.focus);
         match key.code.as_str() {
             "Esc" => term::client().quit(),
+            "field:0" => with(|m| m.focus = 0),
+            "field:1" => with(|m| m.focus = 1),
             "Tab" | "Down" | "Up" | "BackTab" => with(|m| m.focus = 1 - m.focus),
             "Enter" if focus == 0 => price().await,
             "Enter" => buy().await,

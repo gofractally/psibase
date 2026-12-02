@@ -167,6 +167,18 @@ def c10_browser_sign_in(t, alice):
     told = dora.clpsi('call', 'tokens2', 'send', args, ok=False)
     check(told.returncode != 0 and "this account's key was replaced; sign in again" in told.stderr,
           'the account\'s key was replaced: the terminal says so, in those words: ' + told.stderr.strip()[:120])
+    check(told.stderr.strip().startswith('clpsi: key-replaced:'), 'with a kind of its own: key-replaced')
     again = dora.clpsi('login', 'dora', ok=False)
-    check(again.returncode != 0 and 'the key was replaced; sign in again' in again.stderr, 'and so does signing in again with the old key')
+    check(again.returncode != 0 and 'the key was replaced; sign in again' in again.stderr and '400' not in again.stderr,
+          'and so does signing in again with the old key, in words only: ' + again.stderr.strip()[:110])
+    # Opening clpsi says so BEFORE the user acts (the key is unlocked, so
+    # the node is asked once whether it still takes it), and leads to the
+    # sign-in screen for the same account, with the right words.
+    opened = dora.clpsi('open', '--dev', 'www=' + t.APPS + '/www', '--headless', '--size', '130x30', '--keys', 'until:key_was_replaced dump', ok=False)
+    screen = opened.stdout
+    check("dora's key was replaced: sign in again" in screen.splitlines()[0] if screen else False,
+          'opening clpsi after the key was replaced: the frame says so at once ' + opened.stderr.strip()[-100:])
+    check("dora's key was replaced, so this terminal can no longer act as dora. Sign in again" in screen and 'Sign in with your browser' in screen
+          and 'signing in as another account ends that session' not in screen,
+          'and the sign-in screen is up, for signing in again as the same account')
     subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)

@@ -241,6 +241,7 @@ fn words(error: &pcp::Error) -> String {
             format!("No word came back ({}): it may still have happened. See Requests and your balance.", error.text())
         }
         pcp::kind::CHAIN => format!("The chain refused it: {}", error.text()),
+        pcp::kind::KEY_REPLACED => "This account's key was replaced: sign in again (the sign-in screen is coming up).".to_string(),
         pcp::kind::INSTANCE_ENDED => "The wallet was started again: ask once more.".to_string(),
         pcp::kind::OUT_OF_FUEL => format!("Out of fuel: {}. Buy fuel (or turn auto-fill on) in the network's resource app.", error.text()),
         pcp::kind::REFUSED => format!("The network did not answer the wallet's question: {}. It is asked again shortly.", error.text()),
@@ -1195,6 +1196,10 @@ impl ViewHandler for View {
     }
 
     async fn key(&self, key: Key) -> Result<()> {
+        // A row pointed at (a hit region's word): the press on that row.
+        if let Some(row) = key.code.strip_prefix("row:").and_then(|row| row.parse::<u16>().ok()) {
+            return self.mouse(Mouse { kind: "down".to_string(), x: 0, y: row.saturating_add(3) }).await;
+        }
         let act = with(|w| w.on_key(&key));
         match act {
             Act::Line(text) => {

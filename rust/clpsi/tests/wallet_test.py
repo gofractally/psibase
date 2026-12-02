@@ -1271,6 +1271,7 @@ def c12_navigation(alice):
         check('Let an app take payments' in parts[0] and 'Let an app take payments' not in parts[1] and 'EACH PAYMENT' in parts[1],
               'Esc in a form: back one level, still in the wallet')
         check('Your apps' in parts[2], 'Esc at the wallet\'s top level: the landing page')
+        check('F1 back to tokens2' in parts[2].splitlines()[-1], 'and F1 there goes back to the app just left')
         # A tab is a hit region: a press on it is its number's key.
         screen = alice.headless('until:Your_apps 1 until:SPENDABLE clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:SPENDABLE dump',
                                 app=None, size='110x30')
@@ -1278,6 +1279,12 @@ def c12_navigation(alice):
         # The account on the bar opens the client's own sign-in screen.
         screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser dump Esc', app=None, size='110x30')
         check('sign in │' in screen.splitlines()[0], 'a press on the account in the bar: the client\'s sign-in screen')
+        # Rows can be pointed at: the sign-in screen's (the client's own), and a list's in the wallet.
+        screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser clickon:I_have_a_key_file until:Key_file dump Esc Esc',
+                                app=None, size='110x30')
+        check('Key file' in screen, 'a press on a row of the sign-in screen chooses it')
+        screen = alice.headless('until:Your_apps 1 until:SPENDABLE clickon:PSI___ wait:300 clickon:PSI___ until:accept_deposits dump Esc', app=None, size='110x30')
+        check('accept deposits' in screen, 'a press on a row of the wallet selects it, a second opens the token (the row is a hit region: `row:N`)')
     finally:
         alice.dev = dev
     # A view that swallows Esc cannot keep the user in: the shop's test

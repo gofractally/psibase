@@ -86,6 +86,11 @@ fn list<T>(
         frame.render_widget(Paragraph::new(format!("\n  {empty}")).style(DIM), area);
         return;
     }
+    // Each row can be pointed at: `row:N` (the view's own word, which its
+    // key handler takes as a press on that row).
+    for row in 0..(list.rows.len() as u16).min(area.height.saturating_sub(1)) {
+        psibase_client_plugin::term::hit(Rect::new(area.x, area.y + 1 + row, area.width, 1), format!("row:{row}"));
+    }
     let mut state = TableState::default().with_selected(Some(list.selected));
     frame.render_stateful_widget(table, area, &mut state);
 }

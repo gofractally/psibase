@@ -151,6 +151,9 @@ pub enum Msg {
     Subscribe(events::Command),
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
+    /// Whether the node still takes this client's key for the signed-in
+    /// account (asked once, when a session with an unlocked key starts).
+    KeyChecked(bool),
 }
 
 /// How long an app's next subscription is held back after `failures` of
@@ -255,6 +258,9 @@ pub struct Driver {
     /// (`true`), or whose view is to be (`false`): until the terminal
     /// acts on it.
     pub restarted: VecDeque<(String, bool)>,
+    /// The network no longer takes this client's key for the signed-in
+    /// account (it was replaced): until the terminal acts on it.
+    pub key_replaced: bool,
     /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>`): the next `n`
     /// subscriptions of that service are sent with a query its service
     /// does not answer.
@@ -333,6 +339,7 @@ impl Driver {
             last_module_check: Instant::now(),
             checking_modules: false,
             restarted: VecDeque::new(),
+            key_replaced: false,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
                 .and_then(|text| text.split_once(':').and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?))))
@@ -382,6 +389,36 @@ impl Driver {
             })
             .await;
         attempt.map(|_| ()).map_err(|error| crate::signin::plainly(account, &format!("{error:#}")))
+    }
+
+    /// Asks the node, once, whether it still takes this client's key for
+    /// the signed-in account: a sign-in that is not kept (the same trial
+    /// the sign-in screen makes). So that a session whose key was replaced
+    /// says so when it OPENS, not at the user's first transaction. Only
+    /// where the key is unlocked already: nobody is asked a passphrase
+    /// for a check. The answer comes as a message.
+    pub fn check_key(&mut self) {
+        let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else { return };
+        if !self.vault.is_unlocked(&key) {
+            return;
+        }
+        let Ok(user) = AccountNumber::from_exact(&self.user) else { return };
+        let (mut node, vault, tx, account, chain) = (self.node.clone(), self.vault.clone(), self.tx.clone(), self.user.clone(), self.chain.clone());
+        node.token = None;
+        // (On a thread of its own: a broker is not sent between threads.)
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            let mut broker = Broker::new(&account, &chain);
+            let attempt = runtime.block_on(node.login(user, |transaction| {
+                let (packed, digest) = vault.prepare(&key, transaction)?;
+                let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
+                Ok(VaultClient::assemble(packed, vault.sign_digest(&key, &call.digest)?))
+            }));
+            // Only a refusal of the sign-in itself says the key is not the
+            // account's; a node that cannot be reached says nothing.
+            let refused = attempt.as_ref().err().map_or(false, |error| format!("{error:#}").contains("sign-in refused"));
+            let _ = tx.send(Msg::KeyChecked(!refused));
+        });
     }
 
     /// The vault, for the client's own sign-in screen.
@@ -473,8 +510,22 @@ impl Driver {
         match msg {
             Msg::Done { id, result } => match result {
                 Ok(body) => self.broker.host_reply(id, OK, body),
-                Err(error) => self.broker.host_fail(id, &format!("{error:#}")),
+                Err(error) => {
+                    let text = format!("{error:#}");
+                    // The account's key was replaced: the session cannot
+                    // act any more. The terminal says so and leads to
+                    // signing in again (see `key_replaced`).
+                    if psibase_client_plugin::failure_parts(&text).0 == kind::KEY_REPLACED {
+                        self.key_replaced = true;
+                    }
+                    self.broker.host_fail(id, &text)
+                }
             },
+            Msg::KeyChecked(still_this_accounts) => {
+                if !still_this_accounts {
+                    self.key_replaced = true;
+                }
+            }
             Msg::Tapos { id, result } => match result {
                 Ok(tapos) => self.push(id, tapos),
                 Err(error) => {
@@ -1171,7 +1222,7 @@ impl Driver {
                 // the key was replaced since this terminal signed in (that
                 // is how its access is taken back, from the browser).
                 Err(error) if format!("{error:#}").contains(&refused_key) => {
-                    Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "this account's key was replaced; sign in again")))
+                    Err(anyhow!("{}", failure(kind::KEY_REPLACED, "this account's key was replaced; sign in again")))
                 }
                 // Refused before anything was applied: the payer has no fuel.
                 Err(error) if format!("{error:#}").contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&format!("{error:#}"))))),
@@ -1182,7 +1233,7 @@ impl Driver {
                     // key: the key was replaced since this terminal signed in
                     // (that is how its access is taken back, from the browser).
                     Some(error) if error.contains(&refused_key) => {
-                        Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "this account's key was replaced; sign in again")))
+                        Err(anyhow!("{}", failure(kind::KEY_REPLACED, "this account's key was replaced; sign in again")))
                     }
                     Some(error) if error.contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&error)))),
                     Some(error) => Err(anyhow!("{}", failure(kind::CHAIN, error))),

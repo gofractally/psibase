@@ -128,8 +128,14 @@ pub mod kind {
     /// fuel first.
     pub const OUT_OF_FUEL: &str = "out-of-fuel";
 
+    /// The network no longer takes the key this client holds for the
+    /// signed-in account: the account's key was replaced (that is how
+    /// access is taken back, elsewhere). Nothing was applied. The client
+    /// leads the user to sign in again; a view need only say it.
+    pub const KEY_REPLACED: &str = "key-replaced";
+
     pub const ALL: &[&str] = &[
-        DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED, OUT_OF_FUEL,
+        DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED, KEY_REPLACED, OUT_OF_FUEL,
     ];
 }
 

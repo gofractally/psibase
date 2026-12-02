@@ -105,6 +105,9 @@ pub struct SignIn {
     selected: usize,
     message: String,
     pub attempt: Option<Attempt>,
+    /// Shown because the signed-in account's key was replaced: the screen
+    /// says so, and signing in again as the SAME account is what it is for.
+    again: bool,
     /// The network as the frame names it, and its id.
     network: String,
     /// The root the sign-in page's link names: the network's host, with
@@ -126,6 +129,12 @@ const BROWSER: &str = "Sign in with your browser   (accounts made with a passkey
 const KEY_FILE: &str = "I have a key file";
 
 impl SignIn {
+    /// The screen as it is shown when the account's key was replaced.
+    pub fn again(mut self) -> SignIn {
+        self.again = true;
+        self
+    }
+
     pub fn new(user: &str, accounts: Vec<String>, then: &str) -> SignIn {
         SignIn {
             accounts: accounts.into_iter().filter(|a| a != user).collect(),
@@ -135,6 +144,7 @@ impl SignIn {
             selected: 0,
             message: String::new(),
             attempt: None,
+            again: false,
             network: String::new(),
             root: String::new(),
             chain: String::new(),
@@ -396,6 +406,14 @@ impl SignIn {
             },
             Stage::Menu => {
                 let entries = self.entries();
+                // A row pointed at: chosen, as Enter on it.
+                let code = match code.strip_prefix("row:").and_then(|row| row.parse::<usize>().ok()) {
+                    Some(row) if row < entries.len() => {
+                        self.selected = row;
+                        "Enter"
+                    }
+                    _ => code,
+                };
                 match code {
                     "Esc" | "q" => return Step::Leave,
                     "Up" | "k" => self.selected = self.selected.saturating_sub(1),
@@ -470,10 +488,15 @@ impl SignIn {
     pub fn frame(&self, cols: u16, rows: u16) -> term::Frame {
         let mut runs = Vec::new();
         let mut cursor = None;
+        let mut hits: Vec<term::Hit> = Vec::new();
         let mut line = |y: u16, text: String, fg: term::Color, style: u16| runs.push(term::Run { x: 2, y, text, fg, bg: 0, style });
         line(1, "Sign in".to_string(), 15, term::style::BOLD);
         let who = match self.user.is_empty() {
             true => "Nobody is signed in at this terminal.".to_string(),
+            false if self.again => format!(
+                "{}'s key was replaced, so this terminal can no longer act as {}. Sign in again (as {}, or another account).",
+                self.user, self.user, self.user
+            ),
             false => format!("{} is signed in at this terminal; signing in as another account ends that session.", self.user),
         };
         line(2, who, 9, 0);
@@ -482,6 +505,8 @@ impl SignIn {
             Stage::Menu | Stage::Working(_) => {
                 for (i, entry) in self.entries().into_iter().enumerate() {
                     let mark = if i == self.selected { "▸" } else { " " };
+                    // A row can be pointed at: it is chosen, as Enter on it.
+                    hits.push(term::Hit { x: 0, y, cols, rows: 1, key: format!("row:{i}") });
                     line(y, format!("{mark} {entry}"), 0, if i == self.selected { term::style::BOLD } else { 0 });
                     y += 1;
                 }
@@ -561,7 +586,7 @@ impl SignIn {
         if !self.message.is_empty() {
             line(y + 2, self.message.clone(), 11, 0);
         }
-        term::Frame { cols, rows, runs, cursor, hits: None }
+        term::Frame { cols, rows, runs, cursor, hits: Some(hits).filter(|hits| !hits.is_empty()) }
     }
 }
 

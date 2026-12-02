@@ -89,9 +89,16 @@ fn redraw() {
                     Line::from(""),
                     Line::styled(format!("  {}", b.message), Style::new().fg(if b.failed { Color::LightRed } else { Color::Green })),
                 ];
+                // The two answers can be pointed at (lines 10 and 11).
+                for (line, key) in [(10u16, "a"), (11u16, "d")] {
+                    if line < area.height {
+                        term::hit(ratatui::layout::Rect::new(area.x, area.y + line, area.width, 1), key);
+                    }
+                }
                 frame.render_widget(Paragraph::new(lines), area);
                 return;
             }
+            let mut hits: Vec<(usize, String)> = Vec::new();
             let mut lines = vec![Line::styled("Your profile", head)];
             let mut cursor = None;
             match (&b.edit, &b.mine) {
@@ -102,6 +109,10 @@ fn redraw() {
                 }
                 (None, None) => lines.push(Line::styled("  …", dim)),
                 (None, Some(mine)) => {
+                    // The profile's lines: pointing at them edits it.
+                    for line in 1..=3 {
+                        hits.push((line, "e".to_string()));
+                    }
                     let or = |text: &str| if text.is_empty() { "(none)".to_string() } else { text.to_string() };
                     lines.push(Line::from(format!("  Account        {}", mine.account)));
                     lines.push(Line::from(format!("  Display name   {}", or(&mine.display_name))));
@@ -116,6 +127,7 @@ fn redraw() {
             for (i, granted) in b.granted.iter().enumerate() {
                 let mark = if i == b.selected { "▸" } else { " " };
                 let style = if i == b.selected { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() };
+                hits.push((lines.len(), format!("row:{i}")));
                 lines.push(Line::styled(format!("{mark} {:<14} since {}", granted.app, when(granted.since)), style));
             }
             if b.more {
@@ -125,12 +137,18 @@ fn redraw() {
                 lines.push(Line::from(""));
                 lines.push(Line::styled("Waiting for your decision", head));
                 for ask in &b.waiting {
+                    hits.push((lines.len(), "r".to_string()));
                     lines.push(Line::from(format!("  {} asks to read profiles   (r: decide)", ask.app)));
                 }
             }
             lines.push(Line::from(""));
             let colour = if b.failed { Color::LightRed } else { Color::Green };
             lines.push(Line::styled(format!("  {}", b.message), Style::new().fg(colour)));
+            for (line, key) in hits {
+                if (line as u16) < area.height {
+                    term::hit(ratatui::layout::Rect::new(area.x, area.y + line as u16, area.width, 1), key);
+                }
+            }
             frame.render_widget(Paragraph::new(lines), area);
             if let Some((x, y)) = cursor {
                 if y < area.height {
@@ -282,6 +300,12 @@ impl ViewHandler for View {
                     b.edit = Some(([mine.display_name, mine.bio], 0));
                 });
                 term::client().hint(EDIT_HINT.to_string());
+            }
+            // A granted app pointed at: selected (x then takes it back).
+            row if row.starts_with("row:") => {
+                if let Ok(row) = row[4..].parse::<usize>() {
+                    with(|b| b.selected = row.min(b.granted.len().saturating_sub(1)));
+                }
             }
             "Up" | "k" => with(|b| b.selected = b.selected.saturating_sub(1)),
             "Down" | "j" => with(|b| b.selected = (b.selected + 1).min(b.granted.len().saturating_sub(1))),

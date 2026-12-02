@@ -457,7 +457,10 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
         .map_err(|error| match format!("{error:#}").contains("sign-in refused") {
             // The node does not take this key for the account: not its
             // key, or no longer (replaced from the browser).
-            true => anyhow!("the node does not take the key `{key}` for {account}: if it was this account's key, the key was replaced; sign in again ({error:#})"),
+            true => anyhow!(
+                "the network does not take the key `{key}` for {account}: the key was replaced; sign in again (run `clpsi` and choose Sign in). \
+                 If that key never was {account}'s, it is not this account's key."
+            ),
             false => error,
         })?;
     context.session.chain = Some(chain.clone());
