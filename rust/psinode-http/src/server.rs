@@ -51,7 +51,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::protocol::{Message, Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message, Role, WebSocketConfig};
 use tokio_tungstenite::WebSocketStream;
 
 pub trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -282,7 +283,14 @@ impl Client {
         F: FnOnce(Arc<Shared>) -> Fut,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.runtime.spawn(connection(self.shared.clone()));
+        // Counted like an accepted connection while it is open.
+        self.shared.stats.open.fetch_add(1, Ordering::Relaxed);
+        let open = OpenGuard(self.shared.stats.clone());
+        let connection = connection(self.shared.clone());
+        self.runtime.spawn(async move {
+            let _open = open;
+            connection.await;
+        });
     }
 }
 
@@ -562,6 +570,22 @@ pub(crate) async fn websocket_session(
         WebSocketStream::from_partially_read(stream, leftover, role, Some(config)).await;
     post(Box::new(move |node| websocket::on_ready(node, key)));
     let mut stop = shared.stop.clone();
+    // C++ `WebSocketImpl::close`: code `normal` whatever the reason ("TODO:
+    // propagate code" there), then the peer's close frame is waited for,
+    // so that what the peer was writing meanwhile is taken and its writes
+    // do not fail. A peer that does not answer is dropped after a second.
+    async fn close(ws: &mut WebSocketStream<BoxStream>) {
+        let _ = ws
+            .close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: "".into(),
+            }))
+            .await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Some(Ok(_)) = ws.next().await {}
+        })
+        .await;
+    }
     // Whether the execution side is ready for the next message.
     let mut reading = true;
     loop {
@@ -589,12 +613,7 @@ pub(crate) async fn websocket_session(
                 }
                 Some(WsCommand::ReadNext) => reading = true,
                 Some(WsCommand::Close) | None => {
-                    let _ = ws.close(None).await;
-                    // The peer's close frame, briefly.
-                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
-                        while let Some(Ok(_)) = ws.next().await {}
-                    })
-                    .await;
+                    close(&mut ws).await;
                     return;
                 }
             },
@@ -630,7 +649,7 @@ pub(crate) async fn websocket_session(
                 Some(Err(_)) | None => break,
             },
             _ = stopped(&mut stop, CLOSING) => {
-                let _ = ws.close(None).await;
+                close(&mut ws).await;
                 break;
             }
         }

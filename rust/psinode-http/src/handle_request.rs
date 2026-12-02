@@ -1025,6 +1025,10 @@ pub fn call_close(node: &Rc<Node>, socket: &dyn Socket) {
         })();
         match result {
             Ok(()) => node.log(Level::Debug, "x-http::close succeeded"),
+            // While the node stops, a service that wants to open a
+            // connection in its close handler (x-peers dials a peer that
+            // went away again) is refused: that is not worth a warning.
+            Err(e) if node.closing.get() => node.log(Level::Debug, &format!("x-http::close failed: {e}")),
             Err(e) => node.log(Level::Warning, &format!("x-http::close failed: {e}")),
         }
     }

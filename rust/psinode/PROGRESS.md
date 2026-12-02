@@ -429,10 +429,17 @@ What was built (details in `NOTES.md`, "Peers through services (T20)"):
 | reading (notes, plan, C++: XPeers, Socket, websocket, send_request, peer_manager) | done | |
 | hand-over + `socketOpen` + peer manager, compiles | done | |
 | **stopping point 1** (a C++ node dials the Rust node over unix and TCP and is served; `/peers` both ends) | **passed live**: `--peers-parts serve`, run 2: 33 checks, 1 failed, which was the script's (a failed dial after the producer stopped counted as a complaint; fixed) | c1 (unix) and c2 (TCP 127.0.0.1) synced through rs1 and ended on the producer's block 80 with 1,205 rows byte-identical; `GET /peers` on both ends of 4 connections with a Rust node equal to the C++ pair of the same kind; rs4 dials the C++ producer over TCP by name |
-| stopping point 2 (old phases through x-peers; `http` phase `/peers` count) | next | |
-| stopping point 3 (`/connect`, `/disconnect`, reconnect, duplicates) | script written, not run | |
-| stopping point 4 (snapshot to a C++ node that dials in) | script written, not run | |
-| stopping point 5 (robustness of `/p2p`) | not written | |
+| stopping point 2 (old phases through x-peers; `http` phase `/peers` count) | **preliminary run passed** (`live-old-a-*.log`, the binary changed between phases, so to be repeated): through 6/6, bad 34/34, cluster 17/17, kill 22/22, snapshot 64/64, snapshot-cluster 34/34; single 31/32 (the C++ producer logged "Broken pipe" when a Rust node was stopped: at SIGTERM x-peers dialled the peer again and the new connection was dropped; fixed: `Node::closing`, close handshake awaited); http 714 of 726 (the script started the C++ follower with `POST /connect` and the Rust node with `--peer`, so `/config` and `/peers` differed by that; fixed in the script: both `--peer`) | final runs pending |
+| stopping point 3 (`/connect`, `/disconnect`, reconnect, duplicates) | **passed live** in run 6 of `--phase peers` (binary of that moment) | 15 of 15 requests to x-peers answered alike (status, content type, body); `--p2p` off: 401 on both; reconnect: failed attempt at 30.0 s and connected again at 90.0 s after the first connection, on the Rust node and on the C++ node; duplicates: (made, ended) per node (4,2) (4,2) (5,2) in the mixed trio and in the C++ trio, nothing after 45 s |
+| stopping point 4 (snapshot to a C++ node that dials in) | **passed live** in run 6 | far: "Receiving snapshot from peer", head 492; rss sent 3 headers, 23 parts, 1,789 rows; then follows |
+| stopping point 5 (robustness of `/p2p`) | in progress | run 6: 11 cases; found: the C++ keeps (forever) a socket whose service failed and that has a second message waiting; the Rust node now closes it (judgment call, in NOTES) |
+| offline: `psinode-http` `tests/p2p.rs` (2), `send_request::tests` (4), `psinode` `tests/settings.rs` | pass | |
+
+Found, not T20's: a Rust node that serves peers spends about 0.27 s per
+block between "New head block" and its next log line (`reset_producers` /
+`blocknet_on_fork_switch` / `gc`), in the pre-T20 logs too
+(`/tmp/psinode-rs-integ-1j9jpb9q/out/through/logs`): a debug build that
+serves peers while it syncs gains about half a block a second on the chain.
 
 # Progress of branch `rust-node-snapshot` (T26), as its worker wrote it
 

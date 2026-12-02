@@ -195,12 +195,12 @@ option that only has its default is not reported.
 | `http-timeout` | the idle timeout of HTTP connections |
 | `database-template` | the template of node-local services a new database is initialized from (default `XDefault`). Reported, if given and not empty, in a node without the local services |
 | `service-threads` | **reported**: "queries run on the execution thread, between blocks". The value is in the configuration document the services read; no thread is made |
-| `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options in the C++ too: x-admin reads them and gives them to x-peers. Here the same reading (`options::AdminOptions`: the command line's peers hide the file's) feeds the outgoing connector. A unix socket path, `host:port`, `http://host:port` (`psinode_net::PeerUrl`, C++ `XPeers::connect`); `https` has no TLS connector plugged in and fails to connect |
+| `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options, as in the C++: they are in the configuration document, x-admin gives them to x-peers, and x-peers dials them through `socketOpen` and dials again on its own schedule ("Peers through services (T20)"). A unix socket path, `host:port`, `http://host:port` (C++ `XPeers::connect`: a TCP peer is reached at `x-peers.<host>`, so the host must be a name whose subdomains resolve); `https` fails to connect (no TLS). In a node without the local services the same options feed `psinode-net`'s connector (`psinode_net::PeerUrl`) |
 | `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
 | `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
 | `-k`, `--key` | read by `psinode-prover` (a `ClaimKey` JSON object or a WIF string; a bad one is the C++ error). Each key is checked when the node starts: it must prove its own claim (`run::check_keys`: the prover signs, the native verifier of `psinode-prover` checks). Then **reported**: the node does not sign. Block and state signatures of *other* nodes are verified by the chain's verify services, as in the C++ (a consensus rule), not by `psinode-prover` |
 | `-p`, `--producer` | **reported** if it is an account name (a text that is not one is no producer, silently, as in the C++): the node does not produce |
-| `--p2p`, `p2p = on` | **reported** when on: no incoming peer connections |
+| `--p2p`, `p2p = on` | x-peers' option, in the configuration document as in the C++: with it any node may connect on `/p2p`, without it only a named peer user (a peer that is refused gets `401`). **Reported** when on in a node without the local services (nobody listens there) |
 | `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `tls-cert`, `tls-key`, `proof-timeout-ms`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
 | any other `--option`, positional argument or config file key | a service option. x-admin stops the C++ node on one it does not know ("Unknown option: ..."), and so does `psinode-rs`, with the same line at `error` and exit status 1 |
 
@@ -211,9 +211,9 @@ local services: `producer`, `key` (beyond loading and checking),
 `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`,
 `usage-metering`, `usage-trusted-proxy`, `usage-max-records`,
 `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`,
-`usage-window`, `usage-flush-interval`, `debug-services`, and the service
-option `p2p`. (A node without the local services adds TCP `listen`,
-`host`, `http-timeout`, `database-template`.) The rule is in `src/settings.rs`
+`usage-window`, `usage-flush-interval`, `debug-services`. (A node without
+the local services adds TCP `listen`, `host`, `http-timeout`,
+`database-template`, and the service option `p2p`.) The rule is in `src/settings.rs`
 (`IMPLEMENTED` lists what is acted on; everything else that is given is
 reported), so an option cannot be forgotten: it is reported until someone
 adds it to that list.
@@ -497,18 +497,13 @@ the loop (its last arm, so that everything else that is ready goes first).
 `POST /shutdown` on x-admin ends the loop like a signal.
 
 **What the services are told.** The configuration document
-(`HostConfigRow`) is the C++ one for the same command line and config file
-**without the peers** (`AdminOptions::without_peers`): x-admin gives the
-peers it finds there to x-peers, which opens the connections with
-`socketOpen`, and `psinode-http` has no `socketOpen` (outgoing HTTP and
-WebSocket are not ported). The node's own connector has the peers. So:
-
-* **`GET /peers` on x-peers answers `[]` on the Rust node** whatever it is
-  connected to, and x-admin's `/config` shows no `peers`. This is the one
-  place where the Rust node's HTTP answers differ from a C++ node's in the
-  same situation (results below), and it goes away with plan T20;
-* a peer added through x-admin or x-peers (`POST /connect`) fails in the
-  service ("Failed to open socket"): peers are `--peer` / `peer =` only.
+(`HostConfigRow`) is the C++ one for the same command line and config
+file, peers included: x-admin gives the peers it finds there to x-peers,
+which opens the connections with `socketOpen` and hands them to the node
+("Peers through services (T20)"). `GET /peers`, `POST /connect` and
+`/disconnect` on x-peers and x-admin's `/config` answer as on a C++ node.
+(Before T20 the document was written without the peers, the node dialled
+them itself, and x-peers knew no peer.)
 
 **Watchdog and sockets in the syncing node.** Because of step 2 the
 syncing node has a watchdog manager and a socket set (on the sync branch
@@ -524,9 +519,8 @@ in every phase ("Results of the HTTP merge").
 
 **Not wired** (each is listed as not ported in `psinode-http`'s notes, or
 is the node's to do): TLS (`server::TlsAcceptor` is a trait nobody fills);
-`mount` and file replies; `socketOpen`; the log stream
-`/native/admin/log`; the hand-over of a WebSocket to the peer manager
-(`/p2p`); UI events; usage metering; the key endpoints (they answer "this
+`mount` and file replies; TLS for `socketOpen`; the log stream
+`/native/admin/log`; UI events; usage metering; the key endpoints (they answer "this
 node holds no keys": the node's keys of `--key` are not given to the HTTP
 side); `push_boot` (answers "this node does not produce blocks");
 `on_host_config` (a configuration change through x-admin changes the idle
@@ -2471,12 +2465,10 @@ Also touched: `settings::IMPLEMENTED` (`producer`, `key`,
 list), the status report (it has no "producing" state), and the config
 check's expectations for the 4 "accepted, then the node fails" entries.
 
-### 2. Incoming peers through x-peers and a listener (T20)
+### 2. Incoming peers through x-peers and a listener (T20): done
 
-Asked for and **not started**: "Peers through services (T20): not started;
-the design, from reading" has the C++ model, the hooks that are waiting in
-the Rust tree, the work in the order of its acceptance items, and the files
-it will change.
+"Peers through services (T20)" below: what was built, what was run, what a
+C++ node does that this one still does not.
 
 ### 3. Snapshots (T26): merged
 

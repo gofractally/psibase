@@ -43,6 +43,7 @@ pub struct TestNode {
     pub tcp: Option<std::net::SocketAddr>,
     pub executor: NodeExecutor,
     pub stats: Arc<ServerStats>,
+    pub p2p: P2P,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -52,6 +53,53 @@ pub struct Setup {
     pub tcp: bool,
     /// `--host`, in order; the first is the node's own name.
     pub hosts: &'static [&'static str],
+    /// `--p2p`, and a peer manager for the test ([`P2P`]): without one a
+    /// service cannot make a socket a peer connection.
+    pub p2p: bool,
+}
+
+thread_local! {
+    /// The peer connections handed to this thread's node, in order.
+    pub static CONNECTIONS: std::cell::RefCell<Vec<Rc<dyn psinode_native::socket::ConnectionBase>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What the test's peer manager saw: `connect <socket>`, `message <socket>
+/// <hex>`, `end <socket>`, `written <socket> <ok>`.
+pub type P2P = Arc<std::sync::Mutex<Vec<String>>>;
+
+fn read_loop(connection: Rc<dyn psinode_native::socket::ConnectionBase>, log: P2P) {
+    let next = connection.clone();
+    connection.async_read(Box::new(move |message| match message {
+        Some(data) => {
+            let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+            log.lock().unwrap().push(format!("message {} {hex}", next.socket()));
+            // A message of type 62 is answered with one of type 61.
+            if data.first() == Some(&62) {
+                let mut answer = data.clone();
+                answer[0] = 61;
+                let (socket, log) = (next.socket(), log.clone());
+                next.async_write(
+                    answer,
+                    Some(Box::new(move |ok| log.lock().unwrap().push(format!("written {socket} {ok}")))),
+                );
+            }
+            read_loop(next, log);
+        }
+        None => log.lock().unwrap().push(format!("end {}", next.socket())),
+    }));
+}
+
+/// The `socketP2P` callback of a test node: what `peer_manager.hpp` does
+/// with a connection, recorded.
+fn peer_manager(log: P2P) -> Box<psinode_native::socket::SocketP2P> {
+    Box::new(move |connection| {
+        log.lock().unwrap().push(format!("connect {}", connection.socket()));
+        CONNECTIONS.with(|c| c.borrow_mut().push(connection.clone()));
+        // `InitMessage{0}`
+        connection.async_write(vec![1, 0, 0, 0, 0], None);
+        read_loop(connection, log.clone());
+    })
 }
 
 impl Default for Setup {
@@ -60,6 +108,7 @@ impl Default for Setup {
             http_timeout: "4",
             tcp: false,
             hosts: &[ROOT],
+            p2p: false,
         }
     }
 }
@@ -79,6 +128,8 @@ impl TestNode {
         let sock = dir.path().join("s");
         let database = dir.path().join("db");
         let (ready_tx, ready_rx) = mpsc::channel();
+        let p2p = P2P::default();
+        let p2p_log = p2p.clone();
         let thread = {
             let (sock, database) = (sock.clone(), database.clone());
             std::thread::Builder::new()
@@ -97,6 +148,9 @@ impl TestNode {
                     for host in setup.hosts {
                         argv.push("--host".into());
                         argv.push(host.to_string());
+                    }
+                    if setup.p2p {
+                        argv.push("--p2p".into());
                     }
                     let env = psinode_options::options::Environment {
                         current_dir: PathBuf::from("/"),
@@ -127,11 +181,15 @@ impl TestNode {
                     let writer = shared.create_writer();
                     let system = Rc::new(SystemContext::new(shared, cache));
                     let quiet = std::env::var_os("PSINODE_HTTP_TEST_LOG").is_none();
+                    let mut http = HttpConfig::new(options.http_timeout.0, None).with_native_defaults();
+                    if setup.p2p {
+                        http.socket_p2p = Some(peer_manager(p2p_log));
+                    }
                     let node = psinode_http::prepare(
                         system,
                         writer,
                         psinode_http::Options {
-                            http: HttpConfig::new(options.http_timeout.0, None).with_native_defaults(),
+                            http,
                             host_config: psibase::HostConfigRow {
                                 hostVersion: psinode_options::config::host_version(),
                                 config: startup.config.to_json_text(),
@@ -166,6 +224,7 @@ impl TestNode {
                     node.run(queue);
                     server.stop();
                     node.shutdown_sockets();
+                    CONNECTIONS.with(|c| c.borrow_mut().clear());
                 })
                 .unwrap()
         };
@@ -178,6 +237,7 @@ impl TestNode {
             tcp,
             executor,
             stats,
+            p2p,
             thread: Some(thread),
         })
     }

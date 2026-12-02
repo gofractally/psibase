@@ -437,6 +437,9 @@ async fn event_loop(
     // close (a full queue would hold them until the manager's own limit);
     // the subsystems stop at the same time and may still call the node; and
     // the node waits for neither a peer nor a subsystem beyond the limit.
+    if let Some(http) = &http {
+        http.closing();
+    }
     if let Some(service_peers) = &mut service_peers {
         service_peers.disconnect_all(node, false);
         log::info!(target: "p2p", "Peer connections: {} made, {} ended", service_peers.stats.connected, service_peers.stats.disconnected);

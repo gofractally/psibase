@@ -191,22 +191,41 @@ impl Http {
         self.node.shutdown.borrow().is_some()
     }
 
+    /// The node is stopping: from here on a service cannot open a
+    /// connection (x-peers dials a peer again when its connection closes;
+    /// the connections are about to be closed). Before the peers are
+    /// disconnected.
+    pub fn closing(&self) {
+        self.node.closing.set(true);
+    }
+
     /// No new connections; requests that are being answered get the jobs
-    /// the loop still runs for `limit`; then the connections are closed and
-    /// the sockets of the services end.
+    /// the loop still runs for `limit`, and WebSockets (the peers') the
+    /// time to finish their close handshake; then the connections are
+    /// closed and the sockets of the services end.
     pub async fn stop(&mut self, limit: std::time::Duration) {
+        self.closing();
         if let Some(server) = &self.server {
             server.close_listeners();
         }
         // A request that is being answered may still need jobs (its
-        // reply, its close): run them until none comes for a moment.
+        // reply, its close): run them until none comes for a moment and
+        // every connection has ended.
         let deadline = tokio::time::Instant::now() + limit;
         loop {
             self.node.turn();
             let quiet = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
             match tokio::time::timeout_at(quiet.min(deadline), self.jobs.recv()).await {
                 Ok(Some(job)) => job(&self.node),
-                _ => break,
+                _ => {
+                    let open = self
+                        .server
+                        .as_ref()
+                        .map_or(0, |server| server.stats.open.load(std::sync::atomic::Ordering::Relaxed));
+                    if open == 0 || tokio::time::Instant::now() >= deadline {
+                        break;
+                    }
+                }
             }
         }
         if let Some(mut server) = self.server.take() {

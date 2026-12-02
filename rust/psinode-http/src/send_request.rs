@@ -248,6 +248,10 @@ pub fn send_request(
 ) -> Result<()> {
     let (mut request, tls, endpoint): Args =
         psio::from_pssz(args).map_err(|_| Error::msg("Malformed arguments to socketOpen"))?;
+    // (C++ `Sockets::add` of a socket set that was shut down.)
+    if node.closing.get() {
+        return Err(Error::msg("Shutting down"));
+    }
     let target = target_of(&request.host, tls.is_some(), &endpoint)?;
     let handshake = request_key(&request).is_some();
     if handshake {
@@ -663,6 +667,72 @@ mod tests {
         // Not a handshake request: no version.
         assert!(!is_websocket_handshake(&request(&UPGRADE[..3]), &reply(101, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")));
         assert!(request_key(&request(&[])).is_none());
+    }
+
+    /// One exchange with a server that answers `reply` and then closes
+    /// (or, with `hold`, keeps the connection open).
+    fn exchange_with(reply: &'static [u8], hold: bool, max_body: usize) -> std::result::Result<(ClientReply, Vec<u8>), String> {
+        use std::io::{Read, Write};
+        let dir = tempfile::Builder::new().prefix("psinode-rs-http-c").tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            assert!(buf[..n].starts_with(b"GET /x HTTP/1.1\r\nHost: h\r\n"));
+            stream.write_all(reply).unwrap();
+            if hold {
+                let _ = done_rx.recv_timeout(Duration::from_secs(20));
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let target = Target::Local(path.to_str().unwrap().as_bytes().to_vec());
+        let result = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), exchange(&target, b"GET /x HTTP/1.1\r\nHost: h\r\n\r\n", max_body))
+                .await
+                .expect("the exchange ends")
+        });
+        let _ = done_tx.send(());
+        server.join().unwrap();
+        result.map(|(_, endpoint, reply, rest)| {
+            assert!(matches!(endpoint, Some(SocketEndpoint::LocalEndpoint(_))));
+            (reply, rest)
+        })
+    }
+
+    #[test]
+    fn replies_are_read_as_http_says() {
+        // Content-Length, on a connection the server keeps open.
+        let (reply, rest) = exchange_with(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nX-A: 1\r\n\r\nhello", true, 100).unwrap();
+        assert_eq!((reply.status, reply.content_type.as_str(), reply.body.as_slice()), (200, "text/plain", &b"hello"[..]));
+        assert_eq!(reply.headers.len(), 3);
+        assert!(rest.is_empty());
+        // Chunked.
+        let (reply, _) = exchange_with(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4;x=y\r\ndefg\r\n0\r\n\r\n",
+            true,
+            100,
+        )
+        .unwrap();
+        assert_eq!(reply.body, b"abcdefg");
+        // Neither: until the server closes.
+        let (reply, _) = exchange_with(b"HTTP/1.1 404 Not Found\r\n\r\nnot here", false, 100).unwrap();
+        assert_eq!((reply.status, reply.body.as_slice()), (404, &b"not here"[..]));
+        // A 101 has no body: what follows it is the next protocol's.
+        let (reply, rest) = exchange_with(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n\x82\x01\x40", true, 100).unwrap();
+        assert_eq!((reply.status, reply.body.len(), rest.as_slice()), (101, 0, &b"\x82\x01\x40"[..]));
+        // A body over the limit, a reply that ends early, and a
+        // Content-Type that is not UTF-8 are failed reads.
+        let over = exchange_with(b"HTTP/1.1 200 OK\r\nContent-Length: 101\r\n\r\n", false, 100).unwrap_err();
+        assert_eq!(over, "Failed to read HTTP response: body limit exceeded");
+        let short = exchange_with(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", false, 100).unwrap_err();
+        assert_eq!(short, "Failed to read HTTP response: partial message");
+        let none = exchange_with(b"", false, 100).unwrap_err();
+        assert_eq!(none, "Failed to read HTTP response: end of stream");
+        let latin = exchange_with(b"HTTP/1.1 200 OK\r\nContent-Type: text/\xff\r\nContent-Length: 0\r\n\r\n", false, 100).unwrap_err();
+        assert_eq!(latin, "Failed to read HTTP response: Content-Type is not valid UTF-8");
     }
 
     #[test]

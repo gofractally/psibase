@@ -423,10 +423,11 @@ them by those headers alone.
 * `sendFile` bodies and the file store, mounts and `readFile` (T29): a
   file reply is "The file is not on this node" (404), as the C++ answers
   for a file it does not have.
-* `socketOpen` (outgoing HTTP and WebSocket, `send_request.cpp`): ENOSYS.
-  `x-proxy` and anything that fetches does not work.
-* The log stream `/native/admin/log`; the hand-over of a WebSocket to the
-  peer manager (`x-peers`' `/p2p`, T20); UI events and `socketSubscribe`
+* TLS for outgoing requests (`socketOpen` with `tls`): the socket fails
+  like a connection that was refused, with a warning that says why. The
+  rest of `socketOpen` is ported: "Outgoing requests and peer connections
+  (T20)" below.
+* The log stream `/native/admin/log`; UI events and `socketSubscribe`
   (T27); usage metering and quotas (T28).
 * TLS itself: `server::TlsAcceptor` is a trait the caller fills; no TLS
   library is linked and `tls-cert` / `tls-key` / `tls-trustfile` are not
@@ -474,3 +475,58 @@ them by those headers alone.
 * **`push_boot` on a node that produces**, the key endpoints with keys.
 * That the reference build is the commit named above (its tree may have
   had uncommitted changes when it was built).
+
+## Outgoing requests and peer connections (T20)
+
+Added on branch `rust-node-peers`; what the node does with it and the live
+results are in `../psinode/NOTES.md`, "Peers through services (T20)".
+
+**`src/send_request.rs`** is `send_request.cpp`, the connector behind the
+native function `socketOpen` (`DatabaseCallbacks::socket_open`, set by
+`Node::new`). `HttpClientSocket` is the C++ class of that name: made and
+added to the socket set at once (so the service has its number), then, on
+the I/O thread, connect (the endpoint given, or the request's `Host`
+resolved; 30 s at most, which the C++ leaves to the system), the request as
+Beast writes it, one reply (`httparse` for the head; `Content-Length`,
+chunks, or to the end of the stream; `max_request_size`). The reply goes to
+`x-http::recv(socket, packed HttpReply, 0)` under the socket's `recv` lock;
+a failure is `Sockets::async_close`, which the service hears as
+`x-http::close`. A reply that answers a WebSocket handshake (C++
+`isWebSocketHandshake(request, reply)`: the accept key of the request's
+key) first replaces the socket by a `WebSocket` with the same number, and
+the connection goes on as one in the client role (`websocket_session` with
+`Role::Client`). The server gives outgoing connections its I/O thread
+(`server::Client`); one opened before the server started (in
+`x-http::startSession`) waits until it has.
+
+**`src/websocket.rs`**: a WebSocket can become a peer connection
+(`Socket::enable_p2p`, C++ `WebSocket::enableP2P`): it then is a
+`psinode_native::socket::ConnectionBase` (C++ `net::connection_base`) for
+the node's peer manager. Messages whose first byte is below 64 go to the
+manager's read, one at a time (`P2PState`, as the C++); the others to the
+service. The manager's writes have a completion (`WsCommand::Message {
+written }`, called on the I/O thread when the frame has been flushed, or
+with `false` if it never will be) and are counted: a peer with 4,096
+unwritten messages is closed (`P2P_OUTBOX_CAPACITY`; the C++ queue has no
+bound).
+
+**Stopping**: `Node::closing` refuses `socketOpen` from the moment the node
+begins to stop (x-peers dials a peer again in its close handler); a
+WebSocket sends a close frame (code 1000, as the C++ always does) and waits
+up to a second for the peer's, so that what the peer was writing is taken.
+
+**Tests**: `send_request::tests` (the request's bytes, the handshake check,
+where a request goes, replies read against a small server: length, chunks,
+end of stream, `101` with bytes after it, limits and failures);
+`tests/p2p.rs` (two nodes with the C++ build's services: `POST /connect`
+on one, both peer managers get the connection and read the other's
+`InitMessage` and nothing of x-peers' own messages, `/peers` on both ends,
+the row is `P2PSocketInfo`, 200 messages in order, a write's completion,
+`/disconnect` ends both reads and leaves no socket; a dial that fails and a
+server that answers `404` give the C++ answer "Could not open p2p
+connection" and leave no socket).
+
+**Differences from the C++ here**: no TLS; a connect timeout of 30 s; the
+bound on the manager's unwritten messages; the C++ logs a failed write to a
+peer as a warning ("Broken pipe"), this node logs the connection's end at
+info.

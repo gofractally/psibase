@@ -124,6 +124,12 @@ pub struct Node {
     /// `/shutdown`).
     pub shutdown: RefCell<Option<ShutdownArgs>>,
     stop: Cell<bool>,
+    /// The node is stopping: no outgoing connection is started any more
+    /// (C++ `Sockets::add` fails with "Shutting down" from the moment the
+    /// socket set is shut down, which is before the peers are closed: a
+    /// peer that x-peers would dial again when its connection closes is
+    /// not dialled).
+    pub closing: Cell<bool>,
     /// When the run queue's timer is due, for [`Node::turn`].
     next_timer: Cell<Option<std::time::Instant>>,
     pub(crate) websockets: RefCell<HashMap<u64, Rc<crate::websocket::WebSocket>>>,
@@ -211,6 +217,7 @@ impl Node {
             shutdown_changed,
             shutdown: RefCell::new(None),
             stop: Cell::new(false),
+            closing: Cell::new(false),
             next_timer: Cell::new(Some(std::time::Instant::now())),
             websockets: RefCell::new(HashMap::new()),
             clients: RefCell::new(HashMap::new()),

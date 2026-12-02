@@ -144,6 +144,8 @@ pub struct WebSocket {
     read_callback: RefCell<Option<ReadHandler>>,
     /// The peer manager's messages that are not written yet.
     p2p_pending: Arc<AtomicUsize>,
+    /// `x-http::recv` failed on the last message the service was given.
+    recv_failed: Cell<bool>,
     /// Held from the handshake reply until the connection is a WebSocket,
     /// so that the socket does not close in between.
     setup: RefCell<Option<CloseLock>>,
@@ -173,6 +175,7 @@ impl WebSocket {
             p2p_state: Cell::new(P2PState::Off),
             read_callback: RefCell::new(None),
             p2p_pending: Arc::new(AtomicUsize::new(0)),
+            recv_failed: Cell::new(false),
             setup: RefCell::new(Some(setup)),
             normal: Cell::new(true),
         });
@@ -247,6 +250,7 @@ impl WebSocket {
             }
             result
         })();
+        self.recv_failed.set(result.is_err());
         match result {
             Ok(()) => node.log(Level::Debug, "x-http::recv succeeded"),
             Err(e) => node.log(Level::Warning, &format!("x-http::recv failed: {e}")),
@@ -442,6 +446,24 @@ pub fn on_message(node: &Rc<Node>, key: u64, data: Vec<u8>, binary: bool) {
     let lock = node.sockets.lock_recv(&*socket);
     if lock.is_held() {
         socket.handle_message(node, lock);
+    } else if socket.recv_failed.get() && socket.normal.get() {
+        // The service failed on this socket's last message and has not
+        // asked for another (a service asks for the next message at the
+        // end of the call that handles one): nobody will take this one, or
+        // anything after it, and the connection would not even be seen to
+        // end, because it is not read while a message waits. The C++ node
+        // keeps such a socket until it stops (`NOTES.md`, "In the C++");
+        // this node closes it.
+        node.log(
+            Level::Warning,
+            &format!(
+                "socket {}: the service failed on the last message and takes no more: closing",
+                socket.base.id.get()
+            ),
+        );
+        let socket: Rc<dyn Socket> = socket;
+        node.sockets.async_close(&socket);
+        node.drain_local();
     }
     // Otherwise the service has not asked for a message: `on_lock` when it
     // does.
