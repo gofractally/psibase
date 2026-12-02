@@ -67,6 +67,10 @@ const zHeld = z.object({
 export const zWallet = z.object({
     user: z.string(),
     block: z.number().int(),
+    /** The block the view was read at. */
+    since: z.number().int(),
+    /** Movements naming the user that the view has taken since then. */
+    moves: z.number().int(),
     tokens: zTokenInfo.array(),
     balances: zBalance.array(),
     /** Transfers that wait, either way. */

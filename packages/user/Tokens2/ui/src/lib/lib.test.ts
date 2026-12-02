@@ -439,35 +439,34 @@ describe("mergeHead", () => {
 });
 
 describe("activityChanged", () => {
-    const wallet = (amount: string, state = "ask", heldForMe = "0") => ({
-        balances: [
-            { tokenId: 1, amount, heldForMe, heldForOthers: "0", state },
-        ],
-        pending: [],
-        heldForMe: [] as unknown[],
+    const wallet = (since: number, moves: number, more: object = {}) => ({
+        since,
+        moves,
+        ...more,
     });
 
-    it("sees a balance change and ignores a setting", () => {
-        expect(activityChanged(wallet("1"), wallet("2"))).toBe(true);
-        expect(activityChanged(wallet("1"), wallet("1", "accept"))).toBe(false);
-    });
-
-    it("sees a change in what is held for the user", () => {
-        expect(activityChanged(wallet("1"), wallet("1", "ask", "5"))).toBe(
+    it("sees a movement the view took, whatever it did to what is shown", () => {
+        expect(activityChanged(wallet(40, 3), wallet(40, 4))).toBe(true);
+        // Funds moved between two holdings of one trustee: every figure
+        // the wallet shows is as it was, and history has a new entry.
+        const shown = { balances: [{ tokenId: 1, amount: "5" }] };
+        expect(activityChanged(wallet(40, 3, shown), wallet(40, 4, shown))).toBe(
             true,
         );
-        const held = {
-            ...wallet("1"),
-            heldForMe: [
-                {
-                    custodian: "exchange",
-                    account: "alice",
-                    tokenId: 1,
-                    amount: "5",
-                },
-            ],
-        };
-        expect(activityChanged(wallet("1"), held)).toBe(true);
+    });
+
+    it("ignores what is not a movement: a setting, a token's details", () => {
+        expect(
+            activityChanged(
+                wallet(40, 3, { balances: [{ tokenId: 1, state: "ask" }] }),
+                wallet(40, 3, { balances: [{ tokenId: 1, state: "accept" }] }),
+            ),
+        ).toBe(false);
+    });
+
+    it("takes a view that was read anew as moved: anything may have happened in between", () => {
+        expect(activityChanged(wallet(40, 3), wallet(55, 0))).toBe(true);
+        expect(activityChanged(wallet(40, 0), wallet(55, 0))).toBe(true);
     });
 });
 
@@ -492,6 +491,8 @@ describe("the wallet a plugin answers with", () => {
     const answer = (balances: unknown[]) => ({
         user: "alice",
         block: 7,
+        since: 5,
+        moves: 0,
         tokens: [token(1, "cfe"), token(2, "")],
         balances,
         pending: [],

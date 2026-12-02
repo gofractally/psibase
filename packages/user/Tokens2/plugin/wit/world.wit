@@ -136,6 +136,14 @@ interface types {
     record wallet {
         user: string,
         block: u32,
+        /// The block this view was read at by a query; `block` is how far
+        /// events have brought it since.
+        since: u32,
+        /// How many movements that name the user the view has taken since
+        /// it was read. Each is an entry in the user's history, whether or
+        /// not it changed anything shown here: read the history again when
+        /// this or `since` changes.
+        moves: u32,
         /// The details of every token the lists below mention.
         tokens: list<token-info>,
         balances: list<balance>,

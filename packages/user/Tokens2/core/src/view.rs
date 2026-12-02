@@ -73,6 +73,12 @@ pub struct View {
     /// The block the view was read at, by a query. That block is in the
     /// view whole; events are taken only of the blocks after it.
     pub since: u32,
+    /// How many movements that name the reader the view has taken since
+    /// it was read. Each is an entry in the reader's stored history,
+    /// whether or not it changed a figure here: funds moved between two
+    /// holdings of one trustee change none. Whoever shows the history
+    /// beside the view reads it again when this changes.
+    pub moves: u32,
     /// The tokens something below mentions, and any the reader asked to
     /// watch.
     pub tokens: BTreeMap<Tid, TokenInfo>,
@@ -286,6 +292,9 @@ impl View {
     /// ignored (the token is read whole if the view comes to need it).
     pub fn apply(&mut self, event: &Event) -> bool {
         let me = self.me;
+        // Whether an address is the reader's on either side: such a
+        // movement is in the reader's history.
+        let names = |a: &Addr| me != 0 && (a.trustee == me || a.beneficiary == me);
         let mut ok = true;
         match event {
             Event::TokenCreated { .. } | Event::OfferSet { .. } => {}
@@ -319,19 +328,27 @@ impl View {
             Event::Minted { token, to, amount, .. } => {
                 if *to == me {
                     self.holding(*token).own += *amount;
+                    self.moves = self.moves.wrapping_add(1);
                 }
             }
             Event::Burned { token, account, amount, .. } => {
                 if *account == me {
                     ok &= self.leave(*token, &Addr::own(me), *amount);
+                    self.moves = self.moves.wrapping_add(1);
                 }
             }
             Event::Recalled { token, from, amount, .. } => {
                 ok &= self.leave(*token, from, *amount);
+                if names(from) {
+                    self.moves = self.moves.wrapping_add(1);
+                }
             }
             Event::Transferred { token, from, to, amount, to_settings, memo, data } => {
                 ok &= self.leave(*token, from, *amount);
                 self.arrive(*token, to, *to_settings, *amount, memo, data);
+                if names(from) || names(to) {
+                    self.moves = self.moves.wrapping_add(1);
+                }
             }
             Event::StateSet { account, token, state } => {
                 if *account == me {
@@ -348,7 +365,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(7).u64(self.me).u32(self.block).u32(self.since);
+        w.u8(8).u64(self.me).u32(self.block).u32(self.since).u32(self.moves);
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
             w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.burned);
@@ -377,10 +394,11 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 7 {
+        if r.u8()? != 8 {
             return None;
         }
-        let mut v = View { me: r.u64()?, block: r.u32()?, since: r.u32()?, ..View::default() };
+        let mut v =
+            View { me: r.u64()?, block: r.u32()?, since: r.u32()?, moves: r.u32()?, ..View::default() };
         for _ in 0..r.u32()? {
             let id = r.u32()?;
             let info = TokenInfo {

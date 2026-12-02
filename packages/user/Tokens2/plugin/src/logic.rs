@@ -766,6 +766,10 @@ pub struct HeldLine {
 pub struct WalletData {
     pub user: String,
     pub block: u32,
+    /// The block the view was read at, and how many movements that name
+    /// the user it has taken since (`View::since`, `View::moves`).
+    pub since: u32,
+    pub moves: u32,
     pub tokens: Vec<TokenDetails>,
     pub balances: Vec<BalanceLine>,
     /// Transfers that wait, either way.
@@ -829,6 +833,8 @@ pub fn wallet(view: &View) -> WalletData {
     WalletData {
         user: account_name(view.me),
         block: view.block,
+        since: view.since,
+        moves: view.moves,
         tokens: view.tokens.iter().map(|(id, info)| token_details(*id, info)).collect(),
         balances: view
             .holdings

@@ -38,37 +38,26 @@ export function mergeHead<P extends Page>(
 }
 
 type ActivityState = {
-    balances: {
-        tokenId: number;
-        amount: string;
-        heldForMe: string;
-        heldForOthers: string;
-    }[];
-    pending: unknown;
-    heldForMe: unknown;
+    /** The block the view was read at by a query. */
+    since: number;
+    /** Movements naming the user that the view has taken since then. */
+    moves: number;
 };
 
 /**
- * Whether two wallets differ in anything history records: balances,
- * transfers waiting to be accepted, amounts held. What the user chose to
- * do with a token (accept, ask, refuse) is a setting, not history.
+ * Whether history has moved between two wallets of one user: the view
+ * took a movement that names them (each is an entry in their history,
+ * whether or not it changed anything the wallet shows: funds moved between
+ * two holdings of one trustee change no figure), or the view was read
+ * anew, after which anything may have happened in between. What the user
+ * chose to do with a token (accept, ask, refuse) is a setting, not
+ * history, and is not counted.
+ *
+ * (It used to be inferred from what the wallet shows having changed,
+ * which missed every movement that left those figures equal.)
  */
-export function activityChanged(
-    a: ActivityState,
-    b: ActivityState,
-): boolean {
-    const key = (w: ActivityState) =>
-        JSON.stringify([
-            w.balances.map((x) => [
-                x.tokenId,
-                x.amount,
-                x.heldForMe,
-                x.heldForOthers,
-            ]),
-            w.pending,
-            w.heldForMe,
-        ]);
-    return key(a) !== key(b);
+export function activityChanged(a: ActivityState, b: ActivityState): boolean {
+    return a.since !== b.since || a.moves !== b.moves;
 }
 
 /**

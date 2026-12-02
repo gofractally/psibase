@@ -672,7 +672,7 @@ fn a_tokens_symbol_is_what_the_symbol_service_says_and_everybody_is_told() {
     for view in [&mut holder, &mut public] {
         deliver(view, 1, &emitted, &l);
         assert_eq!(view.tokens[&t].symbol, cfe);
-        assert_eq!(*view, View { since: view.since, ..snapshot(&l, view.me, 1, &view.watched) });
+        assert_eq!(*view, View { since: view.since, moves: view.moves, ..snapshot(&l, view.me, 1, &view.watched) });
     }
 
     // Saying the same again changes nothing and tells nobody.
@@ -725,7 +725,7 @@ fn a_record_that_is_full_of_escrows_refuses_nobody() {
     // And what bob's page shows follows it, event by event.
     let emitted = l.take_events();
     deliver(&mut view, 1, &emitted, &l);
-    assert_eq!(view, View { since: view.since, ..snapshot(&l, BOB, 1, &BTreeSet::new()) });
+    assert_eq!(view, View { since: view.since, moves: view.moves, ..snapshot(&l, BOB, 1, &BTreeSet::new()) });
     l.check(t);
 }
 
@@ -754,7 +754,9 @@ fn a_view_takes_the_blocks_after_the_one_it_was_read_at_each_in_as_many_parts_as
     for id in bob.missing_tokens() {
         bob.supply_token(id, read_token(&l, id).unwrap());
     }
-    assert_eq!(bob, View { since: 5, ..snapshot(&l, BOB, 6, &BTreeSet::new()) });
+    // Two movements named bob; a view read afresh has taken none.
+    assert_eq!(bob.moves, 2);
+    assert_eq!(bob, View { since: 5, moves: 2, ..snapshot(&l, BOB, 6, &BTreeSet::new()) });
     // Held as bytes between parts, it still knows where it was read.
     let held = View::from_bytes(&bob.to_bytes()).unwrap();
     assert_eq!(held, bob);
@@ -762,6 +764,52 @@ fn a_view_takes_the_blocks_after_the_one_it_was_read_at_each_in_as_many_parts_as
     // On to block 7: nothing more of block 6 is taken.
     assert!(bob.apply_block(7, &[]));
     assert!(!bob.takes(6) && bob.takes(7) && bob.takes(8));
+}
+
+#[test]
+fn a_view_counts_every_movement_that_names_its_reader_whatever_it_changes() {
+    let (mut l, t) = world();
+    let savings = setting::EXCHANGE;
+    l.push(EXCHANGE, &Action::SetOffer { token: t, kind: SAVINGS, settings: Some(savings) }).unwrap();
+    // Bob accepts the token and deposits 20 with the exchange.
+    l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 50).unwrap();
+    send(&mut l, BOB, t, own(BOB), Addr::escrow(EXCHANGE, BOB, TRADING), 20).unwrap();
+    l.take_events();
+
+    let mine = |who: Account, emitted: &[(Audience, Event)]| -> Vec<Event> {
+        emitted.iter().filter(|(audience, _)| audience.includes(Some(who))).map(|(_, e)| e.clone()).collect()
+    };
+    let mut exchange = snapshot(&l, EXCHANGE, 5, &BTreeSet::new());
+    let mut bob = snapshot(&l, BOB, 5, &BTreeSet::new());
+    let mut carol = snapshot(&l, CAROL, 5, &BTreeSet::new());
+    assert_eq!((exchange.moves, bob.moves), (0, 0));
+
+    // The exchange moves 5 of what it holds for bob from one of its
+    // holdings to another. For the exchange no figure changes: it holds
+    // 20 for others before and after. It is a movement all the same, and
+    // an entry in the history of both.
+    let shown = |view: &View| view.holdings.get(&t).map(|h| (h.own, h.held_for_others, h.held_for_me));
+    let before = shown(&exchange);
+    send(&mut l, EXCHANGE, t, Addr::escrow(EXCHANGE, BOB, TRADING), Addr::escrow(EXCHANGE, BOB, SAVINGS), 5).unwrap();
+    let moved = l.take_events();
+    assert!(exchange.apply_block(6, &mine(EXCHANGE, &moved)));
+    assert!(bob.apply_block(6, &mine(BOB, &moved)));
+    assert!(carol.apply_block(6, &mine(CAROL, &moved)));
+    assert_eq!(shown(&exchange), before, "the exchange's figures moved");
+    assert_eq!((exchange.moves, bob.moves, carol.moves), (1, 1, 0));
+
+    // A setting is not a movement.
+    l.push(BOB, &Action::SetState { token: t, state: State::Ask }).unwrap();
+    let set = l.take_events();
+    assert!(bob.apply_block(7, &mine(BOB, &set)));
+    assert_eq!(bob.moves, 1);
+
+    // The count is kept with the view between calls, and starts again
+    // with a view read anew.
+    assert_eq!(View::from_bytes(&bob.to_bytes()).unwrap().moves, 1);
+    assert_eq!(snapshot(&l, BOB, 7, &BTreeSet::new()).moves, 0);
+    l.check(t);
 }
 
 // ---- the invariant ----
@@ -873,7 +921,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
         for view in &mut views {
             deliver(view, block, &emitted, &l);
             // The same but for the block it was read at.
-            let fresh = View { since: view.since, ..snapshot(&l, view.me, block, &view.watched) };
+            let fresh = View { since: view.since, moves: view.moves, ..snapshot(&l, view.me, block, &view.watched) };
             assert_eq!(*view, fresh, "seed {seed} block {block} reader {}", view.me);
             // Held as bytes between blocks, as a page holds it.
             *view = View::from_bytes(&view.to_bytes()).expect("a view reads its own bytes");

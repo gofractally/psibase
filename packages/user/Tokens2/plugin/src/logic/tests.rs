@@ -196,7 +196,7 @@ fn events_keep_the_wallet_current_through_their_bytes() {
     // The token was not in the view: it is missing until supplied.
     assert_eq!(bob.missing_tokens(), vec![t]);
     bob.supply_token(t, tokens2_core::view::read_token(&l, t).unwrap());
-    assert_eq!(bob, View { since: bob.since, ..snapshot(&l, n("bob"), 2, &BTreeSet::new()) });
+    assert_eq!(bob, View { since: bob.since, moves: bob.moves, ..snapshot(&l, n("bob"), 2, &BTreeSet::new()) });
     assert_eq!(wallet(&bob).balances[0].amount, "25.50");
     // A block before the one the view has come to changes nothing, and
     // neither does the block a view was read at.
