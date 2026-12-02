@@ -54,7 +54,9 @@ Plain JavaScript modules, no dependencies, no build step but a copy
   `enter(market, page)`: the list of markets and the market to show (the one
   the address or a kept draft names, else the first there is) in one query
   at one block, where it used to ask `markets` and then `open`, one answer
-  after the other.
+  after the other. Measured with `tools/page-load` (150 ms a request): the
+  first price at 1.77 s cold / 1.46 s warm in 11 / 9 waves, from 1.91 /
+  1.60 in 12 / 10 (`tools/page-load/results`, 16947f3e3).
 
 ## What the page computes
 

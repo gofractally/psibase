@@ -1,0 +1,27 @@
+The Exchange page's first price after the page's first read became one (the plugin's enter: the list of markets and the open market in one query), 2 December 2026.
+Same chain kind and tool as the b68fe6802 result beside this file (head's tools/page-load, 150 ms a request by its proxy, 5 cold + 5 warm, warm 6 s after cold); 1-minute load average 18.1 at the start, 11.8 at the end (--force).
+Before (919d684c8): 1.91 (1.90-1.93) cold / 1.60 (1.60-1.61) warm, 12 / 10 proxy waves, 32 / 20 requests. After (16947f3e3): 1.77 (1.76-1.78) cold / 1.46 (1.46-1.46) warm, 11 / 9 waves, 31 / 19 requests: the last wave (the second POST graphql@exchange) is gone.
+
+== the cold and the warm load nearest the median (ms at which a wave's first request reached the proxy, how many, which)
+cold content [1776, 1763, 1774, 1768, 1761] proxyWaves [11, 11, 11, 11, 11] proxyReq [31, 31, 31, 31, 31]
+   @    3 ms  1  /@exchange.psibase.localhost
+   @  161 ms  6  style.css@exchange.psibase.localhost app.js@exchange.psibase.localhost common-lib.js@exchange.psibase.localhost amounts.js@exchange.psibase.localhost links.js@exchange.psibase.localhost charts.js@exchange.psibase.localhost
+   @  343 ms  1  host.html@supervisor.psibase.localhost
+   @  500 ms  6  chainid@supervisor.psibase.localhost host-frame-CdDqaNi_.js@supervisor.psibase.localhost common-lib.js@supervisor.psibase.localhost modulepreload-polyfill-B5Qt9@supervisor.psibase.localhost preload-helper-CLcXU_4U.js@supervisor.psibase.localhost guest-session-BDlNJ2LU.js@supervisor.psibase.localhost
+   @  653 ms  6  account-keys-D5smEdUg.js@supervisor.psibase.localhost device-CXqBznJf.js@supervisor.psibase.localhost failure-Cgi6W5YM.js@supervisor.psibase.localhost origin-CE3IzAve.js@supervisor.psibase.localhost token-reader-CpZNUbdK.js@supervisor.psibase.localhost session-reader-CcgxEZkq.js@supervisor.psibase.localhost
+   @  810 ms  2  storage-keys-C5vBtK1s.js@supervisor.psibase.localhost frame-Ch5V03Ss.js@supervisor.psibase.localhost
+   @  968 ms  1  worker-1naO54Ww.js@supervisor.psibase.localhost
+   @ 1131 ms  4  supervisor.wasm@supervisor.psibase.localhost OPTIONS client-plugin.wasm@exchange.psibase.localhost OPTIONS graphql@branding.psibase.localhost socket subscribe@x-events.psibase.localhost
+   @ 1287 ms  2  client-plugin.wasm@exchange.psibase.localhost POST graphql@branding.psibase.localhost
+   @ 1455 ms  1  OPTIONS graphql@exchange.psibase.localhost
+   @ 1607 ms  1  POST graphql@exchange.psibase.localhost
+warm content [1459, 1457, 1460, 1456, 1457] proxyWaves [9, 9, 9, 9, 9] proxyReq [19, 19, 19, 19, 19]
+   @    2 ms  1  /@exchange.psibase.localhost
+   @  158 ms  6  style.css@exchange.psibase.localhost common-lib.js@exchange.psibase.localhost app.js@exchange.psibase.localhost amounts.js@exchange.psibase.localhost charts.js@exchange.psibase.localhost links.js@exchange.psibase.localhost
+   @  343 ms  1  host.html@supervisor.psibase.localhost
+   @  501 ms  2  chainid@supervisor.psibase.localhost common-lib.js@supervisor.psibase.localhost
+   @  663 ms  1  worker-1naO54Ww.js@supervisor.psibase.localhost
+   @  821 ms  4  supervisor.wasm@supervisor.psibase.localhost OPTIONS client-plugin.wasm@exchange.psibase.localhost OPTIONS graphql@branding.psibase.localhost socket subscribe@x-events.psibase.localhost
+   @  977 ms  2  client-plugin.wasm@exchange.psibase.localhost POST graphql@branding.psibase.localhost
+   @ 1143 ms  1  OPTIONS graphql@exchange.psibase.localhost
+   @ 1297 ms  1  POST graphql@exchange.psibase.localhost
