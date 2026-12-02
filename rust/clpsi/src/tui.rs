@@ -632,15 +632,25 @@ pub async fn interactive(driver: Driver, first: Option<&str>, available: Vec<Str
     let mut out = std::io::stdout();
     crossterm::execute!(out, crossterm::terminal::EnterAlternateScreen, ct::EnableMouseCapture)?;
 
-    // The terminal is read on a thread of its own.
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        while let Ok(event) = ct::read() {
-            if tx.send(event).is_err() {
-                break;
-            }
-        }
-    });
+    // The terminal is read on a thread of its own: ONE for the life of the
+    // program. A session ends and another begins when the user signs in or
+    // out; a reader per session would leave the old one waiting in `read`,
+    // where it takes the next key and drops it.
+    static EVENTS: std::sync::OnceLock<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ct::Event>>> = std::sync::OnceLock::new();
+    let mut rx = EVENTS
+        .get_or_init(|| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            std::thread::spawn(move || {
+                while let Ok(event) = ct::read() {
+                    if tx.send(event).is_err() {
+                        break;
+                    }
+                }
+            });
+            tokio::sync::Mutex::new(rx)
+        })
+        .lock()
+        .await;
 
     let mut shown: Option<Grid> = None;
     loop {
