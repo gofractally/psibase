@@ -41,7 +41,8 @@ open. `writeOnly` differs, and has to: see "What differs".
 | `src/vm_engine.rs` | `set_code`, `WasmCache` over `psinode_vm::ModuleCache`, the process's engines | `VmEngine.cpp:138-166`, the cache half of `ExecutionContextWasmtime.cpp` |
 | `src/prover.rs`, `src/verify_prover.rs` | `Prover`, `FixedProver`, `VerifyProver` | `Prover.hpp`, `VerifyProver.{hpp,cpp}` |
 | `src/header_validation.rs` | `writeCode`, `updateCode`, `copyCodeByHash`, `updateCodeByHash`, `copyServices`, `updateServices` | common `headerValidation.hpp` |
-| `src/fork_db.rs` | `ProducerSet`, `BlockAuthState`, `BlockHeaderState`, `validate_block_signature`, `validate_transaction_signatures`, `execute_block`, `build_state_checksum`; and, added by T14, the fork database itself: `ForkDb` (see "The fork database" below) | `ForkDb.hpp:26-537`, `:824-2374` without production and snapshot transfer |
+| `src/fork_db.rs` | `ProducerSet`, `BlockAuthState`, `BlockHeaderState`, `validate_block_signature`, `validate_transaction_signatures`, `execute_block`, `build_state_checksum`; and, added by T14, the fork database itself: `ForkDb` (see "The fork database" below) | `ForkDb.hpp:26-537`, `:824-2374` without production |
+| `src/fork_db_snapshot.rs` | added by T26: `LightHeaderState`, `SnapshotLoader`, `SnapshotSender`, `apply_snapshot` and the rest of the snapshot side of `ForkDb` (see "Snapshots in the fork database" below) | `ForkDb.hpp:539-812`, `:1306-1493`, `ForkDb.cpp:6-21` |
 | `src/error.rs` | `Error { Timeout, Deferred, Other }` | the exception types the C++ tells apart |
 | `src/db.rs` | added: `OwnedSession`, `Database::start_read_owned` / `start_write_owned` | (see "Changes to earlier work") |
 | `tests/native_functions.rs`, `tests/data/conformance-cases.json` | 114 native-function cases against recorded C++ answers, 23 cases for the modes a chain service cannot reach | |
@@ -152,6 +153,44 @@ the fork switch; `gc` returns the ids it removed; a consensus failure is an
 error value; `on_state_checksum` does not sign (no prover: plan T21, T23);
 `get_block_id` remembers the ids it read from the block log below the
 commit index, where the C++ unpacks a whole block each time.
+
+## Snapshots in the fork database (plan T26, added after T14)
+
+`src/fork_db_snapshot.rs` is the snapshot part of `ForkDb.hpp`. It is a
+child module of `fork_db` (declared there with `#[path]`, re-exported from
+`fork_db`), because it is the same C++ class and uses its private members;
+`fork_db.rs` itself gained only the declaration (10 lines).
+
+| Rust | C++ | What |
+|---|---|---|
+| `LightHeaderState` (`new`, `maybe_advance`), `ForkDb::light_validate`, `ForkDb::push_light_header` | `ForkDb.hpp:539-634`, `:1306-1315` | Follows the producer sets through headers alone, from the committed block. Each header: `sha256(JointConsensus)` must equal its `consensusState`; a header that ends a consensus change is verified by the consensus algorithm (the `light_verify` callback, in `../psinode/src/snapshot.rs`) and recorded as a `ConsensusChangeRow`; the header goes into the block log (`blockLog`, `blockProof` if it has a signature, a `BlockDataRow` if it has `auxConsensusData`) of a revision that is not the head's |
+| `KeyRanges`, `SnapshotLoader` | `:643-758` | The rows of a snapshot as they arrive, written on the validator's revision; only `service` and `native` ("Wrong database in snapshot"); ranges must not overlap ("Snapshot parts overlap") |
+| `SnapshotSender`, `ForkDb::send_snapshot` | `:760-812`, `:1489-1493` | `service` then `native` of a stored revision in parts of about a mebibyte: the same parts as the C++ (verified byte for byte, `../psinode/tests/snapshot.rs`) |
+| `ForkDb::get_next_light_header_num` | `:1316-1349` | The next header a light validator needs: the start, the committed block or the end of a `ConsensusChangeRow`; every header once the snapshot block is in joint consensus |
+| `ForkDb::start_snapshot`, `add_to_snapshot` | `:1350-1366` | |
+| `ForkDb::apply_snapshot` | `:1369-1447`, `ForkDb.cpp:6-21` | "Incomplete snapshot"; each signature: "Not a producer X" (account and key must be a producer of the validated set), "Producers must be in order", the verify service in the validated auth state; "Not enough signatures on snapshot" (weak threshold); "State checksum does not match" (the `KvMerkle` roots of what was loaded); "Invalid status row in snapshot"; "Wrong id in snapshot". Then the snapshot block is the head, the commit index and the only block of the best chain; its revision is stored under its id and made the store's head; the `SnapshotRow` and the `LogTruncateRow` are written |
+| `ForkDb::get_last_snapshot_id` | `:1448-1488` | The newest `SnapshotRow` with this node's own checksum and a weak threshold of signatures: what can be sent |
+
+**What a follower stores** (so that `psibase create-snapshot`, the C++ tool,
+can make a snapshot from a Rust node's directory, and so that the node can
+serve one): for every block with a `ScheduledSnapshotRow` that becomes
+irreversible, the `SnapshotRow` with its own checksum (`on_state_checksum`)
+and every verified producer signature (`on_state_signature`); the revision
+of such a block stays stored under its id (`remove_revisions` keeps it);
+`ConsensusChangeRow`s (`BlockContext::write_revision` when it executes the
+block; `push_light_header` and the file loader for the part of the chain it
+did not execute); `BlockDataRow`s for blocks that prove irreversibility;
+the block log. A node that started from a snapshot has all of these from
+the snapshot on, and the consensus-change headers from before.
+
+Differences from the C++, all of form: the validator and loader are passed
+by value or `Box` where the C++ moves `unique_ptr`s; `light_verify` is a
+closure that gets the `ForkDb` back; `get_next_light_header_num` and
+`get_last_snapshot_id` read all `ConsensusChangeRow`s / `SnapshotRow`s and
+pick, where the C++ seeks (`kvLessThanRaw`, `kvMaxRaw`); `apply_snapshot`
+returns the id of the new head; "Wrong id in snapshot" is raised before the
+state is inserted (the C++ inserts, erases, and then reads the erased
+state for the message).
 
 ## Transaction flow
 
@@ -583,6 +622,33 @@ later without restructuring.
    my signature good" depends on what else the transaction does.
 6. The plan's R10 item on `BlockContext::start` reading `status->head`
    without a check stands; here it is a match on both.
+7. **`SnapshotLoader::KeyRanges::add`, "merge both"** (`ForkDb.hpp:665-672`):
+   a part that closes the gap between two ranges sets the left range's end
+   to the right range's end, erases the right range, and then falls
+   through to "merge left", which sets the end to the *new part's* end. The
+   merged range ends where the gap ended, the right range is lost, and the
+   loader can never be complete. Reproduced
+   (`key_ranges_merge_both_as_in_the_cpp`). A C++ sender sends parts in
+   key order, where it cannot happen.
+8. **`apply_snapshot`, "Producers must be in order"** (`ForkDb.hpp:1376-1386`):
+   `prev` is never advanced, as in `verifyMsig` (`../psinode/NOTES.md`, "In
+   the C++", 1): the check only refuses the null account, and one
+   producer's signature repeated counts as many. Under CFT the weak
+   threshold is 1, so it changes nothing there; under BFT a snapshot
+   carrying one producer's signature `n/3 + 1` times passes. Reproduced.
+9. **`apply_snapshot` reads a state it has just erased**
+   (`ForkDb.hpp:1395-1400`: `states.erase(pos)` and then
+   `pos->second.blockId()` for the text of "Wrong id in snapshot"). Not
+   reproduced: the id is compared before the state is inserted.
+10. **A snapshot is loaded on top of the state the node had.** The loader
+    writes the snapshot's rows onto the revision of the committed block
+    (`LightHeaderState::revision`) and never removes a row. A node with an
+    empty database gets exactly the snapshot; a node that had executed
+    blocks keeps every row the snapshot does not have, and "State checksum
+    does not match" refuses the snapshot. So a node that is behind a
+    truncated log but not empty cannot be brought up to date over p2p. From
+    reading; reproduced as it is, not run (every node that received a
+    snapshot in a test was empty).
 
 ## Not verified
 

@@ -9,7 +9,7 @@ node (a config file in its database directory with a logger section, the
 same command line, `--peer` for its peers); it connects to the C++ nodes,
 syncs, follows, is stopped and restarted, and is compared with them.
 
-  sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill [options]
+  sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill|http|snapshot|snapshot-cluster [options]
 
 Phases (one chain each; run them one at a time, each under a time limit):
 
@@ -40,6 +40,28 @@ Phases (one chain each; run them one at a time, each under a time limit):
            leader stopped (an election). A Rust node and a C++ node that
            does not produce follow the same two producers; irreversibility
            is compared in time, state at the end.
+
+  snapshot (plan T26) One C++ producer with signed state checkpoints. At a
+           few hundred blocks `psibase create-snapshot` of its directory.
+           1. file: `psinode-rs-load-snapshot` loads it into an empty Rust
+              database; the state is compared with what the C++
+              `load-snapshot` loads; corrupted files go to both tools and
+              what they say is compared; the Rust node then follows;
+           2. receive: an empty Rust node whose peer is a C++ node that was
+              loaded from the file gets a snapshot over p2p; two more sit
+              behind relays that change one part / one signature, beside
+              C++ nodes behind the same relays;
+           3. serve: an empty C++ node whose only peer is a Rust node that
+              was loaded from the file, and one whose only peer is the Rust
+              node that got its snapshot over p2p;
+           4. create: at the end `psibase create-snapshot` of every
+              directory, compared byte for byte with the producer's.
+
+  snapshot-cluster (plan T26) programs/psinode/tests/test_snapshot.py with
+           Rust nodes: four C++ producers go CFT, BFT, CFT, so the snapshot
+           needs a BFT irreversibility proof; the file is loaded by both
+           tools; a Rust node receives a snapshot from a C++ node; C++
+           nodes receive one from Rust nodes; create-snapshot at the end.
 
 Every child is killed by PID however the script ends; at the end the script
 lists any process whose command line names the scratch directory and fails
@@ -1187,6 +1209,865 @@ class Live(cc.Capture):
         self.report.setdefault('through', {}).update({'blocks': final_a - 1, 'blocks_sent': sent, 'rows': rows, 'sigterm_seconds': round(took, 2)})
         self.save(scenario, cluster, [rs])
 
+    # ---- phase: snapshot (plan T26) ------------------------------------------
+
+    def write_rows(self, path, rows):
+        """A snapshot file from [(db, key, value)]."""
+        with open(path, 'wb') as f:
+            f.write(SNAPSHOT_MAGIC.to_bytes(4, 'little') + (0).to_bytes(4, 'little'))
+            for db, key, value in rows:
+                f.write(db.to_bytes(4, 'little') + len(key).to_bytes(4, 'little') + key
+                        + len(value).to_bytes(4, 'little') + value)
+
+    def tool_lines(self, text):
+        """What a load-snapshot program wrote, without the C++ tester's
+        backtrace; an abort is its message."""
+        lines = []
+        for line in text.splitlines():
+            line = line.rstrip()
+            if not line or line == 'Generating backtrace...' or line.startswith('<wasm offset'):
+                continue
+            if line.startswith('tester wasm asserted: '):
+                line = line[len('tester wasm asserted: '):]
+            lines.append(line)
+        return lines
+
+    def cpp_load(self, directory, path):
+        r = subprocess.run([self.psibase, 'load-snapshot', directory, path], capture_output=True, text=True, timeout=300)
+        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+
+    def rs_load(self, directory, path):
+        tool = os.path.join(os.path.dirname(self.psinode_rs), 'psinode-rs-load-snapshot')
+        r = subprocess.run([tool, '--artifacts', self.rs_artifacts, directory, path],
+                           capture_output=True, text=True, timeout=300)
+        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+
+    def rs_dump_dir(self, directory, path, dbs='0,2'):
+        """--dump-state of a directory no node runs on. Returns the line it prints."""
+        r = subprocess.run([self.psinode_rs, directory, '--dump-state', path, '--dump-dbs', dbs,
+                            '--artifacts', 'none'],
+                           capture_output=True, text=True, timeout=180)
+        if r.returncode != 0:
+            raise Exception('--dump-state of %s failed: %s %s' % (directory, r.stdout[-300:], r.stderr[-300:]))
+        return r.stdout.strip()
+
+    def create_snapshot(self, node, directory, path, blocks=False):
+        """`psibase create-snapshot` (the C++ tool) of a stopped node's directory."""
+        argv = ['create-snapshot'] + (['--blocks'] if blocks else []) + [directory, path]
+        r = node.run_psibase(argv, check=False, capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(path):
+            if os.path.exists(path):
+                os.remove(path)
+            raise Exception('create-snapshot of %s failed: %s' % (directory, (r.stdout + r.stderr)[-400:]))
+        return path
+
+    def snapshot_phase(self):
+        """Snapshots with the Rust node in each role of
+        programs/psinode/tests/test_snapshot.py: loading a snapshot file made
+        by C++, receiving a snapshot from a C++ node over p2p, serving one to
+        a C++ node, and being the directory `psibase create-snapshot` reads."""
+        scenario = 'snapshot'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        work = os.path.join(self.work, scenario)
+        cluster = self.cluster(scenario)
+        rust_nodes = []
+        a = self.cpp_node(cluster, 'a')
+        self.say('snapshot: booting the C++ producer')
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        key1 = self.new_key(a)
+        self.step('producer a gets a key (cft)',
+                  lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
+        self.step('setSnapTime 1',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
+        # A Rust node that follows from genesis for the whole run.
+        rsg = RustNode(self, scenario, 'rsg', [a.socketpath]).start()
+        rust_nodes.append(rsg)
+        counter = [0]
+
+        def activity(until_block=None, seconds=None, watch=()):
+            """An account every second or so; samples how far `watch` are behind."""
+            t_end = time.time() + (seconds or 10 ** 6)
+            lag = {rs.name: [] for rs in watch}
+            while time.time() < t_end:
+                h = self.head(a)
+                if until_block is not None and h is not None and h['blockNum'] >= until_block:
+                    break
+                try:
+                    self.push_account(a, counter[0], 'snp')
+                except Exception as e:
+                    self.note('push: %s' % str(e)[:120])
+                counter[0] += 1
+                h = self.head(a)
+                for rs in watch:
+                    s = rs.status()
+                    if s is not None and h is not None:
+                        lag[rs.name].append(h['blockNum'] - s['head']['blockNum'])
+                time.sleep(0.8)
+            return lag
+        half = self.args.snapshot_blocks // 2
+        self.say('snapshot: activity up to block %d' % self.args.snapshot_blocks)
+        activity(until_block=half)
+        key2 = self.new_key(a)
+
+        def rotate():
+            last = None
+            for _ in range(10):
+                try:
+                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
+                except psinode.TransactionError as e:
+                    last = e
+                    time.sleep(2)
+            raise last
+        self.step('producer a changes its key', rotate, required=True)
+        activity(until_block=self.args.snapshot_blocks)
+        failed_steps = [s for s in self.steps if not s['ok']]
+        self.check(not failed_steps, 'the workload on the C++ chain ran (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
+
+        # ---- the snapshot file ----
+        head_at_stop = self.head(a)['blockNum']
+        a.shutdown()
+        snap = os.path.join(out, 'a-1.snapshot')
+        snap_blocks = os.path.join(out, 'a-1.blocks.snapshot')
+        self.step('create-snapshot a', lambda: self.create_snapshot(a, a.dir, snap), required=True)
+        self.step('create-snapshot --blocks a', lambda: self.create_snapshot(a, a.dir, snap_blocks, blocks=True), required=False)
+        a.start()
+        rows = read_dump(snap)
+        counts = {}
+        for db, _, _ in rows:
+            counts[db] = counts.get(db, 0) + 1
+        self.say('snapshot: the file has %s rows per database; the chain was at block %d' % (sorted(counts.items()), head_at_stop))
+
+        # C++ reference: the C++ tool loads it into a new C++ directory.
+        e = self.cpp_node(cluster, 'e', start=False)
+        code_e, lines_e = self.cpp_load(e.dir, snap)
+        self.check(code_e == 0 and 'Snapshot successfully loaded' in lines_e, 'C++ load-snapshot into a new directory: %s' % ' / '.join(lines_e)[:300])
+        dump_e = os.path.join(out, 'e-loaded.statedump')
+        self.cpp_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
+        snap_head = None
+        for line in lines_e:
+            if line.startswith('Head: '):
+                snap_head = int(line[6:14], 16)
+        self.report['file'] = {'chain_head_at_stop': head_at_stop, 'snapshot_block': snap_head, 'rows': {str(k): v for k, v in counts.items()},
+                               'bytes': os.path.getsize(snap)}
+
+        # (file) the Rust tool loads the same file into an empty Rust database.
+        rsf = RustNode(self, scenario, 'rsf', [a.socketpath])
+        rust_nodes.append(rsf)
+        code, lines = self.rs_load(rsf.dir, snap)
+        self.check(code == 0 and lines == lines_e,
+                   'file: psinode-rs-load-snapshot loads the C++ snapshot (block %s) and writes what the C++ tool writes: %s' % (snap_head, ' / '.join(lines)[:300]))
+        dump_f = os.path.join(out, 'rsf-loaded.statedump')
+        line = self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4')
+        self.note(line)
+        ok, n, text = self.compare_dumps('file: the state the Rust tool loaded (service, native, block log, block proofs), against the C++ tool\'s', dump_e, dump_f)
+        self.check(ok, text)
+        self.report['file']['rows_equal_after_load'] = n if ok else 0
+        if os.path.exists(snap_blocks):
+            d_cpp = os.path.join(work, 'cpp-load-blocks')
+            d_rs = os.path.join(work, 'rs-load-blocks')
+            c1, l1 = self.cpp_load(d_cpp, snap_blocks)
+            c2, l2 = self.rs_load(d_rs, snap_blocks)
+            ok = (c1 == c2 and l1 == l2)
+            text = ''
+            if ok and c1 == 0:
+                p1, p2 = os.path.join(out, 'cpp-load-blocks.statedump'), os.path.join(out, 'rs-load-blocks.statedump')
+                self.cpp_statedump(d_cpp, p1, dbs=('0', '2', '3', '4'))
+                self.rs_dump_dir(d_rs, p2, dbs='0,2,3,4')
+                ok, n, text = self.compare_dumps('with --blocks', p1, p2)
+                os.remove(p1)
+                os.remove(p2)
+            self.check(ok, 'file: the snapshot with the whole block log (--blocks): both tools exit %s / %s and write the same; %s' % (c1, c2, text or ' / '.join(l2)[:200]))
+
+        # (file) corrupted files: both tools, new directories.
+        footer = [i for i, r in enumerate(rows) if r[0] == 0xffffffff]
+        blocklog = [i for i, r in enumerate(rows) if r[0] == 3]
+        proofs = [i for i, r in enumerate(rows) if r[0] == 4 and len(r[2]) > 8]
+        service = [i for i, r in enumerate(rows) if r[0] == 0 and len(r[2]) > 8]
+        native = [i for i, r in enumerate(rows) if r[0] == 2 and len(r[2]) > 8]
+
+        def flip(index, at, bit=1):
+            changed = list(rows)
+            db, key, value = changed[index]
+            value = bytearray(value)
+            value[at] ^= bit
+            changed[index] = (db, key, bytes(value))
+            return changed
+
+        def without(indexes):
+            return [r for i, r in enumerate(rows) if i not in indexes]
+        with open(snap, 'rb') as f:
+            raw = f.read()
+        cases = [
+            ('a corrupted signature (one bit of the state signature)', flip(footer[-1], -5), None, True),
+            ('a corrupted row (one bit of a service row)', flip(service[len(service) // 2], -1, 0x40), None, True),
+            ('a corrupted row (one bit of a native row)', flip(native[-1], -1, 0x40), None, True),
+            ('a truncated tail (cut inside the last row)', None, raw[:-20], True),
+            ('a truncated tail (cut inside a service row)', None, raw[:len(raw) // 3], True),
+            ('a truncated tail (the signatures cut off)', without(footer[1:]), None, True),
+            ('a truncated tail (the footer cut off)', without(footer), None, True),
+        ]
+        for n, i in enumerate(blocklog):
+            cases.append(('a producer set that does not chain (header %d of %d of the block log removed: block %d)'
+                          % (n + 1, len(blocklog), int.from_bytes(rows[i][1], 'big')), without([i]), None, False))
+        cases.append(('a producer set that does not chain (every header removed)', without(blocklog), None, True))
+        for n, i in enumerate(proofs):
+            cases.append(('a producer set that does not chain (one bit of the signature of block %d)' % int.from_bytes(rows[i][1], 'big'),
+                          flip(i, -1), None, False))
+        agreed, refused_both, accepted_both = 0, 0, 0
+        chain_refusals = 0
+        table = []
+        for n, (name, changed, data, must_refuse) in enumerate(cases):
+            path = os.path.join(work, 'corrupt-%02d.snapshot' % n)
+            if data is not None:
+                with open(path, 'wb') as f:
+                    f.write(data)
+            else:
+                self.write_rows(path, changed)
+            d_cpp = os.path.join(work, 'cpp-corrupt-%02d' % n)
+            d_rs = os.path.join(work, 'rs-corrupt-%02d' % n)
+            c1, l1 = self.cpp_load(d_cpp, path)
+            c2, l2 = self.rs_load(d_rs, path)
+            same = (c1 == c2 and l1 == l2)
+            agreed += same
+            table.append({'case': name, 'cpp': [c1, l1], 'rust': [c2, l2]})
+            if c2 != 0:
+                # the Rust database is as a new one
+                line = self.rs_dump_dir(d_rs, os.path.join(work, 'corrupt.statedump'))
+                empty = ('head=1 ' in line and line.endswith('rows=0:0,2:0'))
+                refused_both += (c1 != 0)
+                chain_refusals += ('does not chain' in name)
+                self.check(same and empty and c1 != 0,
+                           'file: %s: refused by both with the same words (%s); the Rust database is empty afterwards (%s)'
+                           % (name, ' / '.join(l2)[:200], line[:80]))
+                if not same:
+                    self.note('C++ (%s): %s' % (c1, ' / '.join(l1)[:300]))
+            else:
+                accepted_both += (c1 == 0)
+                self.check(same and not must_refuse,
+                           'file: %s: accepted by both (the header is not one the producer chain needs): %s' % (name, ' / '.join(l2)[:160]))
+                if not same:
+                    self.note('C++ (%s): %s' % (c1, ' / '.join(l1)[:300]))
+            for d in (d_cpp, d_rs):
+                shutil.rmtree(d, ignore_errors=True)
+            os.remove(path)
+        self.check(chain_refusals >= 1, 'file: %d of the files whose producer set does not chain were refused (by both tools)' % chain_refusals)
+        # ... and over a database that holds the good snapshot: unchanged.
+        path = os.path.join(work, 'corrupt-sig.snapshot')
+        self.write_rows(path, flip(footer[-1], -5))
+        c2, l2 = self.rs_load(rsf.dir, path)
+        dump_f2 = os.path.join(out, 'rsf-after-refusal.statedump')
+        self.rs_dump_dir(rsf.dir, dump_f2, dbs='0,2,3,4')
+        with open(dump_f, 'rb') as f1, open(dump_f2, 'rb') as f2:
+            unchanged = f1.read() == f2.read()
+        self.check(c2 != 0 and unchanged, 'file: a refused file leaves a database that holds a snapshot unchanged (%s)' % ' / '.join(l2)[:200])
+        os.remove(path)
+        os.remove(dump_f2)
+        self.report['file']['corrupted'] = {'cases': len(cases), 'same_words': agreed, 'refused_by_both': refused_both, 'accepted_by_both': accepted_both}
+        with open(os.path.join(out, 'corrupted-files.json'), 'w') as f:
+            json.dump(table, f, indent=1)
+
+        # ---- the nodes ----
+        # e: the C++ node loaded from the file; follows a. Serves snapshots.
+        e.start()
+        e.connect(a)
+        # rsf: the Rust node loaded from the file; follows a.
+        rsf.start()
+        # rss: a second Rust node loaded from the file. It dials a (to
+        # follow) and h, a C++ node with an empty database whose only peer
+        # it is: h is behind this node's block log, so it is served a snapshot.
+        h = self.cpp_node(cluster, 'h')
+        rss = RustNode(self, scenario, 'rss', [a.socketpath, h.socketpath])
+        rust_nodes.append(rss)
+        code, lines = self.rs_load(rss.dir, snap)
+        self.check(code == 0, 'serve: a second Rust database loaded from the file (%s)' % ' / '.join(lines)[-120:])
+        rss.start()
+        # rsp: a Rust node with an empty database whose peers are e (which
+        # serves it a snapshot) and h2, a C++ node with an empty database
+        # that is connected before the snapshot arrives (test_snapshot.py's
+        # `h`): rsp passes the snapshot on.
+        h2 = self.cpp_node(cluster, 'h2')
+        rsp = RustNode(self, scenario, 'rsp', [e.socketpath, h2.socketpath]).start()
+        rust_nodes.append(rsp)
+        # g: a C++ node with an empty database, served by e (the reference
+        # for a node that got its state over p2p).
+        g = self.cpp_node(cluster, 'g')
+        g.connect(e)
+        # Behind relays that change the transfer once: a Rust and a C++ node each.
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+
+        def corrupting_relay(name, kind):
+            path = os.path.join(work, name + '.sock')
+            self.spawn([self.tool('ws-relay'), '--listen', path, '--target', e.socketpath,
+                        '--out', os.path.join(out, name + '.p2pcap'), '--seconds', str(self.args.time_limit),
+                        '--corrupt', kind],
+                       os.path.join(out, 'logs', name + '.log'))
+            for _ in range(100):
+                if os.path.exists(path):
+                    break
+                time.sleep(0.05)
+            return path
+        relays = {}
+        bad_rs, bad_cpp = {}, {}
+        for kind in ('part@3', 'snapsig@0'):
+            tag = kind.split('@')[0]
+            relays['rs-' + tag] = corrupting_relay('relay-rs-' + tag, kind)
+            relays['cpp-' + tag] = corrupting_relay('relay-cpp-' + tag, kind)
+            bad_rs[tag] = RustNode(self, scenario, 'rs' + tag, [relays['rs-' + tag]]).start()
+            rust_nodes.append(bad_rs[tag])
+            bad_cpp[tag] = self.cpp_node(cluster, 'c' + tag)
+            self.connect_via(bad_cpp[tag], relays['cpp-' + tag])
+
+        # (receive)
+        def wait_applied(rs, timeout=240):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                s = rs.status()
+                if s is not None and s['snapshot']['applied'] >= 1:
+                    return s
+                if not rs.alive():
+                    raise Exception('%s exited with %s' % (rs.name, rs.child.returncode))
+                time.sleep(0.25)
+            raise TimeoutError('%s did not load a snapshot: %s' % (rs.name, rs.status()))
+        try:
+            s = wait_applied(rsp)
+            snapshot_rsp = s['snapshot']
+            self.check(True, 'receive: rsp (empty) loaded a snapshot over p2p from C++ node e: block %d, %d headers, %d parts, %d rows'
+                       % (snapshot_rsp['appliedBlock']['blockNum'], snapshot_rsp['headersReceived'], snapshot_rsp['partsReceived'], snapshot_rsp['rowsReceived']))
+            self.report['receive'] = dict(snapshot_rsp)
+        except Exception as ex:
+            self.check(False, 'receive: rsp loaded a snapshot over p2p from C++ node e: %s' % str(ex)[:300])
+        for tag, reason in (('part', 'State checksum does not match'), ('snapsig', 'signature invalid')):
+            rs, cn = bad_rs[tag], bad_cpp[tag]
+            deadline = time.time() + 120
+            seen_rs = seen_cpp = None
+            while time.time() < deadline and not (seen_rs and seen_cpp):
+                m = re.search(r'\] \[warning\][^\n]*?: ([^\n]*%s[^\n]*)$' % re.escape(reason), rs.log_text(), re.M)
+                seen_rs = m.group(1) if m else None
+                m = re.search(r'\] \[warning\][^\n]*?: ([^\n]*%s[^\n]*)$' % re.escape(reason), self.cpp_log(cn), re.M)
+                seen_cpp = m.group(1).strip() if m else None
+                time.sleep(0.5)
+            self.check(seen_rs is not None and seen_cpp is not None and seen_rs == seen_cpp,
+                       'receive: behind a relay that changes %s, the Rust node refuses the snapshot as the C++ node does: "%s" (C++: "%s")'
+                       % ({'part': 'one bit of one row of a part', 'snapsig': 'one bit of a signature'}[tag], seen_rs, seen_cpp))
+            # The relay changes one transfer; the next one is clean. The Rust
+            # node reconnects by itself; the C++ node is told to.
+            try:
+                self.connect_via(cn, relays['cpp-' + tag])
+            except Exception as ex:
+                self.note('reconnecting %s: %s' % (cn.hostname, str(ex)[:120]))
+            try:
+                s = wait_applied(rs, timeout=120)
+                self.check(True, 'receive: after the refused transfer, %s reconnected and loaded a clean snapshot (block %d)' % (rs.name, s['snapshot']['appliedBlock']['blockNum']))
+            except Exception as ex:
+                self.check(False, 'receive: after the refused transfer, %s loaded a clean snapshot: %s' % (rs.name, str(ex)[:300]))
+
+        # (serve) h got a snapshot from rss; h2 from rsp.
+        for cn, rs, how in ((h, rss, 'whose block log starts at the snapshot it was loaded from'),
+                            (h2, rsp, 'which had just received that snapshot itself')):
+            deadline = time.time() + 180
+            got = None
+            while time.time() < deadline and got is None:
+                if self.head(cn) is not None:
+                    got = self.head(cn)
+                time.sleep(0.5)
+            text = self.cpp_log(cn)
+            said = 'Receiving snapshot from peer' in text
+            m = re.search(r'Verifying snapshot with producers: (\S+)', text)
+            s = rs.status()
+            self.check(got is not None and said and s is not None and s['snapshot']['sent'] >= 1,
+                       'serve: C++ node %s (empty, its only peer the Rust node %s, %s) received a snapshot from it (%s; producers %s) and has a head: %s; %s sent %s headers, %s parts, %s rows'
+                       % (cn.hostname, rs.name, how, 'it logged "Receiving snapshot from peer"' if said else 'no "Receiving snapshot from peer" in its log',
+                          m.group(1) if m else '?', got and got['blockNum'], rs.name,
+                          s and s['snapshot']['headersSent'], s and s['snapshot']['partsSent'], s and s['snapshot']['rowsSent']))
+            self.report.setdefault('serve', {})[cn.hostname] = s and dict(s['snapshot'])
+
+        # ---- follow ----
+        followers = [rsg, rsf, rss, rsp] + list(bad_rs.values())
+        self.say('snapshot: %d s of following' % self.args.snapshot_follow)
+        t_follow = time.time()
+        lag = activity(seconds=self.args.snapshot_follow, watch=followers)
+        for rs in followers:
+            samples = lag[rs.name]
+            self.check(len(samples) >= 10 and max(samples[len(samples) // 3:]) <= 3,
+                       'follow: %s over %.0f s: %d samples, at most %s blocks behind the C++ head (after the first third: %s)'
+                       % (rs.name, time.time() - t_follow, len(samples), samples and max(samples), samples and max(samples[len(samples) // 3:])))
+        self.report['follow'] = {'seconds': round(time.time() - t_follow), 'max_lag': {k: (max(v) if v else None) for k, v in lag.items()}}
+
+        # ---- the end: one last signed checkpoint, then everything stops ----
+        self.step('setSnapTime off', lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1000000}), required=True)
+        self.step('blocks', lambda: self.wait_blocks(a, 6, timeout=120), required=True)
+        cpp_followers = [e, g, h, h2] + list(bad_cpp.values())
+        final = self.head(a)['blockNum']
+        for rs in followers:
+            try:
+                rs.wait_head(final, timeout=90)
+            except Exception as ex:
+                self.note('catching up: %s' % str(ex)[:200])
+        for cn in cpp_followers:
+            try:
+                self.wait_head(cn, final, timeout=90)
+            except Exception as ex:
+                self.note('catching up: %s' % str(ex)[:200])
+        complaints = {n.hostname: self.cpp_complaints(n) for n in [a] + cpp_followers}
+        a.shutdown()
+        time.sleep(1.5)
+        ids_a = self.cpp_ids(a)
+        final_a = max(ids_a)
+        for rs in followers:
+            try:
+                rs.wait_head(final_a, timeout=30)
+            except Exception as ex:
+                self.note('settling: %s' % str(ex)[:200])
+        for cn in cpp_followers:
+            try:
+                self.wait_head(cn, final_a, timeout=30)
+            except Exception as ex:
+                self.note('settling: %s' % str(ex)[:200])
+        heads = {}
+        statuses = {}
+        for rs in followers:
+            s = rs.status()
+            statuses[rs.name] = s
+            heads[rs.name] = s and s['head']['blockNum']
+        for cn in cpp_followers:
+            hh = self.head(cn)
+            heads[cn.hostname] = hh and hh['blockNum']
+        for cn in cpp_followers:
+            try:
+                cn.shutdown()
+            except Exception as ex:
+                self.note('shutdown of %s: %s' % (cn.hostname, str(ex)[:120]))
+        for rs in followers:
+            code = rs.stop(signal.SIGTERM)
+            self.check(code == 0, '%s stopped on SIGTERM with status %s' % (rs.name, code))
+        self.note('the producer ended on block %d; heads: %s' % (final_a, heads))
+
+        # block ids
+        for rs in followers:
+            ids = rs.accepted()
+            common = sorted(set(ids) & set(ids_a))
+            differ = [n for n in common if ids[n] != ids_a[n]]
+            s = statuses[rs.name]
+            self.check(heads[rs.name] == final_a and common and not differ,
+                       '%s ended on block %s (the producer: %d); %d block ids (blocks %s to %s) equal to the ids the C++ producer logged; %s state checksums verified against signed ones, %s consensus failures'
+                       % (rs.name, heads[rs.name], final_a, len(common), common and common[0], common and common[-1],
+                          s and s['checksumsVerified'], len(re.findall(r'Consensus failure', rs.log_text()))))
+            self.report.setdefault('ids', {})[rs.name] = len(common)
+
+        # state, row for row
+        dump_a = os.path.join(out, 'a.statedump')
+        self.cpp_statedump(a.dir, dump_a)
+        for cn in cpp_followers:
+            path = os.path.join(out, cn.hostname + '.statedump')
+            try:
+                self.cpp_statedump(cn.dir, path)
+                ok, n, text = self.compare_dumps('C++ node %s against the C++ producer' % cn.hostname, dump_a, path)
+                if cn in (h, h2):
+                    self.check(ok, 'serve: the state of ' + text)
+                else:
+                    self.note(text)
+                os.remove(path)
+            except Exception as ex:
+                (self.check(False, 'serve: state of %s: %s' % (cn.hostname, str(ex)[:300])) if cn in (h, h2) else self.note('state of %s: %s' % (cn.hostname, str(ex)[:200])))
+        for rs in followers:
+            path = os.path.join(out, rs.name + '.statedump')
+            try:
+                rs.dump(path)
+                ok, n, text = self.compare_dumps('the state of %s at the end, against the C++ producer' % rs.name, dump_a, path)
+                self.check(ok, text)
+                self.report.setdefault('rows', {})[rs.name] = n
+                os.remove(path)
+            except Exception as ex:
+                self.check(False, 'the state of %s at the end: %s' % (rs.name, str(ex)[:300]))
+
+        # (create) `psibase create-snapshot` of every directory.
+        import hashlib
+        made = {}
+        files = {}
+        for name, directory in [('a', a.dir)] + [(rs.name, rs.dir) for rs in followers] + [(cn.hostname, cn.dir) for cn in cpp_followers]:
+            path = os.path.join(out, name + '-final.snapshot')
+            try:
+                self.create_snapshot(a, directory, path)
+                with open(path, 'rb') as f:
+                    data = f.read()
+                made[name] = (len(data), hashlib.sha256(data).hexdigest())
+                files[name] = path
+            except Exception as ex:
+                made[name] = 'failed: %s' % str(ex)[:300]
+        self.report['create_snapshot'] = {k: (v if isinstance(v, str) else list(v)) for k, v in made.items()}
+
+        def describe(name):
+            v = made[name]
+            return v if isinstance(v, str) else '%d bytes, sha256 %s...' % (v[0], v[1][:16])
+
+        def rows_without_empty_proofs(name):
+            return [r for r in read_dump(files[name]) if not (r[0] == 4 and len(r[2]) == 0)]
+        how_started = {'rsg': 'followed from genesis', 'rsf': 'started from the snapshot file', 'rss': 'started from the snapshot file and served it',
+                       'rsp': 'got its state over p2p from a C++ node', 'rspart': 'got its state over p2p after a refused transfer',
+                       'rssnapsig': 'got its state over p2p after a refused transfer'}
+        over_p2p = ('rsp', 'rspart', 'rssnapsig')
+        self.note('create-snapshot of the C++ producer: %s' % describe('a'))
+        for cn in cpp_followers:
+            self.note('create-snapshot of C++ node %s: %s%s' % (cn.hostname, describe(cn.hostname),
+                                                              ' (identical to the producer\'s)' if made[cn.hostname] == made['a'] else ''))
+        for rs in followers:
+            name = rs.name
+            if not isinstance(made['a'], tuple) or not isinstance(made[name], tuple):
+                self.check(False, 'create: `psibase create-snapshot` of %s (%s): %s; the producer: %s' % (name, how_started.get(name, ''), describe(name), describe('a')))
+                continue
+            if made[name] == made['a']:
+                self.check(True, "create: `psibase create-snapshot` of %s's directory (%s) is byte-identical to that of the C++ producer's (%s)"
+                           % (name, how_started.get(name, ''), describe(name)))
+            elif name in over_p2p:
+                # A node that got its state over p2p (C++ or Rust) has no
+                # block proof row for a header that carries no signature;
+                # the producer has one with an empty value. Compare with the
+                # C++ node that got its state the same way, and with the
+                # producer's file less those rows.
+                same_as_g = isinstance(made.get('g'), tuple) and made[name] == made['g']
+                same_less = rows_without_empty_proofs(name) == rows_without_empty_proofs('a')
+                self.check(same_as_g and same_less,
+                           "create: `psibase create-snapshot` of %s's directory (%s): %s; byte-identical to that of C++ node g, which got its state the same way: %s; equal to the producer's (%s) but for the producer's block proof rows with an empty value: %s"
+                           % (name, how_started.get(name, ''), describe(name), same_as_g, describe('a'), same_less))
+            else:
+                self.check(False, "create: `psibase create-snapshot` of %s's directory (%s) differs from the producer's: %s against %s"
+                           % (name, how_started.get(name, ''), describe(name), describe('a')))
+        for path in files.values():
+            if os.path.basename(path) not in ('a-final.snapshot',):
+                os.remove(path)
+
+        # the C++ nodes that were served by Rust nodes are content
+        for cn in (h, h2):
+            lines = complaints[cn.hostname]
+            self.check(not lines, 'serve: C++ node %s, whose only peer was a Rust node, logged nothing above info (%d lines)' % (cn.hostname, len(lines)))
+            for line in lines[:6]:
+                self.note('%s: %s' % (cn.hostname, line[:260]))
+        for cn in (a, e):
+            lines = complaints[cn.hostname]
+            self.note('C++ node %s: %d lines above info' % (cn.hostname, len(lines)))
+            for line in lines[:6]:
+                self.note('%s: %s' % (cn.hostname, line[:260]))
+        for name in ('a-1.blocks.snapshot', 'e-loaded.statedump', 'rsf-loaded.statedump', 'a.statedump'):
+            path = os.path.join(out, name)
+            if os.path.exists(path):
+                os.remove(path)
+        self.save(scenario, cluster, rust_nodes)
+
+    # ---- phase: snapshot-cluster (plan T26; programs/psinode/tests/test_snapshot.py) ----
+
+    def snapshot_cluster_phase(self):
+        """test_snapshot.py with Rust nodes: four C++ producers go CFT (3),
+        BFT (4), CFT (3) with signed state checkpoints, so the snapshot's
+        header chain has a change into BFT and one out of it (proved by a
+        BlockConfirm of both producer sets). Then the roles of the C++
+        test's nodes: e (loaded from the file) is a C++ node and a Rust
+        node; g (empty, gets a snapshot from e) is a C++ node and a Rust
+        node; h (empty, behind a node that loaded a snapshot) is a C++ node
+        behind a Rust node, twice."""
+        scenario = 'snapshot-cluster'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        cluster = self.cluster(scenario)
+        names = ['a', 'b', 'c', 'd']
+        nodes = [self.cpp_node(cluster, n) for n in names]
+        a, b, c, d = nodes
+        rust_nodes = []
+        self.say('snapshot-cluster: booting')
+        self.step('boot', lambda: a.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        for lower, upper in ((a, b), (b, c), (c, d), (a, c), (b, d), (a, d)):
+            self.step('%s connects to %s' % (upper.hostname, lower.hostname),
+                      lambda upper=upper, lower=lower: upper.connect(lower), required=True)
+        for n in (b, c, d):
+            self.step('%s syncs' % n.hostname, lambda n=n: self.wait_head(n, self.head(a)['blockNum']), required=True)
+        # A Rust node that follows from genesis through every change.
+        rsg = RustNode(self, scenario, 'rsg', [b.socketpath, c.socketpath]).start()
+        rust_nodes.append(rsg)
+        auth = [{'name': n.producer, 'auth': self.new_key(n)} for n in nodes]
+
+        # Transactions go to a until the snapshot file is made (a is the
+        # only producer at first), to b afterwards.
+        def producers(which, algorithm, timeout=120):
+            a.set_producers(which, algorithm=algorithm)
+            a.wait(predicates.producers_are([p['name'] for p in which]), timeout=timeout)
+
+        def accounts(n, tag):
+            for i in range(n):
+                try:
+                    self.push_account(a, i, tag)
+                except Exception as ex:
+                    self.note('push: %s' % str(ex)[:120])
+                time.sleep(0.8)
+        self.step('cft with a, b, c', lambda: producers(auth[0:3], 'cft'), required=True)
+        self.step('blocks (cft)', lambda: self.wait_blocks(a, 4, timeout=120), required=True)
+        self.step('bft with a, b, c, d', lambda: producers(auth, 'bft'), required=True)
+        self.step('setSnapTime 2', lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 2}), required=True)
+        accounts(6, 'sca')
+        self.step('cft with a, b, c again', lambda: producers(auth[0:3], 'cft'), required=True)
+        accounts(8, 'scb')
+        self.step('blocks (cft)', lambda: self.wait_blocks(a, 4, timeout=120), required=True)
+
+        # ---- the snapshot file, from producer a's directory ----
+        a.shutdown()
+        snap = os.path.join(out, 'a-1.snapshot')
+        self.step('create-snapshot a', lambda: self.create_snapshot(a, a.dir, snap), required=True)
+        a.start()
+        for other in (b, c, d):
+            try:
+                a.connect(other)
+            except Exception as ex:
+                self.note('a reconnecting to %s: %s' % (other.hostname, str(ex)[:120]))
+        rows = read_dump(snap)
+        counts = {}
+        for db, _, _ in rows:
+            counts[db] = counts.get(db, 0) + 1
+        self.say('snapshot-cluster: the file has %s rows per database' % sorted(counts.items()))
+        e = self.cpp_node(cluster, 'e', start=False)
+        code_e, lines_e = self.cpp_load(e.dir, snap)
+        self.check(code_e == 0, 'C++ load-snapshot into a new directory: %s' % ' / '.join(lines_e)[:300])
+        dump_e = os.path.join(out, 'e-loaded.statedump')
+        self.cpp_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
+        rsf = RustNode(self, scenario, 'rsf', [b.socketpath, c.socketpath])
+        rust_nodes.append(rsf)
+        code, lines = self.rs_load(rsf.dir, snap)
+        self.check(code == 0 and lines == lines_e,
+                   'file: psinode-rs-load-snapshot loads the snapshot of the chain that went CFT, BFT, CFT (%d headers in its block log) and writes what the C++ tool writes: %s'
+                   % (counts.get(3, 0), ' / '.join(lines)[:300]))
+        dump_f = os.path.join(out, 'rsf-loaded.statedump')
+        self.note(self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4'))
+        ok, n, text = self.compare_dumps('file: the state the Rust tool loaded (service, native, block log, block proofs), against the C++ tool\'s', dump_e, dump_f)
+        self.check(ok, text)
+        # A file whose BFT proof is damaged: one bit of the block data row
+        # (the BlockConfirm of the header that ends the change from BFT).
+        proof = [i for i, r in enumerate(rows) if r[0] == 65]   # nativeSubjective: the BlockDataRow
+        if proof:
+            changed = list(rows)
+            db, key, value = changed[proof[-1]]
+            value = bytearray(value)
+            value[-3] ^= 1
+            changed[proof[-1]] = (db, key, bytes(value))
+            path = os.path.join(self.work, scenario, 'corrupt-proof.snapshot')
+            self.write_rows(path, changed)
+            d1, d2 = os.path.join(self.work, scenario, 'cpp-corrupt'), os.path.join(self.work, scenario, 'rs-corrupt')
+            c1, l1 = self.cpp_load(d1, path)
+            c2, l2 = self.rs_load(d2, path)
+            self.check(c1 != 0 and c2 != 0 and l1 == l2,
+                       'file: one bit of the BFT irreversibility proof in the file: refused by both with the same words (%s; C++: %s)'
+                       % (' / '.join(l2)[:200], ' / '.join(l1)[:200]))
+            os.remove(path)
+            for dd in (d1, d2):
+                shutil.rmtree(dd, ignore_errors=True)
+        else:
+            self.check(False, 'file: the snapshot has no block data row (no BFT proof): %s' % sorted(counts.items()))
+
+        # ---- the nodes ----
+        e.start()
+        e.connect(b)
+        e.connect(c)
+        rsf.start()
+        h = self.cpp_node(cluster, 'h')
+        rss = RustNode(self, scenario, 'rss', [b.socketpath, h.socketpath])
+        rust_nodes.append(rss)
+        code, lines = self.rs_load(rss.dir, snap)
+        self.check(code == 0, 'serve: a second Rust database loaded from the file')
+        rss.start()
+        h2 = self.cpp_node(cluster, 'h2')
+        rsp = RustNode(self, scenario, 'rsp', [e.socketpath, h2.socketpath]).start()
+        rust_nodes.append(rsp)
+        g = self.cpp_node(cluster, 'g')
+        g.connect(e)
+        deadline = time.time() + 240
+        s = None
+        while time.time() < deadline:
+            s = rsp.status()
+            if s is not None and s['snapshot']['applied'] >= 1:
+                break
+            time.sleep(0.25)
+        ok = s is not None and s['snapshot']['applied'] >= 1
+        self.check(ok, 'receive: rsp (empty) loaded a snapshot over p2p from C++ node e: %s' % (s and s['snapshot']))
+        text = rsp.log_text()
+        m = re.search(r'Verifying snapshot with producers: (\S+)', text)
+        self.note('rsp verified the snapshot with producers %s' % (m.group(1) if m else '?'))
+        for cn, rs in ((h, rss), (h2, rsp)):
+            deadline = time.time() + 180
+            got = None
+            while time.time() < deadline and got is None:
+                got = self.head(cn)
+                time.sleep(0.5)
+            said = 'Receiving snapshot from peer' in self.cpp_log(cn)
+            s = rs.status()
+            self.check(got is not None and said and s is not None and s['snapshot']['sent'] >= 1,
+                       'serve: C++ node %s (empty, its only peer the Rust node %s) received a snapshot from it (%s) and has a head: %s; %s sent %s headers, %s parts, %s rows'
+                       % (cn.hostname, rs.name, '"Receiving snapshot from peer"' if said else 'not logged', got and got['blockNum'], rs.name,
+                          s and s['snapshot']['headersSent'], s and s['snapshot']['partsSent'], s and s['snapshot']['rowsSent']))
+        followers = [rsg, rsf, rss, rsp]
+        cpp_followers = [e, g, h, h2]
+        self.say('snapshot-cluster: %d s of following' % self.args.snapshot_follow)
+        t_end = time.time() + self.args.snapshot_follow
+        lag = {rs.name: [] for rs in followers}
+        i = 0
+        while time.time() < t_end:
+            try:
+                self.push_account(b, i, 'scf')
+            except Exception as ex:
+                self.note('push: %s' % str(ex)[:120])
+            i += 1
+            hb = self.head(b)
+            for rs in followers:
+                s = rs.status()
+                if s is not None and hb is not None:
+                    lag[rs.name].append(hb['blockNum'] - s['head']['blockNum'])
+            time.sleep(0.8)
+        for rs in followers:
+            samples = lag[rs.name]
+            self.check(len(samples) >= 10 and max(samples[len(samples) // 3:]) <= 3,
+                       'follow: %s: %d samples, at most %s blocks behind C++ producer b (after the first third: %s)'
+                       % (rs.name, len(samples), samples and max(samples), samples and max(samples[len(samples) // 3:])))
+
+        # ---- the end ----
+        self.step('setSnapTime off', lambda: b.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1000000}), required=True)
+        self.step('blocks', lambda: self.wait_blocks(b, 6, timeout=120), required=True)
+        failed_steps = [s for s in self.steps if not s['ok']]
+        self.check(not failed_steps, 'the cluster went through every step (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
+        complaints = {n.hostname: self.cpp_complaints(n) for n in (h, h2)}
+        # Stop the producers (b last); everything else settles on b's last block.
+        for n in (a, c, d):
+            try:
+                n.shutdown()
+            except Exception:
+                pass
+        time.sleep(1)
+        b.shutdown()
+        time.sleep(1.5)
+        self.stable_head(lambda: self.head(e), seconds=3, timeout=30)
+        last = None
+        for _ in range(40):
+            now = [(rs.status() or {}).get('head') for rs in followers]
+            if now == last:
+                break
+            last = now
+            time.sleep(0.5)
+        heads = {}
+        statuses = {}
+        for rs in followers:
+            s = rs.status()
+            statuses[rs.name] = s
+            heads[rs.name] = s and (s['head']['blockNum'], s['head']['id'].upper())
+        ids_e = self.cpp_ids(e)
+        for cn in cpp_followers:
+            hh = self.head(cn)
+            heads[cn.hostname] = hh and hh['blockNum']
+        head_e = heads['e']
+        for cn in cpp_followers:
+            try:
+                cn.shutdown()
+            except Exception as ex:
+                self.note('shutdown of %s: %s' % (cn.hostname, str(ex)[:120]))
+        ids_e = self.cpp_ids(e)
+        for rs in followers:
+            code = rs.stop(signal.SIGTERM)
+            self.check(code == 0, '%s stopped on SIGTERM with status %s' % (rs.name, code))
+        self.note('heads at the end: %s' % heads)
+        ids_all = {}
+        for n in nodes:
+            ids_all.update(self.cpp_ids(n))
+        for rs in followers:
+            ids = rs.accepted()
+            common = sorted(set(ids) & set(ids_e))
+            differ = [n for n in common if ids[n] != ids_e[n]]
+            s = statuses[rs.name]
+            self.check(heads[rs.name] is not None and heads[rs.name][0] == head_e and heads[rs.name][1] == ids_e.get(head_e) and common and not differ,
+                       '%s ended on block %s, as C++ node e (%s); %d block ids (blocks %s to %s) equal to the ids e logged; %s signed state checksums verified, %s consensus failures, %s peers disconnected for an error'
+                       % (rs.name, heads[rs.name] and heads[rs.name][0], head_e, len(common), common and common[0], common and common[-1],
+                          s and s['checksumsVerified'], len(re.findall(r'Consensus failure', rs.log_text())), s and s['peersDisconnectedForError']))
+
+        # state, row for row, against C++ node e (a follower as they are)
+        dump_ref = os.path.join(out, 'e.statedump')
+        self.cpp_statedump(e.dir, dump_ref)
+        for cn in (b, g, h, h2):
+            path = os.path.join(out, cn.hostname + '.statedump')
+            try:
+                self.cpp_statedump(cn.dir, path)
+                ok, n, text = self.compare_dumps('C++ node %s against C++ node e' % cn.hostname, dump_ref, path)
+                if cn in (h, h2):
+                    self.check(ok, 'serve: the state of ' + text)
+                else:
+                    self.note(text)
+                os.remove(path)
+            except Exception as ex:
+                (self.check(False, 'serve: state of %s: %s' % (cn.hostname, str(ex)[:300])) if cn in (h, h2) else self.note('state of %s: %s' % (cn.hostname, str(ex)[:200])))
+        for rs in followers:
+            path = os.path.join(out, rs.name + '.statedump')
+            try:
+                rs.dump(path)
+                ok, n, text = self.compare_dumps('the state of %s at the end, against C++ node e' % rs.name, dump_ref, path)
+                self.check(ok, text)
+                os.remove(path)
+            except Exception as ex:
+                self.check(False, 'the state of %s at the end: %s' % (rs.name, str(ex)[:300]))
+
+        # (create) With several producers the signatures a node holds for a
+        # checkpoint depend on where it sits: they are recorded in the order
+        # they arrive, and (seen between C++ nodes too) a node with one way
+        # to the producers gets only some of them. So beside the byte
+        # comparison: the rows other than the footer's signatures must be
+        # the producer's (but for the empty block proofs of a node that got
+        # its state over p2p), and the signatures must be some of the
+        # producer's.
+        import hashlib
+        made, parts = {}, {}
+
+        def split(path):
+            rows = read_dump(path)
+            sigs = sorted(r for r in rows if r[0] == 0xffffffff and r[1][:3] == b'\x00\x01\x00')
+            body = [r for r in rows if not (r[0] == 0xffffffff and r[1][:3] == b'\x00\x01\x00')]
+            return body, [r for r in body if not (r[0] == 4 and len(r[2]) == 0)], sigs
+        for name, directory in [(n.hostname, n.dir) for n in (b, e, g, h, h2)] + [(rs.name, rs.dir) for rs in followers]:
+            path = os.path.join(out, name + '-final.snapshot')
+            try:
+                self.create_snapshot(b, directory, path)
+                with open(path, 'rb') as f:
+                    data = f.read()
+                made[name] = (len(data), hashlib.sha256(data).hexdigest())
+                parts[name] = split(path)
+                os.remove(path)
+            except Exception as ex:
+                made[name] = 'failed: %s' % str(ex)[:300]
+        self.report['create_snapshot'] = {k: (v if isinstance(v, str) else list(v)) for k, v in made.items()}
+        for name in ('b', 'e', 'g', 'h', 'h2'):
+            self.note('create-snapshot of C++ node %s: %s' % (name, made[name] if isinstance(made[name], str)
+                                                              else '%d bytes, sha256 %s..., %d signatures' % (made[name][0], made[name][1][:16], len(parts[name][2]))))
+        how_started = {'rsg': 'followed from genesis; peers b and c', 'rsf': 'started from the snapshot file; peers b and c',
+                       'rss': 'started from the snapshot file and served it; one peer among the producers, b',
+                       'rsp': 'got its state over p2p from C++ node e, its only way to the producers'}
+        for rs in followers:
+            name = rs.name
+            if name not in parts or 'b' not in parts or 'g' not in parts:
+                self.check(False, 'create: `psibase create-snapshot` of %s: %s; of b: %s' % (name, made.get(name), made.get('b')))
+                continue
+            twins = [other for other in ('b', 'e', 'g', 'h', 'h2') if made[other] == made[name]]
+            over_p2p = name == 'rsp'
+            body_ok = parts[name][1] == parts['b'][1] if over_p2p else parts[name][0] == parts['b'][0]
+            sigs_ok = len(parts[name][2]) >= 1 and all(sig in parts['b'][2] for sig in parts[name][2])
+            self.check(body_ok and sigs_ok and (twins or not over_p2p),
+                       "create: `psibase create-snapshot` of %s's directory (%s): %d bytes, %d of producer b's %d signatures; byte-identical to that of C++ node(s) %s; every row but the signatures equal to producer b's%s: %s; its signatures are among b's: %s"
+                       % (name, how_started[name], made[name][0], len(parts[name][2]), len(parts['b'][2]), ', '.join(twins) or 'none',
+                          " (less b's block proof rows with an empty value)" if over_p2p else '', body_ok, sigs_ok))
+        for cn in (h, h2):
+            lines = complaints[cn.hostname]
+            self.check(not lines, 'serve: C++ node %s, whose only peer was a Rust node, logged nothing above info (%d lines)' % (cn.hostname, len(lines)))
+            for line in lines[:6]:
+                self.note('%s: %s' % (cn.hostname, line[:260]))
+        for name in ('e-loaded.statedump', 'rsf-loaded.statedump', 'e.statedump', 'a-1.snapshot'):
+            path = os.path.join(out, name)
+            if os.path.exists(path):
+                os.remove(path)
+        self.save(scenario, cluster, rust_nodes)
+
     # ---- phase: bad --------------------------------------------------------
 
     def bad(self):
@@ -1715,7 +2596,7 @@ class Live(cc.Capture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
-    parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http'])
+    parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster'])
     parser.add_argument('--psinode-rs', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -1738,6 +2619,8 @@ def main():
     parser.add_argument('--kills', type=int, default=5, help='kill: SIGKILLs mid-sync and again mid-follow, per database-sync mode')
     parser.add_argument('--sync-modes', default='none,flush', help='kill: the database-sync modes')
     parser.add_argument('--seed', type=int, help='kill: the seed of the random moments (default: the time)')
+    parser.add_argument('--snapshot-blocks', type=int, default=220, help='snapshot: the height at which the snapshot file is made')
+    parser.add_argument('--snapshot-follow', type=int, default=70, help='snapshot: seconds of following after the snapshots are loaded')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
     parser.add_argument('--aot-cache', default='/tmp/psinode-rs-fixtures-cache/native-aot',
@@ -1761,7 +2644,8 @@ def main():
     try:
         os.makedirs(live.out, exist_ok=True)
         {'single': live.single, 'bad': live.bad, 'cluster': live.cluster_phase, 'through': live.through,
-         'kill': live.kill_phase, 'http': live.http_phase}[args.phase]()
+         'kill': live.kill_phase, 'http': live.http_phase,
+         'snapshot': live.snapshot_phase, 'snapshot-cluster': live.snapshot_cluster_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)

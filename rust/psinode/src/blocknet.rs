@@ -6,20 +6,14 @@
 //! `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`,
 //! `peer_has_block`, the state checksum messages.
 //!
-//! Not ported (plan T23, T26): block production (`start_leader`,
-//! `push_boot`, the transaction loop) and snapshot transfer in either
-//! direction. A `BlockHeaderMessage`, a `SnapshotPartMessage` or a
-//! `SnapshotVerifyMessage` is logged and ignored; a peer that would need a
-//! snapshot from this node gets none (this node's block log is never
-//! truncated, so the case does not arise).
+//! Not ported (plan T23): block production (`start_leader`, `push_boot`,
+//! the transaction loop). Snapshot transfer (plan T26: the fast-forward and
+//! snapshot connection states) is in `snapshot.rs`.
 
 use crate::node::{hex, other, same_ptr, Node};
 use psibase::{AccountNumber, BlockHeader, BlockInfo, Checksum256};
 use psinode_native::fork_db::{ForkResult, ProducerSet, Xid};
-use psinode_net::{
-    BlockHeaderMessage, BlockMessage, ExtendedBlockId, HelloRequest, Message, PeerId,
-    SnapshotPartMessage, SnapshotVerifyMessage, StateChecksumMessage,
-};
+use psinode_net::{BlockMessage, ExtendedBlockId, HelloRequest, Message, PeerId, StateChecksumMessage};
 use std::rc::Rc;
 
 /// C++ `blocknet::producer_state`. This node is `Unknown` until the
@@ -34,7 +28,7 @@ pub enum ProducerState {
     Shutdown,
 }
 
-/// C++ `ConnectionState`, the two alternatives this node enters.
+/// C++ `ConnectionState`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionState {
     Start {
@@ -48,6 +42,16 @@ pub enum ConnectionState {
         last_sent: Xid,
         last_received: Xid,
     },
+    // T26 (snapshot.rs). What the C++ alternatives own is in
+    // `Node::snapshot`, by peer.
+    /// C++ `ConnectionStateSendFastForward`.
+    SendFastForward { block_num: psibase::BlockNum },
+    /// C++ `ConnectionStateReceiveFastForward`.
+    ReceiveFastForward,
+    /// C++ `ConnectionStateSendSnapshot`.
+    SendSnapshot { block_id: Checksum256 },
+    /// C++ `ConnectionStateReceiveSnapshot`.
+    ReceiveSnapshot { block_id: Checksum256 },
 }
 
 /// C++ `blocknet::peer_connection`.
@@ -73,7 +77,7 @@ fn from_wire(xid: &ExtendedBlockId) -> Xid {
 }
 
 impl Node {
-    fn peer_index(&self, id: PeerId) -> Option<usize> {
+    pub(crate) fn peer_index(&self, id: PeerId) -> Option<usize> {
         self.peers.iter().position(|p| p.id == id)
     }
 
@@ -103,6 +107,7 @@ impl Node {
     /// does nothing.)
     pub(crate) fn consensus_disconnect(&mut self, id: PeerId) {
         self.peers.retain(|p| p.id != id);
+        self.snapshot.forget(id); // T26
     }
 
     /// The C++ `send_handler`: a write that was part of a send loop
@@ -127,7 +132,7 @@ impl Node {
         }
     }
 
-    fn async_send_next(&mut self, id: PeerId) -> ForkResult<()> {
+    pub(crate) fn async_send_next(&mut self, id: PeerId) -> ForkResult<()> {
         let Some(index) = self.peer_index(id) else {
             return Ok(());
         };
@@ -223,6 +228,10 @@ impl Node {
                 }
                 Ok(())
             }
+            // T26 (snapshot.rs)
+            ConnectionState::SendFastForward { block_num } => self.async_send_next_fast_forward(id, block_num),
+            ConnectionState::SendSnapshot { block_id } => self.async_send_next_snapshot(id, block_id),
+            ConnectionState::ReceiveFastForward | ConnectionState::ReceiveSnapshot { .. } => Ok(()),
         }
     }
 
@@ -244,10 +253,8 @@ impl Node {
             return Ok(());
         }
         if request.committed && request.xid._num < self.chain.get_log_start() {
-            // C++: `ConnectionStateSendFastForward`. Sending a snapshot is
-            // plan T26.
-            log::info!(target: "consensus", "[peer {origin}] the peer is behind this node's block log and needs a snapshot, which this node cannot send");
-            return Ok(());
+            // T26 (snapshot.rs): C++ `ConnectionStateSendFastForward`.
+            return self.start_send_fast_forward(origin, request.xid._num);
         }
         // Skip blocks that we know the peer doesn't have.
         if !hello.committed && hello.xid._num > request.xid._num + u32::from(hello_sent) {
@@ -437,6 +444,8 @@ impl Node {
                         self.async_send_next(id)?;
                     }
                 }
+                // T26: the snapshot states are not re-based
+                _ => log::debug!(target: "consensus", "Peer {id} not ready"),
             }
         }
         Ok(())
@@ -462,6 +471,9 @@ impl Node {
                     last_received: *xid,
                 };
             }
+            // T26: a block received during a snapshot transfer changes
+            // nothing about the connection
+            _ => {}
         }
         self.post_send_block(peer, &xid.id);
         Ok(())
@@ -485,7 +497,7 @@ impl Node {
     }
 
     /// This should be called after the head block is updated
-    fn reset_producers(&mut self, _head: &BlockInfo) -> ForkResult<()> {
+    pub(crate) fn reset_producers(&mut self, _head: &BlockInfo) -> ForkResult<()> {
         let producers = self.chain.get_producers();
         if !same_ptr(&Some(producers.0.clone()), &self.active_producers[0])
             || !same_ptr(&producers.1, &self.active_producers[1])
@@ -561,18 +573,6 @@ impl Node {
         Ok(())
     }
 
-    pub(crate) fn recv_block_header(&mut self, origin: PeerId, _msg: &BlockHeaderMessage) -> ForkResult<()> {
-        log::info!(target: "consensus", "[peer {origin}] block header ignored: this node does not load snapshots");
-        Ok(())
-    }
-
-    pub(crate) fn recv_snapshot_part(&mut self, origin: PeerId, _msg: &SnapshotPartMessage) -> ForkResult<()> {
-        log::info!(target: "consensus", "[peer {origin}] snapshot part ignored: this node does not load snapshots");
-        Ok(())
-    }
-
-    pub(crate) fn recv_snapshot_verify(&mut self, origin: PeerId, _msg: &SnapshotVerifyMessage) -> ForkResult<()> {
-        log::info!(target: "consensus", "[peer {origin}] snapshot ignored: this node does not load snapshots");
-        Ok(())
-    }
+    // T26: `recv_block_header`, `recv_snapshot_part` and `recv_snapshot_verify`
+    // are in snapshot.rs.
 }

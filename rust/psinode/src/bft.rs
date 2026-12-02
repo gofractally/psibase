@@ -294,6 +294,21 @@ impl Node {
         confirms: &[ProducerConfirm],
         prods: &ProducerSet,
     ) -> Result<(), Error> {
+        verify_msig(&self.chain, prepare, revision, id, confirms, prods)
+    }
+}
+
+/// `verifyMsig` on a chain alone: `light_verify` (snapshot.rs, T26) runs
+/// while the fork database is borrowed.
+pub(crate) fn verify_msig(
+    chain: &ForkDb,
+    prepare: bool,
+    revision: ConstRevisionPtr,
+    id: &Checksum256,
+    confirms: &[ProducerConfirm],
+    prods: &ProducerSet,
+) -> Result<(), Error> {
+    {
         // (As the C++: `prevAccount` is never advanced, so this checks only
         // that no producer is the null account. See NOTES.md, "In the C++".)
         let prev_account = AccountNumber::default();
@@ -320,12 +335,13 @@ impl Node {
             } else {
                 psinode_net::commit_signed_bytes(id, confirm.producer, &claim)
             };
-            self.chain
-                .verify_revision(revision.clone(), &msg, &claim, &confirm.signature)?;
+            chain.verify_revision(revision.clone(), &msg, &claim, &confirm.signature)?;
         }
         Ok(())
     }
+}
 
+impl Node {
     fn next_auth_revision(state: &BlockHeaderState) -> Result<ConstRevisionPtr, Error> {
         state
             .next_producers

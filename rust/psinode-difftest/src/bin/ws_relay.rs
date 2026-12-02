@@ -25,6 +25,11 @@
 //! * `startblock`: the same change to the last transaction of the first
 //!   block numbered `N` or more, whatever it is.
 //!
+//! `--corrupt part@N` and `--corrupt snapsig@0` (T26) change a snapshot
+//! transfer once: one bit of a row of the N-th `SnapshotPartMessage` the
+//! target sends (counted from 0), one bit of the first signature of the
+//! `SnapshotVerifyMessage`.
+//!
 //! `--corrupt aux@N` is different: it is not a corruption of one block but
 //! a standing rewrite, for showing what a node accepts as a proof of
 //! irreversibility. From block `N` on, in every block that carries a
@@ -137,7 +142,40 @@ fn corrupt_once(frame: &[u8], pending: &Corruptions) -> Option<(Vec<u8>, String)
     if pending.is_empty() {
         return None;
     }
-    let Ok(Frame::Native(Message::Block(message))) = psinode_net::decode_frame(frame) else {
+    let decoded = psinode_net::decode_frame(frame);
+    // Snapshot transfer (T26). `part@N`: one bit of a row of the N-th
+    // snapshot part the target sends (counted from 0), once. `snapsig@0`:
+    // one bit of the first signature of the snapshot verify message, once.
+    if let Ok(Frame::Native(Message::SnapshotPart(part))) = &decoded {
+        let index = pending.iter().position(|c| c.kind == "part")?;
+        if pending[index].block > 0 {
+            pending[index].block -= 1;
+            return None;
+        }
+        let mut part = part.clone();
+        let row = part.rows.iter_mut().find(|row| !row.value.is_empty())?;
+        let key = psio::hex::to_hex(&row.key);
+        *row.value.last_mut()? ^= 1;
+        pending.remove(index);
+        let what = format!(
+            "corrupted snapshot part: db {} [{},{}): one bit of the row with key {key}",
+            part.db,
+            psio::hex::to_hex(&part.lowKey),
+            psio::hex::to_hex(&part.highKey)
+        );
+        return Some((Message::SnapshotPart(part).encode(), what));
+    }
+    if let Ok(Frame::Native(Message::SnapshotVerify(verify))) = &decoded {
+        let index = pending.iter().position(|c| c.kind == "snapsig")?;
+        let mut verify = verify.clone();
+        let signature = verify.signatures.first_mut()?;
+        let account = signature.account;
+        *signature.rawData.last_mut()? ^= 1;
+        pending.remove(index);
+        let what = format!("corrupted snapshot verify: one bit of the signature of {account}");
+        return Some((Message::SnapshotVerify(verify).encode(), what));
+    }
+    let Ok(Frame::Native(Message::Block(message))) = decoded else {
         return None;
     };
     let mut signed = message.block.decode().ok()?;
@@ -145,6 +183,7 @@ fn corrupt_once(frame: &[u8], pending: &Corruptions) -> Option<(Vec<u8>, String)
     let index = pending.iter().position(|c| {
         num >= c.block
             && match c.kind.as_str() {
+                "part" | "snapsig" => false,
                 "transaction" => signed.block.transactions.len() >= 2,
                 "startblock" => !signed.block.transactions.is_empty(),
                 _ => true,
@@ -199,7 +238,9 @@ fn usage() -> ! {
          --corrupt  change the first block numbered N or more that the target sends, once:\n\
          \x20          signature@N, header@N, producer@N, transaction@N, startblock@N\n\
          \x20          aux@N: from block N on, every irreversibility proof holds one\n\
-         \x20          producer's commit repeated, and bare prepares and commits are dropped"
+         \x20          producer's commit repeated, and bare prepares and commits are dropped\n\
+         \x20          part@N: one bit of a row of the N-th snapshot part (from 0), once\n\
+         \x20          snapsig@0: one bit of the first signature of a snapshot, once"
     );
     std::process::exit(2)
 }
@@ -336,7 +377,7 @@ fn main() -> Result<()> {
             "--corrupt" => {
                 let spec = value();
                 let Some((kind, block)) = spec.split_once('@') else { usage() };
-                if !["signature", "header", "producer", "transaction", "startblock", "aux"].contains(&kind) {
+                if !["signature", "header", "producer", "transaction", "startblock", "aux", "part", "snapsig"].contains(&kind) {
                     usage();
                 }
                 corruptions.push(Corruption {
