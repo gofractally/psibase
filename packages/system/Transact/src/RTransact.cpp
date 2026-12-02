@@ -1744,7 +1744,17 @@ void RTransact::onHeld(std::uint64_t)
       for (auto& row : rows)
       {
          if (row.run)
-            continue;  // being tried
+         {
+            // Being tried. A run that never reports (it is looked for by
+            // its number, and a number can be lost if this section runs
+            // twice) must not keep the row, and whoever waits, for ever.
+            if (row.deadline + heldFor <= now)
+            {
+               dropHeld(row.id);
+               givenUp.push_back({row.after, claimClientReply(row.id, noFilter)});
+            }
+            continue;
+         }
          if (row.after <= head)
          {
             // The head is there. It is tried in a run of its own: a
