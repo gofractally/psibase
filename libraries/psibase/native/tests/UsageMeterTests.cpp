@@ -1,6 +1,7 @@
 #include <psibase/UsageMeter.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <psibase/Socket.hpp>
 #include <psio/key.hpp>
 
@@ -525,6 +526,201 @@ TEST_CASE("usage meter: run origins")
    t.meter.clearRunOrigin(7);
    CHECK(t.meter.runOrigin(7)->identity == id("local:unknown"));
    CHECK(t.meter.node()->identity == id("local:node"));
+}
+
+// A run posted for an account (gofractally/psibase#2368): what native does
+// with a RunOriginRow written to nativeSession (applyRunOrigin, called from
+// kvPut with the service whose code makes the write).
+namespace
+{
+   const AccountNumber xRun{"x-run"};
+
+   struct RunOriginFixture
+   {
+      TempDirectory  dir;
+      SharedDatabase shared{dir.path / "db", dbConfig, psibase::storage::open_mode::create_new};
+      WriterPtr      writer = shared.createWriter();
+      Sockets        sockets{shared};
+      SocketAutoCloseSet closing;
+      Database           db{shared, shared.emptyRevision()};
+      Database::Session  session = db.startWrite(writer);
+      TestMeter          t;
+
+      // What x-run::post does: the run's row, and, as native notes on that
+      // write, the origin of whoever is executing (a timer callback is
+      // nobody: the node).
+      void postFromTimer(std::uint64_t run)
+      {
+         RunRow row{.id           = run,
+                    .mode         = RunMode::rpc,
+                    .maxTime      = MicroSeconds{1000},
+                    .action       = {.sender = AccountNumber{"r-transact"},
+                                     .service = AccountNumber{"r-transact"}},
+                    .continuation = {.service = AccountNumber{"r-transact"},
+                                     .method  = MethodNumber{"onRelease"}}};
+         db.kvPutRaw(DbId::nativeSubjective, psio::to_key(runKey(run)), psio::to_pssz(row));
+         t.meter.setRunOrigin(run, t.meter.node());
+      }
+      void write(const RunOriginRow& row, AccountNumber writer, bool local = true)
+      {
+         applyRunOrigin(&t.meter, db, writer, local, psio::to_key(row.key()), psio::to_pssz(row));
+      }
+      // What BlockContext::callRun charges a speculative run and its verify
+      // runs with: to the run's origin.
+      void charge(std::uint64_t run)
+      {
+         auto who = t.meter.runOrigin(run);
+         who->add(UsageField::trxPushed, 1);
+         who->add(UsageField::trialOk, 1);
+         who->add(UsageField::trialNs, 1000);
+         who->add(UsageField::verifyRuns, 2);
+      }
+   };
+}  // namespace
+
+TEST_CASE("usage meter: a run posted for an account is charged to it, not to the node")
+{
+   RunOriginFixture f;
+   // In the section that posts the run, before it commits: x-run::postFor
+   f.db.checkoutSubjective();
+   f.postFromTimer(7);
+   f.postFromTimer(8);
+   CHECK(f.t.meter.runOrigin(7)->identity == id("local:node"));
+   f.write(RunOriginRow{7, AccountNumber{"alice"}}, xRun);
+   REQUIRE(f.db.commitSubjective(f.sockets, f.closing));
+   CHECK(f.t.meter.runOrigin(7)->identity == id("account:alice"));
+   // Exactly that run
+   CHECK(f.t.meter.runOrigin(8)->identity == id("local:node"));
+   // Nothing was stored: the write is a message
+   CHECK(!f.db.kvGetRaw(DbId::nativeSession, psio::to_key(runOriginKey(7))));
+
+   f.charge(7);
+   // A run that the run posts inherits its origin (callRun makes the origin
+   // the identity that is executing; noteRunPosted copies it)
+   f.t.meter.setRunOrigin(9, f.t.meter.runOrigin(7));
+   f.charge(9);
+   Stored stored;
+   stored.apply(f.t.meter.collect());
+   auto alice = stored.find("account:alice");
+   REQUIRE(alice);
+   CHECK(alice->total.trxPushed == 2);
+   CHECK(alice->total.trialOk == 2);
+   CHECK(alice->total.trialNs == 2000);
+   CHECK(alice->total.verifyRuns == 4);
+   auto node = stored.find("local:node");
+   CHECK((!node || node->total == UsageCounters{}));
+
+   // An account the meter has not seen is created as by any first use
+   CHECK(!stored.find("account:bob"));
+   f.write(RunOriginRow{8, AccountNumber{"bob"}}, xRun);
+   CHECK(f.t.meter.runOrigin(8)->identity == id("account:bob"));
+   // The origin goes with the run's row
+   f.t.meter.clearRunOrigin(7);
+   CHECK(f.t.meter.runOrigin(7)->identity == id("local:unknown"));
+}
+
+TEST_CASE("usage meter: only x-run's code may say which account a run is posted for")
+{
+   RunOriginFixture f;
+   f.db.checkoutSubjective();
+   f.postFromTimer(7);
+   REQUIRE(f.db.commitSubjective(f.sockets, f.closing));
+   const RunOriginRow row{7, AccountNumber{"alice"}};
+   // Other local services that can write nativeSession, and the one that
+   // asks x-run for its runs
+   for (auto other : {"x-http", "x-admin", "x-timer", "r-transact", "transact", "x-ru", "x-runn"})
+   {
+      INFO(other);
+      CHECK_THROWS_WITH(f.write(row, AccountNumber{other}),
+                        Catch::Matchers::ContainsSubstring("Only x-run"));
+   }
+   CHECK_THROWS_WITH(f.write(row, AccountNumber{}), Catch::Matchers::ContainsSubstring("Only x-run"));
+   // A chain service that has the name is not the node's x-run
+   CHECK_THROWS_WITH(f.write(row, xRun, false), Catch::Matchers::ContainsSubstring("Only x-run"));
+   CHECK(f.t.meter.runOrigin(7)->identity == id("local:node"));
+   Stored stored;
+   stored.apply(f.t.meter.collect());
+   CHECK(!stored.find("account:alice"));
+
+   f.write(row, xRun);
+   CHECK(f.t.meter.runOrigin(7)->identity == id("account:alice"));
+}
+
+TEST_CASE("usage meter: a run origin for a run that does not exist is refused")
+{
+   RunOriginFixture f;
+   const auto       refused = Catch::Matchers::ContainsSubstring("a run that does not exist");
+   // Never posted
+   CHECK_THROWS_WITH(f.write(RunOriginRow{7, AccountNumber{"alice"}}, xRun), refused);
+   // Posted in a section that was given up
+   f.db.checkoutSubjective();
+   f.postFromTimer(7);
+   f.db.abortSubjective();
+   CHECK_THROWS_WITH(f.write(RunOriginRow{7, AccountNumber{"alice"}}, xRun), refused);
+   // Posted, and finished (x-run::finish removes the row)
+   f.db.checkoutSubjective();
+   f.postFromTimer(8);
+   REQUIRE(f.db.commitSubjective(f.sockets, f.closing));
+   f.write(RunOriginRow{8, AccountNumber{"alice"}}, xRun);
+   f.db.checkoutSubjective();
+   f.db.kvRemoveRaw(DbId::nativeSubjective, psio::to_key(runKey(8)));
+   REQUIRE(f.db.commitSubjective(f.sockets, f.closing));
+   f.t.meter.clearRunOrigin(8);
+   CHECK_THROWS_WITH(f.write(RunOriginRow{8, AccountNumber{"alice"}}, xRun), refused);
+   // Nothing is left waiting for a run with that number: when it is
+   // posted, by a timer, it is the node's
+   CHECK(f.t.meter.runOrigin(8)->identity == id("local:unknown"));
+   f.db.checkoutSubjective();
+   f.postFromTimer(8);
+   REQUIRE(f.db.commitSubjective(f.sockets, f.closing));
+   CHECK(f.t.meter.runOrigin(8)->identity == id("local:node"));
+}
+
+TEST_CASE("usage meter: a run origin names an account, under its own key, or is refused")
+{
+   RunOriginFixture f;
+   f.db.checkoutSubjective();
+   f.postFromTimer(7);
+   REQUIRE(f.db.commitSubjective(f.sockets, f.closing));
+   // No account
+   CHECK_THROWS_WITH(f.write(RunOriginRow{7, AccountNumber{}}, xRun),
+                     Catch::Matchers::ContainsSubstring("does not name an account"));
+   // A number that is not the number of a name
+   AccountNumber notAName{"alice"};
+   notAName.value = ~std::uint64_t{0};
+   REQUIRE(AccountNumber{notAName.str()}.value != notAName.value);
+   CHECK_THROWS_WITH(f.write(RunOriginRow{7, notAName}, xRun),
+                     Catch::Matchers::ContainsSubstring("does not name an account"));
+   // Under another run's key
+   {
+      RunOriginRow row{7, AccountNumber{"alice"}};
+      CHECK_THROWS_WITH(applyRunOrigin(&f.t.meter, f.db, xRun, true,
+                                       psio::to_key(runOriginKey(8)), psio::to_pssz(row)),
+                        Catch::Matchers::ContainsSubstring("incorrect key"));
+   }
+   // Not a RunOriginRow: a SocketIdentityRow, which can name a host or a
+   // visitor
+   {
+      SocketIdentityRow other{7, AccountNumber{}, AccountNumber{"homepage"}, {}};
+      CHECK_THROWS_WITH(applyRunOrigin(&f.t.meter, f.db, xRun, true,
+                                       psio::to_key(runOriginKey(7)), psio::to_pssz(other)),
+                        Catch::Matchers::ContainsSubstring("invalid format"));
+   }
+   CHECK(f.t.meter.runOrigin(7)->identity == id("local:node"));
+
+   // With metering off the write is checked the same and records nothing
+   UsageSettings off;
+   off.enabled = false;
+   UsageMeter none{off};
+   CHECK_THROWS(applyRunOrigin(&none, f.db, AccountNumber{"x-http"}, true,
+                               psio::to_key(runOriginKey(7)),
+                               psio::to_pssz(RunOriginRow{7, AccountNumber{"alice"}})));
+   CHECK_THROWS(applyRunOrigin(nullptr, f.db, xRun, true, psio::to_key(runOriginKey(9)),
+                               psio::to_pssz(RunOriginRow{9, AccountNumber{"alice"}})));
+   CHECK_NOTHROW(applyRunOrigin(nullptr, f.db, xRun, true, psio::to_key(runOriginKey(7)),
+                                psio::to_pssz(RunOriginRow{7, AccountNumber{"alice"}})));
+   CHECK_NOTHROW(applyRunOrigin(&none, f.db, xRun, true, psio::to_key(runOriginKey(7)),
+                                psio::to_pssz(RunOriginRow{7, AccountNumber{"alice"}})));
 }
 
 TEST_CASE("usage meter: concurrent charges")
