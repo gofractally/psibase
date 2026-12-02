@@ -71,6 +71,19 @@ TEST_CASE("HttpServer default preflight explicitly allows Authorization")
    CHECK(HttpHeader::get(headers, "Access-Control-Allow-Origin") == "*");
    CHECK(HttpHeader::get(headers, "Access-Control-Allow-Headers") == "*, Authorization");
    CHECK_FALSE(HttpHeader::get(headers, "Access-Control-Allow-Credentials"));
+   CHECK(HttpHeader::get(headers, "Access-Control-Max-Age") == "7200");
+}
+
+TEST_CASE("HttpServer leaves a service's own preflight lifetime alone")
+{
+   std::vector<HttpHeader> own{{"access-control-max-age", "60"}};
+   SystemService::http_detail::setPreflightMaxAge(own);
+   REQUIRE(own.size() == 1);
+   CHECK(own[0].value == "60");
+   std::vector<HttpHeader> none;
+   SystemService::http_detail::setPreflightMaxAge(none);
+   REQUIRE(none.size() == 1);
+   CHECK(none[0].value == "7200");
 }
 
 TEST_CASE("forwardedFor")
