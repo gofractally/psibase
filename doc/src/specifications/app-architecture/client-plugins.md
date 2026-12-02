@@ -387,7 +387,15 @@ Every host follows the same rule: the browser host checks the same export.
     hears another version or nothing removes it and uses the legacy frame. It never fails
     for it. The host-only frame has a content policy of its own (`default-src 'none'`,
     scripts and connections as the legacy frame's, no styles, images, fonts, frames or
-    forms): the legacy path may still be loaded INTO it, see the next two points.
+    forms): the legacy path may still be loaded INTO it, see the next two points. For that
+    one reason its `script-src` and `connect-src` are as wide as the legacy frame's,
+    `blob:` included (the legacy loader imports transpiled plugin modules from `blob:`
+    URLs). They narrow (no `blob:`, connections to this origin and the event socket only)
+    when signing moves to the vault's origin, or to a nested legacy frame of its own (then
+    `frame-src 'self'`).
+    Both frames take messages only from this network's origins IN THEIR OWN SCHEME AND PORT
+    (`host/origin.ts`): on an https network an `http://<app>.<root>` page, the one origin
+    somebody on the path can produce, is not the app.
   - *The token is read from the legacy key store's own records, directly*
     (`host/token-reader.ts`), by the host-only frame, when the host asks for it: `host:db`'s
     sealed records of who the app is entered as and of that user's query token, opened with

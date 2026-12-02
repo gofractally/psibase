@@ -107,6 +107,12 @@ export type Read = { ok: true; identity: Identity } | { ok: false; why: string }
 const no = (why: string): Read => ({ ok: false, why });
 
 // As device-storage.ts's `isWebKit`: there the client key is in a cookie.
+// Telling a browser by its user agent is acceptable HERE only because every
+// miss fails closed: a WebKit browser not recognized finds no key in
+// IndexedDB (no database, or no key in it) and gets no answer; another
+// browser taken for WebKit gets no answer either. In both cases the caller
+// asks `Supervisor.hostIdentity`. Nothing may come to rest on this test
+// that would answer wrongly when it misses.
 const isWebKit = (userAgent: string) =>
     userAgent.includes("AppleWebKit") && !["Chrome/", "Chromium/", "Edg/"].some((token) => userAgent.includes(token));
 
