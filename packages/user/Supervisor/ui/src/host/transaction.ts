@@ -28,6 +28,8 @@ const SignedTransaction = record("SignedTransaction", {
 
 /** One action as the chain reads it: the sender, the service and the method by their NUMBERS (compare with `accountNumber`, `methodNumber`). */
 export type PackedAction = { sender: bigint; service: bigint; method: bigint; data: Uint8Array };
+/** One claim as the chain reads it: the verify service by its NUMBER, and the claim's bytes. */
+export type PackedClaim = { service: bigint; data: Uint8Array };
 export type Tapos = { /** Seconds since the epoch. */ expiration: bigint; refBlockSuffix: number; flags: number; refBlockIndex: number };
 
 // An account's name as psibase::AccountNumber (rust/psibase_names:
@@ -83,6 +85,7 @@ export const methodNumber = (name: string): bigint => psio.methodToNumber(name);
 export const packTransaction = (
     actions: { sender: string | bigint; service: string | bigint; method: string | bigint; data: Uint8Array }[],
     tapos: Tapos = { expiration: 0n, refBlockSuffix: 0, flags: 0, refBlockIndex: 0 },
+    claims: PackedClaim[] = [],
 ): Uint8Array => {
     const number = (account: string | bigint) => {
         const n = typeof account === "bigint" ? account : accountNumber(account);
@@ -97,23 +100,44 @@ export const packTransaction = (
             method: typeof a.method === "bigint" ? a.method : methodNumber(a.method),
             rawData: a.data,
         })),
-        claims: [],
+        claims: claims.map((c) => ({ service: c.service, rawData: c.data })),
     });
 };
 
-/** The actions of a packed `Transaction`, in order. Throws on bytes that are not exactly one. */
-export const actionsOf = (packed: Uint8Array): PackedAction[] => {
+/** A packed `Transaction`, read strictly. Throws on bytes that are not exactly one, in its one form. */
+const read = (packed: Uint8Array) => {
     if (!Transaction.validate(packed).ok) throw new Error("not a packed transaction");
     const tx = Transaction.decode(packed);
     // Canonical only: bytes that read as a transaction but are not what packing it gives are refused.
     const again = Transaction.encodeChecked(tx);
     if (again.length !== packed.length || again.some((b: number, i: number) => b !== packed[i])) throw new Error("not a packed transaction in its one form");
+    return tx;
+};
+
+/** The actions of a packed `Transaction`, in order. Throws on bytes that are not exactly one. */
+export const actionsOf = (packed: Uint8Array): PackedAction[] => {
+    const tx = read(packed);
     return tx.actions.map((a: { sender: bigint; service: bigint; method: bigint; rawData: Uint8Array }) => ({
         sender: a.sender,
         service: a.service,
         method: a.method,
         data: a.rawData,
     }));
+};
+
+/** The claims of a packed `Transaction`, in order (the signer's key claim, then any evidence's). Throws as `actionsOf` does. */
+export const claimsOf = (packed: Uint8Array): PackedClaim[] =>
+    read(packed).claims.map((c: { service: bigint; rawData: Uint8Array }) => ({ service: c.service, data: c.rawData }));
+
+/**
+ * A packed `SignedTransaction` as what was signed and what proves its
+ * claims: the packed `Transaction` and the proofs, in the claims' order.
+ * Throws on bytes that are not exactly one.
+ */
+export const signedOf = (packed: Uint8Array): { transaction: Uint8Array; proofs: Uint8Array[] } => {
+    if (!SignedTransaction.validate(packed).ok) throw new Error("not a packed signed transaction");
+    const signed = SignedTransaction.decode(packed);
+    return { transaction: signed.transaction as Uint8Array, proofs: [...(signed.proofs as Uint8Array[])] };
 };
 
 /** The packed `Transaction` inside a packed `SignedTransaction` (what was hashed and signed). Throws on bytes that are not one. */
