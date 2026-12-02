@@ -531,17 +531,24 @@ impl Queries for Tokens2Plugin {
         Ok(found.map(|(id, info)| token_info(logic::token_details(id, &info))))
     }
 
-    #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
-    fn owned_tokens() -> Result<Vec<types::OwnedToken>, Error> {
+    // What an account owns is listed for that account: another app is
+    // given the list only once the user has agreed, as with history.
+    #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
+    fn owned_tokens() -> Result<types::OwnedTokenList, Error> {
         let query = logic::owned_tokens_query(&current_user()?)?;
         let json = server::post_graphql_get_json(&query)?;
-        Ok(logic::owned_from_json(&json)?
-            .into_iter()
-            .map(|owned| types::OwnedToken {
-                token: token_info(logic::token_details(owned.id, &owned.info)),
-                ownership_pending: owned.ownership_pending,
-            })
-            .collect())
+        let page = logic::owned_page_from_json(&json)?;
+        Ok(types::OwnedTokenList {
+            tokens: page
+                .tokens
+                .into_iter()
+                .map(|owned| types::OwnedToken {
+                    token: token_info(logic::token_details(owned.id, &owned.info)),
+                    ownership_pending: owned.ownership_pending,
+                })
+                .collect(),
+            more: page.more,
+        })
     }
 
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]

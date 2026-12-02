@@ -30,6 +30,13 @@ interface types {
         ownership-pending: bool,
     }
 
+    /// The first hundred tokens a user owns, by number.
+    record owned-token-list {
+        tokens: list<owned-token>,
+        /// The user owns more than these.
+        more: bool,
+    }
+
     /// What the user does with deposits of a token to their balance.
     enum token-state {
         /// They wait until the user accepts each. The default.
@@ -325,7 +332,7 @@ interface issuer {
 /// Reads that are not part of the live view.
 interface queries {
     use host:types/types.{error};
-    use types.{token-info, owned-token, activity-page};
+    use types.{token-info, owned-token-list, activity-page};
 
     /// A token's public details.
     token: func(token-id: u32) -> result<option<token-info>, error>;
@@ -333,8 +340,10 @@ interface queries {
     /// symbol ("cfe"). Nothing if there is no such token.
     find-token: func(name: string) -> result<option<token-info>, error>;
     /// The tokens the signed-in user owns, and those whose ownership
-    /// waits for the user to accept it, by number.
-    owned-tokens: func() -> result<list<owned-token>, error>;
+    /// waits for the user to accept it, by number: the first hundred,
+    /// and whether there are more than those. An app other than the
+    /// wallet's own is given them only once the user has agreed.
+    owned-tokens: func() -> result<owned-token-list, error>;
     /// The signed-in user's history, newest first, `first` entries
     /// starting after `after` (empty for the newest). `token-id` 0 is
     /// every token.

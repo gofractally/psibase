@@ -496,3 +496,35 @@ fn what_a_person_types_is_checked_before_it_is_sent() {
     assert!(public.contains("tokens(ids: [])") && !public.contains("user:"), "{public}");
     assert_eq!(watch_list(&[3, 0, 3, 1]).unwrap(), vec![1, 3]);
 }
+
+#[test]
+fn the_tokens_an_account_owns_are_asked_for_and_read_a_page_at_a_time() {
+    let first = owned_tokens_query("alice").unwrap();
+    assert!(first.contains(r#"ownedTokens(user: "alice", first: 100)"#), "{first}");
+    assert!(first.contains("pageInfo { hasNextPage }") && first.contains("ownershipPending"), "{first}");
+    // The next page starts after a token's number, and nothing else is a cursor.
+    let next = owned_tokens_page_query("alice", 20, "7").unwrap();
+    assert!(next.contains(r#"ownedTokens(user: "alice", first: 20, after: "7")"#), "{next}");
+    assert!(owned_tokens_page_query("alice", 20, "7\") { x").is_err());
+    assert!(owned_tokens_page_query("alice", 20, "seven").is_err());
+
+    let token = |id: u32| {
+        serde_json::json!({
+            "id": id, "precision": 2, "flags": 0, "nft": id + 10, "issued": "500", "burned": "0",
+            "maxIssued": "1000", "iconHash": null, "symbol": "",
+        })
+    };
+    let answer = serde_json::json!({ "data": { "ownedTokens": {
+        "edges": [
+            { "node": { "token": token(3), "ownershipPending": false } },
+            { "node": { "token": token(9), "ownershipPending": true } },
+        ],
+        "pageInfo": { "hasNextPage": true },
+    }}})
+    .to_string();
+    let page = owned_page_from_json(&answer).unwrap();
+    assert!(page.more);
+    let read: Vec<(u32, u32, bool)> = page.tokens.iter().map(|t| (t.id, t.info.nft, t.ownership_pending)).collect();
+    assert_eq!(read, [(3, 13, false), (9, 19, true)]);
+    assert_eq!(owned_from_json(&answer).unwrap().len(), 2);
+}
