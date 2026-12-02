@@ -9,7 +9,7 @@ package-name = "EthBridge"
 services = ["verify-eth", "ethrelay", "ethbridge"]
 [package.metadata.psibase.dependencies]
 Signing = "0.29.0"
-Tokens = "0.29.0"
+Tokens2 = "0.29.0"
 Nft = "0.29.0"
 HttpServer = "0.29.0"
 Transact = "0.29.0"
