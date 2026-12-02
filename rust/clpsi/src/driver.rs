@@ -253,6 +253,14 @@ pub struct Driver {
     pub dismissed: VecDeque<Presentation>,
     /// The view that said it is done, until the terminal acts on it.
     pub view_done: Option<String>,
+    /// The apps the terminal can open, and those it has opened: what a
+    /// view is told when it asks (`apps`). The terminal keeps them.
+    pub listed: Vec<String>,
+    pub open_apps: Vec<String>,
+    /// A view asked for an app to be opened, or for the client's sign-in
+    /// screen (with the app to open afterwards): until the terminal acts.
+    pub open_request: Option<String>,
+    pub sign_in_request: Option<String>,
     /// The user asked to be somebody else (`Some(None)`: nobody): the
     /// session ends and another begins. One user per broker.
     pub switch: Option<Option<String>>,
@@ -311,9 +319,40 @@ impl Driver {
             presentations: VecDeque::new(),
             dismissed: VecDeque::new(),
             view_done: None,
+            listed: Vec::new(),
+            open_apps: Vec::new(),
+            open_request: None,
+            sign_in_request: None,
             switch: None,
             tapos_from_socket: None,
         }
+    }
+
+    /// Whether `account` can sign in with the key `key` of the vault: the
+    /// node is asked for a token for a sign-in that key signs, as
+    /// `clpsi login` does, and the token is thrown away. The key must be
+    /// unlocked. The failure is the node's word, put plainly: there is no
+    /// such account, or the key is not that account's.
+    pub async fn try_sign_in(&mut self, account: &str, key: &str) -> Result<()> {
+        let user = AccountNumber::from_exact(account).map_err(|_| anyhow!("`{account}` is not an account name"))?;
+        let mut node = self.node.clone();
+        node.token = None;
+        // The signature is released by the broker of the user who signs in.
+        let mut broker = Broker::new(account, &self.chain);
+        let vault = &self.vault;
+        let attempt = node
+            .login(user, |transaction| {
+                let (packed, digest) = vault.prepare(key, transaction)?;
+                let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
+                Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
+            })
+            .await;
+        attempt.map(|_| ()).map_err(|error| crate::signin::plainly(account, &format!("{error:#}")))
+    }
+
+    /// The vault, for the client's own sign-in screen.
+    pub fn vault(&self) -> &VaultClient {
+        &self.vault
     }
 
     /// The accounts this client could sign in as: the keys of the vault
@@ -440,6 +479,9 @@ impl Driver {
     fn socket_event(&mut self, event: events::Event) {
         match event {
             events::Event::State(state) => {
+                if let Connection::Reconnecting(why) | Connection::NotLive(why) = &state {
+                    crate::dev_log(&format!("the event socket: {why}"));
+                }
                 if state != Connection::Live {
                     self.head = None;
                 }
@@ -557,6 +599,31 @@ impl Driver {
                 }
                 return;
             }
+            "apps" => {
+                let entries: Vec<term::AppEntry> =
+                    self.listed.iter().map(|name| term::AppEntry { name: name.clone(), open: self.open_apps.contains(name) }).collect();
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, psio::to_pssz(&entries));
+                }
+                return;
+            }
+            "open" => {
+                if let Ok(a) = psio::from_pssz::<screen::open>(&call.body) {
+                    self.open_request = Some(a.app);
+                }
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, vec![]);
+                }
+                return;
+            }
+            "sign_in" => {
+                let then = psio::from_pssz::<screen::sign_in>(&call.body).map(|a| a.then).unwrap_or_default();
+                self.sign_in_request = Some(then);
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, vec![]);
+                }
+                return;
+            }
             "switch_to" | "sign_out" => {
                 let to = match call.method.as_str() {
                     "switch_to" => psio::from_pssz::<screen::switch_to>(&call.body).ok().map(|a| a.account),
@@ -606,6 +673,34 @@ impl Driver {
                 let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
                 self.next_sub += 1;
                 let sub = self.next_sub;
+                if a.request.content_type == host::HEAD {
+                    // The chain's head, which is on the socket for
+                    // everybody: nothing is asked of the node for it.
+                    self.events_socket();
+                    let block = self.head.map_or(0, |head| head.block);
+                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()) });
+                    let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
+                    self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
+                    return Ok(());
+                }
+                if self.user.is_empty() && self.node.token.is_some() {
+                    // Nobody is signed in and the node knows this client as
+                    // a guest: such a node tells a guest of blocks and
+                    // nothing more, and CLOSES the socket of one that asks
+                    // a service's query (for every app on it). So the
+                    // query is not sent: it fails here, as not signed in,
+                    // on the schedule of a subscription that came to
+                    // nothing (a plugin that asks again at once does not spin).
+                    self.sub_failed(&call.app);
+                    let wait = retry_after(self.failed_subs.get(&call.app).map_or(1, |(n, _)| *n));
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let why = failure(kind::NOT_SIGNED_IN, "sign in to follow this live: the network tells a guest of blocks only");
+                        let _ = tx.send(Msg::Done { id, result: Err(anyhow!("{why}")) });
+                    });
+                    return Ok(());
+                }
                 self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None });
                 // The event socket takes a query's body as text, with its
                 // content type; the node's default is GraphQL.

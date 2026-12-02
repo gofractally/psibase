@@ -1,0 +1,23 @@
+# The landing page's client side
+
+`www` is the network's landing page: an app like any other. Its client plugin
+(`/client-plugin.wasm`, this crate; the interface is `api/`) and its terminal
+view (`../cli-view`, `/cli.view.wasm`) are what `clpsi` opens when it is
+started with no app, and what F1 comes back to.
+
+| | |
+|---|---|
+| signed out | the network, its head block ticking (`host::subscribe_head`: no account, no service asked), "Sign in" and "Create an account", the apps there are |
+| signed in | the user's apps as cards, each as its own client plugin describes itself (`card()`, the convention of `rust/psibase_client_plugin/src/card.rs`), asked again every 1.5 s while the page is looked at; Enter opens an app |
+
+`www` has no service to ask (it is a site), so the plugin holds only what the
+host and the other apps' plugins give it. The view asks the CLIENT, not the
+plugin, for what is the client's: which apps it can open (`apps`), opening one
+(`open`), and signing in, out or as somebody else (`sign_in`, `sign_out`): a
+view draws no sign-in.
+
+Not here: the network's name and words from `branding` (that needs a client
+plugin for branding; the page shows the node's host), and creating an account.
+
+Build: `rust/clpsi/dev-build.sh` (both are `wasm32-unknown-unknown`: no chain
+crate, no WASI). Tested by `rust/clpsi/tests/wallet_test.py` (phase C9).

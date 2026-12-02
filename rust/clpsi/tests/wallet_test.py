@@ -36,6 +36,13 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       clpsi's question with the DECODED arguments, an icon from a file
   C6  clpsi as a shell: the home screen, apps live in the background, a
       notice on the frame, `clpsi apps`, switching account
+  C7  a query the node refuses: said, reads fail, asked again on a schedule
+  C8  a running module that changed is started again
+  C9  the landing page is an app (www): signed out, the network and its
+      head ticking; signing in on the client's own screen (a key in the
+      vault and its passphrase; a key file that is not the account's is
+      refused in words); signed in, the apps as cards, the wallet's card
+      live; Enter opens an app, F1 comes back; signing out
 
 Usage:
   wallet_test.py [--keep] [--tcp]
@@ -1134,6 +1141,106 @@ def c8_module_changed(alice):
         alice.env, alice.dev = env, dev
 
 
+LANDING = os.environ.get('CLPSI_LANDING_SCREENS', '/tmp/clpsi-next/landing-screens.txt')
+
+
+def landing(title, text):
+    with open(LANDING, 'a') as out:
+        out.write('=== %s ===\n%s\n' % (title, text.rstrip('\n')))
+
+
+def c9_landing(alice, bob):
+    print('C9: the landing page is an app (www); signing in is the client\'s own screen')
+    import re
+    open(LANDING, 'w').close()
+    dev = alice.dev
+    alice.dev = dev + ['--dev', 'www=' + APPS + '/www']
+    try:
+        # Signed out: the network, its head ticking, the two actions.
+        alice.clpsi('logout')
+        screen = alice.headless('until:Create_an_account until:block_# dump wait:2500 dump', app=None, size='110x30')
+        parts = screen.split('----\n')
+        landing('1. signed out: the landing page', parts[0])
+        blocks = [int(re.search(r'block #(\d+)', part).group(1)) for part in parts[:2]]
+        check('www │ not signed in' in parts[0].splitlines()[0] and 'psibase.localhost' in parts[0] and 'a psibase network' in parts[0],
+              'no app named, nobody signed in: the landing page (the app www), with the network')
+        check(blocks[1] > blocks[0], 'its head block ticks, with no account: #%d, then #%d' % tuple(blocks))
+        check('▸ Sign in' in parts[0] and 'Create an account' in parts[0] and 'Apps on this network' in parts[0] and 'tokens2' in parts[0],
+              'the two actions, and the apps there are')
+
+        # Sign in: the client's own screen. alice's key is in the vault,
+        # locked (its process is ended): the client asks for the passphrase.
+        alice.clpsi('vault', 'stop')
+        env = alice.env
+        alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
+        try:
+            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:not_built_yet Down Enter '
+                    'until:The_passphrase_of_the_key dump text:wrong Enter until:Try_again text:%s Enter' % PASSPHRASE.replace(' ', '_'))
+            result = alice.clpsi('open', '--headless', '--size', '110x30', '--keys', keys, ok=False)
+        finally:
+            alice.env = env
+        parts = result.stdout.split('----\n')
+        landing('2. the client\'s own sign-in screen', parts[0])
+        landing('3. the passphrase of a key in the vault', parts[1])
+        check('sign in │' in parts[0].splitlines()[0] and 'Sign in with your browser' in parts[0] and 'alice' in parts[0] and 'I have a key file' in parts[0],
+              'Sign in: clpsi\'s own screen (the frame says so), with the ways in')
+        check('The passphrase of the key `alice`' in parts[1], 'a key in the vault that is locked: its passphrase is asked by the client')
+        check(result.returncode == 0 and 'signed in as alice' in result.stderr and 'alice on' in alice.clpsi('whoami'),
+              'a wrong passphrase is said and asked again; the right one signs in: the session ends and alice\'s begins')
+
+        # Signed in: the apps as cards; the wallet's card is live.
+        s = alice.session()
+        before = balance_of(s)
+        s.close()
+        after = '%.4f' % (float(before) + 2)
+        b = bob.session()
+
+        def later():
+            time.sleep(8)
+            b.call('send', {'token': 1, 'to': 'alice', 'amount': '2', 'memo': 'for the card', 'require_ack': False})
+        threading.Thread(target=later, daemon=True).start()
+        keys = 'until:Your_apps until:%s_PSI dump until:%s_PSI dump Enter until:SPENDABLE dump F1 until:Your_apps dump' % (before, after)
+        screen = alice.headless(keys, app=None, size='110x30')
+        b.close()
+        parts = screen.split('----\n')
+        landing('4. signed in: the apps as cards', parts[0])
+        landing('5. bob sent 2 PSI: the wallet\'s card changed', parts[1])
+        check('www │ alice' in parts[0].splitlines()[0] and 'signed in as alice' in parts[0] and 'Your apps' in parts[0] and 'Sign in' not in parts[0],
+              'signed in: the landing page shows alice\'s apps')
+        check('Wallet' in parts[0] and before + ' PSI' in parts[0] and 'Profiles' in parts[0],
+              'each app as its own client plugin describes itself (card): the wallet says %s PSI' % before)
+        check(after + ' PSI' in parts[1], 'a transfer from bob changes the wallet\'s card while it is shown: %s PSI' % after)
+        check('tokens2 │ alice' in parts[2].splitlines()[0] and 'F1 home' in parts[2], 'Enter opens the app (the view asked the client); the frame says where one is')
+        check('www │ alice' in parts[3].splitlines()[0] and 'open, live in the background' in parts[3], 'F1 comes back to the landing page; the wallet stays live behind it')
+
+        # Sign out: back to the signed-out page.
+        result = alice.clpsi('open', '--headless', '--keys', 'until:Your_apps o', ok=False)
+        check('signed out' in result.stderr and 'nobody' in alice.clpsi('whoami'), 'o signs out (the view asks the client)')
+        screen = alice.headless('until:Create_an_account dump', app=None, size='110x30')
+        check('▸ Sign in' in screen and 'Your apps' not in screen, 'and the landing page is the signed-out one again')
+
+        # A key file that is not the account's: refused, in words; the key
+        # does not stay in the vault under that name.
+        wrong = alice.home + '/wrong.wif'
+        open(wrong, 'w').write(wif_key() + '\n')
+        keys = ('until:Create_an_account Enter until:I_have_a_key_file Down Down Down Down Down Down Enter until:Key_file dump '
+                'text:bob Tab text:%s Tab text:pw Enter until:is_not_bob dump' % wrong)
+        screen = alice.headless(keys, app=None, size='110x30')
+        parts = screen.split('----\n')
+        landing('6. a key file', parts[0])
+        landing('7. a key that is not the account\'s', parts[1])
+        check('This key is not bob\'s key on this network' in parts[1] and 'Nothing was signed in' in parts[1],
+              'a key file that is not the account\'s key: refused, saying so')
+        check('bob' not in alice.clpsi('key', 'list').split() and 'nobody' in alice.clpsi('whoami'), 'nothing was signed in, and the key is not kept as bob\'s')
+        keys = ('until:Create_an_account Enter until:I_have_a_key_file Down Down Down Down Down Down Enter until:Key_file '
+                'text:nosuchacct Tab text:%s Tab text:pw Enter until:nosuchacct dump' % wrong)
+        screen = alice.headless(keys + ' wait:1500 dump', app=None, size='110x30')
+        check('There is no account `nosuchacct` on this network' in screen, 'an account that does not exist: said')
+    finally:
+        alice.dev = dev
+        alice.clpsi('login', 'alice')
+
+
 def served(alice):
     """The modules from the app's own site on the chain, not from disk."""
     print('served from the chain')
@@ -1155,9 +1262,13 @@ def served(alice):
     nobody = User('nobody')
     nobody.env = dict(nobody.env, CLPSI_HOME=tempfile.mkdtemp(prefix='clpsi-nobody-'))
     nobody.dev = []
-    refused = nobody.clpsi('describe', 'tokens2', ok=False)
-    check(refused.returncode != 0 and '401' in refused.stderr,
-          'somebody not signed in is refused the file by the identity gate (401)')
+    # Nobody is signed in: the identity gate refuses whom the node cannot
+    # tell apart (401), so clpsi asks for a guest's token with a key it
+    # makes for the occasion, and a guest is served an app's files, as a
+    # browser nobody is signed in on is.
+    guest = nobody.clpsi('describe', 'tokens2', ok=False)
+    check(guest.returncode == 0 and 'summary()' in guest.stdout,
+          'with nobody signed in clpsi is a guest to the node, and is served the app\'s module')
 
 
 def tcp(alice_name):
@@ -1177,7 +1288,8 @@ def main():
     for path in [CLPSI, os.path.join(os.path.dirname(CLPSI), 'vault.wasm'), PSIBASE, DEV + '/client-plugin.wasm', DEV + '/cli.view.wasm', ECHO + '/client-plugin.wasm',
                  APPS + '/symbol/client-plugin.wasm', APPS + '/nft/client-plugin.wasm', APPS + '/sites/client-plugin.wasm',
                  APPS + '/profiles/client-plugin.wasm', APPS + '/profiles/cli.view.wasm',
-                 APPS + '/shop/client-plugin.wasm', APPS + '/shop/cli.view.wasm']:
+                 APPS + '/shop/client-plugin.wasm', APPS + '/shop/cli.view.wasm',
+                 APPS + '/www/client-plugin.wasm', APPS + '/www/cli.view.wasm']:
         if not os.path.exists(path):
             sys.exit('missing: %s (see rust/clpsi/README.md for the build)' % path)
     if '--from' in sys.argv:
@@ -1189,6 +1301,14 @@ def main():
             return
         if phase == 'v2':
             v2_key_types(alice)
+            return
+        if phase == 'served':
+            served(alice)
+            if '--tcp' in sys.argv:
+                tcp('carol2')
+            return
+        if phase == 'c9':
+            c9_landing(alice, bob)
             return
         if phase == 'c8':
             c8_module_changed(alice)
@@ -1234,6 +1354,7 @@ def main():
         c6_shell(alice)
         c7_refused(alice)
         c8_module_changed(alice)
+        c9_landing(alice, bob)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')

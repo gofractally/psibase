@@ -22,6 +22,7 @@ mod events;
 mod node;
 mod reflect;
 mod screen;
+mod signin;
 mod tui;
 mod vaultd;
 mod wasm;
@@ -232,6 +233,15 @@ fn context(options: &NodeOptions) -> Result<Context_> {
 }
 
 async fn driver(context: &mut Context_) -> Result<Driver> {
+    // Nobody is signed in: a guest's token for this run, where the node
+    // gives one (a node that tells its callers apart is asked for it;
+    // one that does not needs none, and its refusal is no failure).
+    if context.session.user.is_none() && context.args.token.is_none() {
+        match context.args.node()?.guest_login().await {
+            Ok(token) => context.args.token = Some(token),
+            Err(error) => dev_log(&format!("no guest token: {error:#}")),
+        }
+    }
     let node = context.args.node()?;
     let chain = match &context.session.chain {
         Some(chain) => chain.clone(),
@@ -419,8 +429,11 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     // One session is one user. Being somebody else (the home screen's `u`,
     // or a view asking the client) ends it and starts another: a new
     // broker, and new instances of every plugin and view.
+    // The app to open first in a session that follows a sign-in.
+    let mut then: Option<String> = None;
     loop {
         let mut driver = driver(&mut context).await?;
+        let first = then.take().or_else(|| args.app.clone());
         let network = context.args.node()?.root_host().to_string();
         if args.yes {
             driver.unattended = Some(Unattended { approve: true });
@@ -432,9 +445,9 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         };
         let outcome = if args.headless {
             let (cols, rows) = args.size.split_once('x').ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
-            tui::headless(driver, args.app.as_deref(), available, &network, (cols.parse()?, rows.parse()?), &args.keys).await?
+            tui::headless(driver, first.as_deref(), available, &network, (cols.parse()?, rows.parse()?), &args.keys).await?
         } else {
-            tui::interactive(driver, args.app.as_deref(), available, &network).await?
+            tui::interactive(driver, first.as_deref(), available, &network).await?
         };
         match outcome {
             tui::Outcome::Quit => return Ok(()),
@@ -443,6 +456,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 // asked on it, as `clpsi login` asks.
                 sign_in(&mut context, &account, &account).await?;
                 eprintln!("signed in as {account}");
+                then = crate::signin::take_then();
             }
             tui::Outcome::Switch(None) => {
                 context.session.user = None;

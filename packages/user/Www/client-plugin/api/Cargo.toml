@@ -1,0 +1,11 @@
+[package]
+name = "www-client-api"
+description = "The interface of the landing page's client plugin: the head of the chain, and the user's apps as cards"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

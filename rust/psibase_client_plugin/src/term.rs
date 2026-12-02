@@ -125,8 +125,28 @@ pub mod screen {
             fn switch_to(account: String);
             /// Signs out: as `switch_to`, to nobody.
             fn sign_out();
+            /// The apps this client can open (those with a view for it),
+            /// and which are open now. For the landing page.
+            fn apps() -> Vec<AppEntry>;
+            /// Brings an app's view to the front (starting it if need be).
+            /// What is in front stays live behind it.
+            fn open(app: String);
+            /// The client's own sign-in screen: signing in is the
+            /// client's, never a view's (a view cannot draw it, and never
+            /// sees a key or a passphrase). `then`: an app to open once
+            /// signed in, or empty. On success the session ends and
+            /// another begins, as with `switch_to`.
+            fn sign_in(then: String);
         }
     }
+}
+
+/// An app the client can open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AppEntry {
+    pub name: String,
+    /// Its view was started in this session: it is live in the background.
+    pub open: bool,
 }
 
 /// The most bytes of a file a view may be given.

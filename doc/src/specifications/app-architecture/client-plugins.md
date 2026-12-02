@@ -168,6 +168,37 @@ the rule that a plugin acts only on its own service holds.
   started it) that their own waits are not timed meanwhile (`held`); when the decision is
   made each is a request between modules again, timed from then.
 
+### The landing page is an app; signing in is the host's
+
+- **The landing page is an app's view, as on the web.** The network's `www` has a client
+  plugin and a view for each client, like any app. Signed out it shows the network, its head
+  block ticking, "Sign in" and "Create an account"; signed in, the user's apps as cards. A
+  client started with no app opens it, and one key always comes back to it. It is not host
+  chrome: the host only says which apps it can open (`apps`), opens one (`open`), and frames
+  whatever is in front.
+- **A card is the app's own to say.** A client plugin may have the method
+  `card() -> { title, lines, notice }` (a convention, documented in
+  `rust/psibase_client_plugin/src/card.rs`; the successor of legacy `host:home/view`). The
+  landing page's plugin asks each app's plugin for it through the broker; a plugin without it
+  gets a card that is its name. A plugin answers `card` to its own view and to the landing
+  page without asking the user (it is the user's own summary on the user's own home) and to
+  nobody else. An app's events go to its own views only, so the landing page asks the cards
+  again every second or two while it is looked at; a card is answered from what a plugin
+  holds, with no request to the node.
+- **What needs no account needs none.** A broker for nobody (the guest) gives every plugin
+  `login("", service, chain)`; public reads work; nothing reaches the vault. The chain's head
+  is a host subscription that asks nothing of any service (`host.subscribe_head`), so a
+  plugin whose app has no service of its own can show that the network is alive. On a node
+  that answers only whom it can tell apart, the host asks for a guest's token with a key it
+  makes for the occasion (the user's keys have no part in it); such a node tells a guest of
+  blocks only and closes the socket of one that asks a service's query, so the host does not
+  send a guest's subscription: it fails as `not-signed-in`, paced like any that came to nothing.
+- **Signing in is the host's own screen.** No view draws it and no module sees a key, a key
+  file's path or a passphrase: a view asks for it (`sign_in`), and the host draws it, takes
+  the key from its vault or from a file, asks the node whether that key is the account's, and
+  on success ends the session and starts that user's (one user per broker). Signing out and
+  signing in as somebody else go the same way.
+
 ## The wasm boundary
 
 A client plugin and a view are plain wasm modules, not components:
@@ -260,6 +291,15 @@ tests):
   the broker delivering the caller's request once more). The wallet's view explains the limits
   and takes the decision; a request can be decided in another run of the program; a decision
   waits on record until the app that asked has heard it. Nothing of tokens2 uses `host.ask`.
+- The landing page as an app: `packages/user/Www/client-plugin` and `cli-view`; `card()` in
+  the tokens2, profiles and symbol client plugins; `clpsi` with no app opens `www`, F1 comes
+  back to it, Enter on a card opens the app; the head block ticks with nobody signed in. The
+  host's sign-in screen (`rust/clpsi/src/signin.rs`): an account whose key is in the vault
+  (the passphrase asked by the host), or an account name and a key file; a key that is not
+  the account's, or an account that does not exist, is said in words. NOT built: signing in
+  through the browser (the first entry of the screen, which says so) and creating an account
+  from the terminal (the landing page says so). Where a chain's `www` has no client plugin
+  and terminal view yet, clpsi shows its own list of apps as before.
 - A caller's wait while a presentation is open: held, as said under "Asking the user".
 - A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
   on forever: the plugin's sync state says `failed` with the node's word, reads that waited
