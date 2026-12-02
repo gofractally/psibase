@@ -24,5 +24,21 @@ cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # native (packages/ 
 clpsi --dev vserver=<dir with client-plugin.wasm> call vserver fuel
 ```
 
+**The `VirtualServer` package needs `client-plugin/dist`.** The package takes
+`/client-plugin.wasm` from this directory's `dist/` (the `data` entry in
+`../service/Cargo.toml`), and only the CMake build puts it there (the target
+`VServerClientPlugin`). In a tree where that step has not run the directory
+does not exist and packaging fails: `cargo psibase package` and
+`cargo psibase test` for the package stop at the missing directory. To make it
+by hand, here:
+
+```sh
+cargo build --release --target wasm32-unknown-unknown
+mkdir -p dist
+cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/vserver_client_plugin.wasm" dist/client-plugin.wasm
+```
+
+`dist/` is not tracked.
+
 Not built: a view; buying fuel or changing the buffer from here (the web
-app's pages do that); serving this file from the `VirtualServer` package.
+app's pages do that).

@@ -61,6 +61,25 @@ on the latter. The price is five imports of Rust's standard library
 `proc_exit`), which a host satisfies with inert stand-ins. `rust/clpsi/dev-build.sh`
 builds this, the view and `clpsi` together.
 
+**The `Tokens2` package needs `client-plugin/dist`.** The package takes
+`/client-plugin.wasm` from `packages/user/Tokens2/client-plugin/dist/` (its
+`data` entry in `service/Cargo.toml`), and only the CMake build puts it there
+(the target `ClientPlugins`). In a tree where that step has not run the
+directory does not exist and packaging fails: `cargo psibase package` and
+`cargo psibase test` for the package stop at the missing directory. To make it
+by hand:
+
+```sh
+cd packages/user
+cargo build --release -p tokens2-client-plugin --target wasm32-wasip1
+mkdir -p Tokens2/client-plugin/dist
+cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/release/tokens2_client_plugin.wasm" Tokens2/client-plugin/dist/client-plugin.wasm
+```
+
+The same holds for the other packages that ship a client plugin (Symbol, Nft,
+Sites, Profiles, with their crate's name; VirtualServer, see its own README).
+`dist/` is not tracked.
+
 ## Test
 
 ```sh
