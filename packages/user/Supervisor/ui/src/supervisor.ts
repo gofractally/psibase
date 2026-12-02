@@ -19,6 +19,8 @@ import {
 import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 
 import { AppInterface } from "./app-interface";
+import type { Checked, HostTransaction } from "./host/consent";
+import type { HttpRequest } from "./host-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
 import {
@@ -373,6 +375,17 @@ export class Supervisor implements AppInterface {
         assertTruthy(this.context, "Uninitialized call context");
 
         const { service, plugin, intf, method, params } = args;
+        // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
+        // it after the check. The legacy `finish-tx` asks the legacy
+        // resource plugin to add a refill of fuel; for these transactions
+        // the fuel was added before the check, by the host's broker (its
+        // prefix), so this is answered "nothing to add" and the plugin is
+        // not called. ONLY for these: `hostTx` is set from just before
+        // `start-tx` of a `hostSubmit` to its end and at no other time, so
+        // a legacy page's transaction is refilled exactly as before
+        // (host-submit.test.ts). (Whatever else were added is caught where the
+        // transaction leaves: `checkOutgoing`.)
+        if (this.hostTx && service === "virtual-server" && intf === "transact" && method === "auto-fill-gas-tank") return undefined;
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
         this.context.stack.push(args.service, toString(args));
@@ -536,26 +549,113 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
-    // For host/frame.ts only: ONE transaction of `actions`, as `user`, signed
-    // by the key store behind `transact` exactly as a legacy plugin's
-    // actions are. Each action is added as its own service's (the broker of
-    // client plugins has already established that the plugin of that
-    // service asked for it): `transact` reads the service from the call
+    // The client plugin's transaction being signed, if one is: what the check
+    // allowed, and how many transactions have left for it (one may).
+    private hostTx: { same(packedSigned: Uint8Array): boolean; pushed: number } | undefined;
+
+    // Every request a plugin makes passes here before it is sent
+    // (plugin/plugin-host.ts). While a client plugin's transaction is being
+    // signed, a transaction that is pushed must have EXACTLY the actions
+    // that were checked (consent.ts `sameActions`: as many, in order, the
+    // same sender, service, method and bytes), and one is pushed, no more.
+    // Otherwise nothing is sent and the call fails: a mismatch PREVENTS.
+    //
+    // WHERE the comparison is, and why it cannot be raced. The legacy
+    // `transact` plugin packs, has the key store sign and pushes inside ONE
+    // synchronous call (`finish-tx`); this frame sees the packed bytes
+    // only when that call hands them to be sent. So the comparison is
+    // AFTER the signature is made and BEFORE the push: the signature of a
+    // transaction that differs exists for a moment in this frame's memory
+    // and is dropped with it; it is given to nobody. (When signing moves to
+    // the vault, the same comparison is made on the bytes BEFORE they are
+    // signed.) Between the check and the push nothing else can run: the
+    // check, `start-tx`, the adds and `finish-tx` are one entry of this
+    // supervisor's queue (`entryQueue`: no other call into the plugins is
+    // made meanwhile), inside the Web Lock every transaction of this origin
+    // takes (`withTransactionLock`: no other tab's or frame's), and from
+    // `start-tx` to the push it is synchronous code. What could still
+    // differ is what a plugin called DURING that code adds to the open
+    // transaction (a sender hook, a latch, the refill): that is exactly
+    // what this comparison catches (host-submit.test.ts: an action
+    // appended, prepended, missing or changed is not pushed).
+    checkOutgoing(req: HttpRequest): void {
+        const guard = this.hostTx;
+        if (!guard) return;
+        let path: string;
+        try {
+            path = new URL(req.uri, window.location.href).pathname;
+        } catch {
+            path = req.uri;
+        }
+        if (!path.endsWith("/push_transaction")) return;
+        const val = req.body?.val;
+        const body =
+            val instanceof Uint8Array ? val : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
+        if (guard.pushed++ > 0) throw new Error("host: one transaction is sent for a client plugin's request, not two");
+        if (!guard.same(body)) throw new Error("host: the transaction about to be sent is not the one that was checked");
+    }
+
+    // THE CHECK before a client plugin's transaction is signed here: the one
+    // function of host/consent.ts (`checkSubmit` -> `checkHostTransaction`),
+    // on the transaction's packed bytes, with the page's app as THIS frame
+    // recorded it and with this origin's stores. Called by `hostSubmit`
+    // before `start-tx`. (When signing moves to the vault's origin this is
+    // what moves: the vault makes the same check on the bytes it signs.)
+    // Rejects with why it is not signed; resolves to exactly what may be.
+    private async checkHostSubmit(app: string, user: string, transaction: HostTransaction): Promise<Checked> {
+        const [{ checkSubmit, AUTO_FILL_QUERY, FUEL_APP, autoFillOf }, { idbVouches }, { readSession }, { browserEnv }] = await Promise.all([
+            import("./host/consent"),
+            import("./host/vouches"),
+            import("./host/session-reader"),
+            import("./host/token-reader"),
+        ]);
+        const chain = await chainIdPromise;
+        return checkSubmit(transaction, app, user, chain, {
+            enteredAs: async (other) => {
+                // The page's own app: the key store's own answer. Another app (the one that keeps a
+                // standing permission): its sealed record, read directly; unreadable is nobody.
+                if (other === app)
+                    return this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
+                const read = await readSession(other, chain, browserEnv());
+                return read.ok ? (read.session.user ?? undefined) : undefined;
+            },
+            vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
+            autoFill: async (u) => {
+                const token = this.getActiveQueryToken();
+                const answer = await fetch(siblingUrl(null, FUEL_APP, "/graphql"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                    body: AUTO_FILL_QUERY(u),
+                });
+                return answer.ok ? autoFillOf(await answer.text()) : undefined;
+            },
+        });
+    }
+
+    // For host/frame.ts only: ONE transaction of `transaction.actions`, as
+    // `user`, signed by the key store behind `transact` exactly as a legacy
+    // plugin's actions are. Each action is added as its own service's (the
+    // broker of client plugins has already established that the plugin of
+    // that service asked for it): `transact` reads the service from the call
     // stack, so the service is pushed as the caller for that one call.
     //
     // WHAT IS CHECKED HERE, whatever the caller did: the page's app is read
-    // from the calling window's origin (never from a message); every
-    // action's service must be that app; the account the app is entered as
-    // in the key store must be `user`. Anything else is refused before a
-    // plugin is loaded.
+    // from the calling window's origin (never from a message; where the
+    // browser has no `location.ancestorOrigins`, as in Firefox, that origin
+    // is the `event.origin` host/frame.ts recorded for the page's window);
+    // then THE CHECK (`checkHostSubmit`) before `start-tx`; and when the
+    // transaction is pushed, that it has exactly the checked actions
+    // (`checkOutgoing`): nothing is added after the check. The legacy
+    // refill of fuel is switched off for it (see `call`).
     // Resolves when `finish-tx` returns (the node has the transaction in a
     // block); rejects with the plugin's or the node's reason, as text with
     // a kind (psibase_client_plugin::kind).
     hostSubmit(
         callerOrigin: string,
         user: string,
-        actions: { service: string; method: string; data: Uint8Array }[],
+        transaction: HostTransaction,
     ): Promise<void> {
+        const { actions } = transaction;
         const run = async () => {
             try {
                 await networkNamePromise;
@@ -570,15 +670,11 @@ export class Supervisor implements AppInterface {
                 // nothing below reads `callerOrigin` again.
                 const app = this.parentOrigination?.app;
                 assertTruthy(app, "Not an app of this network");
-                // Refused whole, before any plugin is loaded and before a
-                // transaction is started: an empty list, and any action
-                // that is not the page's own app's.
+                // Refused before any plugin is loaded: an empty list, and
+                // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
-                const foreign = actions.find((action) => action.service !== app);
-                if (foreign)
-                    throw new Error(
-                        `host: an action of ${foreign.service} is not signed for a page of ${app}`,
-                    );
+                if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
+                const [{ sameActions }, { transactionOfSigned }] = await Promise.all([import("./host/consent"), import("./host/transaction")]);
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 await withTransactionLock(async () => {
@@ -588,9 +684,23 @@ export class Supervisor implements AppInterface {
                     );
                     if (current !== user)
                         throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
+                    // THE CHECK, before anything is started.
+                    const checked = await this.checkHostSubmit(app, user, transaction);
                     const startTx = () =>
                         this.supervisorCall(getCallArgs("transact", "admin", "admin", "start-tx", []));
+                    // From here until this transaction is over: the legacy refill is off, and what is pushed is compared.
+                    this.hostTx = {
+                        pushed: 0,
+                        same: (signed) => {
+                            try {
+                                return sameActions(transactionOfSigned(signed), checked);
+                            } catch {
+                                return false;
+                            }
+                        },
+                    };
                     startTx();
+                    // `finished`: finish-tx was reached (it may still fail). Until then, what was added is emptied below.
                     let finished = false;
                     try {
                         for (const action of actions) {
@@ -621,6 +731,7 @@ export class Supervisor implements AppInterface {
                                 console.error("Supervisor: an unfinished transaction could not be emptied:", e);
                             }
                         }
+                        this.hostTx = undefined;
                     }
                 });
             } catch (e) {
@@ -630,6 +741,7 @@ export class Supervisor implements AppInterface {
                 if (err) throw new Error(`chain: ${err.message}`);
                 throw e;
             } finally {
+                this.hostTx = undefined;
                 this.plugins.disposeAll();
                 this.cleanupSessionState();
             }
