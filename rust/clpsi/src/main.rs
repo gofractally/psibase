@@ -15,7 +15,7 @@
 //! ```
 
 mod apps;
-mod broker;
+
 mod config;
 mod driver;
 mod events;
@@ -113,6 +113,9 @@ enum Command {
         /// The schema itself, as JSON
         #[arg(long)]
         json: bool,
+        /// Its interface as TypeScript: the types a web view is checked with
+        #[arg(long)]
+        typescript: bool,
     },
     /// Open an app, full screen
     Open(OpenArgs),
@@ -285,11 +288,13 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Describe { service, json } => {
+        Command::Describe { service, json, typescript } => {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
-            if json {
+            if typescript {
+                print!("{}", reflect::typescript(&service, &plugin.schema));
+            } else if json {
                 println!("{}", psio::to_json(&plugin.schema));
             } else {
                 print!("{}", reflect::describe(&service, &plugin.schema));

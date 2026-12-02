@@ -32,7 +32,7 @@ what modules log.
 
 | File | What it is |
 |---|---|
-| `broker.rs` | the policy, with no I/O: one user per broker; `login` first; `from` stamped; a view talks only to its own app's plugin; instance and request ids; stale replies dropped; origin; timeouts; a plugin loaded when first addressed. Unit tested with scripted modules |
+| `../psibase_broker` | **its own crate, shared by every host**: the policy, with no I/O (`broker.rs`): one user per broker; `login` first; `from` stamped; a view talks only to its own app's plugin; instance and request ids; stale replies dropped; origin; timeouts; one transaction across plugins; when the user is asked. And the schema-driven JSON conversion (`reflect.rs`). clpsi links it; built for `wasm32-unknown-unknown` it is `supervisor.wasm` (`wasm.rs` there says the interface) |
 | `wasm.rs` | a module under wasmtime (no component model, no WASI): the `psi` imports, the three exports. A module importing anything else does not load, except the few imports of Rust's standard library a `wasm32-wasip1` build has, which get inert stand-ins |
 | `driver.rs` | the host's services behind the broker: GraphQL of the plugin's own service, subscriptions on the event socket, transactions, questions, persistent tables, the screen |
 | `events.rs` | the one event socket (`x-events`): queries answered at a block and followed by events; reset, gap, 1013, 1008 and reconnecting; the chain's head for tapos |
@@ -40,13 +40,13 @@ what modules log.
 | `vault.rs` | the vault: a narrow trait, one back end (passphrase-encrypted key files) |
 | `screen.rs` | what is on the terminal: clpsi's frame around the view's region, questions, the reserved colour |
 | `tui.rs` | the terminal itself (crossterm), and the headless mode |
-| `reflect.rs` | `call`, `describe`, `session`: a plugin with no view, by its schema |
+| `reflect.rs` | `call`, `describe` (`--typescript`: the types a web view is checked with), `session`: a plugin with no view, by its schema |
 | `apps.rs` | where modules come from: the app's site, or `--dev` |
 
 ## Build
 
 ```sh
-rust/clpsi/build-dev.sh            # clpsi + the tokens2 modules + the echo test plugin -> /tmp/clpsi-dev
+rust/clpsi/dev-build.sh            # clpsi + the tokens2 modules + the echo test plugin -> /tmp/clpsi-dev
 ```
 
 (`TARGET` chooses where cargo builds; the tree needs `external/psio`.)
@@ -54,7 +54,7 @@ rust/clpsi/build-dev.sh            # clpsi + the tokens2 modules + the echo test
 ## Test
 
 ```sh
-cd rust && cargo test -p clpsi -p psibase_client_plugin    # the broker, the screen, the vault, the runtime
+cd rust && cargo test -p clpsi -p psibase_client_plugin -p psibase_broker    # the screen, the vault, the runtime, the broker
 rust/clpsi/tests/wallet_test.py [--tcp]                    # against a real node; see its header
 ```
 
@@ -71,6 +71,26 @@ wallet through the headless mode. It is not wired into ctest.
 30 s, until the screen shows / no longer shows it), `dump` (write the screen
 now, then a line `----`), `colours` (write where the reserved colour is).
 The final screen is always written.
+
+## When the user is asked
+
+Being signed in is the approval for what the user's own view asks its own
+app's plugin to do on that app's own service: no question per transaction.
+The vault is unlocked once per run (its passphrase, when the key needs it).
+clpsi asks, in its reserved colour and naming the app, for what crosses
+apps (another app's view started the transaction, or another app's plugin
+added to it; unattended that needs `--yes`) and for what a plugin itself
+asks (`host.ask`). The rule is the broker's (`must_confirm`), not clpsi's.
+
+## One transaction across plugins
+
+`host::open_transaction()` gives a plugin a transaction it adds its own
+service's actions to; it may pass the handle, as an argument, to another
+app's plugin, which `host::join_transaction(handle)`s and adds actions of
+ITS own service. The broker writes each action's service (a plugin cannot
+name one), lets another plugin add only while it serves a request the
+opener made, lets only the opener submit, and ends the transaction with
+the request the opener was serving.
 
 ## Prototype shortcuts
 

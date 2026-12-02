@@ -13,6 +13,7 @@ anyhow.workspace = true
 clap.workspace = true
 psibase.workspace = true
 psibase_client_plugin = { path = "../psibase_client_plugin" }
+psibase_broker = { path = "../psibase_broker" }
 psio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

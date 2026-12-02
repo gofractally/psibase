@@ -10,6 +10,7 @@ members = [
     "psibase_macros",
     "psibase_plugin",
     "psibase_client_plugin",
+    "psibase_broker",
     "clpsi",
     "psibase_service",
     "reserved-names",
@@ -36,6 +37,7 @@ default-members = [
     "psibase",
     "psibase_plugin",
     "psibase_client_plugin",
+    "psibase_broker",
     "clpsi",
     "reserved-names",
 ]
