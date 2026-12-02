@@ -47,9 +47,9 @@ const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
-// A harness document does not come from the node, and Chrome will not let
-// such a page embed a frame from a loopback address unless its
-// local-network check is off. A page the node serves needs no such flag.
+// (Kept from when a harness document did not come from the node: Chrome
+// will not let such a page embed a frame from a loopback address unless its
+// local-network check is off. A page the node serves needs no such flag.)
 const browser = await chromium.launch({
     executablePath: exe,
     headless: true,
@@ -85,40 +85,125 @@ await cdp.send("WebAuthn.addVirtualAuthenticator", {
     },
 });
 
-const HARNESS_PATH = "/__client-host-harness.html";
-const HARNESS = `<!doctype html><meta charset="utf-8"><title>client host harness</title>
-<body><script type="module">
-import * as lib from "/common/common-lib.js";
-const plugin = lib.clientPlugin();
-window.states = [];
-window.events = [];
-plugin.onState((s) => window.states.push(s));
-for (const name of ["synced", "stale", "balance_changed"])
-    plugin.on(name, (args) => window.events.push({ name, args }));
-window.plugin = plugin;
-window.lib = lib;
-window.sessions = [];
-plugin.onSession?.((s) => window.sessions.push(s));
-window.changes = 0;
-plugin.onSessionChanged?.(() => (window.changes += 1));
-window.page1 = { page: { first: 20, after: null, last: null, before: null } };
-window.live = () => new Promise((resolve) => {
-    const stop = plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } });
-});
-window.ready = true;
-</script>`;
-await context.route(`**${HARNESS_PATH}`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: HARNESS }));
+// THE HARNESS PAGES, and why NOTHING IS ROUTED in this script.
+//
+// A harness is a page at an app's own origin that this script wrote. It
+// used to be put there by a route (the answer to a made-up address was
+// fulfilled by the script). But a route on a context, whatever it matches,
+// makes EVERY request of that context pause in the browser until this
+// script's process lets it go; and a legacy plugin's call is a SYNCHRONOUS
+// request on the page's own thread (src/plugin/plugin-host.ts,
+// `sendRequestNow`). A tab navigated on while such a request waited for the
+// script did not move for 30 s and more (seen here with the legacy wallet;
+// found by the tokens track in its own script). So no route is installed,
+// ever, on anything: this script opens legacy pages.
+//
+// Instead a harness is a small document the NODE serves at every app's
+// origin to anybody, with no content policy of its own and no script
+// (`/common/chainid`, `/common/rootdomain`: a line of JSON), and the
+// harness's script is run in it as the document is made (an init script:
+// nothing of the network is touched). Which address is which harness is
+// all that tells them apart.
+const HARNESS_PATH = "/common/chainid";
 // A page that uses the LEGACY supervisor, to ask it what the host's page is answered without it.
-const LEGACY_HARNESS_PATH = "/__legacy-harness.html";
-const LEGACY_HARNESS = `<!doctype html><meta charset="utf-8"><title>legacy harness</title>
-<body><script type="module">
-import * as lib from "/common/common-lib.js";
-const supervisor = lib.getSupervisor();
-window.accounts = (intf, method, params = []) => supervisor.functionCall({ service: "host", plugin: "accounts", intf, method, params });
-window.legacy = (service, intf, method, params = []) => supervisor.functionCall({ service, plugin: "plugin", intf, method, params });
-window.ready = true;
-</script>`;
-await context.route(`**${LEGACY_HARNESS_PATH}`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: LEGACY_HARNESS }));
+const LEGACY_HARNESS_PATH = "/common/rootdomain";
+// For three steps the supervisor's host-only frame must fail. With no route
+// to answer `/host.html` otherwise, the frame's own document is made to:
+// this item of the supervisor origin's localStorage, set by `hostFrame()`
+// below for the length of a step, is read as that frame's document is made.
+//   "absent"          the frame's document is replaced by an empty one
+//                     before its script is asked for: it loads and says
+//                     nothing, as the answer to an address that is not
+//                     there does;
+//   "other-protocol"  it says it is ready with a protocol nobody speaks,
+//                     before its own script can say anything.
+const HOST_FRAME_SWITCH = "__e2e-host-frame";
+await context.addInitScript(
+    ([clientPath, legacyPath, hostFrameSwitch]) => {
+        if (window.top !== window) {
+            // The supervisor's host-only frame, in a step that needs it to fail.
+            if (window.location.pathname !== "/host.html" || !window.location.hostname.startsWith("supervisor.")) return;
+            let mode = null;
+            try {
+                mode = window.localStorage.getItem(hostFrameSwitch);
+            } catch {
+                // No storage here: the frame is left as it is.
+            }
+            if (mode === "absent") window.location.replace("about:blank");
+            else if (mode === "other-protocol") window.parent.postMessage({ type: "CLIENT_HOST_READY", protocol: 99 }, "*");
+            return;
+        }
+        const client = async () => {
+        const lib = await import("/common/common-lib.js");
+        const plugin = lib.clientPlugin();
+        window.states = [];
+        window.events = [];
+        plugin.onState((s) => window.states.push(s));
+        for (const name of ["synced", "stale", "balance_changed"])
+            plugin.on(name, (args) => window.events.push({ name, args }));
+        window.plugin = plugin;
+        window.lib = lib;
+        window.sessions = [];
+        plugin.onSession?.((s) => window.sessions.push(s));
+        window.changes = 0;
+        plugin.onSessionChanged?.(() => (window.changes += 1));
+        window.page1 = { page: { first: 20, after: null, last: null, before: null } };
+        window.live = () => new Promise((resolve) => {
+            const stop = plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } });
+        });
+        window.ready = true;
+        };
+        const legacy = async () => {
+        const lib = await import("/common/common-lib.js");
+        const supervisor = lib.getSupervisor();
+        window.accounts = (intf, method, params = []) => supervisor.functionCall({ service: "host", plugin: "accounts", intf, method, params });
+        window.legacy = (service, intf, method, params = []) => supervisor.functionCall({ service, plugin: "plugin", intf, method, params });
+        window.ready = true;
+        };
+        const run = window.location.pathname === clientPath ? client : window.location.pathname === legacyPath ? legacy : undefined;
+        if (!run) return;
+        const start = () => run().catch((e) => console.error("harness:", e));
+        // (The supervisor's frame is appended to the body: not before there is one.)
+        if (document.body) start();
+        else document.addEventListener("DOMContentLoaded", start);
+    },
+    [HARNESS_PATH, LEGACY_HARNESS_PATH, HOST_FRAME_SWITCH],
+);
+/**
+ * Makes `tab` a page of the supervisor's origin that has `clearHostState`
+ * (src/host/storage-keys.ts, which imports nothing) as `window.clearHostState`:
+ * a document the node serves there, and the function imported into it as
+ * a module from a blob. Nothing is routed.
+ */
+const clearHostStatePage = async (tab) => {
+    const source = fs.readFileSync(path.join(here, "../src/host/storage-keys.ts"), "utf8");
+    const script = `${stripTypeScriptTypes(source)}\nwindow.clearHostState = clearHostState; window.ready = true;`;
+    await tab.goto(`https://supervisor.${root}/common/chainid`);
+    await tab.evaluate(async (text) => {
+        const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+        try {
+            await import(url);
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    }, script);
+    await tab.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
+};
+/** Runs `during` with the supervisor's host-only frame failing as `mode` says (see HOST_FRAME_SWITCH), in every tab; then as served again. */
+const hostFrame = async (mode, during) => {
+    const at = await context.newPage();
+    try {
+        await at.goto(`https://supervisor.${root}/common/chainid`);
+        await at.evaluate(([name, value]) => window.localStorage.setItem(name, value), [HOST_FRAME_SWITCH, mode]);
+        try {
+            return await during();
+        } finally {
+            await at.evaluate((name) => window.localStorage.removeItem(name), HOST_FRAME_SWITCH);
+        }
+    } finally {
+        await at.close();
+    }
+};
 
 // ---------------------------------------------------------------------
 // THE PUSHED TRANSACTION, read from the bytes that leave the browser.
@@ -443,19 +528,10 @@ await step("clearHostState(), as sign-out will call it, while a tab's host holds
     // The function itself (src/host/storage-keys.ts, which imports nothing),
     // run in a page of the supervisor's origin in a second tab. A host that
     // did not close its connection when told would hold the deletion up.
-    const source = fs.readFileSync(path.join(here, "../src/host/storage-keys.ts"), "utf8");
-    const script = `${stripTypeScriptTypes(source)}\nwindow.clearHostState = clearHostState; window.ready = true;`;
-    await context.route(`https://supervisor.${root}/__clear-host-state.html`, (route) =>
-        route.fulfill({ status: 200, contentType: "text/html", body: '<!doctype html><script type="module" src="/__clear-host-state.js"></script>' }),
-    );
-    await context.route(`https://supervisor.${root}/__clear-host-state.js`, (route) =>
-        route.fulfill({ status: 200, contentType: "text/javascript", body: script }),
-    );
     // The plugin keeps a row on the device first, so there is something to remove.
     await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
     const other = await context.newPage();
-    await other.goto(`https://supervisor.${root}/__clear-host-state.html`);
-    await other.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
+    await clearHostStatePage(other);
     const rowsBefore = await other.evaluate(
         () =>
             new Promise((resolve) => {
@@ -489,7 +565,7 @@ await step("clearHostState() clears the host's record of standing permissions: o
     // and value), in a page of the supervisor's origin: no app's plugin on this chain vouches yet.
     const other = await context.newPage();
     try {
-        await other.goto(`https://supervisor.${root}/__clear-host-state.html`);
+        await clearHostStatePage(other);
         await other.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
         const chain = (await (await other.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
         const keys = [
@@ -561,10 +637,8 @@ await step("an app with no client plugin: the state says so and a call is `unava
     return `session() ${JSON.stringify(session)}, networkName() ${JSON.stringify(name)}`;
 });
 
-await step("a supervisor with no host-only frame (host.html is not there): the page uses the legacy frame and is answered", async () => {
-    const url = `https://supervisor.${root}/host.html`;
-    await context.route(url, (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "not found" }));
-    try {
+await step("a supervisor with no host-only frame (what answers at host.html loads and says nothing, as an address that is not there does): the page uses the legacy frame and is answered", async () => {
+    await hostFrame("absent", async () => {
         await harness("tokens2");
         const state = await page.evaluate(() => window.live());
         expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
@@ -572,17 +646,11 @@ await step("a supervisor with no host-only frame (host.html is not there): the p
         expect(frames.length === 1 && frames[0] === "iframe-supervisor /", `the frames are ${JSON.stringify(frames)}`);
         const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
         expect(got.edges.length > 0, "no balances");
-    } finally {
-        await context.unroute(url);
-    }
+    });
 });
 
 await step("a host-only frame that speaks other messages: the same, at once", async () => {
-    const url = `https://supervisor.${root}/host.html`;
-    await context.route(url, (route) =>
-        route.fulfill({ status: 200, contentType: "text/html", body: '<!doctype html><script>parent.postMessage({ type: "CLIENT_HOST_READY", protocol: 99 }, "*")</script>' }),
-    );
-    try {
+    return hostFrame("other-protocol", async () => {
         const began = Date.now();
         await harness("tokens2");
         const state = await page.evaluate(() => window.live());
@@ -590,9 +658,7 @@ await step("a host-only frame that speaks other messages: the same, at once", as
         const frames = await frameList();
         expect(frames.length === 1 && frames[0] === "iframe-supervisor /", `the frames are ${JSON.stringify(frames)}`);
         return `live in ${Date.now() - began} ms`;
-    } finally {
-        await context.unroute(url);
-    }
+    });
 });
 
 await step("the wallet's own page (the legacy path) still shows the balance", async () => {
@@ -838,7 +904,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         const chain = (await (await context.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
         // The host's record of standing permissions, read (and one record removed) in a page of the supervisor's origin.
         const sup = await context.newPage();
-        await sup.goto(`https://supervisor.${root}/__clear-host-state.html`);
+        await clearHostStatePage(sup);
         await sup.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
         /** Enters the account at an app in this browser (the first tab has the passkey), coming back to `to`. */
         const enter = async (app, to) => {
@@ -1211,18 +1277,14 @@ await step("logged out of the app in the other tab, by signInUrls.logOut: the pa
 });
 
 await step("in the legacy supervisor's frame session() is `unavailable` and networkName() is refused as unavailable: such a page asks the legacy supervisor", async () => {
-    const url = `https://supervisor.${root}/host.html`;
-    await context.route(url, (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "not found" }));
-    try {
+    await hostFrame("absent", async () => {
         await harness("tokens2");
         await page.evaluate(() => window.live());
         const session = await sessionOf();
         expect(JSON.stringify(session) === JSON.stringify({ unavailable: true }), `session() is ${JSON.stringify(session)}`);
         const name = await page.evaluate(() => window.plugin.networkName().then((v) => JSON.stringify(v), (e) => `${e.source}/${e.code}`));
         expect(name === "host/unavailable", `networkName() gave ${name}`);
-    } finally {
-        await context.unroute(url);
-    }
+    });
 });
 
 console.log(failed ? `${failed} FAILED` : "all passed");
