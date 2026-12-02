@@ -506,3 +506,48 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     assert_eq!(said(broker::sent()), 1);
 }
+
+#[test]
+fn the_list_of_owned_tokens_follows_the_services_owned_set_events_and_nothing_is_read_again_on_a_timer() {
+    let subscription = start();
+    answer(subscription, 40);
+    let token = |id: u32, symbol: &str| {
+        format!(r#"{{"id":{id},"precision":2,"flags":0,"nft":{},"issued":"0","burned":"0","maxIssued":"100000","iconHash":null,"symbol":"{symbol}"}}"#, id + 100)
+    };
+    let owned = |sent: Vec<Envelope>, request: u64| -> Connection<api::OwnedToken> {
+        let reply = sent.into_iter().find(|e| e.in_reply_to == Some(request)).expect("the list");
+        assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+        psio::from_pssz(&reply.body).unwrap()
+    };
+    // The first look reads the list from the node: alice controls token 7.
+    broker::request(plugin, VIEW, 930, "owned_tokens", psio::to_pssz(&(Page::first(10),)));
+    let asked = one(sent(), "query");
+    assert!(query_of(&asked).contains("ownedTokens("), "{}", query_of(&asked));
+    let list = format!(r#"{{"data":{{"ownedTokens":{{"edges":[{{"node":{{"token":{},"ownershipPending":false}}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#, token(7, "cat"));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&list.into_bytes()));
+    assert_eq!(owned(sent(), 930).edges.len(), 1);
+
+    // Control of token 9 is offered to alice: the service says so, and the
+    // table follows (the token is new to the list: its details are asked for once).
+    let alice = account("alice");
+    let out = block(subscription, 41, vec![Event::OwnedSet { account: alice, token: 9, held: 1 }]);
+    assert!(out.iter().all(|e| e.method != "sleep"), "no timer");
+    let asked = one(out, "query");
+    assert!(query_of(&asked).contains("token(tokenId: 9)"), "{}", query_of(&asked));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&format!(r#"{{"data":{{"token":{}}}}}"#, token(9, "dog")).into_bytes()));
+    let out = sent();
+    assert!(events_of(&out).contains(&"owned_changed"));
+    let list: Connection<api::OwnedToken> = call("owned_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
+    let rows: Vec<(u32, bool, u32)> = list.edges.iter().map(|e| (e.node.token.id, e.node.ownership_pending, e.node.nft)).collect();
+    assert_eq!(rows, [(7, false, 107), (9, true, 109)]);
+    // She takes it: controlled. Then she gives token 7 away: gone. Neither asks the node anything.
+    let out = block(subscription, 42, vec![Event::OwnedSet { account: alice, token: 9, held: 2 }, Event::OwnedSet { account: alice, token: 7, held: 0 }]);
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "sleep"), "{out:?}");
+    assert!(events_of(&out).contains(&"owned_changed"));
+    let list: Connection<api::OwnedToken> = call("owned_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
+    let rows: Vec<(u32, bool)> = list.edges.iter().map(|e| (e.node.token.id, e.node.ownership_pending)).collect();
+    assert_eq!(rows, [(9, false)]);
+    // Somebody else's list changing is not alice's.
+    let out = block(subscription, 43, vec![Event::OwnedSet { account: account("bob"), token: 9, held: 1 }]);
+    assert!(!events_of(&out).contains(&"owned_changed"));
+}

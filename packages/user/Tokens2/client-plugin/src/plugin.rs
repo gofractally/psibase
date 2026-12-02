@@ -269,11 +269,10 @@ pub fn sub_tag(name: &str) -> Result<(String, String)> {
 }
 
 /// The type of the user's sub-account of `token` with this tag, if it is
-/// there: from the tables, else asked of the node BY ITS ADDRESS. The
-/// address follows from the name (user.user.<type>.<tag>), and what is
-/// held for the user is kept in the order of token, trustee, type, tag,
-/// so one row after the key just before it is the answer: a lookup of a
-/// point, for each of the two types, never a walk through a list.
+/// there: from the tables, else asked of the node BY ITS ADDRESS (the
+/// service's `escrow(tokenId, trustee, beneficiary, kind, tag)`: one
+/// read by key). The address follows from the name
+/// (user.user.<type>.<tag>).
 async fn sub_kind(me: AccountNumber, token: u32, tag: &str) -> Result<Option<u8>> {
     state::ready().await?;
     let owner = me.to_string();
@@ -287,13 +286,18 @@ async fn sub_kind(me: AccountNumber, token: u32, tag: &str) -> Result<Option<u8>
         // The tables hold all that is held for the user: it is not there.
         return Ok(None);
     }
-    let value = logic::tag_value(tag).ok_or_else(|| Error::new("not a tag"))?;
+    // Asked of the service by its address: one read by key for each type.
+    logic::tag_value(tag).ok_or_else(|| Error::new("not a tag"))?;
     for kind in [api::sub_account::KEPT, api::sub_account::PASSING] {
-        let before = format!("{token}/{owner}/{kind}/{}", logic::tag_text(value - 1));
-        let answer = host::query(logic::list_page_query(&owner, List::HeldForMe, 1, &before)?).await?;
-        let (page, _) = logic::list_page_from_json(&answer, state::me()?)?;
-        let found = logic::wallet(&page).held_for_me.iter().map(state::held_of).any(|h| h.token_id == token && h.custodian == owner && h.kind == kind && h.tag == tag);
-        if found {
+        let query = format!(
+            r#"query {{ escrow(tokenId: {token}, trustee: "{owner}", beneficiary: "{owner}", kind: {kind}, tag: "{tag}") {{ amount }} }}"#
+        );
+        let answer: serde_json::Value =
+            serde_json::from_str(&host::query(query).await?).map_err(|e| Error::new(format!("the wallet's service: {e}")))?;
+        if let Some(error) = answer["errors"].get(0) {
+            return Err(Error::new(format!("the wallet's service refused the query: {}", error["message"].as_str().unwrap_or("?"))));
+        }
+        if !answer["data"]["escrow"].is_null() {
             return Ok(Some(kind));
         }
     }
@@ -1010,7 +1014,6 @@ impl ApiHandler for Tokens2 {
             .map_err(|_| Error::from(crate::errors::ErrorType::BadPrecision))?;
         let action = Service::pack().create(places, Quantity::new(units));
         let receipt = command(format!("create a token: {precision} decimals, at most {}", max_issued.trim()), action).await;
-        state::owned_after_command().await;
         receipt
     }
 
@@ -1028,7 +1031,6 @@ impl ApiHandler for Tokens2 {
             Ok(tx)
         })
         .await;
-        state::owned_after_command().await;
         receipt
     }
 
@@ -1040,7 +1042,6 @@ impl ApiHandler for Tokens2 {
         let units = logic::parse_nonzero(&amount, info.precision)?;
         let action = Service::pack().mint(token, Quantity::new(units), memo);
         let receipt = command(format!("mint {} {}", amount.trim(), info.label()), action).await;
-        state::owned_after_command().await;
         receipt
     }
 
@@ -1064,7 +1065,6 @@ impl ApiHandler for Tokens2 {
         let info = known_token(token).await?;
         let action = Service::pack().setTokenConf(token, index, enabled);
         let receipt = command(format!("{} {flag} on {}", if enabled { "set" } else { "clear" }, info.label()), action).await;
-        state::owned_after_command().await;
         receipt
     }
 
@@ -1090,7 +1090,6 @@ impl ApiHandler for Tokens2 {
             Ok(tx)
         })
         .await;
-        state::owned_after_command().await;
         receipt
     }
 
@@ -1099,7 +1098,6 @@ impl ApiHandler for Tokens2 {
         signed_in()?;
         let info = known_token(token).await?;
         let receipt = command(format!("remove the icon of {}", info.label()), Service::pack().removeIcon(token)).await;
-        state::owned_after_command().await;
         receipt
     }
 
@@ -1148,7 +1146,6 @@ impl ApiHandler for Tokens2 {
             Ok(tx)
         })
         .await;
-        state::owned_after_command().await;
         receipt
     }
 
@@ -1161,7 +1158,6 @@ impl ApiHandler for Tokens2 {
             Ok(tx)
         })
         .await;
-        state::owned_after_command().await;
         receipt
     }
 
@@ -1174,7 +1170,6 @@ impl ApiHandler for Tokens2 {
             Ok(tx)
         })
         .await;
-        state::owned_after_command().await;
         receipt
     }
 
