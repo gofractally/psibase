@@ -7,6 +7,16 @@
   <link rel="icon" href="data:,">
   <title>Relay — Psibase Exchange</title>
   <link rel="stylesheet" href="./style.css">
+  <!-- The page's modules, named here so that they are asked for with the document's first wave and not after app.js was read
+       (every one is a round trip to the node). These are all of them: src/app.js and what it imports. A module added to src/
+       is added here (test/page-view.test.mjs holds the two lists to each other). -->
+  <link rel="modulepreload" href="/common/common-lib.js">
+  <link rel="modulepreload" href="./src/app.js">
+  <link rel="modulepreload" href="./src/amounts.js">
+  <link rel="modulepreload" href="./src/market-chart.js">
+  <link rel="modulepreload" href="./src/candle-history.js">
+  <link rel="modulepreload" href="./src/page-view.js">
+  <link rel="modulepreload" href="./src/wallet-link.js">
 </head>
 <body>
   <header class="topbar">

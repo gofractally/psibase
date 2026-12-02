@@ -7,6 +7,12 @@
 //   https://tokens2.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<address>
 //   https://tokens2.<root>/withdraw?...      (the same parts; amount and return optional)
 //
+// (the wallet's pages of head: Tokens2 ui/src/pages/custody.tsx; what they
+// read of the address is ui/src/lib/request-link.ts `parseCustody`: these
+// five parts and nothing else. `amount` must be plain decimal digits, no
+// separators, or the wallet drops it; `return` must be https on this app's
+// own host, or the wallet does not follow it.)
+//
 // The wallet shows it filled in and the user confirms THERE. It follows
 // `return` only to a page of the custodian's own site, and appends
 // status=deposited / withdrawn / cancelled, which proves nothing: back here
