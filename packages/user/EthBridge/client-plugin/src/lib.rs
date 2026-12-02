@@ -92,9 +92,19 @@ fn commanding() -> Result<String> {
     Ok(user)
 }
 
-/// A read of this app's own service, with the block the answer is of.
-/// (A client without that service: the plain query, which says no block.)
+/// A read of this app's own service, with the block the answer is of,
+/// and never of a block before the one the state is as of: what an event
+/// of block N said is in an answer of N or later, and a node can answer
+/// a moment behind its own events. (A client without these services: the
+/// plain read, then the plain query, which says no block.)
 async fn read(query: String) -> Result<stamp::Stamped> {
+    let known = MEMORY.with(|m| m.borrow().stamp.as_ref().map_or(0, |s| s.number));
+    if known > 0 {
+        match host::read_at(query.clone(), known).await {
+            Err(error) if error.is_unknown_method() => {}
+            answer => return answer,
+        }
+    }
     match host::read(query.clone()).await {
         Ok(read) => Ok(read),
         Err(error) if error.is_unknown_method() => Ok(stamp::Stamped { body: host::query(query).await?.into_bytes(), block: None }),
@@ -199,7 +209,10 @@ async fn fold(block: u32, bodies: &[Vec<u8>]) -> Result<()> {
             }
             // An event a later version of the service emits: what it
             // changed is not known here, so the state is read again.
-            None => unknown = true,
+            None => {
+                pcp::log(&format!("an event of the bridge's this plugin does not know: {}", body.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+                unknown = true;
+            }
         }
     }
     let summary = MEMORY.with(|m| {

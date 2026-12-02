@@ -497,6 +497,7 @@ pub struct WithdrawalChangedArgs {
 }
 #[derive(psio::PsszPack, psio::PsszUnpack, Debug, Clone, Default)]
 pub struct BatchChangedArgs {
+    pub who: Audience,
     pub nonce: u64,
     pub status: u8,
     pub signatures: u8,
@@ -504,6 +505,7 @@ pub struct BatchChangedArgs {
 }
 #[derive(psio::PsszPack, psio::PsszUnpack, Debug, Clone, Default)]
 pub struct StateChangedArgs {
+    pub who: Audience,
     pub reserve: u64,
     pub escrow: u64,
     pub active: Option<u64>,
@@ -674,15 +676,16 @@ mod tests {
     #[test]
     fn events_are_read_by_their_number_and_their_packed_arguments() {
         let who = Audience { readers: vec![7], everyone: false };
+        let everyone = Audience { readers: vec![], everyone: true };
         let credited = body(DEPOSIT_CREDITED, psio::to_pssz(&DepositCreditedArgs { who: who.clone(), id: 1, owner: 7, credited: 999_000 }));
         assert_eq!(event(&credited), Some(Event::DepositCredited { id: 1, credited: 999_000 }));
         assert_eq!(notice(&event(&credited).unwrap()).unwrap(), "Your deposit 1 was credited: the bridge holds 0.00999000 ETH for you");
         let changed = body(WITHDRAWAL_CHANGED, psio::to_pssz(&WithdrawalChangedArgs { who, id: 3, owner: 7, status: 1, batch: Some(0) }));
         assert_eq!(event(&changed), Some(Event::WithdrawalChanged { id: 3, status: 1, batch: Some(0) }));
         assert_eq!(notice(&event(&changed).unwrap()), None);
-        let batch = body(BATCH_CHANGED, psio::to_pssz(&BatchChangedArgs { nonce: 0, status: 0, signatures: 2, ready: true }));
+        let batch = body(BATCH_CHANGED, psio::to_pssz(&BatchChangedArgs { who: everyone.clone(), nonce: 0, status: 0, signatures: 2, ready: true }));
         assert_eq!(event(&batch), Some(Event::BatchChanged { nonce: 0, status: 0, signatures: 2, ready: true }));
-        let state = body(STATE_CHANGED, psio::to_pssz(&StateChangedArgs { reserve: 200_000, escrow: 0, active: None, paused: false }));
+        let state = body(STATE_CHANGED, psio::to_pssz(&StateChangedArgs { who: everyone, reserve: 200_000, escrow: 0, active: None, paused: false }));
         assert_eq!(event(&state), Some(Event::StateChanged { reserve: 200_000, escrow: 0, active: None, paused: false }));
         // An event this version does not know, a body cut short, garbage: none, never a panic.
         assert_eq!(event(&body(9, vec![1, 2, 3])), None);

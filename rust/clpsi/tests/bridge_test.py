@@ -162,7 +162,16 @@ def submit(actions, proofs, signer='publisher', ok=True):
     error = trace.get('error') or (result.returncode and (result.stderr.strip()[-800:] or result.stdout.strip()[-800:])) or None
     if ok and error:
         raise AssertionError('a transaction with evidence was refused: %s' % error)
+    # The block it is in, as the relayer says it (the node's Psibase-In-Block):
+    # what a process started next passes as --at-least-block.
+    global APPLIED
+    said = [line for line in result.stderr.splitlines() if line.startswith('ethbridge-relayer: applied in block ')]
+    if said:
+        APPLIED = int(said[-1].split()[-1])
     return error
+
+
+APPLIED = 0
 
 
 def packages():
@@ -369,9 +378,13 @@ def signing_keys_ready():
 
 
 def e1_summary(alice, initialized):
-    s = alice.call('ethbridge', 'summary')
+    # A new process, right after the relayer's transaction: it reads no
+    # earlier than the block that transaction is in.
+    s = alice.call('ethbridge', 'summary', at_least=APPLIED if initialized else 0)
+    if initialized:
+        check(APPLIED > 0 and s['block'] >= APPLIED, 'E1 a new process reads no earlier than the block the relayer\'s transaction is in (%d): block %d' % (APPLIED, s['block']))
     if not initialized:
-        check(s['sync'] == 'read' and not s['initialized'] and s['block'] > 0, 'E1 a bridge that is not set up says so, as of a block (%d)' % s['block'])
+        check(s['sync'] == 'live' and not s['initialized'] and s['block'] > 0, 'E1 a bridge that is not set up says so, as of a block (%d)' % s['block'])
         card = alice.call('ethbridge', 'card')
         check('not set up' in ' '.join(card['lines']), 'E1 its card says so')
         return
@@ -381,7 +394,7 @@ def e1_summary(alice, initialized):
           'E1 the fees and the batch size')
     check([x['address'] for x in s['signers']] == ['0x' + a for a in EVM['signer_addresses']] and [x['provider'] for x in s['signers']] == PROVIDERS,
           'E1 the three custody signers are the fixture vault\'s, each with its provider')
-    card = alice.call('ethbridge', 'card')
+    card = alice.call('ethbridge', 'card', at_least=APPLIED)
     check(card['title'] == 'ETH Bridge' and 'Ethereum chain 1337' in card['lines'][0], 'E1 the card: %s' % card['lines'][0])
 
 
@@ -400,9 +413,12 @@ def e2_deposit_request(alice):
     return recipient
 
 
-def e3_deposit(alice, network, updated):
+def e3_deposit(alice, bob, network, updated):
     """The fixture's deposit, finalized and proved by the relayer, while a
-    session of the plugin is open."""
+    session of the plugin is open: its owner's, and somebody else's."""
+    other = bob.session('ethbridge')
+    check(other.call('summary')['sync'] == 'live', 'E3 bob, who has nothing to do with it, has a live session too')
+    other.drain()
     session = alice.session('ethbridge')
     before = session.call('summary')
     check(before['sync'] == 'live' and before['reserve_text'] == '0.00000000 ETH', 'E3 a signed-in session is live, as of block %d' % before['block'])
@@ -421,6 +437,15 @@ def e3_deposit(alice, network, updated):
     s = session.call('summary')
     check(s['reserve_text'] == '0.01000000 ETH' and s['sync'] == 'live' and s['block'] > before['block'],
           'E3 LIVE: its state moved with the event, no read: the vault holds %s, block %d' % (s['reserve_text'], s['block']))
+    # PUBLIC events reach a session that sent no transaction and owns nothing here; the owner's do not.
+    other.wait('state_changed')
+    theirs = other.call('summary')
+    check(theirs['reserve_text'] == '0.01000000 ETH' and theirs['sync'] == 'live',
+          'E3 LIVE for everybody: bob\'s session, which sent nothing, got the public stateChanged: %s' % theirs['reserve_text'])
+    told_bob = other.line('wait notice 3', timeout=15)
+    check('error' in told_bob, 'E3 the owner\'s event (depositCredited, to alice only) did NOT reach bob')
+    check(other.fails('held') is None and other.call('held')['units'] == '0', 'E3 bob is told what the bridge holds for BOB: nothing')
+    other.close()
     held = session.call('held')
     check(held['units'] == '999000', 'E3 the credit is HELD FOR THE USER BY THE BRIDGE: %s (as of block %d)' % (held['text'], held['block']))
     mine = session.call('deposits', {'mine': True, 'page': {'last': 10}})
@@ -597,13 +622,14 @@ def main():
         init, proof, error, updated = e0_watchdog(network)
         if '--watchdog-only' in sys.argv:
             return
-        alice = Alice('alice')
+        alice, bob = Alice('alice'), Alice('bob')
         alice.create()
+        bob.create()
         e1_summary(alice, initialized=False)
         setup(network, init, proof, applied=error is None)
         e1_summary(alice, initialized=True)
         e2_deposit_request(alice)
-        e3_deposit(alice, network, updated)
+        e3_deposit(alice, bob, network, updated)
         request = e4_withdrawals(alice)
         e5_batch(alice)
         e6_complete(alice, network, request)

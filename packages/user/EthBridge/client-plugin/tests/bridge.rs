@@ -90,7 +90,7 @@ fn summary() -> api::Summary {
 }
 
 fn state_changed(reserve: u64, escrow: u64, active: Option<u64>) -> Vec<u8> {
-    logic::body_of(logic::STATE_CHANGED, psio::to_pssz(&logic::StateChangedArgs { reserve, escrow, active, paused: false }))
+    logic::body_of(logic::STATE_CHANGED, psio::to_pssz(&logic::StateChangedArgs { who: logic::Audience { readers: vec![], everyone: true }, reserve, escrow, active, paused: false }))
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn the_bridges_events_are_folded_in_and_nothing_is_read_again() {
     // A batch was made, and this user's withdrawal is in it.
     let who = logic::Audience { readers: vec![49158], everyone: false };
     let mine = logic::body_of(logic::WITHDRAWAL_CHANGED, psio::to_pssz(&logic::WithdrawalChangedArgs { who: who.clone(), id: 1, owner: 49158, status: 1, batch: Some(0) }));
-    let batch = logic::body_of(logic::BATCH_CHANGED, psio::to_pssz(&logic::BatchChangedArgs { nonce: 0, status: 0, signatures: 0, ready: false }));
+    let batch = logic::body_of(logic::BATCH_CHANGED, psio::to_pssz(&logic::BatchChangedArgs { who: logic::Audience { readers: vec![], everyone: true }, nonce: 0, status: 0, signatures: 0, ready: false }));
     let out = block(subscription, 43, vec![mine, batch, state_changed(99_900_000, 801_000, Some(0))]);
     assert_eq!(events_of(&out), ["state_changed", "activity_changed", "synced"]);
     assert_eq!(summary().active_batch, "0");
