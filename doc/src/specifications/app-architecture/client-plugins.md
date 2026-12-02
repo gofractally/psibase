@@ -185,6 +185,99 @@ kind `out-of-fuel`.
   started it) that their own waits are not timed meanwhile (`held`); when the decision is
   made each is a request between modules again, timed from then.
 
+### The check where a transaction is signed
+
+The broker decides whether the user is asked. The host that reaches a key checks once more,
+from the bytes it is about to sign: one function, taking the PACKED transaction and labelled
+claims, with its stores behind an interface, so that the check, the stores and the consent
+page can move together to the origin that holds the key. (Browser:
+`checkHostTransaction(packed, claims, stores)` in `Supervisor/ui/src/host/consent.ts`, made by
+the host, by the frame of the page that asked, and by the key store's side before it starts
+the transaction.) The claims and whose word each is: the page's app `p` (the origin the
+browser recorded for the page that asked), the user `u` (who the host runs as), the opener
+(the plugin that submitted: the broker's), and the broker's three words about the
+transaction: `confirm`, `under` (the service whose plugin submitted under a standing
+permission, set only when that is why nobody is asked) and `fuel` (how many leading actions
+the broker itself obtained from the fuel app's plugin). No plugin can set any of them.
+
+A transaction for a page of `p` as `u` is signed if and only if every action's sender is
+`u`, the key store has `p` entered as `u`, at least one action is not fuel, the fuel prefix
+(if any) is as below, and EXACTLY ONE of:
+
+- **OWN**: `confirm` false, no `under`; every non-fuel action's service is `p`.
+- **STANDING**: `confirm` false, `under` = `s` (not `p`); every non-fuel action's service
+  is `s`; `s` is not on the denylist; the key store has `s` entered as `u` too (*a kept grant
+  needs its app's session*: this is where the one-app-logout condition is enforced for a
+  transaction); and the host's own record `vouch[chain][u][s][p]` exists.
+- **CONFIRMED**: `confirm` true. REFUSED until the consent page exists; then a one-use,
+  short-lived grant for exactly the bytes about to be signed.
+
+The branches are exclusive on the broker's fields: `under` with `confirm` true is refused,
+not resolved.
+
+*A limit on WebKit (Safari), and it is one of function, not of speed:* who an app is entered
+as is read from the key store's sealed record, which a frame cannot read there (the client
+key is in a cookie). For the page's own app the legacy key store is asked instead, so OWN
+works; for the app that keeps a standing permission nothing can establish its session, so
+STANDING is REFUSED on WebKit until signing and these records are at the vault's origin.
+
+*The vouch.* A plugin's word alone (`submit_under`) is not enough: the host must have seen
+the grant pass. A plugin that keeps standing permissions tells the host when the user gave
+one, `vouch(app)`, and when none remains for an app, `unvouch(app)` (host services; the
+broker hands them, with its own word on who said it, only to a host that keeps such
+records, and answers them itself otherwise: `clpsi` asks by `confirm` alone). The broker
+takes `vouch` only from a plugin, for another app than its own, on a chain of requests a
+view of the plugin's OWN app started; the browser host writes the record only if the call
+at the root of that chain is a call, still open, from a page of `s` (the page's app from its
+origin). `unvouch` is taken from `s`'s plugin on any chain or none, since it only lowers
+what is allowed; both may be said again without effect. The record is the host's, in the
+supervisor origin's IndexedDB, keyed by network, user, service and app; it holds nothing of
+the permission's terms (the plugin keeps those in its own table). A vouch is accepted ONLY
+at the moment of a page-rooted grant: a plugin cannot re-assert one from its table when it
+starts. That is consistent because the two are emptied together: `clearHostState()` removes
+the vouches with the plugins' tables, and on a new device neither the plugin's row nor the
+host's record exists, so the user gives the permission again there.
+
+*Fuel is the one case where another service's action is signed unasked.* `fuel` leading
+actions are accepted only if BOTH hold. (1) They are byte-equal (sender, service, method,
+arguments) to what the host itself obtained from the fuel app's plugin: the broker opened a
+transaction of its own and asked that plugin itself (`top_up`, from the host, with the fuel
+app as the origin), and only that plugin and the plugins it calls for it can add to that
+transaction: nothing on the asking page's chain can. (2) They conform to a PINNED SHAPE that
+is checked from the bytes alone, so that it survives a move to an origin that cannot ask a
+plugin:
+
+| # | service | method | arguments (pssz) | what is required |
+|---|---|---|---|---|
+| 1 | `tokens2` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, requireAck: bool`, with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 2, "" }` (the user's OWN fuel escrow); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `data` empty; `requireAck` false; the bytes are the canonical packing of those arguments |
+| 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
+
+Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
+in the transaction. The setting is read from the resource service
+(`getBillingConfig { enabled token }`, `userResources(account) { bufferCapacity
+autoFillThresholdPercent }`) only when there is a prefix. *Why this is safe:* both actions
+move the user's own tokens into the user's own fuel and raise the user's own limits, by an
+amount the user's own setting bounds; nobody else gains, and a user who has not turned
+auto-fill on is never refilled.
+
+*The denylist* (policy, by service, in the check): STANDING is refused for, and CONFIRMED
+will never approve, actions of the account-control services: every service whose name
+begins `auth-` (`auth-sig`, `auth-any`, `auth-delg`, `auth-dyn`, `auth-none`, `auth-rcovr`),
+`accounts`, `setcode`, `staged-tx`, `packages`, `transact`. Their actions are sent only from
+their own apps' pages (OWN). The `auth-` rule is a match on the name's beginning: an account
+anybody creates with such a name (`auth-foo`) is denied STANDING too, whatever it is. That
+errs on the safe side: its own pages still send its own actions, and nothing is signed for it
+under another app's page without the user.
+
+*Nothing is added after the check.* The check answers the exact list of actions it allowed,
+and whoever signs compares what it is about to send with that list, action for action and
+byte for byte (expiration, tapos and claims are the signer's and are outside the
+comparison). In the browser, while the legacy key store signs: the legacy `finish-tx` would
+ask the legacy resource plugin to add a refill of its own; for a host transaction that call
+is answered "nothing to add" (the fuel is already the checked prefix), and the transaction
+that is pushed is unpacked and compared with the checked list before it leaves; one that
+differs is not sent.
+
 ### The landing page is an app; signing in is the host's
 
 - **The landing page is an app's view, as on the web.** The network's `www` has a client
@@ -830,24 +923,25 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
 - **Logging one app out does not clear what its plugin keeps on this device** (the user's
   kept choices survive signing back in). Some of what is kept are grants another app relies
   on: tokens2's standing permissions, profiles' Permission table. That is safe only because
-  a grant is honoured only while the user is signed in to the app that keeps it: the host
-  does not deliver another app's request to the plugin of an app the user is logged out of
-  in this browser, and that plugin does not act. TODAY nothing can exercise a kept grant
-  across apps in the browser host (a transaction that crosses apps is refused; a plugin no
-  page opened is not loaded), so the rule is not yet enforced by code; it MUST be enforced by
-  the host (a check of the granting app's session before any cross-app delivery, with a
-  test) in the same change that builds cross-app requests. If that check is ever not
-  possible, the one-app logout must call `clearHostState(app)` instead.
-- **KNOWN GAP (2 December 2026; until consent step one, the candidate `claude/consent-step-one`,
-  is on head):** for a transaction a client plugin submits through the browser host on a
-  network that bills, "what is signed is what was checked" is FALSE. The host, the frame and
-  `Supervisor.hostSubmit` check the actions they were handed; then the legacy `finish-tx`
-  (the `transact` plugin's admin side) asks the legacy resource plugin for a refill of the
-  user's fuel (`auto-fill-gas-tank`) and appends its actions AFTER those checks, and the key
-  store signs the longer list. (The browser's broker has no fuel app set, so the checked
-  list never contains a fuel prefix.) No page that transacts adopts the host until that
-  candidate lands: it puts the fuel in the checked list, switches the legacy refill off for
-  host transactions, and compares the pushed transaction with the checked list.
+  a grant is honoured only while the user is signed in to the app that keeps it. For a
+  TRANSACTION under a kept grant that is enforced where it is signed (the check, STANDING:
+  the granting app must be entered as the same user, and the host must hold its own record
+  of the grant), with tests. For a READ under a kept grant (profiles' Permission) it is not
+  yet enforced by the host: a plugin no page opened is not loaded in the browser host, so
+  nothing can exercise one; it MUST be enforced (a check of the granting app's session
+  before any cross-app delivery, with a test) in the same change that builds loading such a
+  plugin. If that check is ever not possible, the one-app logout must call
+  `clearHostState(app)` instead.
+- **Consent step one:** the check above in host.ts, frame.ts and `Supervisor.hostSubmit`;
+  the host's record of vouches; the broker's `under`, `fuel`, `vouch` / `unvouch`; in the
+  browser the broker asks the fuel app's plugin, having the host load `vserver`'s and
+  `tokens2`'s plugins when a transaction first needs them. It closes what was a known gap
+  on a network that bills: the legacy `finish-tx` asked the legacy resource plugin for a
+  refill (`auto-fill-gas-tank`) and appended its actions AFTER every check, so what was
+  signed was not what was checked. Now the refill is in the checked list, the legacy refill
+  is answered "nothing" for a host transaction, and the pushed transaction is compared with
+  the checked list. Run on a billed chain by `e2e/client-host.mjs` (its FUEL steps read the
+  pushed transaction's actions).
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
 - **Not built in the browser:** the elected tab (plan B); the vault as its own origin; the question to the user for a transaction that crosses

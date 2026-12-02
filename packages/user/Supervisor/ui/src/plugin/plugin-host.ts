@@ -195,6 +195,8 @@ export class PluginHost implements HostInterface {
         req: HttpRequest,
         withCredentials: boolean = false,
     ): HttpResponse {
+        // A client plugin's transaction is being signed: what leaves is what was checked, or nothing (Supervisor.hostSubmit).
+        this.supervisor.checkOutgoing(req);
         const cacheKey = queryCacheKey(req, this.rewriteUriHook(req.uri));
         if (cacheKey) {
             const kept = recentAnswer(cacheKey);

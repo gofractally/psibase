@@ -29,6 +29,10 @@ export type HostCall = {
     notification: boolean;
     /** `submit` only: the user is asked first. */
     confirm: boolean;
+    /** `submit` only: the service whose plugin vouched with a standing permission, when that is why nobody is asked. An older broker says none. */
+    under?: string | null;
+    /** `submit` only: how many leading actions the broker itself obtained from the fuel app's plugin. An older broker says none. */
+    fuel?: number;
 };
 
 /** What goes to a page: a reply (`inReplyTo`) or an event. */
@@ -60,6 +64,9 @@ type Exports = {
     start(user: number, userLen: number, chain: number, chainLen: number): void;
     add_plugin(app: number, appLen: number, member: number, schema: number, schemaLen: number, now: bigint): bigint;
     listen(app: number, appLen: number): void;
+    /** (A broker built before these has neither.) */
+    set_fuel_app?(app: number, appLen: number): void;
+    fuel_loaded?(added: number, now: bigint): bigint;
     call(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
@@ -142,6 +149,23 @@ export class Broker {
     listen(app: string) {
         const [a, al] = this.put(app);
         this.exports.listen(a, al);
+    }
+
+    /**
+     * Names the app whose plugin keeps a payer's fuel up. The broker then
+     * asks this host (`load_fuel`) to add that plugin when a transaction
+     * first needs it. False: this broker cannot (an older one).
+     */
+    setFuelApp(app: string): boolean {
+        if (!this.exports.set_fuel_app || !this.exports.fuel_loaded) return false;
+        const [a, al] = this.put(app);
+        this.exports.set_fuel_app(a, al);
+        return true;
+    }
+
+    /** The answer to `load_fuel`: the fuel app's plugin (and those it calls) were added, or cannot be. */
+    fuelLoaded(added: boolean, now: number): Outcome {
+        return this.outcome(this.exports.fuel_loaded!(added ? 1 : 0, BigInt(Math.floor(now))));
     }
 
     /** A view of `app` calls its own app's plugin. `request` numbers its reply. */

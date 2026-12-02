@@ -8,6 +8,7 @@ import { socketCodec } from "./codec";
 import { failure } from "./events";
 import type { HostDeps, SubmitRequest } from "./host";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
+import { idbVouches, memoryVouches } from "./vouches";
 import { compileResponse } from "./wasm-module";
 
 export type Environment = {
@@ -82,6 +83,8 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             connect: () => new WebSocket(env.sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
         },
         tables,
+        // (No IndexedDB: nothing is vouched in this context, and nothing under a standing permission is signed.)
+        vouches: typeof indexedDB !== "undefined" ? idbVouches(indexedDB) : memoryVouches(),
         now: () => Date.now(),
         setTimeout: (run, ms) => setTimeout(run, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
