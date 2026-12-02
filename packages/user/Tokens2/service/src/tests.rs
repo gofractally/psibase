@@ -733,6 +733,50 @@ fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain:
     assert_eq!(page["edges"][0]["cursor"], format!("{}/alice/16/{tag}", tokens[1]));
     assert_eq!(page["edges"][0]["node"]["memo"], "kept");
     assert!(amounts(&list(bob, "heldForMe", &format!(", tokenId: {}", tokens[0]))).is_empty());
+    // One trustee's, within a token: a range of the same key again.
+    let of = |trustee: &str| list(bob, "heldForMe", &format!(", tokenId: {}, trustee: \"{trustee}\"", tokens[1]));
+    assert_eq!((amounts(&of("alice")), more(&of("alice"))), (vec!["5".to_string()], (false, false)));
+    assert_eq!(amounts(&list(bob, "heldForMe", &format!(", tokenId: {}, trustee: \"alice\", last: 1", tokens[1]))), ["5"]);
+    assert!(amounts(&of("bob")).is_empty());
+    assert!(amounts(&of("symbol")).is_empty());
+    // A trustee is named with a token: across tokens one trustee's rows
+    // are not together.
+    let reply = ask(bob, "heldForMe(user: \"bob\", trustee: \"alice\") { edges { cursor } }");
+    assert!(reply["errors"][0]["message"].as_str().unwrap_or("").contains("needs `tokenId`"), "{reply}");
+
+    // One escrow by its address: for its trustee, its beneficiary and
+    // whoever controls the token, and nobody else.
+    let escrow = |user: AccountNumber, trustee: &str, beneficiary: &str, kind: u8, tag: &str| {
+        ask(
+            user,
+            &format!(
+                "escrow(tokenId: {}, trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {kind}, tag: \"{tag}\") \
+                 {{ tokenId trustee beneficiary kind tag amount settings memo }}",
+                tokens[1]
+            ),
+        )
+    };
+    let kept_as = serde_json::json!({
+        "tokenId": tokens[1], "trustee": "alice", "beneficiary": "bob", "kind": 16, "tag": tag, "amount": "5", "settings": 0, "memo": "kept"
+    });
+    assert_eq!(escrow(bob, "alice", "bob", 16, tag)["data"]["escrow"], kept_as);
+    assert_eq!(escrow(alice, "alice", "bob", 16, tag)["data"]["escrow"], kept_as);
+    // None there: nothing, and no error.
+    let none = escrow(bob, "alice", "bob", 17, tag);
+    assert!(none.get("errors").is_none() && none["data"]["escrow"].is_null(), "{none}");
+    // Carol is neither party and does not control the token.
+    let carol = account!("carol");
+    chain.new_account(carol)?;
+    let refused = escrow(carol, "alice", "bob", 16, tag);
+    assert!(refused["errors"][0]["message"].as_str().unwrap_or("").contains("permission denied"), "{refused}");
+    for query in [
+        "escrow(tokenId: 1, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") { amount }",
+        "escrow(tokenId: 1, trustee: \"alice\", beneficiary: \"bob\", kind: 0, tag: \"000000000000000000000000000000a7\") { amount }",
+        "escrow(tokenId: 1, trustee: \"alice\", beneficiary: \"bob\", kind: 16, tag: \"a7\") { amount }",
+    ] {
+        let reply = ask(alice, query);
+        assert!(reply.get("errors").is_some(), "{query}: {reply}");
+    }
 
     // Bob's records, by token: what waits for him and what is kept for
     // him are in each token's total.
@@ -810,6 +854,20 @@ fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain:
     ] {
         let reply = ask(bob, query);
         assert!(reply.get("errors").is_some(), "{query}: {reply}");
+    }
+    // Whoever controls the token reads an escrow it is no party of; and
+    // one with no tag that can be withdrawn from is kept in its
+    // beneficiary's record, where the same read finds it. Bob takes one
+    // of the transfers that wait for him and holds part of it for carol.
+    let b = Wrapper::push_from(&chain, bob);
+    let waiting = Address { trustee: alice, beneficiary: bob, kind: 1, tag: crate::tag_text(waiting_tag(&chain, 21)) };
+    b.transfer(tokens[1], waiting, Address::own(bob), 21.into(), Memo::new("".into()).unwrap(), vec![], false).get()?;
+    let for_carol = Address { trustee: bob, beneficiary: carol, kind: 16, tag: "".into() };
+    b.transfer(tokens[1], Address::own(bob), for_carol, 3.into(), Memo::new("hers".into()).unwrap(), vec![], false).get()?;
+    chain.finish_block();
+    for reader in [alice, bob, carol] {
+        let found = escrow(reader, "bob", "carol", 16, "");
+        assert_eq!(found["data"]["escrow"]["amount"], "3", "{reader}: {found}");
     }
     Ok(())
 }
