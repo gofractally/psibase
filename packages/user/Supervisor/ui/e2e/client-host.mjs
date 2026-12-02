@@ -779,7 +779,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     if (!cli || !socket || !shopPlugin || !fs.existsSync(cli) || !fs.existsSync(socket) || !fs.existsSync(shopPlugin)) {
         console.log("SKIP STANDING: the steps of a payment under a standing permission were not run: they need PSIBASE, CHAIN_DIR and SHOP_PLUGIN (see the script)");
     } else {
-        const P = (args, input) => execFileSync(cli, [...args, "-a", "http://psibase.localhost/", "--proxy", `unix:${socket}`], { input, stdio: ["pipe", "pipe", "pipe"] }).toString();
+        const P = (args, input) => execFileSync(cli, [...args, "-a", `http://${process.env.PSIBASE_HOST ?? "psibase.localhost"}/`, "--proxy", `unix:${socket}`], { input, stdio: ["pipe", "pipe", "pipe"] }).toString();
         const SHOP_N = accountNumber(SHOP);
         const chain = (await (await context.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
         // The host's record of standing permissions, read (and one record removed) in a page of the supervisor's origin.
