@@ -107,6 +107,9 @@ namespace psibase
       internal::receiver = receiver;
 
       RecursionGuard<Service> g;
+      // Declared before the service object: the handles proxyKvOpen keeps
+      // are closed after everything the action constructed is gone.
+      ProxyKvOpenScope kvOpenScope;
 
       auto makeService = [&]()
       {

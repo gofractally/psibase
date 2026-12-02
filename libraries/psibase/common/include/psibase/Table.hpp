@@ -489,7 +489,29 @@ namespace psibase
       using type = flatten_key_t<typename psio::reflect<T>::member_types>;
    };
 
+   /// Opens a database through the `db` / `x-db` service, which checks that
+   /// the calling service may open `prefix` in `mode`.
+   ///
+   /// The caller owns the handle it gets. In a service, while an action is
+   /// being dispatched ([ProxyKvOpenScope]), the handle the `db` service
+   /// granted is kept and a later open of the same (db, prefix, mode) is
+   /// answered with a handle derived from it (`kvOpenAt` with an empty
+   /// prefix): one host call in place of a call to another service.
    UniqueKvHandle proxyKvOpen(DbId db, std::span<const char> prefix, KvMode mode);
+
+   /// The start and the end of an action dispatch, for [proxyKvOpen].
+   /// They nest: the same instance of a service is entered again when it
+   /// is called recursively. The handles kept by `proxyKvOpen` are closed
+   /// when the outermost dispatch ends. Outside a dispatch nothing is kept.
+   void proxyKvOpenEnter();
+   void proxyKvOpenLeave();
+
+   struct ProxyKvOpenScope
+   {
+      ProxyKvOpenScope() { proxyKvOpenEnter(); }
+      ProxyKvOpenScope(const ProxyKvOpenScope&) = delete;
+      ~ProxyKvOpenScope() { proxyKvOpenLeave(); }
+   };
 
    /// A primary or secondary index in a Table
    ///
