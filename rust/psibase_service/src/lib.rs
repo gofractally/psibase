@@ -14,14 +14,27 @@ use psibase::{native_raw, services, DbId, KvHandle, KvMode, ServiceWrapper};
 // entries are in use).
 const MAX_KEPT_HANDLES: usize = 16;
 
+// No allocation: the entries are a fixed array in the instance's zeroed
+// memory, each with its prefix in place. A prefix longer than
+// MAX_KEPT_PREFIX is not kept: such an open calls the db service each
+// time, as before. (A table's prefix is the service, the table and at
+// most an index: 11 bytes.)
+const MAX_KEPT_PREFIX: usize = 20;
+
+#[derive(Clone, Copy)]
 struct KeptHandle {
+    handle: native_raw::KvHandle,
     db: u32,
     mode: u8,
-    handle: native_raw::KvHandle,
-    prefix: Vec<u8>,
+    len: u8,
+    prefix: [u8; MAX_KEPT_PREFIX],
 }
 
-static mut KEPT: Vec<KeptHandle> = Vec::new();
+// Zeroed, so it takes no room in the module's data; an entry means
+// something only below KEPT_COUNT.
+static mut KEPT: core::mem::MaybeUninit<[KeptHandle; MAX_KEPT_HANDLES]> =
+    core::mem::MaybeUninit::zeroed();
+static mut KEPT_COUNT: usize = 0;
 static mut KEPT_NEXT: usize = 0;
 // The same instance (one linear memory, one set of native handles) runs
 // every call to a service within a transaction context, including a
@@ -52,11 +65,13 @@ pub unsafe fn kv_open_dispatch_enter() {
 pub unsafe fn kv_open_dispatch_leave() {
     DISPATCH_DEPTH = DISPATCH_DEPTH.wrapping_sub(1);
     if DISPATCH_DEPTH == 0 {
-        let kept = &mut *core::ptr::addr_of_mut!(KEPT);
-        for entry in kept.iter() {
-            native_raw::kvClose(entry.handle);
+        let kept = &*(core::ptr::addr_of!(KEPT) as *const [KeptHandle; MAX_KEPT_HANDLES]);
+        let mut i = 0;
+        while i < KEPT_COUNT {
+            native_raw::kvClose(kept[i].handle);
+            i += 1;
         }
-        kept.clear();
+        KEPT_COUNT = 0;
         KEPT_NEXT = 0;
     }
 }
@@ -91,37 +106,50 @@ pub unsafe fn psibase_proxy_kv_open_impl(
         | DbId::Subjective
         | DbId::Session
         | DbId::Temporary => {
-            if DISPATCH_DEPTH == 0 {
+            if DISPATCH_DEPTH == 0 || prefix.len() > MAX_KEPT_PREFIX {
                 open_through_service(db, prefix, mode)
             } else {
-                let kept = &*core::ptr::addr_of!(KEPT);
-                let found = kept
-                    .iter()
-                    .find(|e| e.db == raw_db && e.mode == raw_mode && e.prefix == prefix)
-                    .map(|e| e.handle);
+                let mut found: Option<native_raw::KvHandle> = None;
+                {
+                    let kept = &*(core::ptr::addr_of!(KEPT) as *const [KeptHandle; MAX_KEPT_HANDLES]);
+                    let mut i = 0;
+                    while i < KEPT_COUNT {
+                        let e = &kept[i];
+                        if e.db == raw_db
+                            && e.mode == raw_mode
+                            && e.len as usize == prefix.len()
+                            && e.prefix[..prefix.len()] == *prefix
+                        {
+                            found = Some(e.handle);
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
                 let source = match found {
                     Some(handle) => handle,
                     None => {
                         let handle = open_through_service(db, prefix, mode);
-                        // Not borrowed across the call above: the service
-                        // can be entered again while it waits.
-                        let kept = &mut *core::ptr::addr_of_mut!(KEPT);
-                        let entry = KeptHandle {
-                            db: raw_db,
-                            mode: raw_mode,
-                            handle,
-                            prefix: prefix.to_vec(),
-                        };
-                        if kept.len() < MAX_KEPT_HANDLES {
-                            kept.push(entry);
+                        // Nothing of KEPT is held across the call above:
+                        // the service can be entered again while it
+                        // waits, and that call keeps handles of its own.
+                        let kept = &mut *(core::ptr::addr_of_mut!(KEPT)
+                            as *mut [KeptHandle; MAX_KEPT_HANDLES]);
+                        let pos = if KEPT_COUNT < MAX_KEPT_HANDLES {
+                            KEPT_COUNT += 1;
+                            KEPT_COUNT - 1
                         } else {
                             let pos = KEPT_NEXT;
                             KEPT_NEXT = (pos + 1) % MAX_KEPT_HANDLES;
-                            if let Some(old) = kept.get_mut(pos) {
-                                native_raw::kvClose(old.handle);
-                                *old = entry;
-                            }
-                        }
+                            native_raw::kvClose(kept[pos].handle);
+                            pos
+                        };
+                        let e = &mut kept[pos];
+                        e.handle = handle;
+                        e.db = raw_db;
+                        e.mode = raw_mode;
+                        e.len = prefix.len() as u8;
+                        e.prefix[..prefix.len()].copy_from_slice(prefix);
                         handle
                     }
                 };
