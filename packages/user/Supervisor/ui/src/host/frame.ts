@@ -46,6 +46,7 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { loadGuestSession } from "../guest-session";
 import { accountFor } from "../sign-in/device";
+import type { ConsentStores, HostTransaction } from "./consent";
 import { enteredAs } from "./entered-as";
 import { failure } from "./failure";
 import { serviceFromOrigin } from "./origin";
@@ -64,8 +65,13 @@ export type Legacy = {
      * the store directly looks for that user's token and no other.
      */
     identity(origin: string, user: string): Promise<{ user: string | undefined; token: string | undefined }>;
-    /** One transaction of these actions as `user`, signed by the key store; resolves when the node has it in a block. */
-    submit(origin: string, user: string, actions: { service: string; method: string; data: Uint8Array }[]): Promise<void>;
+    /**
+     * One transaction of these actions as `user`, signed by the key store;
+     * resolves when the node has it in a block. With the broker's words on
+     * it (`under`, `fuel`, `confirm`): whoever signs makes THE CHECK
+     * (consent.ts) itself, on what it is about to sign.
+     */
+    submit(origin: string, user: string, transaction: HostTransaction): Promise<void>;
 };
 
 type Page = {
@@ -114,23 +120,51 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // frame, which has one page: the one at `origin`.
         if (![...pages.values()].some((p) => p.channel === request.channel && p.origin === origin))
             throw new Error(failure("host", "the page that asked for this is not this frame's"));
-        if (request.confirm)
-            // What crosses apps is confirmed by the user on the
-            // supervisor's own surface, which this host does not have
-            // yet. Unconfirmed is not sent.
-            throw new Error(failure("declined", "this needs your confirmation, which this client cannot ask for yet"));
-        // The broker wrote each action's service as the plugin's own that
-        // added it, and asks for confirmation when a transaction crosses
-        // apps. This is the same rule once more, where the key is reached:
-        // unconfirmed, a page gets its own app's actions signed and no
-        // other's.
+        // THE CHECK (consent.ts) once more, where the key is reached: on
+        // the transaction's packed bytes, with the page's app read from
+        // the origin the browser gave for the page, and this origin's own
+        // stores (the key store's record of who is entered where, the
+        // host's record of standing permissions in IndexedDB).
         const app = serviceFromOrigin(origin);
-        const foreign = request.actions.find((a) => a.service !== app);
-        if (!app || foreign)
-            throw new Error(failure("host", `a transaction of ${foreign?.service ?? "another app"} is not signed for a page of ${app ?? "this origin"} unasked`));
-        await legacy.submit(origin, user, request.actions);
+        if (!app) throw new Error(failure("host", "the page that asked is not an app's"));
+        const transaction: HostTransaction = {
+            actions: request.actions,
+            confirm: request.confirm,
+            under: request.under,
+            fuel: request.fuel,
+            opener: request.app,
+        };
+        // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
+        const { checkSubmit } = await import("./consent");
+        await checkSubmit(transaction, app, user, await chainIdPromise, await stores(origin, user));
+        await legacy.submit(origin, user, transaction);
         // The key store does not say the transaction's id.
         return { id: "" };
+    };
+
+    /** The check's stores as a document of this origin has them. */
+    const stores = async (origin: string, user: string): Promise<ConsentStores> => {
+        const [{ idbVouches }, { AUTO_FILL_QUERY, FUEL_APP, autoFillOf }] = await Promise.all([import("./vouches"), import("./consent")]);
+        const page = serviceFromOrigin(origin);
+        return {
+            enteredAs: async (app) => {
+                const read = await sessionOf(app);
+                if (read.ok) return read.session.user ?? undefined;
+                // Where the sealed record cannot be read (WebKit): the page's own app is asked of the
+                // legacy key store; another app's session cannot be established, and is not assumed.
+                return app === page ? (await legacy.identity(origin, user)).user : undefined;
+            },
+            vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
+            autoFill: async (u) => {
+                const { token } = await legacy.identity(origin, user);
+                const answer = await fetch(siblingUrl(null, FUEL_APP, "/graphql"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                    body: AUTO_FILL_QUERY(u),
+                });
+                return answer.ok ? autoFillOf(await answer.text()) : undefined;
+            },
+        };
     };
 
     /** This frame's hello: a guest's token is at hand; a user's is read from the key store only if the host asks. */
