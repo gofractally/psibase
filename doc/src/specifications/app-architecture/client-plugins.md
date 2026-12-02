@@ -164,11 +164,17 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
    where that package's owner is the account that owns `a` (the `packages` service's
    installed packages; the owner by `auth-delg`). The second half matters:
    `packages.postinstall` records what its sender says under the sender's own name, so only
-   the owner of an app speaks for it. The broker has no I/O: the host reads the list
+   the owner of an app speaks for it. And a package's row is of the day it was installed:
+   such an account is allowed only if its owner NOW, read from `auth-delg`, is still `a`'s
+   owner (an account with no owner there is not allowed; at most 32 accounts of a package
+   are read, the rest are not allowed). The broker has no I/O: the host reads the list
    (`Broker::set_allowed_verifiers`; the broker asks for it with the host call `verifiers`
    and the transaction waits) and the broker refuses anything else. With no list, every
    evidence is refused. The chain's key verifiers (`verify-sig`, `verify-k1`, `verify-r1`,
-   `verify-br1`) are refused whatever a package lists.
+   `verify-br1`) are refused whatever a package lists. That list is the `psibase` crate's
+   allowed verifiers of every key type (`KeyType::allowed_verifiers`,
+   `rust/psibase/src/verifier.rs`; a test in `clpsi` holds the two together). A new key
+   type is added to it in the same change as its verifier.
 2. **Only on the app's own transaction, started in its own view.** `submit_with` is the only
    door: a shared transaction (`tx_open` / `tx_add`) carries none, a transaction under a
    standing permission carries none, and a transaction with evidence that would need the
