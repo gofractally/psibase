@@ -13,6 +13,8 @@ doctest = false
 psio = { path = "../../../../external/psio/rust/psio" }
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 exchange-client-api = { path = "api" }
+# The events' records and the claim arithmetic, shared with the service.
+exchange-core = { path = "../core" }
 serde_json = "1"
 
 [profile.release]

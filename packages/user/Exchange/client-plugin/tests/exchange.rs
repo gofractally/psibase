@@ -25,7 +25,9 @@ fn side(levels: &[(u64, u64)], more: bool) -> String {
 /// What the plugin sent, without the runtime's own word to the host that
 /// the plugin's state changed.
 fn sent() -> Vec<Envelope> {
-    broker::sent().into_iter().filter(|e| !(e.to == HOST && e.method == "card_changed")).collect()
+    // (Nor the subscription an opened market starts: the tests of following
+    // a market look for it themselves.)
+    broker::sent().into_iter().filter(|e| !(e.to == HOST && (e.method == "card_changed" || e.method == "subscribe"))).collect()
 }
 
 /// The one read the plugin has out: its request and its query text.
