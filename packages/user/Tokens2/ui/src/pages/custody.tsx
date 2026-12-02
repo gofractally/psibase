@@ -25,6 +25,8 @@ import {
 } from "@/lib/request-link";
 import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 
+import { Avatar } from "@shared/components/avatar";
+import { useProfile } from "@shared/hooks/use-profile";
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -169,6 +171,42 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
               )
             : "0";
 
+    // WHO THE CUSTODIAN IS. The address names it, and an address can name a
+    // look-alike. What the page puts beside the name is what the user can
+    // check and what nobody else can make up for them: the account's name
+    // itself, which is unique, largest and again on the button; and what
+    // that account already holds for them. What the account says of itself
+    // (its profile's name, its picture) is anybody's to choose, so it is
+    // shown smaller, as the account's own claim, never in place of the name.
+    const profile = useProfile(own ? undefined : custodian);
+    const callsItself = profile.data?.profile?.displayName?.trim();
+    // What else it holds for the user, of any token and in any holding.
+    const elsewhere = wallet.heldForMe.filter(
+        (held) =>
+            held.custodian === custodian &&
+            !isZero(held.amount) &&
+            !(
+                held.tokenId === tokenId &&
+                held.kind === kind &&
+                held.tag === ""
+            ),
+    );
+    const alsoHolds = [...new Set(elsewhere.map((held) => held.tokenId))].map(
+        (id) => {
+            const amounts = elsewhere
+                .filter((held) => held.tokenId === id)
+                .map((held) => held.amount);
+            const places = tokenOf(wallet, id)?.precision;
+            const total =
+                places === undefined || amounts.length === 1
+                    ? amounts[0]
+                    : sumAmounts(amounts, places);
+            return `${formatAmount(total)} ${tokenName(id)}`;
+        },
+    );
+    const holdsSomething =
+        alsoHolds.length > 0 || (!!terms && !isZero(terms.held));
+
     const searching =
         (request.token === undefined && named.isPending) ||
         (tokenId !== undefined && !token && looked.isPending);
@@ -253,6 +291,43 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                 className="bg-muted/60 space-y-3 rounded-2xl p-4"
                 data-testid="custody"
             >
+                <div className="flex items-start gap-3">
+                    <Avatar
+                        account={custodian}
+                        className="size-10 border-0 shadow-none"
+                        alt=""
+                    />
+                    <div className="min-w-0">
+                        <div className="text-muted-foreground text-sm">
+                            Held for you by
+                        </div>
+                        <div
+                            className="break-all text-xl font-bold leading-tight tracking-tight"
+                            data-testid="custody-custodian"
+                        >
+                            {custodian}
+                        </div>
+                        {callsItself && callsItself !== custodian && (
+                            <div
+                                className="text-muted-foreground text-xs"
+                                data-testid="custody-calls-itself"
+                            >
+                                calls itself “{callsItself}”
+                            </div>
+                        )}
+                        {alsoHolds.length > 0 && (
+                            <div
+                                className="text-muted-foreground mt-0.5 text-xs"
+                                data-testid="custody-also-holds"
+                            >
+                                It also holds {alsoHolds.slice(0, 3).join(", ")}
+                                {alsoHolds.length > 3 &&
+                                    ` and ${alsoHolds.length - 3} more`}{" "}
+                                for you.
+                            </div>
+                        )}
+                    </div>
+                </div>
                 <div className="flex items-center gap-3">
                     {tokenId !== undefined && (
                         <TokenIcon
@@ -262,20 +337,14 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                         />
                     )}
                     <div>
-                        <div className="text-muted-foreground text-sm">
-                            Held for you by{" "}
-                            <b
-                                className="text-foreground"
-                                data-testid="custody-custodian"
-                            >
-                                {custodian}
-                            </b>
-                        </div>
                         <div
                             className="text-2xl font-bold tabular-nums tracking-tight"
                             data-testid="custody-held"
                         >
                             {terms ? formatAmount(terms.held) : "…"} {name}
+                        </div>
+                        <div className="text-muted-foreground text-xs">
+                            is held there for you now
                         </div>
                     </div>
                 </div>
@@ -311,6 +380,21 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                     {problem}
                 </p>
             )}
+
+            {way === "deposit" &&
+                problem === null &&
+                terms?.takesDeposits &&
+                !holdsSomething &&
+                moved === undefined && (
+                    <p
+                        className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[13px] text-amber-700 dark:text-amber-300"
+                        data-testid="custody-caution"
+                    >
+                        {custodian} holds nothing for you now. Anyone can make
+                        an account and call it anything: read its name letter by
+                        letter before you deposit.
+                    </p>
+                )}
 
             {!isZero(waiting) && moved === undefined && (
                 <p className="text-sm" data-testid="custody-waiting">
@@ -427,13 +511,18 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                         {problem === null && (
                             <Button
                                 type="submit"
-                                className="flex-1 rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
+                                // The custodian's name is on the button: the
+                                // last thing read before pressing it. A long
+                                // name wraps rather than being cut.
+                                className="h-auto min-h-9 flex-1 whitespace-normal break-words rounded-xl bg-indigo-500 py-2 text-white hover:bg-indigo-500/90"
                                 disabled={!ready || pending}
                             >
                                 {words.title}
                                 {ready && normalized !== null
                                     ? ` ${formatAmount(normalized)} ${name}`
-                                    : ""}
+                                    : ""}{" "}
+                                {way === "deposit" ? "with" : "from"}{" "}
+                                {custodian}
                             </Button>
                         )}
                         {request.returnTo ? (
