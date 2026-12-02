@@ -1,0 +1,452 @@
+// The HOST of client plugins in a browser: what rust/clpsi/src/driver.rs is
+// in a terminal. One `ClientHost` is ONE USER on one network: one broker
+// (`supervisor.wasm`), one start of each app's `/client-plugin.wasm`, one
+// event socket. Another account is another host; nothing is carried over.
+//
+// It has no policy of its own. Every message between a page, a plugin and
+// another plugin goes through the broker, which decides. What is here is
+// what the broker tells the host to do for a plugin (`hostCalls`):
+//
+//   query            the plugin's own service, over HTTP, as the user
+//   subscribe        the same query on the event socket: its answer at a
+//                    block, then that service's events from the next block
+//   submit           a transaction, handed to whoever holds the user's key
+//                    (`deps.submit`): the host never sees a key
+//   table_*          the plugin's persistent tables (tables.ts)
+//   sleep, present, dismiss, ask
+//
+// and carrying what comes out for a page (`outside`) to the pages of that
+// app. It runs wherever its `deps` can be given: in the supervisor's frame,
+// in a SharedWorker, under a test. It touches no `window`, no storage and no
+// credential except the token it is given to send to the node.
+//
+// RULES
+//   - A page reaches its own app's plugin and no other: a channel is made
+//     for an app, and the broker is called as that app's view.
+//   - The token goes to the node (the socket's first message, a query's
+//     header) and nowhere else; no page and no plugin is given it.
+//   - Nothing is shown from a transaction's trial run: `submit` answers when
+//     the transaction was applied, and state changes only by what the node
+//     says of a block (a query's answer at a block, a block's events).
+//   - Nothing here blocks: a plugin never waits inside a call, the host
+//     never makes a synchronous request.
+import { Broker, type HostCall, type Outcome } from "./broker";
+import { type EventSocket, type EventSocketDeps, type SocketState, createEventSocket, failure } from "./events";
+import type { Page, TableStore, Write } from "./tables";
+import { compilePlugin, startPlugin } from "./wasm-module";
+
+// What a page is told. (The same shapes as common-lib's client-plugin.ts.)
+export type HostStatus = "starting" | "live" | "stale" | "not live";
+export type HostState = { status: HostStatus; reason: string; user: string; service: string; session: number };
+export type HostErrorCode = "bad-arguments" | "no-method" | "timeout" | "session-ended" | "unavailable";
+export type Payload =
+    | { kind: "state"; state: HostState }
+    | { kind: "reply"; id: number; ok: true; json: string }
+    | { kind: "reply"; id: number; ok: false; source: "plugin" | "host"; code?: HostErrorCode; message: string }
+    | { kind: "event"; session: number; name: string; json: string }
+    /** The app's plugin asks for its view on `route`, for the request `request`. */
+    | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string };
+
+/** One page (or anything that stands for one) of `app`. */
+export type Channel = { app: string; send(payload: Payload): void };
+
+export type TxAction = { service: string; method: string; /** packed arguments, hex */ data: string };
+export type SubmitRequest = {
+    actions: TxAction[];
+    /** The user is asked first (the broker's decision). */
+    confirm: boolean;
+    /** The plugin that submits, and the app whose view started it. */
+    app: string;
+    origin: string;
+};
+
+export type HostDeps = {
+    /** "": nobody is signed in; plugins then answer what is public. */
+    user: string;
+    /** The chain's id, hex. */
+    chain: string;
+    token: string | undefined;
+    /** Numbers this host among those a page may have talked to. */
+    session: number;
+    broker: WebAssembly.Module;
+    /** The app's `/client-plugin.wasm`; nothing if it has none. */
+    loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
+    /** POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text. */
+    query(app: string, contentType: string, body: Uint8Array): Promise<Uint8Array>;
+    /** Signs and pushes; resolves when APPLIED with the transaction's id. Rejects with a failure's text. */
+    submit(request: SubmitRequest): Promise<{ id: string }>;
+    socket: Omit<EventSocketDeps, "token" | "setTimeout">;
+    tables: TableStore;
+    now(): number;
+    setTimeout(run: () => void, ms: number): unknown;
+    clearTimeout(handle: unknown): void;
+    log(line: string): void;
+};
+
+const HEAD = "application/x-psibase-head";
+const GRAPHQL = "application/graphql";
+
+export const toHex = (bytes: Uint8Array) => {
+    let out = "";
+    for (const b of bytes) out += (b < 16 ? "0" : "") + b.toString(16);
+    return out;
+};
+export const fromHex = (hex: string) => {
+    const out = new Uint8Array(hex.length >> 1);
+    for (let i = 0; i < out.length; ++i) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+    return out;
+};
+
+type Sub = { call: number; app: string; answered: number | undefined; head: boolean };
+type Open = { channel: Channel; id: number };
+
+export class ClientHost {
+    private broker: Broker | undefined;
+    private starting: Promise<void> | undefined;
+    private plugins = new Map<string, Promise<boolean>>();
+    private channels = new Set<Channel>();
+    /** A page's open calls, by the broker's request number. */
+    private open = new Map<number, Open>();
+    private subs = new Map<number, Sub>();
+    private nextSub = 0;
+    private socket: EventSocket | undefined;
+    private socketState: SocketState | undefined;
+    private head = 0;
+    private timer: unknown;
+    private timerAt = 0;
+    private ended = false;
+    /** Subscriptions that came to nothing, by app: how many, and when last. */
+    private failedSubs = new Map<string, { count: number; at: number }>();
+    private deps: HostDeps;
+
+    constructor(deps: HostDeps) {
+        this.deps = deps;
+    }
+
+    // ----------------------------------------------------------- pages
+
+    /** A page of `channel.app` is there: its plugin is started if it is not. */
+    attach(channel: Channel) {
+        this.channels.add(channel);
+        channel.send({ kind: "state", state: this.stateFor(channel.app, false) });
+        void this.plugin(channel.app).then((there) => {
+            if (!this.channels.has(channel)) return;
+            if (!there)
+                return channel.send({
+                    kind: "state",
+                    state: { ...this.stateFor(channel.app, false), status: "stale", reason: `${channel.app} has no client plugin` },
+                });
+            this.broker!.listen(channel.app);
+            channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
+        });
+    }
+
+    detach(channel: Channel) {
+        this.channels.delete(channel);
+        for (const [request, open] of this.open) if (open.channel === channel) this.open.delete(request);
+    }
+
+    /** A page calls its own app's plugin. Answered by a `reply` with `id`. */
+    call(channel: Channel, id: number, method: string, args: string) {
+        const fail = (code: HostErrorCode, message: string) =>
+            channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
+        void this.plugin(channel.app).then(
+            (there) => {
+                if (this.ended) return fail("session-ended", "the session ended");
+                if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
+                const outcome = this.broker!.call(channel.app, method, args, this.deps.now());
+                if (outcome.error !== null) {
+                    const none = /no method|has no method|unknown method/i.test(outcome.error);
+                    fail(none ? "no-method" : "bad-arguments", outcome.error);
+                } else this.open.set(outcome.request, { channel, id });
+                this.process(outcome);
+            },
+            (e) => fail("unavailable", String((e as Error)?.message ?? e)),
+        );
+    }
+
+    /** The host is over (another account): what was open is answered so. */
+    end() {
+        this.ended = true;
+        this.socket?.stop();
+        this.deps.clearTimeout(this.timer);
+        for (const { channel, id } of this.open.values())
+            channel.send({ kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
+        this.open.clear();
+        this.channels.clear();
+    }
+
+    // --------------------------------------------------------- plugins
+
+    private start(): Promise<void> {
+        return (this.starting ??= Broker.start(this.deps.broker, this.deps.user, this.deps.chain, (line) =>
+            this.deps.log(`[broker] ${line}`),
+        ).then((broker) => void (this.broker = broker)));
+    }
+
+    /** Starts `app`'s client plugin once. False: the app has none. */
+    plugin(app: string): Promise<boolean> {
+        let started = this.plugins.get(app);
+        if (!started) {
+            started = (async () => {
+                const [, source] = await Promise.all([this.start(), this.deps.loadPlugin(app)]);
+                if (!source) return false;
+                const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
+                const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
+                this.process(this.broker!.addPlugin(app, running, this.deps.now()));
+                return true;
+            })();
+            this.plugins.set(app, started);
+            // A load that failed is tried again by the next page that asks.
+            started.catch(() => this.plugins.delete(app));
+        }
+        return started;
+    }
+
+    // ------------------------------------------------- what comes out
+
+    private stateFor(app: string, loaded: boolean): HostState {
+        const base = { user: this.deps.user, service: app, session: this.deps.session };
+        if (!loaded) return { ...base, status: "starting", reason: "" };
+        const s = this.socketState;
+        if (!s || s.status === "live") return { ...base, status: "live", reason: "" };
+        if (s.status === "connecting") return { ...base, status: "starting", reason: "" };
+        return { ...base, status: s.status, reason: s.reason };
+    }
+
+    private process(outcome: Outcome) {
+        for (const line of outcome.log) this.deps.log(`[broker] ${line}`);
+        for (const message of outcome.outside) {
+            const app = message.to.split("/")[0];
+            if (message.inReplyTo !== null) {
+                const asked = this.open.get(message.inReplyTo);
+                if (!asked) continue;
+                this.open.delete(message.inReplyTo);
+                if (message.method === "error") {
+                    let text: string;
+                    try {
+                        text = String(JSON.parse(message.json));
+                    } catch {
+                        text = message.json;
+                    }
+                    const timeout = text === "timeout" || text.startsWith("unknown-outcome");
+                    asked.channel.send({
+                        kind: "reply",
+                        id: asked.id,
+                        ok: false,
+                        source: "plugin",
+                        ...(timeout ? { code: "timeout" as const } : {}),
+                        message: text,
+                    });
+                } else asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: message.json });
+            } else
+                for (const channel of this.channels)
+                    if (channel.app === app)
+                        channel.send({ kind: "event", session: this.deps.session, name: message.method, json: message.json });
+        }
+        for (const call of outcome.hostCalls) this.hostCall(call);
+        if (outcome.nextDeadline) this.wake(outcome.nextDeadline);
+    }
+
+    private wake(at: number) {
+        if (this.timer !== undefined && this.timerAt <= at) return;
+        this.deps.clearTimeout(this.timer);
+        this.timerAt = at;
+        this.timer = this.deps.setTimeout(
+            () => {
+                this.timer = undefined;
+                if (!this.ended) this.process(this.broker!.tick(this.deps.now()));
+            },
+            Math.max(0, at - this.deps.now()) + 1,
+        );
+    }
+
+    // A plugin that asks again the moment it is answered (it should pause
+    // first: `sleep`) would keep this context busy for ever, answer after
+    // answer, with no turn for anything else. Past a burst of answers
+    // without a turn in between, each further one waits for a turn.
+    private burst = 0;
+    private burstReset: unknown;
+    private answer(id: number, method: "ok" | "next" | "error", json: string) {
+        const give = () => {
+            if (!this.ended) this.process(this.broker!.hostReply(id, method, json, this.deps.now()));
+        };
+        if (this.burstReset === undefined)
+            this.burstReset = this.deps.setTimeout(() => {
+                this.burstReset = undefined;
+                this.burst = 0;
+            }, 0);
+        if (++this.burst > 200) this.deps.setTimeout(give, 50);
+        else give();
+    }
+    private reply(id: number, method: "ok" | "next", value: unknown) {
+        this.answer(id, method, JSON.stringify(value));
+    }
+    private fail(id: number, text: string) {
+        this.answer(id, "error", JSON.stringify(text));
+    }
+
+    // ---------------------------------------------- the host's services
+
+    private hostCall(call: HostCall) {
+        const id = call.id;
+        if ((globalThis as any).HOST_TRACE) this.deps.log(`host call ${id} ${call.app} ${call.method} ${call.json.slice(0, 200)}`);
+        let args: any;
+        try {
+            args = JSON.parse(call.json);
+        } catch {
+            return call.notification || this.fail(id, failure("host", `${call.method}: unreadable arguments`));
+        }
+        if (args?.unreadable !== undefined) return call.notification || this.fail(id, failure("host", String(args.unreadable)));
+        const settle = (work: Promise<unknown>) =>
+            work.then(
+                (value) => this.reply(id, "ok", value),
+                (e) => this.fail(id, String((e as Error)?.message ?? e)),
+            );
+        switch (call.method) {
+            case "query":
+                return void settle(
+                    this.deps.query(call.app, args.request.content_type, fromHex(args.request.body)).then(toHex),
+                );
+            case "subscribe":
+                return this.subscribe(call, args.request);
+            case "cancelled": {
+                for (const [sub, entry] of this.subs)
+                    if (entry.call === id) {
+                        this.subs.delete(sub);
+                        if (!entry.head) this.socket?.unsubscribe(sub);
+                    }
+                return;
+            }
+            case "submit":
+                return void settle(
+                    this.deps.submit({ actions: args.actions, confirm: call.confirm, app: call.app, origin: call.origin }),
+                );
+            case "sleep":
+                return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
+            case "table_get":
+                return void settle(this.deps.tables.get(call.app, args.table, args.key));
+            case "table_range":
+                return void settle(this.deps.tables.range(call.app, args.table, args.page as Page));
+            case "table_apply":
+                return void settle(this.deps.tables.apply(call.app, args.writes as Write[]));
+            case "present": {
+                // Only the app's own view can show its request: it is told,
+                // if a page of the app is open. (Bringing it to the front
+                // from another app's page is a navigation: not built.)
+                const pages = [...this.channels].filter((c) => c.app === args.app);
+                for (const channel of pages)
+                    channel.send({
+                        kind: "present",
+                        session: this.deps.session,
+                        route: args.route,
+                        request: args.request,
+                        asker: args.asker,
+                        origin: args.origin,
+                    });
+                if (call.notification) return;
+                return pages.length
+                    ? this.reply(id, "ok", null)
+                    : this.fail(id, failure("host", `no page of ${args.app} is open to decide this`));
+            }
+            case "dismiss":
+                return call.notification || this.reply(id, "ok", null);
+            case "ask":
+                // The host's own question to the user: this host has no
+                // surface of its own to ask on yet, and never asks through
+                // a page. Unanswered is declined.
+                return this.fail(id, failure("declined", "this client cannot ask that question yet"));
+            default:
+                return call.notification || this.fail(id, failure("host", `the host has no service \`${call.method}\``));
+        }
+    }
+
+    private events(): EventSocket {
+        return (this.socket ??= createEventSocket(
+            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout },
+            {
+                state: (state) => {
+                    this.socketState = state;
+                    if (state.status !== "live") this.head = 0;
+                    for (const channel of this.channels)
+                        if (this.plugins.has(channel.app))
+                            channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
+                },
+                head: (block) => {
+                    this.head = block;
+                    // The block moved on for everybody, also for those it held nothing for.
+                    for (const sub of [...this.subs.values()])
+                        if (sub.answered !== undefined && block > sub.answered)
+                            this.reply(sub.call, "next", { block, answer: null, events: [] });
+                },
+                answer: (number, block, status, body) => {
+                    const sub = this.subs.get(number);
+                    if (!sub) return;
+                    if (status !== 200) {
+                        this.subs.delete(number);
+                        this.socket?.unsubscribe(number);
+                        this.subFailed(sub.app);
+                        const text = new TextDecoder().decode(body).slice(0, 200);
+                        return this.fail(sub.call, failure("refused", `the node refused the query (${status}): ${text}`));
+                    }
+                    sub.answered = block;
+                    this.failedSubs.delete(sub.app);
+                    this.reply(sub.call, "next", { block, answer: toHex(body), events: [] });
+                },
+                events: (number, block, bodies) => {
+                    const sub = this.subs.get(number);
+                    if (sub?.answered !== undefined) this.reply(sub.call, "next", { block, answer: null, events: bodies.map(toHex) });
+                },
+                ended: (number, reason) => {
+                    const sub = this.subs.get(number);
+                    if (!sub) return;
+                    this.subs.delete(number);
+                    this.fail(sub.call, reason);
+                },
+            },
+        ));
+    }
+
+    private subFailed(app: string) {
+        const before = this.failedSubs.get(app);
+        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now() });
+    }
+    /** How long before an app whose subscriptions keep failing is asked for again. */
+    private retryAfter(app: string) {
+        const failed = this.failedSubs.get(app);
+        if (!failed) return 0;
+        const wait = Math.min(60_000, 1000 * 2 ** Math.min(failed.count, 6));
+        return Math.max(0, wait - (this.deps.now() - failed.at));
+    }
+
+    private subscribe(call: HostCall, request: { content_type: string; body: string }) {
+        const sub = ++this.nextSub;
+        if (request.content_type === HEAD) {
+            // The chain's head, which is on the socket for everybody:
+            // nothing is asked of the node for it.
+            this.events().start();
+            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true });
+            return this.reply(call.id, "next", { block: this.head, answer: "", events: [] });
+        }
+        if (!this.deps.user) {
+            // The node tells a guest of blocks only, and closes the socket
+            // of one that asks a service's query. So it is not sent.
+            this.subFailed(call.app);
+            return void this.deps.setTimeout(
+                () => this.fail(call.id, failure("not-signed-in", "sign in to follow this live: the network tells a guest of blocks only")),
+                Math.max(1000, this.retryAfter(call.app)),
+            );
+        }
+        if (request.content_type !== GRAPHQL)
+            return this.fail(call.id, failure("host", `the event socket does not carry ${request.content_type} yet`));
+        const query = new TextDecoder().decode(fromHex(request.body));
+        const send = () => {
+            if (this.ended) return;
+            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false });
+            this.events().subscribe(sub, call.app, query);
+        };
+        const wait = this.retryAfter(call.app);
+        if (wait) this.deps.setTimeout(send, wait);
+        else send();
+    }
+}

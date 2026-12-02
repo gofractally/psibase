@@ -1,0 +1,158 @@
+// `supervisor.wasm`, driven: the broker of rust/psibase_broker, the SAME
+// policy code a terminal client links natively. Who may talk to whom, the
+// origin of a chain of requests, timeouts, transactions across plugins and
+// when the user is asked are decided in there and nowhere in this
+// directory. What is left here is mechanics: copy bytes in, read the outcome.
+//
+// One instance is one broker: one user on one network. Another account is
+// another instance (rust/psibase_broker/src/wasm.rs has the whole interface).
+import type { PluginModule } from "./wasm-module";
+
+/** Something the host must do for a plugin. `json` is the arguments by name. */
+export type HostCall = {
+    id: number;
+    /** The module that asked (`tokens2`). */
+    from: string;
+    /** The app that module belongs to. */
+    app: string;
+    /** The app whose view started the chain of requests this belongs to. */
+    origin: string;
+    method: string;
+    json: string;
+    /** Nothing is to be answered. */
+    notification: boolean;
+    /** `submit` only: the user is asked first. */
+    confirm: boolean;
+};
+
+/** What goes to a page: a reply (`inReplyTo`) or an event. */
+export type Outside = {
+    /** `tokens2/view`. */
+    to: string;
+    from: string;
+    inReplyTo: number | null;
+    /** A reply: "ok" or "error". An event: its name. */
+    method: string;
+    json: string;
+};
+
+export type Outcome = {
+    /** The call itself could not be made (bad arguments, ...). */
+    error: string | null;
+    request: number;
+    hostCalls: HostCall[];
+    outside: Outside[];
+    log: string[];
+    /** When `tick` is next needed (ms, the host's clock); 0: never. */
+    nextDeadline: number;
+};
+
+type Exports = {
+    memory: WebAssembly.Memory;
+    alloc(len: number): number;
+    sent(ptr: number, len: number): void;
+    start(user: number, userLen: number, chain: number, chainLen: number): void;
+    add_plugin(app: number, appLen: number, member: number, schema: number, schemaLen: number, now: bigint): bigint;
+    listen(app: number, appLen: number): void;
+    call(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
+    host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
+    tick(now: bigint, pausedMs: bigint): bigint;
+};
+
+export class Broker {
+    private encoder = new TextEncoder();
+    private decoder = new TextDecoder();
+    private exports: Exports;
+    private members: PluginModule[];
+
+    private constructor(exports: Exports, members: PluginModule[]) {
+        this.exports = exports;
+        this.members = members;
+    }
+
+    /** One broker for `user` (""; nobody) on the chain `chain` (its id, hex). */
+    static async start(
+        module: WebAssembly.Module,
+        user: string,
+        chain: string,
+        log: (line: string) => void,
+    ): Promise<Broker> {
+        const members: PluginModule[] = [];
+        let exports!: Exports;
+        const bytes = (ptr: number, len: number) =>
+            new Uint8Array(exports.memory.buffer).slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
+        const instance = await WebAssembly.instantiate(module, {
+            host: {
+                // Deliver to the module numbered `member`; each envelope it
+                // sends meanwhile is handed back through `sent`.
+                deliver: (member: number, ptr: number, len: number): number => {
+                    const target = members[member];
+                    if (!target) return 1;
+                    const { sent, trapped } = target.deliver(bytes(ptr, len));
+                    for (const envelope of sent) {
+                        const at = exports.alloc(envelope.length);
+                        new Uint8Array(exports.memory.buffer).set(envelope, at);
+                        exports.sent(at, envelope.length);
+                    }
+                    return trapped ? 1 : 0;
+                },
+                log: (ptr: number, len: number) => log(new TextDecoder().decode(bytes(ptr, len))),
+            },
+        });
+        exports = instance.exports as unknown as Exports;
+        const broker = new Broker(exports, members);
+        const [u, ul] = broker.put(user);
+        const [c, cl] = broker.put(chain);
+        exports.start(u, ul, c, cl);
+        return broker;
+    }
+
+    private put(value: string | Uint8Array): [number, number] {
+        const bytes = typeof value === "string" ? this.encoder.encode(value) : value;
+        const ptr = this.exports.alloc(bytes.length);
+        new Uint8Array(this.exports.memory.buffer).set(bytes, ptr);
+        return [ptr, bytes.length];
+    }
+
+    private outcome(out: bigint): Outcome {
+        const ptr = Number(out >> 32n);
+        const len = Number(out & 0xffff_ffffn);
+        const text = this.decoder.decode(new Uint8Array(this.exports.memory.buffer).subarray(ptr, ptr + len));
+        return JSON.parse(text) as Outcome;
+    }
+
+    /** `app`'s client plugin was started as `module`: it is delivered its login. */
+    addPlugin(app: string, module: PluginModule, now: number): Outcome {
+        const schema = module.schema();
+        const member = this.members.push(module) - 1;
+        const [a, al] = this.put(app);
+        const [s, sl] = this.put(schema);
+        return this.outcome(this.exports.add_plugin(a, al, member, s, sl, BigInt(Math.floor(now))));
+    }
+
+    /** A view of `app` is attached: its plugin's events come out. */
+    listen(app: string) {
+        const [a, al] = this.put(app);
+        this.exports.listen(a, al);
+    }
+
+    /** A view of `app` calls its own app's plugin. `request` numbers its reply. */
+    call(app: string, method: string, json: string, now: number): Outcome {
+        const [a, al] = this.put(app);
+        const [m, ml] = this.put(method);
+        const [j, jl] = this.put(json);
+        return this.outcome(this.exports.call(a, al, m, ml, j, jl, BigInt(Math.floor(now))));
+    }
+
+    /** The answer to a host call: `method` is "ok", "error" (json: a string) or "next". */
+    hostReply(id: number, method: "ok" | "error" | "next", json: string, now: number): Outcome {
+        const [m, ml] = this.put(method);
+        const [j, jl] = this.put(json);
+        return this.outcome(this.exports.host_reply(BigInt(id), m, ml, j, jl, BigInt(Math.floor(now))));
+    }
+
+    /** Time passed: requests whose time is up fail. */
+    tick(now: number, pausedMs = 0): Outcome {
+        return this.outcome(this.exports.tick(BigInt(Math.floor(now)), BigInt(Math.floor(pausedMs))));
+    }
+}
