@@ -925,8 +925,9 @@ plugin first.
 
 ## The terminal's host is a process of its own
 
-(Decided; NOT built. What is built toward it is the user's lock and the notice when a
-home's session changes: see "What is built".)
+(Decided. STAGE 1 IS BUILT: the process, and one terminal attached to it; see "What is
+built" for exactly what, and for the one place the built thing departs from this text: the
+socket's path.)
 
 The broker is a process of its own, as the vault is: `clpsi broker serve`, one per (home,
 chain, user). It is started on demand by the first clpsi that finds none; it takes the
@@ -1296,9 +1297,39 @@ Known shortcuts and gaps in the prototype:
   last key the plugin's view holds of it (its reach), one query a call. Its table of owned tokens
   is read again on a token's change, a movement and the user's own commands, not on a change
   of owner made elsewhere.
-- Two `clpsi` of one user are two brokers; they share only the plugins' persistent tables
-  (a file, written whole under a lock). One broker per user that others attach to is not built. What is built
-  toward it (step A): the first attended `clpsi` of a user on a home holds that user's
+- **The terminal's host as a process of its own, stage 1** (`rust/clpsi/src/brokerd.rs`;
+  `wallet_test.py` C19 and the whole wallet run through it). A signed-in user's `clpsi open`
+  (also `--headless`) is a terminal of `clpsi broker serve`, started on demand: the terminal
+  sends `hello`, `key`, `mouse`, `resize`, `bye` and is sent `frame`, `notice`, `ended`
+  (pssz records behind a 4-byte length; a frame says how many of the terminal's records it
+  answers, so a script's screen is never the one before its key). The process holds the
+  user's lock, checks the peer's uid before it reads anything, stays for a grace (3 s) after
+  its terminal has gone, and ends at once when its session is over (signed out, signed in as
+  another). *The socket is not beside the lock:* a socket's path is bounded (104 bytes on
+  macOS), and `<home>/<chain id>/<user>/broker.sock` does not fit; it is
+  `<home>/broker/<digest of chain and user>.sock`, in a directory of its own (0700; the
+  socket 0600). *Settings:* a terminal's hello names what it would start a process with (the
+  node, `--dev`, the `CLPSI_*` variables, who is signed in, the session's token as a digest);
+  a process started with something else ends if no terminal is attached (a new one starts)
+  and otherwise refuses in words that name the setting. *The passphrase* a terminal's
+  process was given (`$CLPSI_PASSPHRASE`) is in its hello only when the directory and the
+  socket are the user's alone, is held for that connection's questions and dropped with it;
+  otherwise the key counts as locked for that terminal. A guest's session and `--private`
+  (`$CLPSI_PRIVATE`) run a broker in the terminal's own process. If the process ends under a
+  terminal, the terminal says so on the whole screen and starts another on Enter. A
+  terminal waits for a process it started by listening for the line the process writes
+  when its socket is bound (at most 30 s), and for a lock to be let go of by waiting for the
+  lock (at most 2 s): nothing is tried again on a timer.
+  *What a plugin keeps in memory now outlives a terminal* (it lasts as long as the process:
+  "declined, not again in this session" holds for the next terminal within the grace).
+  NOT built (stages 2 to 4): a second terminal attached (today it runs a broker of its own,
+  as below), views per terminal outside the broker, `clpsi call` and `session` attached, a
+  host question routed to the terminal whose input caused it, and the tests with several
+  processes. A connection from another uid is refused by one comparison that a unit test
+  holds; no test makes such a connection (it needs a second account on the machine).
+- Two `clpsi` of one user AT ONCE are still two brokers; they share only the plugins' persistent tables
+  (a file, written whole under a lock). What was built
+  toward one broker per user before stage 1 (step A): the first attended `clpsi` of a user on a home holds that user's
   lock (`<home>/<chain>/<user>/broker.lock`, held while its session lasts; `clpsi call`
   and `clpsi session` take none); a second says on its title bar that it is a second,
   separate view (a broker and plugin instances of its own: what one writes to a

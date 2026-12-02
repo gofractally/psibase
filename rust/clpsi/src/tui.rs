@@ -23,6 +23,87 @@ pub enum Outcome {
     /// Another process changed who is signed in on this home (the words
     /// say what happened): this session ends, the next is the home's.
     Follow(String),
+    /// The broker process this terminal was attached to is gone, or did
+    /// not take it (the words say which): the terminal may start another.
+    Lost(String),
+}
+
+/// Where a terminal's session runs: in this process (a broker of its own:
+/// `--private`, a guest, a second view), or in the user's broker process,
+/// to which this one sends input and from which it gets frames.
+pub enum Seat {
+    Local(App),
+    Remote(crate::brokerd::Remote),
+}
+
+impl Seat {
+    async fn step(&mut self, limit: Duration) -> bool {
+        match self {
+            Seat::Local(app) => app.step(limit).await,
+            Seat::Remote(remote) => remote.step(limit).await,
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        match self {
+            Seat::Local(app) => app.key(key),
+            Seat::Remote(remote) => remote.key(key),
+        }
+    }
+
+    fn mouse(&mut self, kind: &str, x: u16, y: u16) {
+        match self {
+            Seat::Local(app) => app.mouse(kind, x, y),
+            Seat::Remote(remote) => remote.mouse(kind, x, y),
+        }
+    }
+
+    fn resize(&mut self, size: (u16, u16)) {
+        match self {
+            Seat::Local(app) => app.resize(size),
+            Seat::Remote(remote) => remote.resize(size),
+        }
+    }
+
+    fn grid(&self) -> Grid {
+        match self {
+            Seat::Local(app) => app.grid(),
+            Seat::Remote(remote) => remote.grid(),
+        }
+    }
+
+    /// How the session ended, once it has.
+    fn over(&mut self) -> Option<Outcome> {
+        match self {
+            Seat::Local(app) => app.driver.quit.then(|| app.outcome()),
+            Seat::Remote(remote) => remote.outcome(),
+        }
+    }
+
+    /// The user leaves (or a script is at its end): how that ends it.
+    fn leave(&mut self) -> Outcome {
+        match self {
+            Seat::Local(app) => app.outcome(),
+            Seat::Remote(remote) => remote.outcome().unwrap_or_else(|| {
+                remote.bye();
+                Outcome::Quit
+            }),
+        }
+    }
+
+    /// Whether the broker process ended under this terminal.
+    fn lost(&self) -> bool {
+        matches!(self, Seat::Remote(remote) if remote.is_lost())
+    }
+
+    /// Waits until what the user did was acted on. In this process that is
+    /// so when the call returns; a broker process says so with the frame
+    /// it composed after the terminal's last record.
+    async fn acted(&mut self) {
+        if let Seat::Remote(remote) = self {
+            remote.answered(Duration::from_secs(30)).await;
+        }
+    }
 }
 
 /// clpsi on the terminal: the apps that are open (their plugins and views
@@ -207,6 +288,24 @@ impl App {
 
     /// Carries messages, then hears what plugins told their views: a
     /// `notice(text)` from an app that is not in front goes on the frame.
+    /// How this session ended, for whoever started it.
+    pub fn outcome(&mut self) -> Outcome {
+        match (self.driver.followed.take(), self.driver.switch.take()) {
+            (Some(why), _) => Outcome::Follow(why),
+            (None, Some(to)) => Outcome::Switch(to),
+            (None, None) => Outcome::Quit,
+        }
+    }
+
+    /// The terminal has gone and the driver goes on without it (a broker
+    /// process): a presentation it was shown is over, undecided, and what
+    /// was the terminal's in the driver is cleared.
+    pub fn leave(mut self) -> Driver {
+        self.leave_presentation();
+        self.driver.detach();
+        self.driver
+    }
+
     pub fn settle(&mut self) {
         self.driver.settle();
         for message in self.driver.broker.take_outside() {
@@ -232,7 +331,7 @@ impl App {
             }
         }
         if let Some(then) = self.driver.sign_in_request.take() {
-            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then);
+            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then).given(self.driver.passphrase.clone());
             self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
         }
         // The account's key was replaced: said on the frame, and the
@@ -240,7 +339,7 @@ impl App {
         if std::mem::take(&mut self.driver.key_replaced) && self.signin.is_none() && !self.key_replaced_shown {
             self.key_replaced_shown = true;
             self.notice = format!("{}'s key was replaced: sign in again", self.driver.user);
-            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), "").again();
+            let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), "").again().given(self.driver.passphrase.clone());
             self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
         }
         // A module changed on the network. Its plugin was started again by
@@ -830,13 +929,17 @@ impl Drop for Restore {
     }
 }
 
-/// clpsi, full screen, until the user leaves it (or asks to be somebody else).
-pub async fn interactive(driver: Driver, first: Option<&str>, available: Vec<String>, network: &str) -> Result<Outcome> {
+/// The terminal's size, where there is a terminal.
+pub fn terminal_size() -> Result<(u16, u16)> {
     let size = crossterm::terminal::size()?;
     if size.0 == 0 || size.1 == 0 {
         bail!("this is not a terminal: for scripts there are `clpsi call` and `clpsi open --headless`");
     }
-    let mut app = App::start(driver, first, available, network, size)?;
+    Ok(size)
+}
+
+/// clpsi, full screen, until the user leaves it (or asks to be somebody else).
+pub async fn interactive(mut app: Seat) -> Result<Outcome> {
     crossterm::terminal::enable_raw_mode()?;
     let _restore = Restore;
     let mut out = std::io::stdout();
@@ -864,12 +967,8 @@ pub async fn interactive(driver: Driver, first: Option<&str>, available: Vec<Str
 
     let mut shown: Option<Grid> = None;
     loop {
-        if app.driver.quit {
-            return Ok(match (app.driver.followed.take(), app.driver.switch.take()) {
-                (Some(why), _) => Outcome::Follow(why),
-                (None, Some(to)) => Outcome::Switch(to),
-                (None, None) => Outcome::Quit,
-            });
+        if let Some(outcome) = app.over() {
+            return Ok(outcome);
         }
         let grid = app.grid();
         if shown.as_ref() != Some(&grid) {
@@ -880,13 +979,13 @@ pub async fn interactive(driver: Driver, first: Option<&str>, available: Vec<Str
         tokio::select! {
             _ = app.step(Duration::from_millis(250)) => {}
             event = rx.recv() => {
-                let Some(event) = event else { return Ok(Outcome::Quit) };
+                let Some(event) = event else { return Ok(app.leave()) };
                 if terminal_event(&mut app, event) {
-                    return Ok(Outcome::Quit);
+                    return Ok(app.leave());
                 }
                 while let Ok(event) = rx.try_recv() {
                     if terminal_event(&mut app, event) {
-                        return Ok(Outcome::Quit);
+                        return Ok(app.leave());
                     }
                 }
             }
@@ -895,7 +994,7 @@ pub async fn interactive(driver: Driver, first: Option<&str>, available: Vec<Str
 }
 
 /// One event of the terminal. `true`: the user leaves.
-fn terminal_event(app: &mut App, event: ct::Event) -> bool {
+fn terminal_event(app: &mut Seat, event: ct::Event) -> bool {
     match event {
         ct::Event::Key(key) if key.kind != KeyEventKind::Release => {
             // clpsi's own keys: no view sees them.
@@ -923,7 +1022,9 @@ fn terminal_event(app: &mut App, event: ct::Event) -> bool {
 }
 
 /// Lets the session run until nothing has happened for `quiet`, at most `limit`.
-async fn idle(app: &mut App, quiet: Duration, limit: Duration) {
+async fn idle(app: &mut Seat, quiet: Duration, limit: Duration) {
+    // (First whatever the last key caused, where another process acts on it.)
+    app.acted().await;
     let end = Instant::now() + limit;
     while Instant::now() < end {
         if !app.step(quiet).await {
@@ -945,19 +1046,10 @@ async fn idle(app: &mut App, quiet: Duration, limit: Duration) {
 /// dump                             write the screen now
 /// colours                          write where clpsi's reserved colour is
 /// ```
-pub async fn headless(
-    driver: Driver,
-    first: Option<&str>,
-    available: Vec<String>,
-    network: &str,
-    size: (u16, u16),
-    script: &str,
-) -> Result<Outcome> {
-    // Nobody is at this screen: no browser is opened for a sign-in.
-    std::env::set_var("CLPSI_NO_BROWSER", "1");
-    let mut app = App::start(driver, first, available, network, size)?;
+pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
     let mut out = std::io::stdout();
     idle(&mut app, Duration::from_millis(150), Duration::from_secs(5)).await;
+    let mut ended = None;
     for token in script.split_whitespace() {
         if let Some(ms) = token.strip_prefix("wait:") {
             let end = Instant::now() + Duration::from_millis(ms.parse()?);
@@ -969,7 +1061,7 @@ pub async fn headless(
             let text = text.replace('_', " ");
             let end = Instant::now() + Duration::from_secs(30);
             while app.grid().to_text().contains(&text) != want {
-                if Instant::now() >= end {
+                if Instant::now() >= end || app.lost() {
                     write!(out, "{}", app.grid().to_text())?;
                     bail!("the screen never {} `{text}`", if want { "showed" } else { "lost" });
                 }
@@ -1004,14 +1096,14 @@ pub async fn headless(
             app.key(Key { code, ctrl, alt: false });
         }
         idle(&mut app, Duration::from_millis(60), Duration::from_secs(2)).await;
-        if app.driver.quit {
+        if let Some(outcome) = app.over() {
+            ended = Some(outcome);
             break;
         }
     }
     write!(out, "{}", app.grid().to_text())?;
-    Ok(match (app.driver.followed.take(), app.driver.switch.take()) {
-        (Some(why), _) => Outcome::Follow(why),
-        (None, Some(to)) => Outcome::Switch(to),
-        (None, None) => Outcome::Quit,
+    Ok(match ended {
+        Some(outcome) => outcome,
+        None => app.leave(),
     })
 }

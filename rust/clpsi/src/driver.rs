@@ -489,6 +489,12 @@ pub struct Driver {
     question_since: Option<Instant>,
     paused_ms: u64,
     pub unattended: Option<Unattended>,
+    /// The passphrase given beforehand for this session's questions about
+    /// a locked key: `$CLPSI_PASSPHRASE` of the process that sits at the
+    /// terminal. In a broker process it is the attached terminal's, from
+    /// its hello, for as long as that connection lasts; it is never
+    /// written and never logged.
+    pub passphrase: Option<String>,
     /// What views said to the screen.
     pub frames: HashMap<String, Frame>,
     pub hints: HashMap<String, String>,
@@ -523,8 +529,7 @@ impl Driver {
     /// user's lock on this home, or learns that another has it; and notes
     /// the home's session, to notice when another process changes it.
     pub fn attend(&mut self) {
-        let session = crate::config::Session::load(&self.home);
-        self.session_seen = Some((session.user, session.token, session.key));
+        self.note_session();
         if self.user.is_empty() {
             return;
         }
@@ -545,6 +550,43 @@ impl Driver {
                 crate::dev_log(&format!("another clpsi of {} has this home's lock: this is a second, separate view", self.user));
             }
         }
+    }
+
+    /// Notes the home's session as it is now, to notice when another
+    /// process changes it ([`Driver::session_moved`]).
+    pub fn note_session(&mut self) {
+        let session = crate::config::Session::load(&self.home);
+        self.session_seen = Some((session.user, session.token, session.key));
+    }
+
+    /// The terminal this driver served has gone (the broker process goes
+    /// on without it): what was the terminal's is over. Its open questions
+    /// are refused, what waited for it to act is dropped, and the driver
+    /// is as before a terminal came. The plugins, their subscriptions and
+    /// their tables stay.
+    pub fn detach(&mut self) {
+        while self.question().is_some() {
+            self.answer(Answer::Dismiss);
+        }
+        for presentation in std::mem::take(&mut self.presentations) {
+            self.broker.end_presentation(&presentation.app, &presentation.request);
+        }
+        self.dismissed.clear();
+        self.frames.clear();
+        self.hints.clear();
+        self.view_done = None;
+        self.open_request = None;
+        self.sign_in_request = None;
+        self.open_apps.clear();
+        self.quit = false;
+        self.switch = None;
+        self.followed = None;
+        self.can_present = false;
+        self.unattended = None;
+        // The terminal's passphrase was its connection's: gone with it.
+        self.passphrase = None;
+        self.at_least = 0;
+        self.settle();
     }
 
     /// Whether another process changed the home's session since this one
@@ -637,6 +679,7 @@ impl Driver {
             question_since: None,
             paused_ms: 0,
             unattended: None,
+            passphrase: std::env::var("CLPSI_PASSPHRASE").ok(),
             frames: HashMap::new(),
             hints: HashMap::new(),
             quit: false,
@@ -1521,7 +1564,7 @@ impl Driver {
             return self.broker.host_fail(id, &failure(kind::HOST, "no key for this account: `clpsi key import`, then `clpsi login`"));
         };
         if !self.vault.is_unlocked(&key) {
-            if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
+            if let Some(passphrase) = self.passphrase.clone() {
                 if let Err(error) = self.vault.unlock(&key, &passphrase) {
                     self.waiting.remove(&id);
                     return self.broker.host_fail(id, &format!("{error:#}"));

@@ -285,12 +285,45 @@ the request the opener was serving.
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.
 
+## The broker process (stage 1 of "the terminal's host is a process of its own")
+
+A signed-in user's `clpsi open` (also `--headless`) is a TERMINAL of that user's broker
+process, `clpsi broker serve`, which it starts if none runs. The process holds the user's
+lock, `<home>/<chain>/<user>/broker.lock`, listens on `<home>/broker/<digest>.sock` (the
+digest is of the chain and the user: a socket's path is bounded at about 100 bytes, and
+a home, a chain id and a name do not fit; the directory 0700, the socket 0600; the
+peer's uid is checked before anything is read), and
+runs the broker, the plugins and the views. The terminal sends keys, pointer presses and
+its size and is sent composed screens; it runs no wasm. When its terminal has gone the
+process stays for a grace (`$CLPSI_BROKER_GRACE_MS`, 3000) and the next terminal finds it
+warm: the same plugin instances, the same subscription at the node.
+`clpsi broker status | stop`.
+
+- A terminal says, in its hello, what it would start a broker process with (the node,
+  `--dev`, the `CLPSI_*` variables, who is signed in). If the process that runs was started
+  with something else: with no terminal attached it ends and a new one starts; with one
+  attached the newcomer is refused in words that name the setting.
+- `$CLPSI_PASSPHRASE` of the terminal's process goes in its hello, is held in the broker
+  process's memory for that connection's questions only, and is gone with the connection.
+  It is sent only where the directory and the socket are the user's alone; otherwise it is
+  not sent and the key counts as locked for that terminal (it is asked).
+- `--private` (or `$CLPSI_PRIVATE` for every clpsi of a script): a broker of the process's own, as before. A guest's session (nobody signed
+  in) is always private. `clpsi call` and `clpsi session` are private too (until stage 3).
+- If the broker process ends under a terminal, the terminal says so on the whole screen and
+  starts another on Enter; `--headless` ends with the sentence.
+- What a plugin keeps only in memory lasts as long as the broker process, so longer than
+  a terminal: a test that needs new plugin instances ends the process first
+  (`clpsi broker stop`; `User.new_session()` in `wallet_test.py`, used twice, each saying why).
+- STAGE 1 hosts one terminal at a time: a second one while it is attached runs a broker of
+  its own (below), as before.
+
 ## Two clpsi of one user on one home
 
-The first `clpsi` somebody sits at (`open`, also `--headless`) holds the user's lock,
-`<home>/<chain>/<user>/broker.lock`, while its session lasts. A second one runs, with a
-broker and plugin instances of its own, and says so on its title bar: `bob (second view:
-separate from the first)`. `clpsi call` and `clpsi session` take no lock.
+The user's lock, `<home>/<chain>/<user>/broker.lock`, is held by the user's broker process
+(or by a `--private` clpsi that found it free). A second attended `clpsi` while a terminal
+is attached runs with a broker and plugin instances of its own, and says so on its title
+bar: `bob (second view: separate from the first)`. `clpsi call` and `clpsi session` take
+no lock.
 
 A home has one session. When another process signs it out, or in (as anybody, or the
 same user again), an attended `clpsi` shows, on the whole screen and in its own colour,

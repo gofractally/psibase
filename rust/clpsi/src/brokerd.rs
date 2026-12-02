@@ -1,0 +1,1012 @@
+//! The terminal's host as a process of its own: `clpsi broker serve`, and
+//! a terminal's side of the channel to it.
+//!
+//! ```text
+//!   clpsi (a terminal) ── unix socket ── clpsi broker serve
+//!   keys, pointer presses, its size      the broker, every plugin instance, the views,
+//!   in; composed frames out; no wasm     the event socket, the vault's client
+//! ```
+//!
+//! One per (home, chain, user): the user's lock
+//! `<home>/<chain>/<user>/broker.lock` settles who it is, and it listens on
+//! `<home>/broker/<digest of chain and user>.sock` (see [`socket_path`] for
+//! why not beside the lock; the directory 0700, the socket 0600, and the
+//! peer's uid checked before anything is read from a connection). It is
+//! started by the first clpsi that finds none and ends when its last
+//! terminal has gone, after a grace (`$CLPSI_BROKER_GRACE_MS`, 3000), so
+//! that a clpsi right after another finds it warm.
+//!
+//! The records are pssz, each behind a 4-byte length: a kind and that
+//! kind's own record. The first from a terminal is `hello`. A terminal
+//! sends only input (`key`, `mouse`, `resize`, `bye`): never an envelope,
+//! and who sent a record is the connection it came on, never a field.
+//!
+//! STAGE 1 (this file as it is): the process hosts ONE terminal at a time,
+//! with today's `tui::App` moved here whole. A second terminal while one
+//! is attached is told `busy` and runs as it did before this file (a
+//! broker of its own: step A's "second view").
+
+use crate::driver::{Driver, Unattended};
+use crate::screen::{Cell, Grid};
+use crate::tui::{App, Outcome};
+use anyhow::{anyhow, bail, Context, Result};
+use psibase_client_plugin::term::Key;
+use psio::{PsszPack, PsszUnpack};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::UnixStream;
+use tokio::sync::mpsc;
+
+/// The protocol's version. It changes only for what an older reader
+/// cannot ignore; otherwise the protocol grows by new kinds of record and
+/// trailing optional members.
+pub const VERSION: u32 = 1;
+
+pub mod kind {
+    // A terminal's.
+    pub const HELLO: &str = "hello";
+    pub const KEY: &str = "key";
+    pub const MOUSE: &str = "mouse";
+    pub const RESIZE: &str = "resize";
+    pub const BYE: &str = "bye";
+    /// Instead of a hello: the process ends (`clpsi broker stop`).
+    pub const STOP: &str = "stop";
+    /// Instead of a hello: whether a process answers (`clpsi broker status`).
+    pub const STATUS: &str = "status";
+    // The broker process's.
+    pub const FRAME: &str = "frame";
+    pub const NOTICE: &str = "notice";
+    pub const ENDED: &str = "ended";
+}
+
+/// How a terminal's time at the broker process ended (`Ended.outcome`).
+pub mod ended {
+    /// The user left.
+    pub const QUIT: &str = "quit";
+    /// The user asked to be somebody else (`account`; none: nobody).
+    pub const SWITCH: &str = "switch";
+    /// The home's session was changed by another process (`why`).
+    pub const FOLLOW: &str = "follow";
+    /// Not taken, in words (`why`): another version, other settings while
+    /// terminals are attached.
+    pub const REFUSED: &str = "refused";
+    /// Not taken: a terminal is attached already (stage 1 hosts one).
+    pub const BUSY: &str = "busy";
+    /// Not taken: this process was started with other settings and has no
+    /// terminal; it ends now, and the newcomer starts one with its own.
+    pub const RESTART: &str = "restart";
+    /// The session could not be started, or the process was stopped (`why`).
+    pub const FAILED: &str = "failed";
+}
+
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
+struct Record {
+    kind: String,
+    body: Vec<u8>,
+}
+
+/// One thing a broker process was started with, by name: the node, an
+/// app's `--dev` directory, a `CLPSI_*` variable, the home's session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Setting {
+    pub name: String,
+    pub value: String,
+}
+
+/// The first record of a terminal.
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
+pub struct Hello {
+    pub version: u32,
+    pub cols: u16,
+    pub rows: u16,
+    /// The app to open at once; none: the home screen.
+    pub app: Option<String>,
+    /// `--yes`: this terminal's transactions are approved without the question.
+    pub yes: bool,
+    /// Nobody is at this screen (a script): no browser is opened for it.
+    pub headless: bool,
+    /// `--at-least-block`.
+    pub at_least: u32,
+    /// What this terminal would start a broker process with.
+    pub settings: Vec<Setting>,
+    /// `$CLPSI_PASSPHRASE` of the terminal's process, for the questions of
+    /// THIS connection only: held in memory while the connection lasts,
+    /// never written, never logged. Sent only over a channel that is the
+    /// user's alone ([`channel_is_private`]); otherwise none, and the key
+    /// counts as locked for this terminal.
+    pub passphrase: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
+struct MouseIn {
+    kind: String,
+    x: u16,
+    y: u16,
+}
+
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
+struct Size {
+    cols: u16,
+    rows: u16,
+}
+
+/// The whole screen, composed. `cells`: 14 bytes a cell (the character,
+/// foreground, background as u32, the style as u16; little-endian).
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
+struct FrameOut {
+    cols: u16,
+    rows: u16,
+    cells: Vec<u8>,
+    cursor: bool,
+    cursor_x: u16,
+    cursor_y: u16,
+    /// How many of this terminal's input records were handled before this
+    /// frame was composed: a script waits for the frame that answers its
+    /// last key, so what it writes is never the screen before the key.
+    input: u64,
+}
+
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
+struct Ended {
+    outcome: String,
+    why: String,
+    account: Option<String>,
+    /// The app to open in the session that follows a sign-in.
+    then: Option<String>,
+}
+
+fn frame_of(grid: &Grid, input: u64) -> FrameOut {
+    let mut cells = Vec::with_capacity(grid.cells.len() * 14);
+    for cell in &grid.cells {
+        cells.extend_from_slice(&(cell.ch as u32).to_le_bytes());
+        cells.extend_from_slice(&cell.fg.to_le_bytes());
+        cells.extend_from_slice(&cell.bg.to_le_bytes());
+        cells.extend_from_slice(&cell.style.to_le_bytes());
+    }
+    let (cursor_x, cursor_y) = grid.cursor.unwrap_or_default();
+    FrameOut { cols: grid.cols, rows: grid.rows, cells, cursor: grid.cursor.is_some(), cursor_x, cursor_y, input }
+}
+
+fn grid_of(frame: &FrameOut) -> Option<Grid> {
+    if frame.cells.len() != frame.cols as usize * frame.rows as usize * 14 {
+        return None;
+    }
+    let word = |bytes: &[u8]| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let cells = frame
+        .cells
+        .chunks_exact(14)
+        .map(|c| Cell { ch: char::from_u32(word(&c[0..4])).unwrap_or(' '), fg: word(&c[4..8]), bg: word(&c[8..12]), style: u16::from_le_bytes([c[12], c[13]]) })
+        .collect();
+    Some(Grid { cols: frame.cols, rows: frame.rows, cells, cursor: frame.cursor.then_some((frame.cursor_x, frame.cursor_y)) })
+}
+
+fn packed<T: psio::pssz::PsszPack<psio::Pssz>>(kind: &str, body: &T) -> Vec<u8> {
+    let record = psio::to_pssz(&Record { kind: kind.to_string(), body: psio::to_pssz(body) });
+    let mut bytes = (record.len() as u32).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&record);
+    bytes
+}
+
+fn bare(kind: &str) -> Vec<u8> {
+    let record = psio::to_pssz(&Record { kind: kind.to_string(), body: Vec::new() });
+    let mut bytes = (record.len() as u32).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&record);
+    bytes
+}
+
+async fn read_record(stream: &mut OwnedReadHalf) -> Result<Record> {
+    let mut len = [0u8; 4];
+    stream.read_exact(&mut len).await?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > 8 << 20 {
+        bail!("a record too large");
+    }
+    let mut bytes = vec![0u8; len];
+    stream.read_exact(&mut bytes).await?;
+    psio::from_pssz::<Record>(&bytes).map_err(|e| anyhow!("not a record: {e}"))
+}
+
+extern "C" {
+    #[link_name = "getuid"]
+    fn libc_getuid() -> u32;
+}
+
+fn my_uid() -> u32 {
+    unsafe { libc_getuid() }
+}
+
+/// Whether a connection is taken: its peer is the user this process runs as.
+pub fn peer_allowed(peer_uid: Option<u32>, my_uid: u32) -> bool {
+    peer_uid == Some(my_uid)
+}
+
+/// Whether the channel is the user's alone: the directory is theirs and
+/// nobody else can enter it, and the socket is theirs and owner-only. A
+/// passphrase is sent over nothing else.
+pub fn channel_is_private(dir: &Path, socket: &Path, uid: u32) -> bool {
+    let owner_only = |path: &Path, others: u32| std::fs::metadata(path).map_or(false, |m| m.uid() == uid && m.permissions().mode() & others == 0);
+    owner_only(dir, 0o077) && owner_only(socket, 0o177)
+}
+
+/// The first setting two lists differ in, by name.
+pub fn differing(mine: &[Setting], theirs: &[Setting]) -> Option<String> {
+    let value = |list: &[Setting], name: &str| list.iter().find(|s| s.name == name).map(|s| s.value.clone());
+    let mut names: Vec<&String> = mine.iter().chain(theirs).map(|s| &s.name).collect();
+    names.sort();
+    names.dedup();
+    names.into_iter().find(|name| value(mine, name) != value(theirs, name)).cloned()
+}
+
+/// The socket of the broker process whose user's directory is `dir`
+/// (`<home>/<chain>/<user>`): `<home>/broker/<16 hex digits>.sock`, the
+/// digits a digest of the chain and the user. NOT beside the lock: a
+/// socket's path has a small bound (104 bytes on macOS, 108 on Linux), and
+/// a home's path, a chain id of 64 digits and a name do not fit in it.
+/// `<home>/broker` is the user's alone (0700) and holds nothing else.
+pub fn socket_path(dir: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let name = |path: Option<&Path>| path.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (user, chain) = (name(Some(dir)), name(dir.parent()));
+    let digest: String = Sha256::digest(format!("{chain}/{user}").as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let home = dir.parent().and_then(|chain| chain.parent()).unwrap_or(dir);
+    home.join("broker").join(format!("{digest}.sock"))
+}
+
+/// The directory a socket is in.
+fn socket_dir(socket: &Path) -> &Path {
+    socket.parent().unwrap_or(socket)
+}
+
+fn lock_path(dir: &Path) -> PathBuf {
+    dir.join("broker.lock")
+}
+
+// ---------------------------------------------------------------------
+// The broker process
+
+enum In {
+    Record(Record),
+    Gone,
+}
+
+/// The terminal that is attached: today's `App` (which owns the driver
+/// while it lasts), and the way back to its process.
+struct Seat {
+    app: App,
+    connection: u64,
+    out: mpsc::UnboundedSender<Vec<u8>>,
+    shown: Option<Grid>,
+    /// Input records handled, and how many the last frame sent answered.
+    input: u64,
+    answered: Option<u64>,
+}
+
+fn serve_connection(connection: u64, mut read: OwnedReadHalf, mut write: OwnedWriteHalf, inbox: mpsc::UnboundedSender<(u64, In)>) -> mpsc::UnboundedSender<Vec<u8>> {
+    let (out, mut outbox) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        while let Some(bytes) = outbox.recv().await {
+            if write.write_all(&bytes).await.is_err() {
+                break;
+            }
+        }
+        let _ = write.shutdown().await;
+    });
+    tokio::spawn(async move {
+        loop {
+            match read_record(&mut read).await {
+                Ok(record) => {
+                    if inbox.send((connection, In::Record(record))).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    let _ = inbox.send((connection, In::Gone));
+                    break;
+                }
+            }
+        }
+    });
+    out
+}
+
+/// `clpsi broker serve`: the broker process of `driver`'s user. `dir` is
+/// the user's directory on this home; `settings` what this process was
+/// started with; `network` the node's root host, for the frame.
+pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network: String) -> Result<()> {
+    if driver.user.is_empty() {
+        bail!("a broker process is a user's: nobody is signed in on this home");
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    // The user's lock: one broker process, whoever else was started too.
+    let mut lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path(&dir))?;
+    if lock.try_lock().is_err() {
+        return Ok(());
+    }
+    {
+        use std::io::Write;
+        let _ = lock.set_len(0);
+        let _ = writeln!(lock, "{}", std::process::id());
+    }
+    let path = socket_path(&dir);
+    std::fs::create_dir_all(socket_dir(&path))?;
+    std::fs::set_permissions(socket_dir(&path), std::fs::Permissions::from_mode(0o700))?;
+    let _ = std::fs::remove_file(&path);
+    let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let grace = Duration::from_millis(std::env::var("CLPSI_BROKER_GRACE_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(3_000));
+    let me = my_uid();
+    crate::dev_log(&format!("the broker process of {} runs (pid {})", driver.user, std::process::id()));
+    // For whoever started this and listens: the socket is bound. (One
+    // line; nothing else is ever written there.)
+    {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "ready");
+        let _ = out.flush();
+    }
+
+    let (inbox, mut records) = mpsc::unbounded_channel::<(u64, In)>();
+    let mut waiting: Option<Driver> = Some(driver);
+    let mut seat: Option<Seat> = None;
+    let mut alone_since = Instant::now();
+    let mut connections = 0u64;
+    let tick = Duration::from_millis(250);
+
+    enum Event {
+        Tick,
+        Accepted(UnixStream),
+        From(u64, In),
+    }
+    'serve: loop {
+        let event = match (seat.as_mut(), waiting.as_mut()) {
+            (Some(seat), _) => tokio::select! {
+                _ = seat.app.step(tick) => Event::Tick,
+                accepted = listener.accept() => match accepted { Ok((stream, _)) => Event::Accepted(stream), Err(_) => Event::Tick },
+                Some((connection, record)) = records.recv() => Event::From(connection, record),
+            },
+            (None, Some(driver)) => {
+                let left = grace.saturating_sub(alone_since.elapsed());
+                if left.is_zero() {
+                    break 'serve;
+                }
+                tokio::select! {
+                    _ = driver.step(tick.min(left)) => Event::Tick,
+                    accepted = listener.accept() => match accepted { Ok((stream, _)) => Event::Accepted(stream), Err(_) => Event::Tick },
+                    Some((connection, record)) = records.recv() => Event::From(connection, record),
+                }
+            }
+            (None, None) => break 'serve,
+        };
+        match event {
+            Event::Tick => {}
+            Event::Accepted(stream) => {
+                // Who is at the other end, before anything is read from it.
+                let peer = stream.peer_cred().ok().map(|peer| peer.uid());
+                if !peer_allowed(peer, me) {
+                    match peer {
+                        Some(uid) => crate::dev_log(&format!("the broker process: a connection of another user (uid {uid}) was refused")),
+                        None => crate::dev_log("the broker process: a connection whose peer could not be told was not taken"),
+                    }
+                    continue;
+                }
+                let (mut read, mut write) = stream.into_split();
+                let first = tokio::time::timeout(Duration::from_secs(5), read_record(&mut read)).await;
+                let Ok(Ok(first)) = first else { continue };
+                let refuse = |outcome: &str, why: String| packed(kind::ENDED, &Ended { outcome: outcome.to_string(), why, ..Ended::default() });
+                if first.kind == kind::STATUS {
+                    let _ = write.write_all(&bare(kind::STATUS)).await;
+                    continue;
+                }
+                if first.kind == kind::STOP {
+                    if let Some(seat) = seat.take() {
+                        let _ = seat.out.send(refuse(ended::FAILED, "the broker process was stopped (`clpsi broker stop`)".to_string()));
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    let _ = write.write_all(&bare(kind::ENDED)).await;
+                    break 'serve;
+                }
+                let hello = match (first.kind.as_str(), psio::from_pssz::<Hello>(&first.body)) {
+                    (kind::HELLO, Ok(hello)) => hello,
+                    _ => {
+                        let _ = write.write_all(&refuse(ended::REFUSED, "the first record of a terminal is its hello".to_string())).await;
+                        continue;
+                    }
+                };
+                if hello.version != VERSION {
+                    let why = format!("the broker process speaks version {VERSION} of the terminal protocol, this clpsi version {}: end it (`clpsi broker stop`) or use --private", hello.version);
+                    let _ = write.write_all(&refuse(ended::REFUSED, why)).await;
+                    continue;
+                }
+                if let Some(name) = differing(&settings, &hello.settings) {
+                    if seat.is_some() {
+                        let why = format!("the broker process of this user runs with another `{name}`, and a terminal is attached to it: leave that terminal, or use --private");
+                        let _ = write.write_all(&refuse(ended::REFUSED, why)).await;
+                        continue;
+                    }
+                    // Nobody is attached: this process ends, and the
+                    // newcomer starts one with its own settings.
+                    crate::dev_log(&format!("the broker process ends: a terminal came with another `{name}`"));
+                    let _ = write.write_all(&refuse(ended::RESTART, name)).await;
+                    break 'serve;
+                }
+                if seat.is_some() {
+                    let _ = write.write_all(&refuse(ended::BUSY, String::new())).await;
+                    continue;
+                }
+                let Some(mut driver) = waiting.take() else { continue };
+                driver.unattended = hello.yes.then_some(Unattended { approve: true });
+                driver.passphrase = hello.passphrase.clone();
+                driver.at_least = hello.at_least;
+                // (One terminal: what is the process's is this terminal's.)
+                match hello.headless {
+                    true => std::env::set_var("CLPSI_NO_BROWSER", "1"),
+                    false => std::env::remove_var("CLPSI_NO_BROWSER"),
+                }
+                let available: Vec<String> = match &hello.app {
+                    Some(_) => Vec::new(),
+                    None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
+                };
+                connections += 1;
+                match App::start(driver, hello.app.as_deref(), available, &network, (hello.cols, hello.rows)) {
+                    Ok(app) => {
+                        let out = serve_connection(connections, read, write, inbox.clone());
+                        seat = Some(Seat { app, connection: connections, out, shown: None, input: 0, answered: None });
+                    }
+                    Err(error) => {
+                        // The driver went with the session that did not
+                        // start: this process ends, and says why.
+                        let _ = write.write_all(&refuse(ended::FAILED, format!("{error:#}"))).await;
+                        break 'serve;
+                    }
+                }
+            }
+            Event::From(connection, record) => {
+                let Some(current) = seat.as_mut().filter(|seat| seat.connection == connection) else { continue };
+                let mut gone = false;
+                match record {
+                    In::Gone => gone = true,
+                    In::Record(record) => {
+                        match record.kind.as_str() {
+                            kind::KEY => {
+                                if let Ok(key) = psio::from_pssz::<Key>(&record.body) {
+                                    current.app.key(key);
+                                }
+                            }
+                            kind::MOUSE => {
+                                if let Ok(mouse) = psio::from_pssz::<MouseIn>(&record.body) {
+                                    current.app.mouse(&mouse.kind, mouse.x, mouse.y);
+                                }
+                            }
+                            kind::RESIZE => {
+                                if let Ok(size) = psio::from_pssz::<Size>(&record.body) {
+                                    current.app.resize((size.cols, size.rows));
+                                }
+                            }
+                            kind::BYE => gone = true,
+                            // A kind this process does not know: nothing.
+                            _ => {}
+                        }
+                        current.input += 1;
+                    }
+                }
+                if gone {
+                    let seat = seat.take().unwrap();
+                    waiting = Some(seat.app.leave());
+                    alone_since = Instant::now();
+                }
+            }
+        }
+        // What the attached terminal is shown, or how its time here ended.
+        let Some(current) = seat.as_mut() else { continue };
+        if current.app.driver.quit {
+            let seat = seat.take().unwrap();
+            let mut app = seat.app;
+            let outcome = match (app.driver.followed.take(), app.driver.switch.take()) {
+                (Some(why), _) => Ended { outcome: ended::FOLLOW.to_string(), why, ..Ended::default() },
+                (None, Some(account)) => Ended { outcome: ended::SWITCH.to_string(), account, then: crate::signin::take_then(), ..Ended::default() },
+                (None, None) => Ended { outcome: ended::QUIT.to_string(), ..Ended::default() },
+            };
+            let _ = seat.out.send(packed(kind::FRAME, &frame_of(&app.grid(), seat.input)));
+            let _ = seat.out.send(packed(kind::ENDED, &outcome));
+            if outcome.outcome != ended::QUIT {
+                // The home's session is another now: this process was its.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                break 'serve;
+            }
+            waiting = Some(app.leave());
+            alone_since = Instant::now();
+            continue;
+        }
+        let grid = current.app.grid();
+        if current.shown.as_ref() != Some(&grid) || current.answered != Some(current.input) {
+            let _ = current.out.send(packed(kind::FRAME, &frame_of(&grid, current.input)));
+            current.shown = Some(grid);
+            current.answered = Some(current.input);
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    crate::dev_log("the broker process ended");
+    drop(lock);
+    Ok(())
+}
+
+/// `clpsi broker stop`. True if a process was there to be told.
+pub async fn stop(dir: &Path) -> bool {
+    let Ok(stream) = UnixStream::connect(socket_path(dir)).await else { return false };
+    let (mut read, mut write) = stream.into_split();
+    if write.write_all(&bare(kind::STOP)).await.is_err() {
+        return false;
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), read_record(&mut read)).await;
+    true
+}
+
+pub async fn is_running(dir: &Path) -> bool {
+    let Ok(stream) = UnixStream::connect(socket_path(dir)).await else { return false };
+    let (mut read, mut write) = stream.into_split();
+    if write.write_all(&bare(kind::STATUS)).await.is_err() {
+        return false;
+    }
+    matches!(tokio::time::timeout(Duration::from_secs(5), read_record(&mut read)).await, Ok(Ok(_)))
+}
+
+// ---------------------------------------------------------------------
+// A terminal's side
+
+/// A terminal attached to the broker process: what it was last shown, and
+/// the way to say what the user does.
+pub struct Remote {
+    out: mpsc::UnboundedSender<Vec<u8>>,
+    records: mpsc::UnboundedReceiver<In>,
+    grid: Grid,
+    sent: u64,
+    answered: u64,
+    outcome: Option<Outcome>,
+    /// The broker process ended under this terminal: since when its notice
+    /// is shown.
+    lost: Option<Instant>,
+}
+
+/// What came of trying to attach.
+pub enum Attach {
+    Attached(Remote),
+    /// No broker process can take this terminal now (another holds the
+    /// user's lock without one, or one terminal is attached already): it
+    /// runs a broker of its own.
+    Private,
+}
+
+/// Attaches to the user's broker process, starting one (`start`) where
+/// none runs. `hello.passphrase` is sent only if the channel is the
+/// user's alone.
+pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::process::Child>) -> Result<Attach> {
+    let path = socket_path(dir);
+    for _ in 0..3 {
+        let stream = match UnixStream::connect(&path).await {
+            Ok(stream) => stream,
+            Err(_) => {
+                // None answers. If the user's lock is held all the same, a
+                // broker process is in the moment between its lock and its
+                // socket (starting or ending), or a clpsi with a broker of
+                // its own has it (`--private`). Which, the lock says: this
+                // waits FOR THE LOCK, a bounded time (`LOCK_WAIT`), and a
+                // lock that is not let go of is a private clpsi's.
+                if lock_is_held(dir) && !lock_let_go(dir).await {
+                    match UnixStream::connect(&path).await {
+                        Ok(stream) => stream,
+                        Err(_) => return Ok(Attach::Private),
+                    }
+                } else {
+                    // Started, and waited for by listening to it: the
+                    // process writes one line when its socket is bound, or
+                    // ends without one (another has the lock). Nothing is
+                    // tried again on a timer; the wait is bounded (`START_WAIT`).
+                    let mut child = start()?;
+                    let said = child.stdout.take();
+                    let (told, ready) = tokio::sync::oneshot::channel();
+                    std::thread::spawn(move || {
+                        use std::io::BufRead;
+                        let mut line = String::new();
+                        said.map(|out| std::io::BufReader::new(out).read_line(&mut line));
+                        let _ = told.send(line);
+                    });
+                    if tokio::time::timeout(START_WAIT, ready).await.is_err() {
+                        bail!("the broker process did not start within {} s (`--private` runs without one)", START_WAIT.as_secs());
+                    }
+                    match UnixStream::connect(&path).await {
+                        Ok(stream) => stream,
+                        // It ended without a socket: another took the lock
+                        // at the same moment, or holds it for itself. Once more.
+                        Err(_) => continue,
+                    }
+                }
+            }
+        };
+        let mut hello = hello.clone();
+        if hello.passphrase.is_some() && !channel_is_private(socket_dir(&path), &path, my_uid()) {
+            crate::dev_log("the channel to the broker process is not the user's alone: the passphrase is not sent, and the key counts as locked here");
+            hello.passphrase = None;
+        }
+        let (mut read, mut write) = stream.into_split();
+        write.write_all(&packed(kind::HELLO, &hello)).await.context("the broker process")?;
+        let first = tokio::time::timeout(Duration::from_secs(60), read_record(&mut read)).await.map_err(|_| anyhow!("the broker process does not answer"))?;
+        let Ok(first) = first else {
+            // It ended as this terminal came (its grace was over): once
+            // more, when it has let go of the lock.
+            lock_let_go(dir).await;
+            continue;
+        };
+        match first.kind.as_str() {
+            kind::FRAME => {
+                let frame = psio::from_pssz::<FrameOut>(&first.body).map_err(|e| anyhow!("the broker process's frame: {e}"))?;
+                let grid = grid_of(&frame).ok_or_else(|| anyhow!("the broker process's frame is not a screen"))?;
+                let (inbox, records) = mpsc::unbounded_channel();
+                let (out, mut outbox) = mpsc::unbounded_channel::<Vec<u8>>();
+                tokio::spawn(async move {
+                    while let Some(bytes) = outbox.recv().await {
+                        if write.write_all(&bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    loop {
+                        match read_record(&mut read).await {
+                            Ok(record) => {
+                                if inbox.send(In::Record(record)).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                let _ = inbox.send(In::Gone);
+                                break;
+                            }
+                        }
+                    }
+                });
+                return Ok(Attach::Attached(Remote { out, records, grid, sent: 0, answered: frame.input, outcome: None, lost: None }));
+            }
+            kind::ENDED => {
+                let ended = psio::from_pssz::<Ended>(&first.body).unwrap_or_default();
+                match ended.outcome.as_str() {
+                    ended::BUSY => return Ok(Attach::Private),
+                    ended::RESTART => {
+                        // It ends: its end of this connection closes, and
+                        // its lock is let go of. Then one is started anew.
+                        let _ = tokio::time::timeout(LOCK_WAIT, read_record(&mut read)).await;
+                        lock_let_go(dir).await;
+                        continue;
+                    }
+                    _ => bail!("{}", if ended.why.is_empty() { "the broker process did not take this terminal".to_string() } else { ended.why }),
+                }
+            }
+            other => bail!("the broker process answered a hello with `{other}`"),
+        }
+    }
+    bail!("the broker process could not be attached to (it ended each time); `--private` runs without one")
+}
+
+/// How long a terminal waits for a broker process it started to say that
+/// its socket is bound (it has asked the node which network this is and
+/// made its engine by then), and how long for a lock to be let go of by a
+/// process that is starting or ending.
+const START_WAIT: Duration = Duration::from_secs(30);
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits for the user's lock to be let go of, at most `LOCK_WAIT`: taken
+/// (the wait is the system's, not a timer's) and let go of at once. False:
+/// its holder keeps it.
+async fn lock_let_go(dir: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(lock_path(dir)) else { return true };
+    // (On a thread of its own, which the wait does not outlive this
+    // process for: a holder that keeps the lock keeps that thread waiting.)
+    let (told, taken) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(file.lock().is_ok());
+    });
+    matches!(tokio::time::timeout(LOCK_WAIT, taken).await, Ok(Ok(true)))
+}
+
+/// The session's token as a broker process's settings name it: a digest,
+/// never the token.
+pub fn token_digest(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether somebody holds the user's lock now.
+fn lock_is_held(dir: &Path) -> bool {
+    match std::fs::OpenOptions::new().write(true).open(lock_path(dir)) {
+        Ok(file) => file.try_lock().is_err(),
+        Err(_) => false,
+    }
+}
+
+impl Remote {
+    fn send(&mut self, bytes: Vec<u8>) {
+        if self.out.send(bytes).is_ok() {
+            self.sent += 1;
+        }
+    }
+
+    pub fn key(&mut self, key: Key) {
+        if let Some(since) = self.lost {
+            // The notice stands until Enter (and not a key already on its way).
+            if key.code == "Enter" && since.elapsed() >= Duration::from_millis(700) {
+                self.outcome = Some(Outcome::Lost(LOST.to_string()));
+            }
+            return;
+        }
+        self.send(packed(kind::KEY, &key));
+    }
+
+    pub fn mouse(&mut self, kind: &str, x: u16, y: u16) {
+        if self.lost.is_none() {
+            self.send(packed(kind::MOUSE, &MouseIn { kind: kind.to_string(), x, y }));
+        }
+    }
+
+    pub fn resize(&mut self, (cols, rows): (u16, u16)) {
+        if self.lost.is_none() {
+            self.send(packed(kind::RESIZE, &Size { cols, rows }));
+        }
+    }
+
+    /// The user leaves: the broker process is told, and goes on without
+    /// this terminal.
+    pub fn bye(&mut self) {
+        let _ = self.out.send(bare(kind::BYE));
+    }
+
+    pub fn grid(&self) -> Grid {
+        match self.lost {
+            Some(_) => crate::screen::host_notice(
+                self.grid.cols,
+                self.grid.rows,
+                &[
+                    format!("clpsi: {LOST}."),
+                    String::new(),
+                    "Press Enter to start it again.".to_string(),
+                    "What was open here (a question, a half-typed command) is gone; what your apps keep is on this device and on the network.".to_string(),
+                ],
+            ),
+            None => self.grid.clone(),
+        }
+    }
+
+    /// How this terminal's time at the broker process ended, once it has.
+    pub fn outcome(&mut self) -> Option<Outcome> {
+        self.outcome.take()
+    }
+
+    /// Whether the broker process ended under this terminal.
+    pub fn is_lost(&self) -> bool {
+        self.lost.is_some()
+    }
+
+    fn take(&mut self, record: In) {
+        match record {
+            In::Gone => {
+                if self.outcome.is_none() && self.lost.is_none() {
+                    self.lost = Some(Instant::now());
+                }
+            }
+            In::Record(record) => match record.kind.as_str() {
+                kind::FRAME => {
+                    if let Some((frame, grid)) = psio::from_pssz::<FrameOut>(&record.body).ok().and_then(|frame| grid_of(&frame).map(|grid| (frame, grid))) {
+                        self.grid = grid;
+                        self.answered = self.answered.max(frame.input);
+                    }
+                }
+                kind::NOTICE => {
+                    if let Ok(text) = psio::from_pssz::<String>(&record.body) {
+                        eprintln!("clpsi: {text}");
+                    }
+                }
+                kind::ENDED => {
+                    let ended = psio::from_pssz::<Ended>(&record.body).unwrap_or_default();
+                    self.outcome = Some(match ended.outcome.as_str() {
+                        ended::QUIT => Outcome::Quit,
+                        ended::SWITCH => {
+                            if let Some(then) = ended.then {
+                                crate::signin::set_then(then);
+                            }
+                            Outcome::Switch(ended.account)
+                        }
+                        ended::FOLLOW => Outcome::Follow(ended.why),
+                        _ => Outcome::Lost(if ended.why.is_empty() { LOST.to_string() } else { ended.why }),
+                    });
+                }
+                // A kind this clpsi does not know: nothing.
+                _ => {}
+            },
+        }
+    }
+
+    /// Waits for the next record of the broker process, at most `limit`.
+    /// `false`: the time passed.
+    pub async fn step(&mut self, limit: Duration) -> bool {
+        match tokio::time::timeout(limit, self.records.recv()).await {
+            Ok(Some(record)) => {
+                self.take(record);
+                while let Ok(record) = self.records.try_recv() {
+                    self.take(record);
+                }
+                true
+            }
+            Ok(None) => {
+                // (The reader ended and said so already.)
+                tokio::time::sleep(limit).await;
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Waits until the broker process has answered everything this
+    /// terminal sent (a frame composed after its last record), at most
+    /// `limit`.
+    pub async fn answered(&mut self, limit: Duration) {
+        let end = Instant::now() + limit;
+        while self.answered < self.sent && self.outcome.is_none() && self.lost.is_none() {
+            let now = Instant::now();
+            if now >= end {
+                break;
+            }
+            self.step(end - now).await;
+        }
+    }
+}
+
+/// What a terminal says when its broker process is gone.
+const LOST: &str = "the broker process of this session ended";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setting(name: &str, value: &str) -> Setting {
+        Setting { name: name.to_string(), value: value.to_string() }
+    }
+
+    #[test]
+    fn a_connection_is_taken_only_from_the_user_the_process_runs_as() {
+        assert!(peer_allowed(Some(501), 501));
+        assert!(!peer_allowed(Some(502), 501), "another user");
+        assert!(!peer_allowed(Some(0), 501), "not root either: the sender is the user or nobody");
+        assert!(!peer_allowed(None, 501), "a peer that cannot be told is not taken");
+    }
+
+    #[test]
+    fn a_passphrase_is_sent_only_where_the_directory_and_the_socket_are_the_users_alone() {
+        let home = std::env::temp_dir().join(format!("cb{}t{}", std::process::id(), crate::driver::now_ms() % 100_000));
+        let socket = socket_path(&home.join("00aa").join("alice"));
+        let dir = socket_dir(&socket).to_path_buf();
+        assert_eq!(dir, home.join("broker"));
+        assert!(socket.file_name().is_some_and(|name| name.len() == 21) && socket_path(&home.join("00aa").join("bob")) != socket);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let me = my_uid();
+        mode(&dir, 0o700);
+        mode(&socket, 0o600);
+        assert!(channel_is_private(&dir, &socket, me));
+        // A directory somebody else can enter, or a socket somebody else
+        // can open: the key counts as locked for the terminal.
+        mode(&dir, 0o750);
+        assert!(!channel_is_private(&dir, &socket, me), "the group can enter the directory");
+        mode(&dir, 0o701);
+        assert!(!channel_is_private(&dir, &socket, me), "anybody can pass through the directory");
+        mode(&dir, 0o700);
+        mode(&socket, 0o660);
+        assert!(!channel_is_private(&dir, &socket, me), "the group can open the socket");
+        mode(&socket, 0o600);
+        // Somebody else's: not this user's channel.
+        assert!(!channel_is_private(&dir, &socket, me + 1));
+        // No socket: nothing to send over.
+        assert!(!channel_is_private(&dir, &dir.join("none.sock"), me));
+        drop(_listener);
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir(&dir);
+        let _ = std::fs::remove_dir(&home);
+    }
+
+    /// What a terminal writes on the socket, read at the other end as bytes.
+    fn hello_on_the_socket(dir: &Path, hello: Hello) -> Vec<u8> {
+        use std::io::{Read, Write};
+        std::fs::create_dir_all(dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(socket_path(dir)).unwrap();
+        std::fs::set_permissions(socket_path(dir), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut len = [0u8; 4];
+            stream.read_exact(&mut len).unwrap();
+            let mut bytes = vec![0u8; u32::from_le_bytes(len) as usize];
+            stream.read_exact(&mut bytes).unwrap();
+            // Not taken, in words: the terminal's side ends there.
+            let refusal = packed(kind::ENDED, &Ended { outcome: ended::REFUSED.to_string(), why: "a test".to_string(), ..Ended::default() });
+            stream.write_all(&refusal).unwrap();
+            bytes
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let start = || -> Result<std::process::Child> { bail!("a process is there already") };
+        let refused = runtime.block_on(attach(dir, hello, &start));
+        assert!(refused.is_err_and(|error| format!("{error:#}") == "a test"));
+        let bytes = server.join().unwrap();
+        let _ = std::fs::remove_file(socket_path(dir));
+        bytes
+    }
+
+    fn has(bytes: &[u8], text: &str) -> bool {
+        bytes.windows(text.len()).any(|window| window == text.as_bytes())
+    }
+
+    #[test]
+    fn on_the_socket_the_token_is_a_digest_and_the_passphrase_goes_only_over_the_users_own_channel() {
+        let home = std::env::temp_dir().join(format!("cb{}h{}", std::process::id(), crate::driver::now_ms() % 100_000));
+        let dir = home.join("00aa").join("alice");
+        let sockets = home.join("broker");
+        std::fs::create_dir_all(&sockets).unwrap();
+        let mode = |mode: u32| std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(mode)).unwrap();
+        let token = "eyJ0b2tlbiI6InRoZS1zZXNzaW9uLXRva2VuIn0.c2VjcmV0";
+        let hello = Hello {
+            version: VERSION,
+            cols: 80,
+            rows: 24,
+            settings: vec![setting("sign-in (the session's token)", &token_digest(token)), setting("signed-in user", "alice")],
+            passphrase: Some("correct horse battery".to_string()),
+            ..Hello::default()
+        };
+        // The user's own channel (0700, 0600): the passphrase is in the
+        // hello; the token is not, only its digest.
+        mode(0o700);
+        let bytes = hello_on_the_socket(&dir, hello.clone());
+        assert!(has(&bytes, "alice") && has(&bytes, &token_digest(token)));
+        assert!(!has(&bytes, token) && !has(&bytes, &token[..12]), "the token itself is never sent");
+        assert!(has(&bytes, "correct horse battery"));
+        // A directory the group can enter: the same hello WITHOUT the
+        // passphrase (the key counts as locked for this terminal).
+        mode(0o750);
+        let bytes = hello_on_the_socket(&dir, hello.clone());
+        assert!(has(&bytes, "alice") && !has(&bytes, "correct horse battery"), "no passphrase over a channel others can reach");
+        assert!(!has(&bytes, token));
+        mode(0o700);
+        for made in [&dir, &home.join("00aa"), &sockets, &home] {
+            let _ = std::fs::remove_dir(made);
+        }
+        assert_ne!(token_digest(token), token_digest("another"));
+        assert_eq!(token_digest(token).len(), 16);
+    }
+
+    #[test]
+    fn the_setting_two_processes_differ_in_is_named() {
+        let mine = [setting("node", "http://a"), setting("dev:tokens2", "/x"), setting("CLPSI_FUEL_APP", "vserver")];
+        assert_eq!(differing(&mine, &mine), None);
+        let mut other = mine.to_vec();
+        other.reverse();
+        assert_eq!(differing(&mine, &other), None, "the order is nothing");
+        other[0].value = "none".into();
+        assert_eq!(differing(&mine, &other).as_deref(), Some("CLPSI_FUEL_APP"));
+        // One has a setting the other has not.
+        assert_eq!(differing(&mine, &mine[..2]).as_deref(), Some("CLPSI_FUEL_APP"));
+        assert_eq!(differing(&mine[1..], &mine).as_deref(), Some("node"));
+    }
+
+    #[test]
+    fn a_frame_carries_the_screen_cell_for_cell() {
+        let mut grid = Grid::new(3, 2);
+        grid.put(1, 1, Cell { ch: '▸', fg: 0x0100_0009, bg: 7, style: 3 });
+        grid.cursor = Some((2, 1));
+        let frame = frame_of(&grid, 5);
+        let back = psio::from_pssz::<FrameOut>(&psio::to_pssz(&frame)).unwrap();
+        assert_eq!(back.input, 5);
+        assert_eq!(grid_of(&back), Some(grid));
+        // Cells that do not make the screen it names: not a screen.
+        let short = FrameOut { cells: frame.cells[..14].to_vec(), ..frame };
+        assert_eq!(grid_of(&short), None);
+    }
+}

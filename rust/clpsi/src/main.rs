@@ -15,6 +15,7 @@
 //! ```
 
 mod apps;
+mod brokerd;
 
 mod config;
 mod driver;
@@ -162,6 +163,12 @@ enum Command {
         #[command(subcommand)]
         command: VaultCommand,
     },
+    /// The broker process: the signed-in user's plugins and views, in a
+    /// process of their own that terminals attach to
+    Broker {
+        #[command(subcommand)]
+        command: BrokerCommand,
+    },
     /// Open an app, full screen (no app: the home screen)
     Open(OpenArgs),
     /// `clpsi <app>` opens the app
@@ -184,6 +191,21 @@ struct OpenArgs {
     /// Approve transactions without the question (for --headless tests of other things)
     #[arg(long)]
     yes: bool,
+    /// A broker of this process's own (its own plugin instances and
+    /// views), not the user's broker process: for what needs to be alone
+    #[arg(long)]
+    private: bool,
+}
+
+#[derive(Subcommand)]
+enum BrokerCommand {
+    /// Run the signed-in user's broker process (clpsi starts it itself
+    /// when a terminal is opened and none runs)
+    Serve,
+    /// End it: a terminal attached to it says so
+    Stop,
+    /// Whether it runs
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -309,7 +331,7 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
 
 async fn run(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
-        let args = OpenArgs { app: None, headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+        let args = OpenArgs { app: None, headless: false, keys: String::new(), size: "100x30".into(), yes: false, private: false };
         return open(&cli.node, args).await;
     };
     match command {
@@ -404,6 +426,34 @@ async fn run(cli: Cli) -> Result<()> {
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
             reflect::session(&mut driver, &plugin).await
         }
+        Command::Broker { command } => {
+            let mut context = context(&cli.node)?;
+            let chain = chain_of(&context).await?;
+            let dir = context.home.user_dir(&chain, context.session.user.as_deref().unwrap_or_default());
+            match command {
+                BrokerCommand::Serve => {
+                    if context.session.user.is_none() {
+                        bail!("a broker process is a user's: nobody is signed in on this home (a guest's session runs in its own process)");
+                    }
+                    let settings = settings(&cli.node, &context);
+                    let network = context.args.node()?.root_host().to_string();
+                    let mut driver = driver(&mut context).await?;
+                    // No terminal is attached yet: a passphrase is a
+                    // terminal's, given with its hello.
+                    driver.passphrase = None;
+                    driver.note_session();
+                    brokerd::serve(driver, dir, settings, network).await
+                }
+                BrokerCommand::Stop => {
+                    println!("{}", if brokerd::stop(&dir).await { "the broker process ended" } else { "no broker process runs" });
+                    Ok(())
+                }
+                BrokerCommand::Status => {
+                    println!("{}", if brokerd::is_running(&dir).await { "the broker process runs" } else { "no broker process runs" });
+                    Ok(())
+                }
+            }
+        }
         Command::Vault { command } => {
             let home = Home::locate()?;
             match command {
@@ -440,7 +490,7 @@ async fn run(cli: Cli) -> Result<()> {
             if words.len() > 1 {
                 bail!("`clpsi {app}` opens the app; for one command use `clpsi call {app} <method> [json]`");
             }
-            let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false };
+            let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false, private: false };
             open(&cli.node, args).await
         }
     }
@@ -489,6 +539,73 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     Ok(chain)
 }
 
+/// The network's id: the home's word for it, else the node's.
+async fn chain_of(context: &Context_) -> Result<String> {
+    match &context.session.chain {
+        Some(chain) => Ok(chain.clone()),
+        None => context.args.node()?.chain_id().await.context("asking the node which network it is"),
+    }
+}
+
+/// What a broker process is started with, by name: what a terminal that
+/// comes to it must have the same of (see `brokerd`). The session's token
+/// is named by a digest of it, never itself.
+fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> {
+    let mut list = Vec::new();
+    let mut put = |name: &str, value: String| list.push(brokerd::Setting { name: name.to_string(), value });
+    put("node (-a)", context.args.api.clone());
+    put("--proxy", context.args.proxy.clone().unwrap_or_default());
+    put("--cacert", context.args.cacert.clone().unwrap_or_default());
+    put("--local", options.local.to_string());
+    put("signed-in user", context.session.user.clone().unwrap_or_default());
+    put("signed-in key", context.session.key.clone().unwrap_or_default());
+    put("sign-in (the session's token)", brokerd::token_digest(context.session.token.as_deref().unwrap_or_default()));
+    for (service, dir) in &context.dev {
+        put(&format!("--dev {service}"), dir.display().to_string());
+    }
+    // What the process reads of its environment. Not the home (it is where
+    // the socket is), not the passphrase (a terminal's, given with its
+    // hello), not what is said per terminal.
+    for (name, value) in std::env::vars() {
+        if name.starts_with("CLPSI_") && !["CLPSI_HOME", "CLPSI_PASSPHRASE", "CLPSI_NO_BROWSER"].contains(&name.as_str()) {
+            put(&format!("${name}"), value);
+        }
+    }
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
+}
+
+/// Starts the user's broker process: this program again, with the same
+/// node options, detached from this terminal. The passphrase is not in
+/// its environment: each terminal gives its own.
+fn start_broker(options: &NodeOptions, context: &Context_) -> Result<std::process::Child> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(["-a", &context.args.api]);
+    if let Some(proxy) = &context.args.proxy {
+        command.args(["--proxy", proxy]);
+    }
+    if let Some(cacert) = &context.args.cacert {
+        command.args(["--cacert", cacert]);
+    }
+    if options.local {
+        command.arg("--local");
+    }
+    for entry in &options.dev {
+        command.args(["--dev", entry]);
+    }
+    command
+        .args(["broker", "serve"])
+        .env("CLPSI_HOME", &context.home.0)
+        .env_remove("CLPSI_PASSPHRASE")
+        .env_remove("CLPSI_NO_BROWSER")
+        .stdin(std::process::Stdio::null())
+        // (It says one line there when its socket is bound: `brokerd::attach` listens for it.)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("starting the broker process")
+}
+
 async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     let mut context = context(options)?;
     // One session is one user. Being somebody else (the home screen's `u`,
@@ -497,26 +614,71 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     // The app to open first in a session that follows a sign-in.
     let mut then: Option<String> = None;
     loop {
-        let mut driver = driver(&mut context).await?;
         let first = then.take().or_else(|| args.app.clone());
         let network = context.args.node()?.root_host().to_string();
-        if args.yes {
-            driver.unattended = Some(Unattended { approve: true });
-        }
-        driver.attend();
-        // The apps the home screen lists: those with a terminal view.
-        let available: Vec<String> = match &args.app {
-            Some(_) => Vec::new(),
-            None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
-        };
-        let outcome = if args.headless {
+        let size = if args.headless {
             let (cols, rows) = args.size.split_once('x').ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
-            tui::headless(driver, first.as_deref(), available, &network, (cols.parse()?, rows.parse()?), &args.keys).await?
+            (cols.parse()?, rows.parse()?)
         } else {
-            tui::interactive(driver, first.as_deref(), available, &network).await?
+            tui::terminal_size()?
         };
+        // A signed-in user's terminal attaches to that user's broker
+        // process (started here if none runs). A guest's session, and one
+        // asked to be alone (`--private`), run in this process; so does a
+        // terminal the broker process cannot take now.
+        let mut seat = None;
+        // (`$CLPSI_PRIVATE`: `--private` for every clpsi of a script or a test run.)
+        let private = args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
+        if !private && context.session.user.is_some() {
+            let dir = context.home.user_dir(&chain_of(&context).await?, context.session.user.as_deref().unwrap_or_default());
+            let hello = brokerd::Hello {
+                version: brokerd::VERSION,
+                cols: size.0,
+                rows: size.1,
+                app: first.clone(),
+                yes: args.yes,
+                headless: args.headless || options.no_browser,
+                at_least: context.at_least,
+                settings: settings(options, &context),
+                passphrase: std::env::var("CLPSI_PASSPHRASE").ok(),
+            };
+            let start = || start_broker(options, &context);
+            if let brokerd::Attach::Attached(remote) = brokerd::attach(&dir, hello, &start).await? {
+                seat = Some(tui::Seat::Remote(remote));
+            }
+        }
+        let seat = match seat {
+            Some(seat) => seat,
+            None => {
+                let mut driver = driver(&mut context).await?;
+                if args.yes {
+                    driver.unattended = Some(Unattended { approve: true });
+                }
+                driver.attend();
+                // The apps the home screen lists: those with a terminal view.
+                let available: Vec<String> = match &args.app {
+                    Some(_) => Vec::new(),
+                    None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
+                };
+                if args.headless {
+                    // Nobody is at this screen: no browser is opened for a sign-in.
+                    std::env::set_var("CLPSI_NO_BROWSER", "1");
+                }
+                tui::Seat::Local(tui::App::start(driver, first.as_deref(), available, &network, size)?)
+            }
+        };
+        let outcome = if args.headless { tui::headless(seat, &args.keys).await? } else { tui::interactive(seat).await? };
         match outcome {
             tui::Outcome::Quit => return Ok(()),
+            tui::Outcome::Lost(why) => {
+                // The broker process is gone (the user said to go on: Enter
+                // on its notice) or did not take this terminal: said, and
+                // an attended terminal starts over, which starts another.
+                eprintln!("clpsi: {why}");
+                if args.headless {
+                    bail!("{why}");
+                }
+            }
             tui::Outcome::Follow(why) => {
                 // The home has one session, and another terminal changed
                 // it: this terminal goes on as what the home now says

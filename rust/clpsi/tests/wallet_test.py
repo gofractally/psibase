@@ -174,6 +174,15 @@ class User:
             raise AssertionError('clpsi %s: %s' % (' '.join(args), result.stderr.strip()))
         return result.stdout if ok else result
 
+    def new_session(self):
+        """Ends the user's broker process, if one runs, so that the next
+        terminal starts one: new plugin instances, which know nothing of
+        what the ones before kept only in memory. For a check that is
+        about a plugin's FIRST moments, or about what does not outlive a
+        session. (Without it a terminal within the grace of the one
+        before attaches to the same plugins: that is the design.)"""
+        subprocess.run([CLPSI, *self.node, 'broker', 'stop'], env=self.env, capture_output=True)
+
     def call(self, service, method, args=None, yes=False, at_least=0):
         """`at_least`: read no earlier than that block (a block a call
         before said its transaction was applied in): clpsi asks again
@@ -792,6 +801,9 @@ def c4_permissions(alice):
     check('PERMISSION DECLINED' in parts[0] and shop.call('shop_permission', {'token': 1}) is None, 'declined: the shop hears false, and has no permission')
     check(parts[1].count('PERMISSION DECLINED') == 2 and 'asks to take payments' not in parts[1],
           'asked again in the same run: declined at once, the wallet is not brought up again')
+    # (Another run: new plugins. "Declined: not again in this run" is the
+    # wallet plugin's memory, which lasts as long as the broker process.)
+    alice.new_session()
     shown = alice.headless('until:The_shop p until:asks_to_take_payments a until:PERMISSION_GIVEN dump', app='shop', size='110x30')
     check('PERMISSION GIVEN' in shown and shop.call('shop_permission', {'token': 1}) == '2.0000 / 5.0000 / 5.0000',
           'another run: presented again, allowed: the shop hears true and has its permission')
@@ -919,6 +931,10 @@ def c3b_profiles(alice, bob):
           'a refusal saves nothing')
 
     # Left undecided (F1): back in the wallet; the request stays on record.
+    # (A NEW session of the plugins: "declined, not again in this session"
+    # is what a plugin keeps in memory, and the plugins live as long as the
+    # user's broker process, which the terminal before left warm.)
+    bob.new_session()
     screen = bob.headless('until:PSI 2 until:asks_to_read_profiles F1 until:WAITS wait:1000 dump', size='110x30')
     check('tokens2 │ bob' in screen.split('----\n')[0].splitlines()[0] and 'Alice Liddell' not in screen, 'F1 leaves the presented view undecided')
     waiting = bob.call('profiles', 'requests', PAGE)['edges']
@@ -1749,6 +1765,83 @@ def c11_fuel(alice, bob):
         subprocess.run([CLPSI, 'vault', 'stop'], env=user.env, capture_output=True)
 
 
+def c19_broker_process(bob):
+    print('C19: the terminal\'s host is a process of its own (stage 1: one terminal attached; `clpsi broker serve`)')
+    import stat
+
+    def status():
+        return bob.clpsi('broker', 'status').strip()
+
+    def log():
+        return open(bob.home + '/dev.log').read()
+
+    def gone(seconds=15):
+        end = time.time() + seconds
+        while time.time() < end and status() != 'no broker process runs':
+            time.sleep(0.2)
+        return status() == 'no broker process runs'
+
+    bob.clpsi('broker', 'stop')
+    check(gone(), 'no broker process of bob runs to begin with')
+    started = log().count('the broker process of bob runs')
+    # An attended clpsi starts the user's broker process and is a terminal of it.
+    first = bob.headless('until:Your_apps dump', size='110x24', app=None)
+    check('Your apps' in first and 'second view' not in first, 'a terminal of the broker process shows the home screen, and is no second view')
+    check(status() == 'the broker process runs' and log().count('the broker process of bob runs') == started + 1,
+          'the broker process was started by the first terminal and outlives it (its grace)')
+    socket = [os.path.join(bob.home, 'broker', name) for name in os.listdir(bob.home + '/broker') if name.endswith('.sock')]
+    modes = socket and (stat.S_IMODE(os.stat(os.path.dirname(socket[0])).st_mode), stat.S_IMODE(os.stat(socket[0]).st_mode))
+    check(len(socket) == 1 and len(os.path.basename(socket[0])) == 21 and modes == (0o700, 0o600),
+          'its socket is the user\'s alone: the directory 0700, the socket 0600 (%s)' % (modes and '%o, %o' % modes))
+    # The next terminal, within the grace, finds it warm: no second process.
+    again = bob.headless('until:PSI dump', size='110x24')
+    check('PSI' in again and log().count('the broker process of bob runs') == started + 1, 'the next terminal attaches to the same process: none was started')
+    # A terminal that comes with other settings while nobody is attached: that process ends, and one with the newcomer's settings starts.
+    env = bob.env
+    bob.env = dict(env, CLPSI_MODULE_CHECK_MS='59000')
+    try:
+        other = bob.headless('until:PSI dump', size='110x24')
+    finally:
+        bob.env = env
+    check('PSI' in other and 'a terminal came with another `$CLPSI_MODULE_CHECK_MS`' in log() and log().count('the broker process of bob runs') == started + 2,
+          'a terminal with another setting, nobody attached: the process ends (it names the setting) and a new one starts')
+    # With a terminal attached, another with other settings is refused in words that name the setting.
+    held = subprocess.Popen([CLPSI, *bob.node, *bob.dev, 'open', '--headless', '--size', '110x24', '--keys', 'until:Your_apps wait:8000'],
+                            env=dict(env, CLPSI_MODULE_CHECK_MS='59000'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(3)
+    refused = bob.clpsi('open', 'tokens2', '--headless', '--keys', 'dump', ok=False)
+    check(refused.returncode != 0 and 'another `$CLPSI_MODULE_CHECK_MS`' in refused.stderr and '--private' in refused.stderr,
+          'with a terminal attached, one that comes with another setting is refused in words: ' + refused.stderr.strip()[-150:])
+    # --private: a broker of the process's own, whatever runs; it is a second view while the broker process has the lock.
+    private = bob.clpsi('open', '--headless', '--private', '--size', '110x24', '--keys', 'until:Your_apps dump')
+    check('bob (second view: separate from the first)' in private.splitlines()[0], '--private runs a broker of its own: a second, separate view while the broker process has the user\'s lock')
+    held.communicate(timeout=60)
+    # The passphrase a terminal's process was given goes with its hello only over a channel that is the user's alone.
+    bob.clpsi('broker', 'stop')
+    check(gone(), '`clpsi broker stop` ends it')
+    w = bob.session('tokens2')
+    before = balance_of(w)
+    w.close()
+    send = 's text:alice Tab text:0.0001 Tab Tab Enter'
+    bob.clpsi('vault', 'stop')
+    sent = bob.headless('until:PSI ' + send + ' wait:3000 dump', size='110x24')
+    check('Passphrase of your key' not in sent, 'a locked key and $CLPSI_PASSPHRASE in the terminal\'s process: the broker process unlocks with it, nobody is asked')
+    bob.clpsi('vault', 'stop')
+    os.chmod(os.path.dirname(socket[0]), 0o750)
+    try:
+        asked = bob.headless('until:PSI ' + send + ' until:Passphrase_of_your_key dump Esc', size='110x24')
+    finally:
+        os.chmod(os.path.dirname(socket[0]), 0o700)
+    check('Passphrase of your key' in asked and 'the passphrase is not sent' in log(),
+          'a directory somebody else can enter: the passphrase is NOT sent, the key counts as locked and the terminal is asked')
+    check(PASSPHRASE not in log(), 'the passphrase is in no log')
+    w = bob.session('tokens2')
+    after = balance_of(w)
+    w.close()
+    check(round(float(before) - float(after), 4) == 0.0001, 'one of the two transfers was signed (with the passphrase of the hello), the other never: %s -> %s' % (before, after))
+    bob.clpsi('broker', 'stop')
+
+
 def served(alice):
     """The modules from the app's own site on the chain, not from disk."""
     print('served from the chain')
@@ -1936,6 +2029,9 @@ def main():
         if phase == 'c18':
             c18_two_terminals(bob)
             return
+        if phase == 'c19':
+            c19_broker_process(bob)
+            return
         if phase == 'c16':
             c16_block_tags(alice)
             return
@@ -2006,6 +2102,11 @@ def main():
         c16_block_tags(alice)
         c17_cards_without_polling(alice, bob)
         c18_two_terminals(bob)
+        if os.environ.get('CLPSI_PRIVATE'):
+            # The whole run with every clpsi a broker of its own ($CLPSI_PRIVATE): the phase of the broker process has nothing to look at.
+            print('C19: NOT RUN (CLPSI_PRIVATE is set: no broker process in this run)')
+        else:
+            c19_broker_process(bob)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')

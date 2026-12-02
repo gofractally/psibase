@@ -72,6 +72,12 @@ pub fn take_then() -> Option<String> {
     THEN.lock().unwrap().take()
 }
 
+/// For a terminal attached to a broker process: the app its sign-in
+/// screen (which ran there) said to open afterwards.
+pub fn set_then(app: String) {
+    *THEN.lock().unwrap() = Some(app);
+}
+
 /// A sign-in to try: the terminal's loop asks the node (it waits for the
 /// network) and says how it went ([`SignIn::failed`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +110,9 @@ pub struct SignIn {
     stage: Stage,
     selected: usize,
     message: String,
+    /// The passphrase given beforehand (`$CLPSI_PASSPHRASE` of the process
+    /// at the terminal): the one a key from the browser is kept under.
+    given: Option<String>,
     pub attempt: Option<Attempt>,
     /// Shown because the signed-in account's key was replaced: the screen
     /// says so, and signing in again as the SAME account is what it is for.
@@ -143,6 +152,7 @@ impl SignIn {
             stage: Stage::Menu,
             selected: 0,
             message: String::new(),
+            given: None,
             attempt: None,
             again: false,
             network: String::new(),
@@ -156,6 +166,12 @@ impl SignIn {
     /// `root`: the network's root as a browser names it (with the port,
     /// where the node's address has one): what the sign-in page's link is
     /// built on.
+    /// The passphrase the terminal's process was given beforehand, if any.
+    pub fn given(mut self, passphrase: Option<String>) -> SignIn {
+        self.given = passphrase;
+        self
+    }
+
     pub fn at(mut self, root: &str) -> SignIn {
         self.root = root.to_string();
         self
@@ -180,9 +196,9 @@ impl SignIn {
     /// The browser hand-off: first the passphrase the key will be kept
     /// under (it is this terminal's, not the account's), then the link.
     fn browser(&mut self, _vault: &VaultClient) {
-        match std::env::var("CLPSI_PASSPHRASE") {
-            Ok(passphrase) => self.offer(passphrase),
-            Err(_) => self.stage = Stage::Keep { typed: String::new() },
+        match self.given.clone() {
+            Some(passphrase) => self.offer(passphrase),
+            None => self.stage = Stage::Keep { typed: String::new() },
         }
     }
 

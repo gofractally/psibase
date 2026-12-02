@@ -30,6 +30,13 @@ impl Home {
         self.0.join(relative)
     }
 
+    /// A user's directory on this home, for a network: their plugins'
+    /// tables, their lock, their broker process's socket.
+    pub fn user_dir(&self, chain: &str, user: &str) -> PathBuf {
+        let user = if user.is_empty() { "-" } else { user };
+        self.0.join(chain.to_ascii_lowercase()).join(user)
+    }
+
     /// Where a client plugin's persistent tables are kept.
     pub fn tables(&self, chain: &str, user: &str, service: &str) -> PathBuf {
         let user = if user.is_empty() { "-" } else { user };
