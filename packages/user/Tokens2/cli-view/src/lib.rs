@@ -236,6 +236,7 @@ fn words(error: &pcp::Error) -> String {
         }
         pcp::kind::CHAIN => format!("The chain refused it: {}", error.text()),
         pcp::kind::INSTANCE_ENDED => "The wallet was started again: ask once more.".to_string(),
+        pcp::kind::OUT_OF_FUEL => format!("Out of fuel: {}. Buy fuel (or turn auto-fill on) in the network's resource app.", error.text()),
         pcp::kind::REFUSED => format!("The network did not answer the wallet's question: {}. It is asked again shortly.", error.text()),
         _ => error.text().to_string(),
     }

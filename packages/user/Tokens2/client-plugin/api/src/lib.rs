@@ -460,6 +460,16 @@ interface! {
         /// submits nothing; the user sees the transaction before it is
         /// signed, because it crosses apps.
         fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
+        /// For the network's resource app (`vserver`) only: adds, to the
+        /// transaction `tx`, a deposit of the user's into their FUEL (what
+        /// the resource service holds for them, type 2): at most
+        /// `at_most_units`, and no more than the user has, so that a
+        /// refill the user cannot afford in full never fails the
+        /// transaction it travels with. Answers how much was added, in
+        /// the smallest unit, as digits; "0": nothing was added. Nobody is
+        /// asked: the user's auto-fill setting on the chain is their word,
+        /// and the resource app's plugin acts on it.
+        fn refuel(tx: u64, token: u32, at_most_units: String, memo: String) -> String;
     }
 }
 

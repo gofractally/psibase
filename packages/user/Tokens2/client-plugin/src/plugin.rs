@@ -1189,6 +1189,34 @@ impl ApiHandler for Tokens2 {
         Ok(tokens2_core::decimal::format(units, known_token(token).await?.precision))
     }
 
+    async fn refuel(&self, tx: u64, token: u32, at_most_units: String, memo_text: String) -> Result<String> {
+        let app = calling_app()?;
+        if app != logic::RESOURCE_APP {
+            return Err(Error::new("fuel is refilled by the network's resource app only"));
+        }
+        let me = signed_in()?;
+        let at_most: u64 = at_most_units.trim().parse().map_err(|_| Error::new("an amount in the smallest unit is digits"))?;
+        let info = known_token(token).await?;
+        // What the user has of it: from the tables if the token is there,
+        // otherwise its one record, by its key.
+        state::ready().await?;
+        let have = match Table::<Balance>::new().get(&token).await? {
+            Some(balance) => logic::parse_amount(&balance.amount, info.precision)?,
+            None => match logic::user_balance_from_json(&host::query(logic::holding_query(&host::user(), token)?).await?)? {
+                Some(line) => logic::parse_amount(&line.balance, info.precision)?,
+                None => 0,
+            },
+        };
+        let units = at_most.min(have);
+        if units == 0 {
+            return Ok("0".to_string());
+        }
+        let to = Address { trustee: logic::account(&app)?, beneficiary: me, kind: kind::FUEL, tag: String::new() };
+        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo(&memo_text)?, vec![], false);
+        add(&host::join_transaction(tx), action).await?;
+        Ok(units.to_string())
+    }
+
     async fn deposit_into(&self, tx: u64, token: u32, kind: u8, amount_units: String, memo_text: String) -> Result<()> {
         // An app asks for a deposit into what IT holds for the user and
         // nowhere else: the custodian is the caller, by the broker's word.

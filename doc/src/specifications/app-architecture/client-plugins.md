@@ -150,6 +150,23 @@ handle to another app's plugin in a message, which adds its own service's action
 opener submits. So "buy a symbol and pay for it" is one transaction built by two plugins, and
 the rule that a plugin acts only on its own service holds.
 
+### Fuel
+
+A network bills every transaction to the account that sends it, from that account's fuel
+(tokens the resource service holds for it). Keeping it up is client work, and it is the
+resource app's own: **before a transaction is signed the broker asks the fuel app's client
+plugin** (`top_up(tx)`) whether it adds anything. If the user has auto-fill and their fuel is
+low, that plugin adds its service's `refresh_res` and has the wallet's plugin add the transfer
+into the user's fuel (`tokens2.refuel`: a plugin adds only its own service's actions), both to
+a handle the broker holds; they go first in the transaction. *Which app is asked* is a host
+setting (the resource service's name, `vserver`; `clpsi`: `$CLPSI_FUEL_APP`), not something a
+plugin or a view can say. *The user is not asked about what is added:* their auto-fill setting
+on the chain is their word for it, and whether a transaction needs their approval is decided
+by what was asked for before anything was added. The plugin has a few seconds; if it fails, is
+late or does not exist, the transaction goes on as it was: keeping fuel up never fails the
+transaction it travels with. A transaction the chain refuses for want of fuel fails with the
+kind `out-of-fuel`.
+
 ### Asking the user
 
 - **The user's own app acting on its own service asks nothing.** Being signed in means the
@@ -659,8 +676,11 @@ hand-off; `gupsi`.
 Known shortcuts and gaps in the prototype:
 
 - `clpsi` assembles and pushes transactions itself (the design gives that to client plugins
-  for `transact` and `auth-sig`), and does not refill fuel as the legacy `transact` path does
-  (`virtual-server`'s auto-fill): an account that only uses `clpsi` runs dry in the end.
+  for `transact` and `auth-sig`).
+- A refill takes up to what is missing from the user's balance of the billing token, as the
+  legacy path does: the transaction it travels with can then find less than it meant to spend.
+  Nothing serves `vserver`'s `/client-plugin.wasm` from a package yet (`--dev vserver=<dir>`
+  meanwhile; without it clpsi says once that fuel is not kept up).
 - The client plugins that pack a service's actions are built for `wasm32-wasip1` with six
   inert WASI imports because the `psibase` crate needs them.
 - Standing permissions have two stores while both kinds of plugin exist: the legacy plugin's (the

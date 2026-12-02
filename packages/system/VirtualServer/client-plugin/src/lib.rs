@@ -1,0 +1,236 @@
+//! The resource service's client plugin: `vserver`'s `/client-plugin.wasm`.
+//!
+//! The network bills every transaction to the account that sends it, from
+//! that account's FUEL: tokens the resource service holds for it
+//! (`vserver.<account>`, type 2 at the token service). This plugin says how
+//! much fuel the user has, and keeps it up: before a transaction is signed
+//! the client's broker asks it `top_up(tx)`, and if billing is on, the user
+//! has auto-fill (their own setting on the chain: a threshold that is not
+//! 0) and the fuel is below that part of its capacity, it adds a refill to
+//! the transaction: a transfer from the user's balance into their fuel,
+//! which is the WALLET's action and is added by the wallet's plugin
+//! (`tokens2.refuel`: at most what is missing, no more than the user has),
+//! and this service's own `refresh_res`, which raises the CPU limit of the
+//! very transaction the refill travels in to what the fuel then affords.
+//!
+//! The rules are the legacy plugin's (`../plugin`: `auto_fill_gas_tank`,
+//! `refill_to_capacity`), which the browser's `transact` plugin calls the
+//! same way. Nothing here fails the transaction it travels with: whatever
+//! cannot be read or afforded adds nothing.
+
+use psibase_client_plugin::{self as pcp, envelope, host, interface, Error, Remote, Result};
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use std::cell::RefCell;
+
+pub const SERVICE: &str = "vserver";
+
+/// The user's fuel. Amounts are in the billing token's smallest unit, as
+/// digits, and as the service writes them (`*_text`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Fuel {
+    /// Whether the network bills at all. Where it does not, the rest is 0.
+    pub enabled: bool,
+    /// The token fuel is bought with.
+    pub token: u32,
+    pub balance: String,
+    pub balance_text: String,
+    /// How much a full refill brings it to.
+    pub capacity: String,
+    pub capacity_text: String,
+    /// Refilled when below this many percent of the capacity; 0: the user
+    /// turned auto-fill off, and nothing is refilled for them.
+    pub threshold_percent: u32,
+}
+
+interface! {
+    pub trait Api = "vserver" {
+        fn login(user: String, service: String, chain: String);
+        /// The signed-in user's fuel, read from the node now.
+        fn fuel() -> Fuel;
+        /// From the client's broker, before a transaction of the user's is
+        /// signed: adds a refill to the transaction `tx` if one is due.
+        /// Answers what it added in words; empty: nothing.
+        fn top_up(tx: u64) -> String;
+    }
+}
+
+/// What was read, and when: a transaction does not cost two queries.
+#[derive(Clone, Default)]
+struct Held {
+    /// Billing: (enabled, token), read at (ms).
+    billing: Option<((bool, Option<u32>), u64)>,
+    /// (balance, capacity, threshold percent), read at (ms).
+    resources: Option<((u64, u64, u64), u64)>,
+}
+
+thread_local! {
+    static HELD: RefCell<Held> = RefCell::new(Held::default());
+}
+
+/// The network's billing is set up once: asked again after five minutes.
+const BILLING_FRESH_MS: u64 = 300_000;
+/// A transaction uses little fuel next to the threshold's margin: what
+/// was read is good for this long, and is forgotten after a refill.
+const RESOURCES_FRESH_MS: u64 = 10_000;
+
+fn data(answer: &str) -> Result<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(answer).map_err(|e| Error::new(format!("the resource service's answer: {e}")))?;
+    if let Some(error) = value["errors"].get(0) {
+        return Err(Error::new(format!("the resource service: {}", error["message"].as_str().unwrap_or("refused the query"))));
+    }
+    Ok(value["data"].clone())
+}
+
+/// An amount as the service writes it ("12.3456", or a record holding
+/// that) in the token's smallest unit: its digits.
+fn units(value: &serde_json::Value) -> Result<(u64, String)> {
+    let text = match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Number(number) => number.to_string(),
+        other => return Err(Error::new(format!("not an amount: {other}"))),
+    };
+    let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || text.chars().any(|c| !(c.is_ascii_digit() || c == '.')) {
+        return Err(Error::new(format!("not an amount: {text}")));
+    }
+    Ok((digits.parse().map_err(|_| Error::new(format!("not an amount: {text}")))?, text))
+}
+
+async fn billing() -> Result<(bool, Option<u32>)> {
+    let now = pcp::now_ms();
+    if let Some((held, at)) = HELD.with(|h| h.borrow().billing) {
+        if now.saturating_sub(at) < BILLING_FRESH_MS {
+            return Ok(held);
+        }
+    }
+    let data = data(&host::query("query { getBillingConfig { enabled token } }").await?)?;
+    let config = &data["getBillingConfig"];
+    let read = (config["enabled"].as_bool().unwrap_or(false), config["token"].as_u64().map(|t| t as u32));
+    HELD.with(|h| h.borrow_mut().billing = Some((read, now)));
+    Ok(read)
+}
+
+/// The user's fuel, capacity and threshold, with the amounts' texts.
+async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String, String))> {
+    let now = pcp::now_ms();
+    if !fresh {
+        if let Some((held, at)) = HELD.with(|h| h.borrow().resources) {
+            if now.saturating_sub(at) < RESOURCES_FRESH_MS {
+                return Ok((held, (String::new(), String::new())));
+            }
+        }
+    }
+    // (The account's name is the host's word: letters, digits and dashes.)
+    let query = format!(r#"query {{ userResources(account: "{user}") {{ balance bufferCapacity autoFillThresholdPercent }} }}"#);
+    let data = data(&host::query(query).await?)?;
+    let row = &data["userResources"];
+    let ((balance, balance_text), (capacity, capacity_text)) = (units(&row["balance"])?, units(&row["bufferCapacity"])?);
+    let read = (balance, capacity, row["autoFillThresholdPercent"].as_u64().unwrap_or(0));
+    HELD.with(|h| h.borrow_mut().resources = Some((read, now)));
+    Ok((read, (balance_text, capacity_text)))
+}
+
+/// How much to refill: nothing unless auto-fill is on and the fuel is
+/// below the threshold; then up to the capacity. (The legacy plugin's
+/// `refill_to_capacity`, not forced.)
+pub fn refill(balance: u64, capacity: u64, threshold_percent: u64) -> u64 {
+    if threshold_percent == 0 || (balance as u128) >= (capacity as u128) * (threshold_percent as u128) / 100 {
+        return 0;
+    }
+    capacity.saturating_sub(balance)
+}
+
+struct Vserver;
+
+impl ApiHandler for Vserver {
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        Ok(())
+    }
+
+    async fn fuel(&self) -> Result<Fuel> {
+        // The user's own: for this app's view (and the landing page).
+        if !pcp::card::for_this_caller() {
+            return Err(Error::new("an account's fuel is its own to see"));
+        }
+        let user = host::user();
+        if user.is_empty() {
+            return Err(Error::of(pcp::kind::NOT_SIGNED_IN, "sign in first"));
+        }
+        let (enabled, token) = billing().await?;
+        let Some(token) = token.filter(|_| enabled) else { return Ok(Fuel::default()) };
+        let ((balance, capacity, threshold), (balance_text, capacity_text)) = resources(&user, true).await?;
+        Ok(Fuel {
+            enabled,
+            token,
+            balance: balance.to_string(),
+            balance_text,
+            capacity: capacity.to_string(),
+            capacity_text,
+            threshold_percent: threshold as u32,
+        })
+    }
+
+    async fn top_up(&self, tx: u64) -> Result<String> {
+        // Only the client itself asks this, for a transaction it is about
+        // to have signed: no app's plugin, no view.
+        if host::sender() != envelope::HOST {
+            return Err(Error::new("the client asks this before it signs a transaction"));
+        }
+        let user = host::user();
+        if user.is_empty() {
+            return Ok(String::new());
+        }
+        let (enabled, token) = billing().await?;
+        let Some(token) = token.filter(|_| enabled) else { return Ok(String::new()) };
+        let ((balance, capacity, threshold), _) = resources(&user, false).await?;
+        let missing = refill(balance, capacity, threshold);
+        if missing == 0 {
+            return Ok(String::new());
+        }
+        // The transfer is the wallet's action: its plugin adds it, at most
+        // what is missing and no more than the user has.
+        let wallet = tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE));
+        let added = wallet.refuel(tx, token, missing.to_string(), "Refilling resource buffer".to_string()).await?;
+        if added == "0" {
+            return Ok(String::new());
+        }
+        // This service's own: the CPU limit of the transaction the refill
+        // travels in becomes what the fuel then affords. It has no arguments.
+        host::join_transaction(tx).add("refresh_res", psio::to_pssz(&())).await?;
+        // What was read is no longer what is there.
+        HELD.with(|h| h.borrow_mut().resources = None);
+        Ok(format!("refilled {added} units of token {token} of fuel"))
+    }
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::Tag],
+    tables: [],
+    dispatch: |m: psibase_client_plugin::Incoming| async move { api_dispatch(&Vserver, &m.method, &m.body).await },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refill_is_due_below_the_threshold_and_never_without_auto_fill() {
+        // Capacity 1000, refilled below 20 %.
+        assert_eq!(refill(200, 1000, 20), 0);
+        assert_eq!(refill(199, 1000, 20), 801);
+        assert_eq!(refill(0, 1000, 20), 1000);
+        // Auto-fill off.
+        assert_eq!(refill(0, 1000, 0), 0);
+        // Over capacity (it was lowered): nothing, and no underflow.
+        assert_eq!(refill(5000, 1000, 100), 0);
+        assert_eq!(refill(u64::MAX - 1, u64::MAX, 100), 1);
+    }
+
+    #[test]
+    fn an_amount_is_read_as_its_digits() {
+        assert_eq!(units(&serde_json::json!("12.3456")).unwrap(), (123456, "12.3456".to_string()));
+        assert_eq!(units(&serde_json::json!("0.0000")).unwrap().0, 0);
+        assert!(units(&serde_json::json!("1e9")).is_err());
+        assert!(units(&serde_json::json!(null)).is_err());
+    }
+}

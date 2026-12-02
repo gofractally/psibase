@@ -1248,6 +1248,120 @@ def c10_browser_sign_in(alice):
     sign_in_phase.c10_browser_sign_in(sys.modules[__name__], alice)
 
 
+def c11_fuel(alice):
+    print('C11: fuel: the broker asks the resource app\'s plugin before a transaction is signed')
+    vserver = ['--dev', 'vserver=' + APPS + '/vserver']
+
+    def fuel_of(user):
+        return user.call('vserver', 'fuel')
+
+    def made(name, welcome):
+        user = User(name)
+        public = user.clpsi('key', 'generate', name)
+        open(user.home + '/%s.pub' % name, 'w').write(public.strip() + '\n')
+        psibase('create', '-k', user.home + '/%s.pub' % name, name)
+        if welcome:
+            push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': name}}])
+        user.clpsi('login', name)
+        user.dev = user.dev + vserver
+        return user
+
+    send = {'token': 1, 'to': 'alice', 'amount': '0.0001', 'memo': 'fuel test', 'require_ack': False}
+    # (Names nobody has: a run with --from comes here more than once.)
+    tail = ''.join(chr(97 + int(c)) for c in str(int(time.time()) % 100000)) if '--from' in sys.argv else ''
+
+    # An account funded as a sign-up is: 100 PSI and a full buffer of fuel.
+    wet = made('wet' + tail, True)
+    before = fuel_of(wet)
+    check(before['enabled'] and before['token'] == 1 and before['threshold_percent'] == 20 and int(before['balance']) > 0,
+          'vserver\'s plugin says what fuel the user has: %s of %s PSI, refilled below %d%%'
+          % (before['balance_text'], before['capacity_text'], before['threshold_percent']))
+    wet.call('tokens2', 'send', send)
+    check('fuel: ' not in log_of(wet), 'fuel well above the threshold: the plugin is asked and adds nothing')
+    # wet raises their buffer (their own setting, on the chain, made with
+    # the psibase tool): the fuel is now below the threshold.
+    pem = wet.clpsi('key', 'export', wet.name, '--pem')
+    open(wet.home + '/wet.pem', 'w').write(pem)
+    capacity = int(before['capacity']) + 180000          # 18 PSI more than a full buffer
+    action = [{'sender': 'wet', 'service': 'vserver', 'method': 'conf_buffer',
+               'data': {'config': {'threshold_percent': 99, 'capacity': capacity}}}]
+    action[0]['sender'] = wet.name
+    pushed = subprocess.run([PSIBASE, 'push', '-s', wet.home + '/wet.pem', '-', *API], input=json.dumps(action), capture_output=True, text=True)
+    check(pushed.returncode == 0, 'wet sets a larger buffer and a threshold of 99%% %s' % pushed.stderr.strip()[-120:])
+    low = fuel_of(wet)
+    check(int(low['balance']) < capacity * 99 // 100 and int(low['capacity']) == capacity, 'the fuel is below the threshold now')
+    psi = float(wet.call('tokens2', 'balances', PAGE)['edges'][0]['node']['amount'])
+    time.sleep(11)                                       # what the plugin read is good for ten seconds
+    receipt = wet.call('tokens2', 'send', send)
+    check(len(receipt['transaction']) == 64, 'the next transaction is applied')
+    log = log_of(wet)
+    check('fuel: tokens2.transfer + vserver.refresh_res added before tokens2\'s transaction' in log,
+          'with a refill in the SAME transaction, first: the wallet\'s transfer into the fuel, and vserver\'s refresh_res')
+    # (The log writes a method as its number reads: `refresh_res` comes out as `refreshqres`.)
+    check(any(line.startswith('transaction for tokens2 (origin tokens2): tokens2.transfer + vserver.refresh') and line.endswith(' + tokens2.transfer')
+              for line in log.splitlines()),
+          'one transaction of three actions, and the user is not asked about what was added for fuel')
+    full = fuel_of(wet)
+    check(int(full['balance']) > int(low['balance']) + 100000, 'the fuel was topped up: %s -> %s' % (low['balance_text'], full['balance_text']))
+    after = float(wet.call('tokens2', 'balances', PAGE)['edges'][0]['node']['amount'])
+    check(17.5 < psi - after < 19.5, 'paid from wet\'s balance: %.4f PSI' % (psi - after))
+    # Many transactions: it keeps working, and a refill travels with one whenever the fuel is below the threshold.
+    s = wet.session('tokens2')
+    for i in range(12):
+        s.call('send', dict(send, memo='fuel %d' % i))
+    s.close()
+    check(int(fuel_of(wet)['balance']) > 0, 'a dozen transactions more: every one applied')
+
+    # An account with no fuel at all and nothing to buy it with: its
+    # transaction is refused by the chain, and the failure has a kind of
+    # its own, which the wallet shows.
+    dry = made('dry' + tail, False)
+    refused = dry.clpsi('call', 'profiles', 'set_profile', '{"display_name":"Dry","bio":""}', ok=False)
+    check(refused.returncode != 0 and refused.stderr.strip().startswith('clpsi: out-of-fuel: %s is out of fuel' % dry.name),
+          'no fuel and no tokens: out-of-fuel, in words: ' + refused.stderr.strip()[:90])
+    # alice buys dry a little fuel (anybody may, for anybody) and sends
+    # tokens, which wait for dry to accept: that takes one transaction,
+    # which the little fuel pays for.
+    alice.call('tokens2', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 2, 'amount': '0.3', 'memo': 'a little fuel'})
+    alice.call('tokens2', 'send', {'token': 1, 'to': dry.name, 'amount': '60', 'memo': 'to buy fuel with', 'require_ack': False})
+    d = dry.session('tokens2')
+    for edge in d.call('waiting', PAGE)['edges']:
+        node = edge['node']
+        if node['incoming']:
+            d.call('accept', {'token': node['token_id'], 'creditor': node['creditor'], 'tag': node['tag']})
+    until(d, '60.0000', 'dry has 60 PSI, and next to no fuel')
+    d.close()
+    # With nobody keeping fuel up ($CLPSI_FUEL_APP empty) dry runs dry
+    # within a few transactions...
+    profile = json.dumps({'display_name': 'Dry', 'bio': ''})
+    env = dry.env
+    dry.env = dict(env, CLPSI_FUEL_APP='')
+    off = None
+    for _ in range(12):
+        off = dry.clpsi('call', 'profiles', 'set_profile', profile, ok=False)
+        if off.returncode != 0:
+            break
+    dry.env = env
+    check(off.returncode != 0 and 'out-of-fuel' in off.stderr, 'with nobody keeping fuel up: out of fuel after a few transactions: ' + off.stderr.strip()[:60])
+    # ...and with the resource app's plugin asked, the same transaction is
+    # applied: the fuel is bought in it, from what dry holds.
+    dry.call('profiles', 'set_profile', {'display_name': 'Dry', 'bio': ''})
+    got = fuel_of(dry)
+    held = dry.call('tokens2', 'balances', PAGE)['edges']
+    left = float(held[0]['node']['amount']) if held else 0.0
+    check(int(got['balance']) > 500000, 'asked, the plugin refills in the same transaction and it is applied: dry has %s PSI of fuel '
+          '(and %.4f PSI left: a refill takes what is missing, up to all there is)' % (got['balance_text'], left))
+    check('fuel: tokens2.transfer + vserver.refresh_res added before profiles\'s transaction' in log_of(dry),
+          'whatever app the transaction is of: here Profiles\', which knows nothing of fuel')
+    # In the terminal wallet the failure is shown as what it is.
+    parched = made('parched' + tail, False)
+    screen = parched.headless('until:hold_no_tokens : text:send_alice_1_psi Enter until:Out_of_fuel dump', size='130x30')
+    check('Out of fuel: %s is out of fuel' % parched.name in screen, 'the terminal wallet says "Out of fuel", and whose')
+    show('F1. out of fuel, in the wallet', screen.split('----\n')[0])
+    for user in (wet, dry, parched):
+        subprocess.run([CLPSI, 'vault', 'stop'], env=user.env, capture_output=True)
+
+
 def served(alice):
     """The modules from the app's own site on the chain, not from disk."""
     print('served from the chain')
@@ -1295,7 +1409,7 @@ def main():
     for path in [CLPSI, os.path.join(os.path.dirname(CLPSI), 'vault.wasm'), PSIBASE, DEV + '/client-plugin.wasm', DEV + '/cli.view.wasm', ECHO + '/client-plugin.wasm',
                  APPS + '/symbol/client-plugin.wasm', APPS + '/nft/client-plugin.wasm', APPS + '/sites/client-plugin.wasm',
                  APPS + '/profiles/client-plugin.wasm', APPS + '/profiles/cli.view.wasm',
-                 APPS + '/shop/client-plugin.wasm', APPS + '/shop/cli.view.wasm',
+                 APPS + '/shop/client-plugin.wasm', APPS + '/shop/cli.view.wasm', APPS + '/vserver/client-plugin.wasm',
                  APPS + '/www/client-plugin.wasm', APPS + '/www/cli.view.wasm']:
         if not os.path.exists(path):
             sys.exit('missing: %s (see rust/clpsi/README.md for the build)' % path)
@@ -1319,6 +1433,9 @@ def main():
             return
         if phase == 'c10':
             c10_browser_sign_in(alice)
+            return
+        if phase == 'c11':
+            c11_fuel(alice)
             return
         if phase == 'c8':
             c8_module_changed(alice)
@@ -1366,6 +1483,7 @@ def main():
         c8_module_changed(alice)
         c9_landing(alice, bob)
         c10_browser_sign_in(alice)
+        c11_fuel(alice)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')

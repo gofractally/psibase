@@ -105,6 +105,21 @@ fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// What the resource service says when the account that pays has no fuel.
+const OUT_OF_FUEL: &str = "insufficient resource balance";
+
+/// That, as a sentence: whose fuel, from the service's own words.
+fn out_of_fuel(error: &str) -> String {
+    let who = error
+        .split(OUT_OF_FUEL)
+        .next()
+        .and_then(|before| before.trim_end().strip_suffix(" has"))
+        .and_then(|before| before.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).next())
+        .filter(|who| !who.is_empty())
+        .unwrap_or("the account");
+    format!("{who} is out of fuel: the network bills every transaction, and nothing is left to pay for this one")
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -277,6 +292,12 @@ impl Driver {
         broker.set_loader(Box::new(move |service| {
             Ok(Box::new(loader.plugin(service)?.start()?) as Box<dyn psibase_broker::ModuleIo>)
         }));
+        // Who keeps a payer's fuel up: the network's resource app, unless
+        // `$CLPSI_FUEL_APP` names another (empty: nobody is asked). Its
+        // client plugin is asked before every transaction is signed.
+        if !user.is_empty() {
+            broker.set_fuel_app(&std::env::var("CLPSI_FUEL_APP").unwrap_or_else(|_| "vserver".to_string()));
+        }
         broker.set_now(now_ms());
         Driver {
             broker,
@@ -1119,6 +1140,8 @@ impl Driver {
                 Err(error) if format!("{error:#}").contains(&refused_key) => {
                     Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "this account's key was replaced; sign in again")))
                 }
+                // Refused before anything was applied: the payer has no fuel.
+                Err(error) if format!("{error:#}").contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&format!("{error:#}"))))),
                 Err(error) => Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))),
                 Ok(trace) => match trace.error_text().filter(|e| !e.is_empty()) {
                     // The service's own sentence.
@@ -1128,6 +1151,7 @@ impl Driver {
                     Some(error) if error.contains(&refused_key) => {
                         Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "this account's key was replaced; sign in again")))
                     }
+                    Some(error) if error.contains(OUT_OF_FUEL) => Err(anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(&error)))),
                     Some(error) => Err(anyhow!("{}", failure(kind::CHAIN, error))),
                     None => Ok(psio::to_pssz(&host::Applied { id: txid })),
                 },

@@ -104,9 +104,15 @@ pub mod kind {
     /// plugin did not): nothing was read. The text is the node's own. For
     /// a subscription the host asks again on its own schedule.
     pub const REFUSED: &str = "refused";
+    /// The chain refused a transaction because the account that pays for
+    /// it has no fuel left (the network's resource service bills every
+    /// transaction). The account's fuel is refilled automatically where
+    /// its owner has auto-fill and the tokens for it; otherwise they buy
+    /// fuel first.
+    pub const OUT_OF_FUEL: &str = "out-of-fuel";
 
     pub const ALL: &[&str] = &[
-        DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED,
+        DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED, OUT_OF_FUEL,
     ];
 }
 

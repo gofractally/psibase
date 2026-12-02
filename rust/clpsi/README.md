@@ -34,7 +34,10 @@ vault's question where nobody can be asked; `$CLPSI_LOG` names a file for
 what modules log. A key is P-256 (a PEM file) or secp256k1 (a PEM file, or a
 file holding WIF): the two curves the chain's signature service accepts.
 `$CLPSI_MODULE_CHECK_MS` is how often a running module is compared with what
-its app has now (a minute; a changed one is started again). For tests,
+its app has now (a minute; a changed one is started again).
+`$CLPSI_FUEL_APP` names the app whose client plugin is asked, before a
+transaction is signed, to keep the payer's fuel up (default `vserver`, the
+network's resource service; empty: nobody is asked). For tests,
 `$CLPSI_BREAK_QUERY=<service>:<n>` sends that service's next `n`
 subscriptions with a query it does not answer.
 
@@ -97,6 +100,7 @@ cd rust && cargo test -p clpsi -p psibase_client_plugin -p psibase_broker -p psi
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.
 cd packages/user && cargo test -p tokens2-client-plugin -p tokens2-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
+cd packages/system/VirtualServer/client-plugin && cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # the fuel plugin's rule (a workspace of its own)
 rust/clpsi/tests/wallet_test.py [--tcp]                    # against a real node; see its header
 ```
 
@@ -259,13 +263,12 @@ the request the opener was serving.
 - **`host.ask` still carries two decisions about an app's data**: tokens2's
   `request_permission` and `balances_of_user`. They are to become the same
   redirect to the wallet's own view that profiles uses.
-- **Fuel is not refilled.** The legacy `transact` path tops up the user's
-  fuel before a transaction when it is low (`virtual-server`'s
-  `auto_fill_gas_tank`: a tokens2 transfer into `vserver.<user>`, type 2,
-  and `vserver.refresh_res`). clpsi adds nothing, so an account that only
-  ever uses clpsi runs dry in the end. It needs a `vserver` client plugin
-  that the broker asks to add to every transaction before it is signed
-  (and tokens2's `deposit_into` for the transfer).
+- **Fuel is refilled only where `vserver` has a client plugin.** Before a
+  transaction is signed the broker asks the fuel app's plugin (see `Fuel`
+  in the design page); nothing serves that plugin from a package yet, so
+  it is named with `--dev vserver=<dir>`. Without it clpsi logs once that
+  fuel is not kept up, and an account that only ever uses clpsi runs dry
+  in the end (its transactions then fail with the kind `out-of-fuel`).
 - **No hash to ask the node for**: a module is fetched each start; `cache/`
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.
