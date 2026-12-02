@@ -65,10 +65,17 @@ pub enum Event {
     // UI, public
     /// The symbol on a token, as an account number; 0: it has none now.
     SymbolSet { token: Tid, symbol: Account },
+    // UI, to the account
+    /// What `token` is in `account`'s list of the tokens it controls
+    /// from now on (`owned::held`): nothing, offered to it, or
+    /// controlled by it. Sent whenever that changes, whoever's act
+    /// changed it, so a reader that holds the list keeps it current and
+    /// one that holds none of it loses nothing by that.
+    OwnedSet { account: Account, token: Tid, held: u8 },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 12;
+pub const EVENT_COUNT: u8 = 13;
 /// Events with a number up to this are history; the rest are UI.
 pub const LAST_HISTORY: u8 = 5;
 
@@ -97,6 +104,7 @@ impl Event {
             Event::OfferSet { .. } => 9,
             Event::StateSet { .. } => 10,
             Event::SymbolSet { .. } => 11,
+            Event::OwnedSet { .. } => 12,
         }
     }
 
@@ -167,6 +175,9 @@ impl Event {
             }
             Event::SymbolSet { token, symbol } => {
                 w.u32(*token).u64(*symbol);
+            }
+            Event::OwnedSet { account, token, held } => {
+                w.u64(*account).u32(*token).u8(*held);
             }
         }
         w.0
@@ -243,6 +254,14 @@ impl Event {
                 state: State::from_u8(r.u8()?)?,
             },
             11 => Event::SymbolSet { token: r.u32()?, symbol: r.u64()? },
+            12 => Event::OwnedSet {
+                account: r.u64()?,
+                token: r.u32()?,
+                held: match r.u8()? {
+                    held @ 0..=crate::owned::held::CONTROLLED => held,
+                    _ => return None,
+                },
+            },
             _ => return None,
         };
         r.end()?;
@@ -255,7 +274,8 @@ impl Event {
         let mut accounts = match self {
             Event::Minted { to: a, .. }
             | Event::Burned { account: a, .. }
-            | Event::StateSet { account: a, .. } => vec![*a],
+            | Event::StateSet { account: a, .. }
+            | Event::OwnedSet { account: a, .. } => vec![*a],
             Event::Recalled { from, .. } => from.parties(),
             Event::Transferred { from, to, .. } => {
                 let mut both = from.parties();

@@ -23,6 +23,7 @@
 //! changed in it and written from it, with nothing copied in between.
 //! (This service is to fit in one page of memory; see the README.)
 
+use crate::events::{Audience, Event};
 use crate::ledger::Ledger;
 use crate::{Account, Tid};
 
@@ -47,6 +48,23 @@ pub const fn token_of(entry: Entry) -> Tid {
 }
 pub const fn is_offered(entry: Entry) -> bool {
     entry & 1 == 1
+}
+
+/// What a token is in an account's list, as `Event::OwnedSet` says it to
+/// the account each time it changes.
+pub mod held {
+    /// Not in the list (any more): it no longer controls the token, or
+    /// the offer of it was taken back.
+    pub const NOT: u8 = 0;
+    /// Control of it is offered to the account, which has not taken it.
+    pub const OFFERED: u8 = 1;
+    /// The account controls it.
+    pub const CONTROLLED: u8 = 2;
+}
+
+/// Says to `account` what `token` now is in its list.
+fn tell<L: Ledger>(l: &mut L, account: Account, token: Tid, held: u8) {
+    l.emit(Audience::of(&[account]), Event::OwnedSet { account, token, held });
 }
 
 /// What `nft` tells an issuer of, one bit each: the same numbers as the
@@ -89,6 +107,7 @@ pub fn put_within<L: Ledger>(l: &mut L, account: Account, token: Tid, offered: b
         l.set_owned(account, token_of(upper[0]), Some(upper));
     }
     l.set_owned(account, start, Some(entries));
+    tell(l, account, token, if offered { held::OFFERED } else { held::CONTROLLED });
 }
 
 /// Takes `token` out of `account`'s list. With `only_offered`, only if it
@@ -106,4 +125,5 @@ pub fn remove<L: Ledger>(l: &mut L, account: Account, token: Tid, only_offered: 
     entries.remove(at);
     // An empty record is not kept: an account with no record has no tokens.
     l.set_owned(account, start, (!entries.is_empty()).then_some(entries));
+    tell(l, account, token, held::NOT);
 }

@@ -14,7 +14,7 @@ use crate::ledger::{Addr, IconType, Ledger, LedgerRead, Slice};
 use core::ops::Bound;
 use crate::model::fuzz::{likely_action, random_action, Cast, Rng, SAVINGS, TRADING};
 use crate::model::{MemLedger, NFT_SERVICE, SERVICE, SYMBOLS};
-use crate::owned::{self, moved, token_of, Entry};
+use crate::owned::{self, held, moved, token_of, Entry};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{kind, setting, token_flag, Account, Amount, Error, State, Tid};
 use std::collections::BTreeSet;
@@ -957,33 +957,56 @@ fn a_tokens_creator_is_in_its_list_and_only_the_nft_service_moves_an_entry() {
     // controls the token at once, and this service recorded it itself.
     let t = token(&mut l, ALICE, 0);
     assert_eq!(listed(&l, ALICE), [(t, false)]);
+    // Each change of a list is said to the account whose list it is, and
+    // to nobody else: which account, and what the token is in its list now.
+    let said = |l: &mut MemLedger| -> Vec<(Account, u8)> {
+        l.take_events()
+            .into_iter()
+            .filter_map(|(audience, event)| match event {
+                Event::OwnedSet { account, token, held } => {
+                    assert_eq!((audience, token), (Audience::of(&[account]), t));
+                    Some((account, held))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(said(&mut l), [(ALICE, held::CONTROLLED)]);
     let nft = l.token(t).unwrap().nft;
     let told = |what: u8, from: Account, to: Account| Action::NftMoved { nft, what, from, to };
     // Nobody but the nft service says an NFT moved.
     assert_eq!(l.push(ALICE, &told(moved::TAKEN, ALICE, BOB)), Err(Error::Unauthorized));
     assert_eq!(listed(&l, ALICE), [(t, false)]);
+    assert!(said(&mut l).is_empty());
 
     // Alice offers it to bob: in his list as offered, and still hers.
     l.push(NFT_SERVICE, &told(moved::OFFERED, ALICE, BOB)).unwrap();
     assert_eq!((listed(&l, ALICE), listed(&l, BOB)), (vec![(t, false)], vec![(t, true)]));
+    assert_eq!(said(&mut l), [(BOB, held::OFFERED)]);
     // She takes the offer back.
     l.push(NFT_SERVICE, &told(moved::TAKEN_BACK, ALICE, BOB)).unwrap();
     assert!(listed(&l, BOB).is_empty());
-    // Taking back an offer does not take away what an account controls.
+    assert_eq!(said(&mut l), [(BOB, held::NOT)]);
+    // Taking back an offer does not take away what an account controls,
+    // and what changes no list is said to nobody.
     l.push(NFT_SERVICE, &told(moved::TAKEN_BACK, BOB, ALICE)).unwrap();
     assert_eq!(listed(&l, ALICE), [(t, false)]);
+    assert!(said(&mut l).is_empty());
     // Offered again, and bob takes it: his, no longer hers.
     l.push(NFT_SERVICE, &told(moved::OFFERED, ALICE, BOB)).unwrap();
     l.push(NFT_SERVICE, &told(moved::TAKEN, ALICE, BOB)).unwrap();
     assert_eq!((listed(&l, ALICE), listed(&l, BOB)), (vec![], vec![(t, false)]));
+    assert_eq!(said(&mut l), [(BOB, held::OFFERED), (ALICE, held::NOT), (BOB, held::CONTROLLED)]);
     // An NFT that is no token's, and a kind of movement this service does
     // not know, change nothing and are not refused.
     l.push(NFT_SERVICE, &Action::NftMoved { nft: 9_999, what: moved::TAKEN, from: BOB, to: CAROL }).unwrap();
     l.push(NFT_SERVICE, &told(64, BOB, CAROL)).unwrap();
     assert_eq!((listed(&l, BOB), listed(&l, CAROL)), (vec![(t, false)], vec![]));
+    assert!(said(&mut l).is_empty());
     // Bob destroys it: nobody's.
     l.push(NFT_SERVICE, &told(moved::BURNED, BOB, 0)).unwrap();
     assert!(listed(&l, BOB).is_empty());
+    assert_eq!(said(&mut l), [(BOB, held::NOT)]);
     assert!(l.state.owned.is_empty(), "an account with no tokens has no record");
 }
 
