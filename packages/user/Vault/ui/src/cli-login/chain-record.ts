@@ -41,13 +41,29 @@ export const recordOf = (answer: unknown): ChainRecord | undefined => {
     const reply = answer as { data?: { account?: unknown }; errors?: { message?: string }[] } | null;
     if (!reply || typeof reply !== "object") throw new Error("not an answer");
     if (reply.errors?.length) throw new Error(String(reply.errors[0].message ?? "the query failed"));
-    const account = reply.data?.account as { state?: unknown; owner?: unknown; active?: unknown } | null | undefined;
-    if (account === null || account === undefined) return undefined;
+    // "No such account" is said in one way only: `account` is there and is
+    // null. An answer with no `data`, or with no `account` in it (the query
+    // answering nothing, as it would if it were ever closed to a reader
+    // with no session), is not that: it is refused, as any other answer
+    // that is not a record.
+    const data = reply.data as { account?: unknown } | null | undefined;
+    if (!data || typeof data !== "object" || !("account" in data)) throw new Error("not an answer about an account");
+    const account = data.account as { state?: unknown; owner?: unknown; active?: unknown } | null | undefined;
+    if (account === null) return undefined;
+    if (typeof account !== "object") throw new Error("not an account's record");
     if (typeof account.state !== "string") throw new Error("not an account's record");
     return { state: account.state.toLowerCase(), owner: key(account.owner), active: key(account.active) };
 };
 
-/** Reads the account's record, through this host. */
+/**
+ * Reads the account's record, through this host. It gives a record, or
+ * nothing for a name that is no account, ONLY from an answer that says so;
+ * whatever else happens (the node refuses, fails or cannot be reached, the
+ * answer is an error or is not a record) it throws, and the page that asked
+ * hands nothing over (page.ts `sealFor`; e2e/cli-login.mjs holds each case).
+ * There is no other way to a key from here: nothing falls back to the key
+ * the vault keeps.
+ */
 export const readRecord = async (name: string): Promise<ChainRecord | undefined> => {
     const res = await fetch("/proxy/auth-sig/graphql", {
         method: "POST",

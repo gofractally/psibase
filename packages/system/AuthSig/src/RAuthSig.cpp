@@ -94,6 +94,14 @@ namespace SystemService
          }
 
          /// The account as of the current block
+         //
+         // READ WITHOUT A SESSION by the vault's terminal hand-off
+         // (packages/user/Vault, `vault.<root>/cli-login.html`): it asks
+         //   { account(name: "...") { state owner { key seq } active { key seq } } }
+         // through `/proxy/auth-sig/graphql` on the vault's own host, which
+         // reaches this query from nobody. If this query is ever closed to a
+         // reader with no session, that page refuses and hands over nothing
+         // (packages/user/Vault/README.md).
          auto account(AccountNumber name) const -> std::optional<AccountStatus>
          {
             auto row = authTable().get(name);

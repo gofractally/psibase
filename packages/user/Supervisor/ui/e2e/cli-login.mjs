@@ -506,6 +506,90 @@ await step(a, `a passkey that does not make the keys the chain has for ${A} (her
     }
 });
 
+// THE READ FAILS CLOSED. The page hands over the key the chain names, so it
+// hands over nothing when the chain cannot be asked: there is no falling
+// back to the key the vault keeps. Each answer below is given to the page in
+// place of the node's (at `/proxy/auth-sig/graphql` on the vault's host);
+// the link is a real terminal's, whose port is then listened on here, so
+// that anything sent to it would be seen.
+const unread = [
+    ["401, as for a browser the node does not know", { status: 401, contentType: "application/json", body: '{"error":"sign-in required"}' }, /is not signed in to .*nothing was handed over/],
+    ["403", { status: 403, contentType: "application/json", body: '{"error":"forbidden"}' }],
+    ["500", { status: 500, contentType: "text/plain", body: "internal error" }],
+    ["503 with a good record in its body", { status: 503, contentType: "application/json", body: "RECORD" }],
+    ["the request aborted", "abort"],
+    ["200 with errors (the query refused)", { status: 200, contentType: "application/json", body: '{"errors":[{"message":"sign-in required"}]}' }],
+    ["200 with errors beside a good record", { status: 200, contentType: "application/json", body: "RECORD+ERRORS" }],
+    ["200 that is not JSON", { status: 200, contentType: "text/html", body: "<html>sign in</html>" }],
+    ["200 with nothing in it (the query answers nothing)", { status: 200, contentType: "application/json", body: "{}" }],
+    ["200 with data and no account", { status: 200, contentType: "application/json", body: '{"data":{}}' }],
+    ["200 with an account that is no record", { status: 200, contentType: "application/json", body: `{"data":{"account":{"name":"${A}"}}}` }],
+];
+for (const [what, answer, says] of unread) {
+    await step(a, `the account's record cannot be read (${what}): the page says so, asks for no passkey, sends the terminal nothing and leaves the vault's key as it was`, async (page) => {
+        const mine = await record(a, A);
+        const good = { data: { account: { state: "normal", owner: { key: mine.owner.key, seq: String(mine.owner.seq) }, active: { key: mine.active.key, seq: String(mine.active.seq) } } } };
+        const kept = await vaultKey(page, A);
+        check(kept.length === 1 && pointOfRecord(kept[0]) === pointOf(mine.active.key), `before: the vault keeps ${JSON.stringify(kept)}`);
+        // A real terminal's link; then this test listens where that terminal did.
+        const t = await terminal(chain);
+        const port = Number(new URL(t.link).hash.match(/[#&]p=(\d+)/)?.[1] ?? t.port);
+        check(port > 0, "the link names no port: " + t.link);
+        t.stop();
+        let reached = 0;
+        const listener = http.createServer((_req, res) => {
+            ++reached;
+            res.end("no");
+        });
+        listener.on("connection", () => ++reached);
+        for (let tries = 0; ; ++tries) {
+            try {
+                await new Promise((ok, no) => listener.once("error", no).listen(port, "127.0.0.1", ok));
+                break;
+            } catch (e) {
+                if (tries > 20) throw e;
+                await new Promise((ok) => setTimeout(ok, 250));
+            }
+        }
+        // Whatever the browser sends to this computer, by fetch, form or tab.
+        const local = [];
+        const note = (r) => /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(r.url()) && local.push(`${r.method()} ${r.url()}`);
+        a.context.on("request", note);
+        let asked = 0;
+        await a.context.route("**/proxy/auth-sig/graphql", (route) => {
+            ++asked;
+            if (answer === "abort") return route.abort("failed");
+            const body = answer.body === "RECORD" ? JSON.stringify(good) : answer.body === "RECORD+ERRORS" ? JSON.stringify({ ...good, errors: [{ message: "partly" }] }) : answer.body;
+            return route.fulfill({ ...answer, body });
+        });
+        try {
+            const before = a.context.pages().length;
+            const did = await approve(t, A);
+            check(asked === 1, `the record was asked for ${asked} times`);
+            check(!did.sent, "the page went on to hand the key over");
+            check((says ?? new RegExp(`Could not check ${A} with the network, so nothing was handed over`)).test(did.said), "said: " + did.said);
+            check(did.prompts === 0, `the passkey was asked for ${did.prompts} times`);
+            // Nothing follows later either.
+            await page.waitForTimeout(1500);
+            check(await page.isHidden("#view-send"), "the page offers to send");
+            check(prompts(a) === 0, "the passkey was asked for afterwards");
+            check(a.context.pages().length === before, "a tab was opened");
+            check((await page.evaluate(() => document.forms.length)) === 0 || !(await page.evaluate(() => [...document.forms].some((f) => /127\.0\.0\.1/.test(f.action)))), "a form for the terminal is on the page");
+            check(local.length === 0, `the browser sent ${local.join(", ")}`);
+            check(reached === 0, `the terminal's port was reached ${reached} times`);
+            const after = await vaultKey(page, A);
+            check(JSON.stringify(after) === JSON.stringify(kept), `the vault keeps ${JSON.stringify(after)}, and kept ${JSON.stringify(kept)}`);
+            check(new URL(page.url()).host === `vault.${root}` && new URL(page.url()).pathname === "/cli-login.html", "the page left: " + page.url());
+            if (what.startsWith("401") || what === "500") await snap(a, `cli-refused-unread-${what.slice(0, 3)}`);
+            return `"${did.said}"; port ${port} saw nothing`;
+        } finally {
+            await a.context.unroute("**/proxy/auth-sig/graphql");
+            a.context.off("request", note);
+            await new Promise((ok) => listener.close(ok));
+        }
+    });
+}
+
 await step(a, `${A} is paused: the page says so and hands nothing over, and no passkey is asked for`, async (page) => {
     await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${A}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 });
