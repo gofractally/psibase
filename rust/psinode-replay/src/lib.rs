@@ -564,6 +564,18 @@ impl Replayer {
         execute_block(&self.node.system_context, &self.node.writer, &self.prev, block)
     }
 
+    /// The node's system context: what executes the blocks (for a caller
+    /// that gives the node sockets, a watchdog and local services before
+    /// it applies blocks, or serves from the state afterwards).
+    pub fn system_context(&self) -> &Rc<SystemContext> {
+        &self.node.system_context
+    }
+
+    /// The writer the blocks are applied with.
+    pub fn writer(&self) -> &WriterPtr {
+        &self.node.writer
+    }
+
     /// Makes an executed block the head.
     pub fn accept(&mut self, state: BlockHeaderState) -> Result<(), String> {
         let revision = state.revision.clone().ok_or("the block was not executed")?;

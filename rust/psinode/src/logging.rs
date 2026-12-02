@@ -151,6 +151,11 @@ pub fn shutdown() {
     *bridge().core.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// A record of any severity (for parts that have the C++ levels already).
+pub fn emit_record(severity: Level, channel: &str, text: &str) {
+    emit(&record(severity, channel, text));
+}
+
 /// A record of severity `critical` (C++ `PSIBASE_LOG(logger, critical)`).
 pub fn critical(channel: &str, text: &str) {
     emit(&record(Level::Critical, channel, text));

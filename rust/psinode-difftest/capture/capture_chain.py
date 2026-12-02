@@ -562,6 +562,8 @@ class Capture:
         if not self.args.no_conformance:
             self.failures(a, key1)
             self.conformance(a)
+        if self.args.loop_service:
+            self.loop_service(a)
 
         self.step('producer a changes its key', rotate)
         self.step('blocks after the key change', lambda: self.wait_blocks(a, 4))
@@ -722,6 +724,23 @@ class Capture:
                     # The next case reads what this one wrote.
                     self.wait_blocks(a, 2)
 
+    def loop_service(self, a):
+        """A service whose every action is an endless loop (plan T18: the
+        watchdog). Nothing calls it here; a follower hook pushes
+        transactions to it, which no producer includes."""
+        code = bytes.fromhex('0061736d01000000' '010a0260017e0060027e7e00' '0303020001' '0503010001' +
+                             '07120205737461727400000663616c6c65640001' +
+                             '0a0c0202000b070003400c000b0b')
+        name = 'loopercap'
+        self.step('new account %s' % name,
+                  lambda: a.push_action('root', 'accounts', 'newAccount',
+                                        {'name': name, 'authService': 'auth-any', 'mode': 2}), required=True)
+        self.wait_blocks(a, 2)
+        self.step('endless-loop service code',
+                  lambda: a.push_action(name, 'setcode', 'setCode',
+                                        {'service': name, 'vmType': 0, 'vmVersion': 0, 'code': code}), required=True)
+        self.wait_blocks(a, 2)
+
     def transfers(self, a, count, tag):
         for i in range(count):
             sender, receiver = ('alice', 'bob') if i % 2 == 0 else ('bob', 'alice')
@@ -759,11 +778,25 @@ class Capture:
                 final = h['blockNum']
             time.sleep(1)
         heads['b'] = self.head(b)
+        if self.args.follower_hook:
+            # The producer is down: its snapshot and the recordings are
+            # complete, and the follower stays at its head for as long as
+            # the hook wants it (plan T19: the same requests to a C++ node
+            # and to a Rust node at the same block).
+            for child in taps + self.children:
+                self.stop(child)
+            self.step('create-snapshot --blocks a', lambda: self.snapshot(a, os.path.join(out, 'a.snapshot')), required=True)
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('follower_hook', self.args.follower_hook)
+            hook = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+            self.step('follower hook', lambda: hook.run(self, scenario, a, b, out, heads))
         b.shutdown()
         time.sleep(1)
         for child in taps + self.children:
             self.stop(child)
-        self.step('create-snapshot --blocks a', lambda: self.snapshot(a, os.path.join(out, 'a.snapshot')), required=True)
+        if not self.args.follower_hook:
+            self.step('create-snapshot --blocks a', lambda: self.snapshot(a, os.path.join(out, 'a.snapshot')), required=True)
         self.step('create-snapshot --blocks b', lambda: self.snapshot(b, os.path.join(out, 'b.snapshot')))
         self.step('create-snapshot a (no block log)',
                   lambda: self.snapshot(a, os.path.join(out, 'a.light.snapshot'), blocks=False))
@@ -941,6 +974,11 @@ def main():
                         help='the state-dump wasm tool, run under <build>/psitest')
     parser.add_argument('--no-conformance', action='store_true',
                         help='leave out the failing transactions and the native-function conformance service')
+    parser.add_argument('--loop-service', action='store_true',
+                        help='the single scenario also deploys a service whose actions never return')
+    parser.add_argument('--follower-hook',
+                        help='a Python file whose run(capture, scenario, a, b, out, heads) is called in the two-node '
+                             'scenarios when the producer has stopped and the follower is still running at its head')
     parser.add_argument('--reduce', help='also write reduced fixtures to this directory')
     parser.add_argument('--reduce-max', type=int, default=65536)
     parser.add_argument('--reduce-only', action='store_true', help='only reduce an existing capture in --out')

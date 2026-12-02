@@ -273,7 +273,7 @@ fn a_node_started_on_the_stock_config() {
     let has = |needle: &str| lines.iter().any(|l| l.ends_with(needle));
     // Every option of the stock file that has no subsystem yet, by name
     for option in [
-        "listen = 0.0.0.0:8080 (TCP and TLS listeners; a unix socket serves GET /native/admin/status)",
+        "listen = 0.0.0.0:8080 (no HTTP server: the installation has no share/psibase/packages; a unix socket serves GET /native/admin/status)",
         "mount",
         "http-timeout",
         "service-threads",

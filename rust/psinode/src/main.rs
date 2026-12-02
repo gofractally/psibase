@@ -26,7 +26,14 @@ fn main() -> ExitCode {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let env = match Environment::of_process() {
-        Ok(env) => env,
+        // PSINODE_RS_PREFIX: the installation, when the binary is not in
+        // one (a build directory).
+        Ok(mut env) => {
+            if let Some(prefix) = std::env::var_os("PSINODE_RS_PREFIX") {
+                env.prefix = prefix.into();
+            }
+            env
+        }
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
@@ -73,15 +80,21 @@ fn main() -> ExitCode {
         eprintln!("{}", e.0);
         return ExitCode::FAILURE;
     }
-    let result = Settings::new(&options, &startup).and_then(|settings| match &options.rust.dump_state {
+    let packages = Some(env.package_path()).filter(|p| p.is_dir());
+    let result = Settings::new(&options, &startup, packages).and_then(|settings| match &options.rust.dump_state {
         Some(path) => {
             psinode::run::run_dump(&settings, &startup.current_dir_join(path), &options.rust.dump_dbs).map(|()| 0)
         }
         None => {
-            let subsystems: Vec<Box<dyn psinode::run::Subsystem>> = vec![Box::new(psinode::status::StatusEndpoint {
-                paths: settings.local_sockets.clone(),
-            })];
-            psinode::run::run(&options, &settings, &env.config_template_path(), subsystems)
+            // With the node-local services the HTTP server has the unix
+            // sockets; without them the status endpoint does.
+            let mut subsystems: Vec<Box<dyn psinode::run::Subsystem>> = Vec::new();
+            if settings.packages.is_none() {
+                subsystems.push(Box::new(psinode::status::StatusEndpoint {
+                    paths: settings.local_sockets.clone(),
+                }));
+            }
+            psinode::run::run(&options, &startup, &settings, &env.config_template_path(), subsystems)
         }
     });
     let code = match result {

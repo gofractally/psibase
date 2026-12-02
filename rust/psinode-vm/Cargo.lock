@@ -2666,6 +2666,7 @@ dependencies = [
  "psibase",
  "psinode-config",
  "psinode-difftest",
+ "psinode-http",
  "psinode-native",
  "psinode-net",
  "psinode-options",
@@ -2703,6 +2704,27 @@ dependencies = [
  "psio",
  "secp256k1",
  "tungstenite",
+]
+
+[[package]]
+name = "psinode-http"
+version = "0.29.0"
+dependencies = [
+ "futures-util",
+ "httparse",
+ "psibase",
+ "psinode-native",
+ "psinode-options",
+ "psinode-replay",
+ "psinode-storage",
+ "psinode-vm",
+ "psio",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "zip",
 ]
 
 [[package]]

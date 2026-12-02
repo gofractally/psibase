@@ -618,3 +618,174 @@ later without restructuring.
   (they lack the genesis block); the milestone tests need a full capture.
 * That the reference build is the commit the plan names (as in
   `../psinode-difftest/NOTES.md`).
+
+---
+
+# T18: sockets, sections with sockets, the run queue, timers, the watchdog
+
+Added by the HTTP task (plan T18 and T19; branch `rust-node-http`). The
+server that uses all of this is `../psinode-http`, whose `NOTES.md` has the
+differential results (449 requests to a C++ node and to this code at the
+same block: 446 equal). This section is what changed in this crate. It
+supersedes these statements above: "No watchdog" (deviation 4, and the
+"CPU time: none" row of the limits), "there are no sockets here", the
+`socketSend` / `socketSetFlags` / `setMaxCpuTime` rows of the native
+function table, and "One answer of the C++ node differs in text" (the
+answer is `r-transact`'s HTTP handler's, and with the handler running it
+is the C++ text; the replay tool, which runs no handler, still prints its
+own).
+
+## What exists
+
+| Where | What | Ports |
+|---|---|---|
+| `src/socket.rs` | `Socket` (trait) and `SocketBase`, `Sockets`, `SocketAutoCloseSet`, `SocketChange`, `CloseLock`, `BlockStamp` | `Socket.{hpp,cpp}` |
+| `src/log_socket.rs` | socket 1 | `LogSocket.{hpp,cpp}` |
+| `src/watchdog.rs` | `WatchdogManager`, `Watchdog`; 8 tests | `Watchdog.{hpp,cpp}`, `WatchdogTests.cpp` |
+| `src/run_queue.rs` | `RunQueue::run_one`, `call_run`, `call_timer`, `exec_async_action`, `exec_async_export` | `RunQueue.{hpp,cpp}`, `BlockContext.cpp:510-645`, `:992-1011` |
+| `tests/sockets_watchdog.rs` | 12 tests with node-local services written as text | |
+
+Existing files changed (each change is additive; nothing a caller without
+sockets or a watchdog sees differs, and the 383 blocks of the captures
+replay as before):
+
+* `src/system_context.rs`: `watchdog_manager` and `sockets`, both optional
+  and `None` from `SystemContext::new`.
+* `src/transaction_context.rs`: `owned_sockets`; the watchdog of the
+  context and what it shares with the watchdog's thread; `set_watchdog`,
+  `unbilled`, `timed_out`, `add_interrupter`; `get_billable_time` is the
+  watchdog's; `reportError` and the destructor release the socket locks.
+* `src/execution_context.rs`: an instance's interrupter is registered with
+  its context; a run that failed in a context that timed out fails with
+  `Timeout`; compiling is unbilled.
+* `src/db.rs`: socket changes of a section (`SubjectiveRevision::socket_change_pos`,
+  `commit_subjective_sockets`, `socket_set_flags`); a nested commit keeps
+  the parent's position.
+* `src/native_functions.rs`: `socketSend`, `socketSetFlags`,
+  `commitSubjective` with the socket set, `setMaxCpuTime`.
+* `src/block_context.rs` (three insertions): `reporting_in_block`,
+  `head_stamp`, and `call_on_transaction` setting the former around its
+  callbacks (gofractally/psibase#2357, which the reference build has and
+  this tree's C++ does not; see `../psinode-http/NOTES.md`).
+* `src/lib.rs`: the four modules.
+* `../psinode-replay/src/lib.rs`: `Replayer::system_context` and `writer`
+  (accessors; a caller installs local services before it applies blocks).
+
+## The socket model
+
+A socket is an object with a number (`SocketRow` in `nativeSession`, table
+14); 0 and 1 are reserved (the producer multicast socket, which does not
+exist here, and the log). A service names it in `socketSend(fd, bytes,
+flags)` and `socketSetFlags(fd, mask, value)`; both need a subjective
+context, a privileged node-local service, and a mode with sockets (not a
+speculative run), with the C++ texts.
+
+State of a socket that can close itself (`can_auto_close`): `closed`,
+`force_close` (the host wants it closed: the peer went away),
+`auto_closing` (flag `autoClose` = 2), `notify_close` (flag 1: call
+`x-http::close`), `receiving` (flag `recv` = 4), `close_locks`,
+`pending_recv`. It closes, once, when a close is wanted (`force_close ||
+auto_closing`) and `close_locks == 0`; closing calls `Socket::on_close`,
+which must not run wasm and posts its work.
+
+* **Owner** (`SocketAutoCloseSet`, one per transaction context): a socket
+  added for a context starts with `autoClose` and one lock held by the
+  context; the flag `lockClose` (8) adds or removes the context's lock.
+  When the context ends (`TransactionContext`'s drop, or `reportError`
+  with the failure's text) the locks are released and what is then closing
+  is closed, with the text if there is one.
+* **In a section** (`checkoutSubjective` ... `commitSubjective`), flag
+  changes are recorded and applied when the outermost section is published
+  (`Sockets::apply_changes`): all are checked first; if any socket began to
+  close meanwhile, none is applied, nothing is published, the section is
+  reset to what is published and `commitSubjective` returns false (the
+  service runs it again). An aborted section drops its changes. Outside a
+  section a change applies at once.
+* **Receiving**: `lock_recv` gives a lock at once if `recv` is set
+  (clearing it) or remembers that a message waits; setting `recv` then
+  calls `on_lock`. One message per time the service sets the flag.
+* **`BlockStamp`**: `socketSend` gives the socket the means to ask for the
+  head block of the sending run; only an HTTP request's socket asks.
+
+Tested (`tests/sockets_watchdog.rs`): a reply and the close with the
+context; a failed context closing its socket with the error; what was sent
+before the failure staying sent; the privilege checks; a deferred reply
+(a section clearing `autoClose`, a later send, the host's close, closing
+twice, flags refused on a closing socket, `BADF` afterwards); an aborted
+section; `recv` in both orders with a close during the handling; reserved
+numbers, the log socket, shutdown, and that a socket table must start
+empty.
+
+## The run queue and the timer
+
+`RunQueue::run_one(system, writer)` is one turn of
+`WasmThreadPool::Impl::run`: the timer row first (if its expiration, on the
+clock `clockTimeGet(1)` reads, has passed, its action runs in `rpc` mode),
+else the `RunRow` with the lowest id not below the last one taken (then
+wrapping); the row's action runs in its mode on the head state in a
+producing block context with the row's `maxTime` as limit (the proof
+timeout for `verify`), a speculative one on empty node-local databases
+that are dropped; then the continuation runs in `rpc` mode with `(id,
+trace, token)`, the token being the hash the C++ computes
+(`VerifyTokenData`). It returns `Ran` or `Idle` with the timer's time.
+The continuation removes the row; a row that stays is run again when the
+queue comes round (as in C++).
+
+There are no service threads: whoever owns the execution thread calls
+`run_one` between other work (`psinode-http`'s `Node::run`, told by the
+database's `run_queue` callback that a section wrote a row). `running`
+(ids being executed elsewhere) has therefore nothing in it. With
+thread-capable storage: N callers, the cursor and `running` behind a mutex.
+
+## The watchdog and CPU limits
+
+One thread (`WatchdogManager`) for all contexts, as in C++: it sleeps to
+the earliest deadline, at most 20 ms, cancels a context whose deadline has
+passed and cancels it again on every look while it exists. A context's
+watchdog measures from the context's creation; `set_watchdog` sets the
+limit (`setMaxCpuTime` on a producing context, `call_run`); `unbilled`
+pauses it around compiles. Cancelling sets the context's `timed_out` and
+fires the `psinode_vm::Interrupter` of every instance the context made
+(one made later is fired when it is made). The wasm stops at its next loop
+iteration or function entry; whatever the run then fails with becomes
+`Error::Timeout` ("transaction timed out"), and a timed-out context makes
+no further execution context.
+
+A system context without a watchdog manager (the replay tool) limits
+nothing, as before.
+
+Not ported: `accounting::Request` (cancelling a storage call that is in
+progress; a run is interrupted in wasm, and a host function in progress
+finishes first), `CpuAccounting.hpp`'s per-call budget in storage,
+`StorageTimeoutTests.cpp` and `storage/cpu_accounting_contract.cpp`
+therefore. `psizam`'s `timed_run_has_timed_out` mark has no counterpart
+(wasmtime only).
+
+Tested: the manager alone (limit, repetition, a short limit waking a
+sleeping worker, pause and resume, a limit raised in flight and after the
+cancel, removal, twenty at once); an endless loop under a limit, through
+`setMaxCpuTime`, as a posted run with `maxTime` (its continuation runs and
+gets the trace with the error); the node going on afterwards. Against the
+C++: an endless loop pushed as a transaction is ended after 1.005 s there
+and 1.009 s here with the same trace.
+
+## Threads
+
+Unchanged: one thread, `Rc` and cells. The watchdog's thread shares with a
+context only an atomic flag and a locked list of interrupters (both
+`Send`). `Sockets` is single-threaded like the database under it; the
+socket implementations of `psinode-http` reach their connections on the
+I/O thread through channels. What changes with thread-capable storage is
+listed in `../psinode-http/NOTES.md`, "Where a query runs".
+
+## Not verified
+
+* `Psibase-In-Block` (`reporting_in_block`): set where the C++ sets it,
+  never produced (no node here applies a block while a client waits).
+* `enable_p2p`: always "not supported" (T20).
+* The run queue against the C++ beyond what HTTP reaches: `verify` runs
+  with the proof timeout, the timer through `x-timer`.
+* A commit that fails because a socket change cannot be applied
+  (`commitSubjective` returning false) with a real service retrying; the
+  state reset is ported from reading.
+

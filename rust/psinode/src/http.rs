@@ -1,0 +1,196 @@
+//! The HTTP server in the node (`psinode-http`, the port of
+//! `libraries/psibase_http` and `programs/psinode/init.cpp`), as the part
+//! of the run loop it is.
+//!
+//! `psinode-http` has an execution thread of its own in its test binary
+//! (`psinode_http::node::Node::run`). In the node there is one execution
+//! thread, the loop of [`crate::run`], which also applies blocks; so here
+//! the HTTP crate's `Executor` posts its jobs to a queue the loop reads,
+//! each job runs on the node thread between two events of the chain, and
+//! [`Http::turn`] does what `Node::run` does between jobs (what sockets
+//! posted, the rows services wrote for the node, one posted run of the run
+//! queue). Connections are read and written by the HTTP crate's I/O
+//! thread, as before.
+//!
+//! What this gives a syncing node besides HTTP: the socket set and the
+//! watchdog manager are put into the `SystemContext` the fork database
+//! executes blocks with (`psinode_http::node::Node::new`), so
+//! `setMaxCpuTime` limits a run and services see their sockets; and the
+//! node-local services (`x-http`, `x-admin`, ...) are installed in a new
+//! database from `<prefix>/share/psibase/packages`, as the C++ node
+//! installs them (`initialize_database`).
+//!
+//! The Rust node's own status report is two targets the C++ does not have,
+//! `/native/admin/rs/status` and `/native/admin/rs/state-checksum`
+//! (`HttpConfig::extra_get`: looked at after every C++ target, and under
+//! `/native/`, which no service route can take).
+
+use crate::settings::Settings;
+use psinode_http::handle_request::HttpConfig;
+use psinode_http::node::{Executor, Job, Level, Node as HttpNode};
+use psinode_http::server::{ListenSpec, Server};
+use psinode_native::db::WriterPtr;
+use psinode_native::fork_db::build_state_checksum;
+use psinode_native::system_context::SystemContext;
+use psinode_options::options::Options;
+use psinode_options::startup::Startup;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+/// The Rust node's status targets.
+pub const STATUS_TARGET: &str = "/native/admin/rs/status";
+pub const STATE_CHECKSUM_TARGET: &str = "/native/admin/rs/state-checksum";
+
+struct LoopExecutor {
+    jobs: mpsc::UnboundedSender<Job>,
+}
+
+impl Executor for LoopExecutor {
+    fn post(&self, job: Job) -> bool {
+        self.jobs.send(job).is_ok()
+    }
+}
+
+/// The HTTP server of a running node. Lives on the node thread.
+pub struct Http {
+    pub node: Rc<HttpNode>,
+    listen: Vec<ListenSpec>,
+    executor: Arc<LoopExecutor>,
+    jobs: mpsc::UnboundedReceiver<Job>,
+    server: Option<Server>,
+    /// The status report as the loop last wrote it, for the status target.
+    status: Rc<RefCell<String>>,
+}
+
+fn log(level: Level, message: &str) {
+    use psinode_config::log::Level as L;
+    let severity = match level {
+        Level::Debug => L::Debug,
+        Level::Info => L::Info,
+        Level::Notice => L::Notice,
+        Level::Warning => L::Warning,
+        Level::Error => L::Error,
+        Level::Critical => L::Critical,
+    };
+    crate::logging::emit_record(severity, crate::logging::GENERIC, message);
+}
+
+impl Http {
+    /// The node-side setup (`main.cpp:1716-1749`): sockets, watchdog,
+    /// database callbacks, the session rows, and the node-local services of
+    /// a new database. Before the fork database's node exists is fine;
+    /// before any block is applied is required (the services' callbacks
+    /// need the local services).
+    pub fn prepare(
+        system: Rc<SystemContext>,
+        writer: WriterPtr,
+        options: &Options,
+        startup: &Startup,
+        settings: &Settings,
+    ) -> Result<Http, String> {
+        let packages = settings.packages.clone().ok_or("no package directory")?;
+        let status = Rc::new(RefCell::new(String::from("{}")));
+        let mut http = HttpConfig::new(options.http_timeout.0, system.shared_database.is_slow())
+            .with_native_defaults();
+        http.extra_get.push((STATUS_TARGET, {
+            let status = status.clone();
+            Box::new(move |_| status.borrow().clone().into_bytes())
+        }));
+        http.extra_get.push((STATE_CHECKSUM_TARGET, {
+            Box::new(move |node: &HttpNode| {
+                let head = node.system.shared_database.get_head();
+                match build_state_checksum(&node.system, &head) {
+                    Ok(checksum) => format!(
+                        "{{\"serviceRoot\":\"{}\",\"nativeRoot\":\"{}\"}}",
+                        psio::hex::to_hex(checksum.serviceRoot),
+                        psio::hex::to_hex(checksum.nativeRoot)
+                    ),
+                    Err(e) => format!("{{\"error\":{:?}}}", e.to_string()),
+                }
+                .into_bytes()
+            })
+        }));
+        let host_config = psibase::HostConfigRow {
+            hostVersion: psinode_options::config::host_version(),
+            config: startup.config.to_json_text(),
+        };
+        let node = psinode_http::prepare(
+            system,
+            writer,
+            psinode_http::Options {
+                http,
+                host_config,
+                local_packages: Some((packages, options.database_template.clone())),
+                logger: Box::new(log),
+            },
+        )?;
+        let (tx, jobs) = mpsc::unbounded_channel();
+        Ok(Http {
+            node,
+            listen: settings.http_listen.clone(),
+            executor: Arc::new(LoopExecutor { jobs: tx }),
+            jobs,
+            server: None,
+            status,
+        })
+    }
+
+    /// `x-http::startSession`, then the listeners (`main.cpp:2356-2393`).
+    pub fn start(&mut self) -> Result<(), String> {
+        let server = psinode_http::start_on(&self.node, self.listen.clone(), None, self.executor.clone())?;
+        for bound in &server.bound {
+            log::info!(target: "psinode", "Listening on {bound:?}");
+        }
+        self.server = Some(server);
+        Ok(())
+    }
+
+    /// The next job of the I/O side. Never ends while the server runs.
+    pub async fn next_job(&mut self) -> Option<Job> {
+        self.jobs.recv().await
+    }
+
+    pub fn run(&self, job: Job) {
+        job(&self.node);
+    }
+
+    /// See `psinode_http::node::Node::turn`.
+    pub fn turn(&self) -> Option<std::time::Instant> {
+        self.node.turn()
+    }
+
+    pub fn set_status(&self, json: String) {
+        *self.status.borrow_mut() = json;
+    }
+
+    /// A service asked the node to stop (`POST /shutdown` on x-admin).
+    pub fn shutdown_requested(&self) -> bool {
+        self.node.shutdown.borrow().is_some()
+    }
+
+    /// No new connections; requests that are being answered get the jobs
+    /// the loop still runs for `limit`; then the connections are closed and
+    /// the sockets of the services end.
+    pub async fn stop(&mut self, limit: std::time::Duration) {
+        if let Some(server) = &self.server {
+            server.close_listeners();
+        }
+        // A request that is being answered may still need jobs (its
+        // reply, its close): run them until none comes for a moment.
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            self.node.turn();
+            let quiet = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+            match tokio::time::timeout_at(quiet.min(deadline), self.jobs.recv()).await {
+                Ok(Some(job)) => job(&self.node),
+                _ => break,
+            }
+        }
+        if let Some(mut server) = self.server.take() {
+            server.stop();
+        }
+        self.node.shutdown_sockets();
+    }
+}

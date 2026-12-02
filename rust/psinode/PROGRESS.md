@@ -264,3 +264,41 @@ tasks need".
 The clean point to fall back to, or to start the HTTP merge from, is the
 commit whose subject starts "One NOTES.md for the node and its
 configuration".
+
+# Progress (the HTTP merge: `rust-node-http` `4452df94e` into `rust-node-integrate`)
+
+Started from `415446fab` (accepted by the coordinator; `rust-node` on GitHub
+is that commit). Fall-back point: `415446fab`.
+
+| # | Step | State |
+|---|---|---|
+| H1 | `git merge rust-node-http`; `psinode-http` depends on `psinode-options`; both workspaces build; offline tests of every side | done (merge commit): 3 list conflicts; node workspace offline: psinode 22, psinode-http 21, psinode-native 52 (12 unit + 12 sockets/watchdog new), replay 5, vm 37 |
+| H2 | HTTP server in the run loop: `Executor` on the node thread, local services installed, listeners from the real options | code done in the merge commit (`psinode/src/http.rs`; `psinode_http::start_on`, `Node::turn`, `HttpConfig::extra_get`); smoke test on an empty database: local services installed, `/native/admin/status` answered through x-admin, SIGTERM 0.15 s. Live acceptance pending |
+| H3 | watchdog and sockets live in the syncing node | by construction (`psinode_http::node::Node::new` puts them into the fork database's `SystemContext`); live runs pending |
+| H4 | acceptance: offline, `http_diff.py` (stopped state, then while following), `sync_live.py` five phases with HTTP, SIGTERM with open connections | not started |
+| H5 | NOTES.md: the merged state, the next tasks (T23, T20, T26) | not started |
+
+Judgment calls of the HTTP merge:
+
+1. **The HTTP server is not a `run::Subsystem`** as the earlier outline
+   said. A `Subsystem` lives off the node thread; the HTTP crate's `Node`
+   executes services and so lives *on* it. The loop knows it by name
+   (`crate::http::Http`): one `select!` arm for its jobs, one for the run
+   queue's wake-up, a `turn()` after every event.
+2. **`Executor::post` goes to a queue of its own** (unbounded, like the
+   C++), not through `NodeHandle::call`: its jobs take the HTTP node, not
+   the chain's `Node`.
+3. **Without `share/psibase/packages` beside the binary there is no HTTP
+   server** (a warning says so) and the unix sockets serve the old status
+   endpoint; `PSINODE_RS_PREFIX` names an installation for a binary in a
+   build directory. This keeps the offline tests and bare runs working.
+4. **The Rust node's status targets moved** to `/native/admin/rs/status`
+   and `/native/admin/rs/state-checksum` when HTTP is on (the C++
+   `/native/admin/status` is the HTTP crate's); host `x-admin.<host>`.
+5. `service-threads` is accepted and reported ("queries run on the
+   execution thread, between blocks"); TLS listeners are reported; `host`,
+   `http-timeout`, `database-template`, plain `listen` are acted on.
+6. The host configuration a service changes (`PUT /config`) only changes
+   the HTTP idle timeout (the HTTP crate does that itself); rewriting the
+   config file, the loggers and the listeners on such a change is not
+   wired (`on_host_config` is not set).

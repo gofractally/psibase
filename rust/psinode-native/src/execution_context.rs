@@ -117,8 +117,9 @@ impl ExecutionContext {
                 // transaction (no watchdog here). The limits may have
                 // changed since the code was stored: it is admitted again
                 // before it is compiled.
-                let compiled = cache
-                    .obtain(&key, &vm_options, Scope::Local, || -> Result<Vec<u8>> {
+                // (C++ `BillingPause`)
+                let compiled = tc
+                    .unbilled(|| cache.obtain(&key, &vm_options, Scope::Local, || -> Result<Vec<u8>> {
                         let row = database.kv_get::<CodeByHashRow, _>(db, &code_key)?;
                         let Some(row) = row else {
                             return Err(Error::msg("service code record is missing"));
@@ -128,7 +129,7 @@ impl ExecutionContext {
                         // node's rule; this node compiles here.
                         tc.code_not_compiled(&code.codeHash, code.vmVersion)?;
                         Ok(row.code)
-                    })
+                    }))
                     .map_err(|e| match e {
                         ObtainError::Code(error) => error,
                         other => Error::msg(other.to_string()),
@@ -237,6 +238,7 @@ impl ExecutionContext {
                     match created {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
+                            tc.add_interrupter(instance.interrupter());
                             instance.host_mut().act_stack.push(ac);
                             self.initializing.set(true);
                             let mut outcome = instance.init(stack, a);
@@ -259,6 +261,12 @@ impl ExecutionContext {
             ac.action_trace.total_time =
                 psio::time::Duration::from_ticks(started.elapsed().as_nanos() as i64);
         }
+        // C++ `catch (...) { if (timedOut) throw TimeoutException{}; throw; }`:
+        // whatever a run that was cancelled failed with, it timed out.
+        let outcome = match outcome {
+            Err(_) if tc.timed_out() => Err(Error::Timeout),
+            other => other,
+        };
         (ac, outcome)
     }
 

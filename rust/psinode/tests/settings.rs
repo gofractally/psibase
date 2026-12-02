@@ -95,7 +95,7 @@ fn every_option_is_acted_on_or_named() {
             "--artifacts", "none",
         ],
     );
-    let settings = Settings::new(&options, &startup).unwrap();
+    let settings = Settings::new(&options, &startup, None).unwrap();
 
     // Acted on
     assert_eq!(settings.database, scratch.0.join("db"));
@@ -154,7 +154,7 @@ fn every_option_is_acted_on_or_named() {
             "usage-window",
         ]
     );
-    assert!(settings.not_implemented.contains(&"listen = 127.0.0.1:8080 (TCP and TLS listeners; a unix socket serves GET /native/admin/status)".to_string()));
+    assert!(settings.not_implemented.contains(&"listen = 127.0.0.1:8080 (no HTTP server: the installation has no share/psibase/packages; a unix socket serves GET /native/admin/status)".to_string()));
     assert!(settings.not_implemented.contains(&"producer = prod (the node does not produce blocks)".to_string()));
 }
 
@@ -162,7 +162,7 @@ fn every_option_is_acted_on_or_named() {
 fn defaults_and_empty_values_are_not_named() {
     let scratch = Scratch::new("defaults");
     let (options, startup) = read(&scratch, &["db"]);
-    let settings = Settings::new(&options, &startup).unwrap();
+    let settings = Settings::new(&options, &startup, None).unwrap();
     assert!(settings.not_implemented.is_empty(), "{:?}", settings.not_implemented);
     assert_eq!(settings.db.sync, Durability::None);
     assert_eq!(settings.db.min_free_bytes, 1 << 30);
@@ -174,21 +174,49 @@ fn defaults_and_empty_values_are_not_named() {
     // does: nothing to name. A producer name that is no account name is no
     // producer.
     let (options, startup) = read(&scratch, &["db", "-p", "", "--passphrase-file", "", "--database-template", "", "--p2p=off"]);
-    let settings = Settings::new(&options, &startup).unwrap();
+    let settings = Settings::new(&options, &startup, None).unwrap();
     assert!(settings.not_implemented.is_empty(), "{:?}", settings.not_implemented);
     let (options, startup) = read(&scratch, &["db", "-p", "Not An Account"]);
-    assert!(Settings::new(&options, &startup).unwrap().not_implemented.is_empty());
+    assert!(Settings::new(&options, &startup, None).unwrap().not_implemented.is_empty());
 
     // The config file's peers, unless the command line has its own
     std::fs::write(scratch.0.join("db/config"), "peer = /tmp/p/socket\npeer = example.org:8080\np2p = on\n").unwrap();
     let (options, startup) = read(&scratch, &["db"]);
-    let settings = Settings::new(&options, &startup).unwrap();
+    let settings = Settings::new(&options, &startup, None).unwrap();
     assert_eq!(settings.peers, ["/tmp/p/socket", "example.org:8080"]);
     assert_eq!(settings.not_implemented, ["p2p = on (incoming peer connections; the node connects out)"]);
     let (options, startup) = read(&scratch, &["db", "--peer", "/tmp/q/socket"]);
-    assert_eq!(Settings::new(&options, &startup).unwrap().peers, ["/tmp/q/socket"]);
+    assert_eq!(Settings::new(&options, &startup, None).unwrap().peers, ["/tmp/q/socket"]);
 
     // What x-admin does not know stops the node
     let (options, startup) = read(&scratch, &["db", "--stat", "1"]);
-    assert_eq!(Settings::new(&options, &startup).err().unwrap(), "Unknown option: --stat");
+    assert_eq!(Settings::new(&options, &startup, None).err().unwrap(), "Unknown option: --stat");
+}
+
+/// With the node-local services of an installation the node serves HTTP:
+/// plain listeners, `host`, `http-timeout` and `database-template` are
+/// acted on; TLS listeners and `service-threads` are still named.
+#[test]
+fn with_local_services_the_http_options_are_acted_on() {
+    let scratch = Scratch::new("http");
+    let (options, startup) = read(
+        &scratch,
+        &[
+            "db", "-l", "db/sock", "-l", "127.0.0.1:8080", "-l", "https://[::1]:8443", "--host", "h.localhost",
+            "--http-timeout", "9", "--service-threads", "2", "--database-template", "XDefault", "--mount", "files:/mnt",
+        ],
+    );
+    let settings = Settings::new(&options, &startup, Some(scratch.0.join("packages"))).unwrap();
+    assert_eq!(
+        settings.not_implemented,
+        [
+            "listen = https://[::1]:8443 (TLS listeners)",
+            "mount",
+            "service-threads (queries run on the execution thread, between blocks)",
+        ]
+    );
+    use psinode_http::server::ListenSpec;
+    assert_eq!(settings.http_listen.len(), 2);
+    assert!(matches!(&settings.http_listen[0], ListenSpec::Local(p) if *p == scratch.0.join("db/sock")));
+    assert!(matches!(&settings.http_listen[1], ListenSpec::Tcp(a) if a.to_string() == "127.0.0.1:8080"));
 }

@@ -29,15 +29,25 @@
 //! write lock of the node-local databases is kept, because holding it across
 //! service code and refusing a direct write inside a section are behaviour.
 //!
+//! # Sockets
+//!
+//! A change of a socket's flags made inside a section is kept with the
+//! section (`SocketChange`) and applied when the section is published
+//! ([`Database::commit_subjective_sockets`], [`Database::socket_set_flags`]).
+//! If a change can no longer be applied (the socket began to close
+//! meanwhile) nothing is published, the commit returns `false`, and the
+//! service runs its section again on what is published.
+//! [`Database::commit_subjective`], without a socket set, is for callers
+//! that have none; it fails if the section changed a socket.
+//!
 //! # Not here
 //!
-//! Sockets (`SocketChange`, `Sockets`, `socketSetFlags`, `socketEnableP2P`,
-//! the `socketOpen` / `socketP2P` callbacks) are a later task (T18):
-//! [`Database::commit_subjective`] takes no socket set and can therefore not
-//! return `false`.
+//! `socketEnableP2P` and the `socketOpen` / `socketP2P` callbacks (T19,
+//! T20).
 
 use psibase::{snapshot_key, status_key, Checksum256, DbId, StatusRow};
 use psinode_storage as storage;
+use crate::socket::{SocketAutoCloseSet, SocketChange, Sockets};
 use psinode_storage::{accounting, Delta, Mark, SharedRoot};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -669,6 +679,7 @@ impl SharedDatabase {
 
 #[derive(Clone, Default)]
 struct SubjectiveRevision {
+    socket_change_pos: usize,
     db: IndependentRevision,
     temporary_db: DbPtr,
 }
@@ -711,6 +722,7 @@ struct DatabaseImpl {
     subjective_isolated: bool,
     subjective_revisions: Vec<SubjectiveRevision>,
     subjective_limit: usize,
+    socket_changes: Vec<SocketChange>,
     callback_flags: CallbackFlags,
 
     // A database whose changes stay aside until the revision is written
@@ -994,37 +1006,67 @@ impl DatabaseImpl {
                 self.subjective_locked = true;
             }
             self.subjective_revisions.push(SubjectiveRevision {
+                socket_change_pos: 0,
                 db: self.shared.get_subjective(),
                 temporary_db: self.temporary_db.clone(),
             });
             self.callback_flags = 0;
         }
-        let top = self.subjective_revisions.last().expect("not empty").clone();
+        let mut top = self.subjective_revisions.last().expect("not empty").clone();
+        top.socket_change_pos = self.socket_changes.len();
         self.subjective_revisions.push(top);
         Ok(())
     }
 
-    fn commit_subjective(&mut self) -> Result<bool> {
+    fn commit_subjective(
+        &mut self,
+        sockets: Option<(&Sockets, &SocketAutoCloseSet)>,
+    ) -> Result<bool> {
         check(
             self.subjective_revisions.len() > self.subjective_limit,
             "commitSubjective requires checkoutSubjective",
         )?;
         if self.subjective_revisions.len() > 2 {
             let top = self.subjective_revisions.pop().expect("not empty");
-            *self.subjective_revisions.last_mut().expect("not empty") = top;
+            let below = self.subjective_revisions.last_mut().expect("not empty");
+            below.db = top.db;
+            below.temporary_db = top.temporary_db;
             return Ok(true);
         }
         debug_assert!(self.subjective_revisions.len() == 2);
         let mut flags = 0;
         if let (Some(session), false) = (&self.write_session, self.subjective_isolated) {
-            // (C++: `|| !socketChanges.empty()`; sockets are T18)
-            if self.subjective_locked && self.subjective_dirty {
+            if self.subjective_locked && (self.subjective_dirty || !self.socket_changes.is_empty())
+            {
                 let updated = self
                     .subjective_revisions
                     .last()
                     .expect("not empty")
                     .db
                     .clone();
+                // C++ `SharedDatabase::publishSubjective`: the socket
+                // changes first; if they cannot be applied nothing is
+                // published.
+                let changes = std::mem::take(&mut self.socket_changes);
+                if !changes.is_empty() {
+                    let Some((sockets, closing)) = sockets else {
+                        return fail("a section changed a socket and was committed without a socket set");
+                    };
+                    self.shared.imp.owns(session)?;
+                    if !sockets.apply_changes(changes, closing) {
+                        // The socket changes could not be applied (a socket
+                        // went away meanwhile). Nothing was published; the
+                        // caller runs the section again on what is
+                        // published, which is what it started from: the
+                        // lock is still held.
+                        let base = self.subjective_revisions[0].clone();
+                        self.subjective_revisions[1].db = base.db;
+                        self.subjective_revisions[1].temporary_db = base.temporary_db;
+                        self.subjective_revisions[0].socket_change_pos = 0;
+                        self.subjective_revisions[1].socket_change_pos = 0;
+                        return Ok(false);
+                    }
+                }
                 self.shared.publish_subjective(session, updated)?;
             }
             self.temporary_db = self
@@ -1036,6 +1078,7 @@ impl DatabaseImpl {
             flags = self.callback_flags;
         }
         self.subjective_revisions.clear();
+        self.socket_changes.clear();
         self.release_subjective();
         // After the lock is released: a callback takes locks of its own (the
         // run queue's), and a thread that holds one of those may be starting
@@ -1053,13 +1096,31 @@ impl DatabaseImpl {
             "abortSubjective requires checkoutSubjective",
         )?;
         if self.subjective_revisions.len() > 2 {
-            self.subjective_revisions.pop();
+            let top = self.subjective_revisions.pop().expect("not empty");
+            debug_assert!(top.socket_change_pos <= self.socket_changes.len());
+            self.socket_changes.truncate(top.socket_change_pos);
         } else {
             debug_assert!(self.subjective_revisions.len() == 2);
             self.subjective_revisions.clear();
+            self.socket_changes.clear();
             self.release_subjective();
         }
         Ok(())
+    }
+    fn socket_set_flags(
+        &mut self,
+        socket: i32,
+        mask: u32,
+        value: u32,
+        sockets: &Sockets,
+        closing: &SocketAutoCloseSet,
+    ) -> i32 {
+        let diff = if self.subjective_revisions.is_empty() {
+            None
+        } else {
+            Some(&mut self.socket_changes)
+        };
+        sockets.set_flags(socket, mask, value, closing, diff)
     }
     fn save_subjective(&mut self) -> usize {
         std::mem::replace(&mut self.subjective_limit, self.subjective_revisions.len())
@@ -1068,8 +1129,11 @@ impl DatabaseImpl {
         check(depth <= self.subjective_limit, "Wrong subjective depth")?;
         if self.subjective_limit == 0 {
             self.subjective_revisions.clear();
+            self.socket_changes.clear();
             self.release_subjective();
         } else if self.subjective_limit < self.subjective_revisions.len() {
+            let pos = self.subjective_revisions[self.subjective_limit].socket_change_pos;
+            self.socket_changes.truncate(pos);
             self.subjective_revisions.truncate(self.subjective_limit);
         }
         self.subjective_limit = depth;
@@ -1198,6 +1262,7 @@ impl Database {
                 subjective_isolated: false,
                 subjective_revisions: Vec::new(),
                 subjective_limit: 0,
+                socket_changes: Vec::new(),
                 callback_flags: 0,
                 deferred: Default::default(),
                 owned: Default::default(),
@@ -1334,7 +1399,34 @@ impl Database {
         self.imp.borrow_mut().checkout_subjective()
     }
     pub fn commit_subjective(&self) -> Result<bool> {
-        self.imp.borrow_mut().commit_subjective()
+        self.imp.borrow_mut().commit_subjective(None)
+    }
+    /// C++ `commitSubjective(sockets, closing)`. `false`: a socket change
+    /// of the section could not be applied; nothing was published and the
+    /// section is open again on what is published.
+    ///
+    /// `Socket::on_lock` and `Socket::on_close` can be called from here;
+    /// they must not use this database.
+    pub fn commit_subjective_sockets(
+        &self,
+        sockets: &Sockets,
+        closing: &SocketAutoCloseSet,
+    ) -> Result<bool> {
+        self.imp.borrow_mut().commit_subjective(Some((sockets, closing)))
+    }
+    /// C++ `Database::socketSetFlags`: at once outside a section, with the
+    /// section's publication inside one.
+    pub fn socket_set_flags(
+        &self,
+        socket: i32,
+        mask: u32,
+        value: u32,
+        sockets: &Sockets,
+        closing: &SocketAutoCloseSet,
+    ) -> i32 {
+        self.imp
+            .borrow_mut()
+            .socket_set_flags(socket, mask, value, sockets, closing)
     }
     pub fn abort_subjective(&self) -> Result<()> {
         self.imp.borrow_mut().abort_subjective()

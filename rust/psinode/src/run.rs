@@ -255,6 +255,7 @@ async fn event_loop(
     node: &mut Node,
     settings: &Settings,
     subsystems: Vec<Box<dyn Subsystem>>,
+    mut http: Option<crate::http::Http>,
 ) -> Result<Exit, String> {
     let config = PeerManagerConfig {
         connector: ConnectorConfig {
@@ -287,6 +288,14 @@ async fn event_loop(
         running.push((name, subsystem.start(handle.clone()).map_err(|e| format!("{name}: {e}"))?));
     }
     drop(handle);
+    // The HTTP server: `x-http::startSession`, then the listeners. Its
+    // state lives on this thread (it executes services), so it is not a
+    // `Subsystem`: the loop runs its jobs and gives it a turn after every
+    // event.
+    if let Some(http) = &mut http {
+        http.start()?;
+    }
+    let mut http_wake: Option<std::time::Instant> = Some(std::time::Instant::now());
 
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|e| e.to_string())?;
@@ -322,6 +331,12 @@ async fn event_loop(
                 }
                 Ok(None)
             }
+            Some(job) = async { match &mut http { Some(h) => h.next_job().await, None => None } } => {
+                if let Some(http) = &http {
+                    http.run(job);
+                }
+                Ok(None)
+            }
             event = net.next_event() => match event {
                 None => Ok(Some(Exit::LinkGone)),
                 Some(NetEvent::Connect { peer, info }) => {
@@ -335,7 +350,18 @@ async fn event_loop(
                     Ok(None)
                 }
             },
+            // Last: a posted run of the run queue goes after everything
+            // else that is ready (C++: other work goes between two runs).
+            _ = async { match http_wake { Some(at) => tokio::time::sleep_until(at.into()).await, None => std::future::pending().await } } => Ok(None),
         };
+        if let Some(http) = &http {
+            http.set_status(Status::of(node).json());
+            http_wake = http.turn();
+            if http.shutdown_requested() {
+                log::info!(target: "psinode", "Shutdown requested by a service");
+                break Exit::Signal;
+            }
+        }
         drain_actions(node, &peers, &sent_tx);
         match step {
             Ok(Some(exit)) => break exit,
@@ -361,6 +387,9 @@ async fn event_loop(
     // close (a full queue would hold them until the manager's own limit);
     // the subsystems stop at the same time and may still call the node; and
     // the node waits for neither a peer nor a subsystem beyond the limit.
+    if let Some(http) = &mut http {
+        http.stop(SHUTDOWN_LIMIT / 2).await;
+    }
     {
         let stops = running.into_iter().map(|(_, r)| r.stop()).collect::<Vec<_>>();
         let stopping = async move {
@@ -400,6 +429,7 @@ async fn event_loop(
 /// 1 after a consensus failure (as the C++).
 pub fn run(
     options: &Options,
+    startup: &psinode_options::startup::Startup,
     settings: &Settings,
     config_template: &Path,
     subsystems: Vec<Box<dyn Subsystem>>,
@@ -420,6 +450,22 @@ pub fn run(
             head.block_num(), psio::hex::to_hex(head.block_id()));
         log::info!(target: "chain", "Last irreversible block: {}", chain.commit_index());
     }
+    // The HTTP server's side of the execution layer, before any block is
+    // applied: sockets and the watchdog go into the system context the fork
+    // database executes with, and a new database gets its local services.
+    let http = match &settings.packages {
+        Some(_) => Some(crate::http::Http::prepare(
+            chain.system_context().clone(),
+            chain.writer().clone(),
+            options,
+            startup,
+            settings,
+        )?),
+        None => {
+            log::warn!(target: "psinode", "No share/psibase/packages beside this binary: no local services, no HTTP server");
+            None
+        }
+    };
     let mut node = Node::new(chain).map_err(|e| e.to_string())?;
     // The loop (and with it the node and every block's execution) runs on
     // this thread, inside `block_on`. Everything that is spawned (the
@@ -434,7 +480,7 @@ pub fn run(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let exit = runtime.block_on(event_loop(&mut node, settings, subsystems))?;
+    let exit = runtime.block_on(event_loop(&mut node, settings, subsystems, http))?;
     // The runtime goes first (the link's tasks, the subsystems'), then the
     // node, which closes the store.
     drop(runtime);

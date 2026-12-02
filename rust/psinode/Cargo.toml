@@ -29,6 +29,9 @@ psinode-native = { path = "../psinode-native" }
 psinode-storage = { path = "../psinode-storage" }
 psinode-vm = { path = "../psinode-vm" }
 psinode-net = { path = "../psinode-net" }
+# The HTTP server, the node-local services, and (through it) the sockets and
+# the watchdog of the execution layer.
+psinode-http = { path = "../psinode-http" }
 # The command line, the config file and the host configuration (members of
 # rust/, used from here as path dependencies like the others), the loggers,
 # and the keys of --key. psinode-prover brings its pinned crypto crates

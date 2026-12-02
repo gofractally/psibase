@@ -971,13 +971,18 @@ impl Host for NativeFunctions {
         Ok(())
     }
 
-    fn set_max_cpu_time(cx: &mut HostContext<'_, Self>, _nanoseconds: u64) -> HostResult<()> {
+    fn set_max_cpu_time(cx: &mut HostContext<'_, Self>, nanoseconds: u64) -> HostResult<()> {
+        let tc = tc_of(cx);
         let host = cx.host_mut();
         check(host.is_privileged(), "setMaxCpuTime requires privileges")?;
         host.clear_result();
-        // Only a producer limits CPU time (`blockContext.isProducing`); the
-        // watchdog is not part of this port yet (plan T18, T23). A node that
-        // applies a block applies no limit.
+        // Only a producer limits CPU time (and a callback or a query: their
+        // block contexts are producing ones). A node that applies a block
+        // applies no limit. The exact value is not visible to wasm and does
+        // not affect consensus.
+        if tc.block_context.is_producing.get() {
+            tc.set_watchdog(std::time::Duration::from_nanos(nanoseconds));
+        }
         Ok(())
     }
 
@@ -1196,7 +1201,14 @@ impl Host for NativeFunctions {
     }
 
     fn commit_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<bool> {
-        Ok(tc_of(cx).block_context.db.commit_subjective()?)
+        let tc = tc_of(cx);
+        Ok(match tc.block_context.system_context.sockets() {
+            Some(sockets) => tc
+                .block_context
+                .db
+                .commit_subjective_sockets(&sockets, &tc.owned_sockets)?,
+            None => tc.block_context.db.commit_subjective()?,
+        })
     }
 
     fn abort_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
@@ -1222,9 +1234,9 @@ impl Host for NativeFunctions {
 
     fn socket_send(
         cx: &mut HostContext<'_, Self>,
-        _fd: i32,
-        _message: Span,
-        _flags: u32,
+        fd: i32,
+        message: Span,
+        flags: u32,
     ) -> HostResult<i32> {
         let tc = tc_of(cx);
         let db_mode = db_mode_of(&tc);
@@ -1233,14 +1245,25 @@ impl Host for NativeFunctions {
             db_mode.sockets,
             "Sockets disabled during speculative execution",
         )?;
-        Err(Error::msg("this node has no sockets").into())
+        let bc = &tc.block_context;
+        let (Some(sockets), Some(writer)) = (bc.system_context.sockets(), &bc.writer) else {
+            return Err(Error::msg("this node has no sockets").into());
+        };
+        // The socket may answer through a service (nothing does today),
+        // so the bytes do not stay borrowed from the caller's memory.
+        let message = cx.memory().slice(message)?.to_vec();
+        // The reply to an HTTP request says which block it was read at: the
+        // head of this run, which is not the run that accepted the request
+        // if the reply was deferred (gofractally/psibase#2357).
+        let head = || bc.head_stamp();
+        Ok(sockets.send(writer, fd, &message, flags, Some(&head))?)
     }
 
     fn socket_set_flags(
         cx: &mut HostContext<'_, Self>,
-        _fd: i32,
-        _mask: u32,
-        _value: u32,
+        fd: i32,
+        mask: u32,
+        value: u32,
     ) -> HostResult<i32> {
         let tc = tc_of(cx);
         let db_mode = db_mode_of(&tc);
@@ -1249,7 +1272,13 @@ impl Host for NativeFunctions {
             db_mode.sockets,
             "Sockets disabled during speculative execution",
         )?;
-        Err(Error::msg("this node has no sockets").into())
+        let bc = &tc.block_context;
+        let Some(sockets) = bc.system_context.sockets() else {
+            return Err(Error::msg("this node has no sockets").into());
+        };
+        Ok(bc
+            .db
+            .socket_set_flags(fd, mask, value, &sockets, &tc.owned_sockets))
     }
 
     fn read_file(cx: &mut HostContext<'_, Self>, _path: Span) -> HostResult<u32> {

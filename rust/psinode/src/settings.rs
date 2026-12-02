@@ -56,8 +56,17 @@ pub struct Settings {
     pub artifacts: Option<PathBuf>,
     /// The peers the node stays connected to: x-admin's `peers`
     pub peers: Vec<String>,
-    /// The unix sockets of `listen`: the status endpoint
+    /// The unix sockets of `listen`
     pub local_sockets: Vec<PathBuf>,
+    /// `<prefix>/share/psibase/packages`, if the installation has it: the
+    /// node-local services. With it the node serves HTTP on every plain
+    /// `listen` endpoint; without it (a binary run from a build directory)
+    /// there is no HTTP server and the unix sockets serve the status
+    /// endpoint only.
+    pub packages: Option<PathBuf>,
+    /// The listeners of the HTTP server: the TCP and unix socket endpoints
+    /// of `listen` (TLS endpoints are reported, not opened)
+    pub http_listen: Vec<psinode_http::server::ListenSpec>,
     pub status_interval: u64,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
@@ -79,7 +88,9 @@ pub fn parse_sync(name: &str) -> Result<Durability, String> {
 impl Settings {
     /// `Err` is a message the node logs as an error before it exits with
     /// status 1.
-    pub fn new(options: &Options, startup: &Startup) -> Result<Settings, String> {
+    pub fn new(options: &Options, startup: &Startup, packages: Option<PathBuf>) -> Result<Settings, String> {
+        let http = packages.is_some();
+        let mut http_listen = Vec::new();
         // x-admin reads these when the C++ node starts and stops the node on
         // one it does not know; so does this.
         let admin = AdminOptions::of(&options.service)?;
@@ -96,12 +107,37 @@ impl Settings {
         for name in &options.given {
             let name = name.as_str();
             match name {
+                // The HTTP server's
+                "http-timeout" | "database-template" if http => {}
+                "service-threads" if http => not_implemented.push(
+                    "service-threads (queries run on the execution thread, between blocks)".to_string(),
+                ),
                 "listen" => {
                     for spec in &options.listen {
+                        use psinode_http::server::ListenSpec as L;
+                        use psinode_options::listen::Address;
+                        let addr = |a: &Address, port: u16| -> std::net::SocketAddr {
+                            match a {
+                                Address::V4(b) => (std::net::Ipv4Addr::from(*b), port).into(),
+                                Address::V6(b, scope) => std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                                    std::net::Ipv6Addr::from(*b),
+                                    port,
+                                    0,
+                                    *scope,
+                                )),
+                            }
+                        };
                         match spec {
-                            ListenSpec::Local(path) => local_sockets.push(startup.current_dir_join(path)),
+                            ListenSpec::Local(path) => {
+                                local_sockets.push(startup.current_dir_join(path));
+                                http_listen.push(L::Local(startup.current_dir_join(path)));
+                            }
+                            ListenSpec::Http(a, port) if http => http_listen.push(L::Tcp(addr(a, *port))),
+                            ListenSpec::Https(..) if http => {
+                                not_implemented.push(format!("listen = {spec} (TLS listeners)"))
+                            }
                             other => not_implemented.push(format!(
-                                "listen = {other} (TCP and TLS listeners; a unix socket serves GET /native/admin/status)"
+                                "listen = {other} (no HTTP server: the installation has no share/psibase/packages; a unix socket serves GET /native/admin/status)"
                             )),
                         }
                     }
@@ -137,7 +173,7 @@ impl Settings {
             not_implemented.push("debug-services".to_string());
         }
         // The service options x-admin knows.
-        if !admin.hosts.is_empty() {
+        if !admin.hosts.is_empty() && !http {
             not_implemented.push(format!(
                 "host = {} (no HTTP server: no virtual hosts)",
                 admin.hosts.join(", ")
@@ -160,6 +196,8 @@ impl Settings {
             artifacts,
             peers: admin.peers,
             local_sockets,
+            packages,
+            http_listen,
             status_interval: options.rust.status_interval,
             reconnect_seconds: options.rust.reconnect_seconds,
             stop_at_block: options.rust.stop_at_block,
