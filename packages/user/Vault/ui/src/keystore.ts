@@ -93,6 +93,11 @@ const accountKey = async (account: string): Promise<CryptoKey | undefined> => {
  */
 export const keepAccountKey = async (account: string, secret: PrivateKey): Promise<void> => {
     const id = recordId(idOfPrivate(secret));
+    // An account has one active key: one that was kept for it before (its
+    // key was replaced since) signs nothing any more, and goes.
+    for (const other of await store.idsWith("key:")) {
+        if (other !== id && (await store.getRecord<Kept>(other))?.account === account) await store.deleteRecord(other);
+    }
     const under = await accountKey(account);
     if (under) await store.putRecord({ id, account, ...(await seal(under, id, secret)) } satisfies Kept);
     else await store.putRecord({ id, ...(await seal(await originKey(), id, secret)) } satisfies Kept);

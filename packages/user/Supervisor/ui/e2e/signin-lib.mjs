@@ -1,0 +1,297 @@
+// What the sign-in suites share: a visitor with a device of virtual
+// passkeys, the steps a visitor takes through sign-up and log-in, and what
+// the chain and the browser say afterwards. Lifted from sign-in-flow.mjs,
+// which keeps its own copy.
+//
+// A script that uses this is run from a directory that holds both files:
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
+import { chromium } from "playwright-core";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const S = "https";
+export const rand = () =>
+    Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+export const port = process.argv[2] ?? "8443";
+// The app the visitor is on their way to, and the network's wallet (which
+// is entered as whoever is signed in, without asking).
+export const app = process.env.APP ?? "exchange";
+export const wallet = process.env.WALLET ?? "tokens2";
+// The network's host name: each test network has its own (PSIBASE_HOST).
+export const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
+export const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
+export const shots = process.env.SHOTS ?? "/tmp/sign-in-flow-shots";
+fs.mkdirSync(shots, { recursive: true });
+export const exe =
+    process.env.CHROME ??
+    path.join(
+        os.homedir(),
+        "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
+        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    );
+export const browser = await chromium.launch({ executablePath: exe, headless: true });
+
+/** Every host a passkey was asked for on, by anyone, in the whole run. */
+export const promptedAt = [];
+export const people = [];
+/** One visitor: a browser profile, one page, and the passkeys of one device. */
+export const person = async (label, hasPrf) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+    await context.addInitScript(() => {
+        if (!navigator.credentials) return;
+        for (const m of ["get", "create"]) {
+            const orig = navigator.credentials[m].bind(navigator.credentials);
+            navigator.credentials[m] = (o) => {
+                if (o && o.publicKey && o.uiMode !== "immediate")
+                    console.log(
+                        `PASSKEY_PROMPT ${m} allow=${o.publicKey.allowCredentials?.length ?? 0} at=${location.host}`,
+                    );
+                return orig(o);
+            };
+        }
+    });
+    const page = await context.newPage();
+    const log = [];
+    const visited = [];
+    page.on("console", (m) => {
+        const at = /^PASSKEY_PROMPT .* at=(\S+)/.exec(m.text());
+        if (at) promptedAt.push(at[1]);
+        log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`);
+    });
+    page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
+    page.on("response", (r) => {
+        if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
+    });
+    page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: {
+            protocol: "ctap2",
+            ctap2Version: "ctap2_1",
+            transport: "internal",
+            hasResidentKey: true,
+            hasUserVerification: true,
+            isUserVerified: true,
+            hasPrf,
+            hasLargeBlob: true,
+            automaticPresenceSimulation: true,
+        },
+    });
+    const one = { context, page, log, visited, cdp, label, authenticatorId };
+    people.push(one);
+    return one;
+};
+
+let n = 0;
+export const results = [];
+export const snap = async (p, name) => {
+    const file = `${shots}/${String(++n).padStart(2, "0")}-${name}.png`;
+    await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
+    return file;
+};
+export const step = async (p, label, fn) => {
+    p.log.length = 0;
+    p.visited.length = 0;
+    try {
+        const out = await fn(p.page);
+        results.push(true);
+        console.log(`ok   ${label}${out ? " — " + out : ""}`);
+    } catch (e) {
+        console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
+        console.log("     at " + p.page.url() + "  (" + (await snap(p, "fail")) + ")");
+        const text = await p.page.locator("body").innerText().catch(() => "");
+        console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
+        for (const l of p.log.slice(-25)) console.log("     " + l);
+        console.log(`\n${results.length} passed, 1 failed`);
+        await browser.close();
+        process.exit(1);
+    }
+};
+export const check = (ok, what) => {
+    if (!ok) throw new Error(what);
+};
+
+// ------------------------------------------------------------ the chain
+
+export const chainId = async (p) =>
+    (await (await p.context.request.get(`${S}://supervisor.${root}/common/chainid`)).json()).toLowerCase();
+export const record = async (p, name) => {
+    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
+        headers: { "Content-Type": "application/graphql" },
+        data: `{ account(name: "${name}") { state partner owner { seq } active { seq } } }`,
+    });
+    if (!r.ok()) throw new Error("record query " + r.status() + " " + (await r.text()).slice(0, 120));
+    return (await r.json()).data?.account;
+};
+
+// ----------------------------------------------------------- the device
+
+/** The passkeys on the visitor's device, with the account each says it is for. */
+export const passkeys = async (p) =>
+    (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.map(
+        (c) => ({ ...c, says: Buffer.from(c.userHandle ?? "", "base64").toString() }),
+    );
+export const prompts = (p) => ({
+    create: p.log.filter((l) => l.includes("PASSKEY_PROMPT create")).length,
+    get: p.log.filter((l) => l.includes("PASSKEY_PROMPT get")).length,
+    // How many of the "get" prompts named the passkey wanted.
+    narrowed: p.log.filter((l) => /PASSKEY_PROMPT get allow=[1-9]/.test(l)).length,
+});
+/** What the browser remembers on the supervisor's origin. */
+export const remembered = (p) =>
+    p.page.evaluate(() => ({
+        accounts: JSON.parse(localStorage.getItem("psibase.accounts.v1") ?? "null"),
+        session: !!localStorage.getItem("psibase.guest-session.v1"),
+        passkey: localStorage.getItem("psibase.has-passkey.v1"),
+    }));
+export const sessionSub = async (p, host = app) => {
+    const c = (await p.context.cookies(`${S}://${host}.${root}/`)).find((c) => c.name === "__Host-SESSION");
+    if (!c || !c.value) return undefined;
+    return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
+};
+
+// ------------------------------------------------------------- the page
+
+export const T = 30000;
+export const visible = (page, sel) => page.locator(sel).first().isVisible().catch(() => false);
+export const welcome = (page) => page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+export const buttonSays = (page, text) =>
+    page.waitForFunction(
+        (want) => document.getElementById("btn-create-label")?.textContent?.trim() === want,
+        text,
+        { timeout: T },
+    );
+export const notice = async (page) => ((await page.locator("#notice").innerText().catch(() => "")) ?? "").trim();
+/** Going to the app without being signed in: wherever the sign-in page puts them. */
+export const toFirstScreenOrStep = async (page) => {
+    await page.goto(`${S}://${app}.${root}/`);
+    await page.waitForSelector("#signin", { timeout: T });
+};
+/** The first screen for someone on their way to the app. */
+export const toFirstScreen = async (page) => {
+    await page.goto(`${S}://${app}.${root}/`);
+    await welcome(page);
+};
+/**
+ * Carries a sign-up or sign-in on from the first screen's button to the
+ * app, doing what a visitor would at each screen, each thing once. Returns
+ * what it did.
+ */
+export const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } = {}) => {
+    const { page } = p;
+    const did = [];
+    const once = async (what, run) => {
+        if (did.includes(what)) return;
+        did.push(what);
+        await run();
+    };
+    const end = Date.now() + 90000;
+    for (;;) {
+        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${did.join(", ") || "nothing"}`);
+        const at = new URL(page.url());
+        if (at.host === host && !(await visible(page, "#signin"))) {
+            await page.waitForTimeout(400);
+            if (new URL(page.url()).host === host) return did;
+        }
+        if (await visible(page, "#fb-keep:not([hidden]) #fb-kept")) {
+            // A passkey that gives no secret: its password, shown once.
+            await once("keep-password", async () => {
+                p.password = await page.inputValue("#fb-key");
+                p.keepForm = {
+                    name: await page.inputValue("#fb-keep-name"),
+                    readOnly: await page.locator("#fb-keep-name").evaluate((el) => el.readOnly),
+                    autocomplete: await page.getAttribute("#fb-key", "autocomplete"),
+                };
+                await page.click("#fb-kept");
+            });
+        } else if (await visible(page, "#fb-ask:not([hidden]) #fb-input")) {
+            await once("enter-password", async () => {
+                p.askForm = { name: await page.inputValue("#fb-name") };
+                await page.fill("#fb-input", password ?? p.password ?? "");
+                await page.click('#fb-form button[type="submit"]');
+            });
+        } else if (await visible(page, "#acct-name-form:not([hidden]) #acct-create")) {
+            // Back from the provider: the username, proposed from the
+            // provider's handle, and the button that makes its passkey.
+            await once("name", async () => {
+                p.nameForm = { proposed: await page.inputValue("#acct-name") };
+                if (p.nameForm.proposed !== name) await page.fill("#acct-name", name);
+                await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
+                p.nameForm.button = (await page.locator("#acct-create").innerText()).trim();
+                await page.click("#acct-create");
+            });
+        } else if (await visible(page, "#login")) {
+            await once("provider-page", async () => {
+                await page.fill("#login", p.handle ?? name);
+                await page.click("#approve");
+            });
+        } else if (creator && (await visible(page, `#acct-list button:has-text("with ${creator}")`))) {
+            await once("creator", () => page.click(`#acct-list button:has-text("with ${creator}")`));
+        }
+        await page.waitForTimeout(300);
+    }
+};
+/** "New here?": the first screen's button for the sign-in provider. */
+export const PROVIDER = "#start-new:not([hidden]) #start-providers button >> nth=0";
+/** Signs up from the first screen: the provider, the username, its passkey, in. */
+export const signUp = async (p, name, options) => {
+    await p.page.click(PROVIDER);
+    return carryOn(p, name, options);
+};
+/** From the first screen through the provider to the screen that asks for the username. */
+export const toNameScreen = async (p, handle) => {
+    await p.page.click(PROVIDER);
+    await p.page.waitForSelector("#login", { timeout: T });
+    await p.page.fill("#login", handle);
+    await p.page.click("#approve");
+    await p.page.waitForSelector("#acct-name-form:not([hidden]) #acct-name", { timeout: T });
+};
+export const nameHint = async (page) => ((await page.locator("#acct-name-hint").innerText().catch(() => "")) ?? "").trim();
+export const acctNotice = async (page) => ((await page.locator("#acct-notice").innerText().catch(() => "")) ?? "").trim();
+/** What a sign-up keeps for itself while it has no passkey (signup.ts): for this tab, on the supervisor's origin. */
+export const signUpKept = (p) => p.page.evaluate(() => sessionStorage.getItem("psibase.sign-up.v1"));
+export const signOutEverywhere = async (p) => {
+    await p.page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
+    await p.page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
+    await p.page.click("#btn-forget");
+    await welcome(p.page);
+};
+/** Ends a suite: the count, and the browser closed. */
+export const done = async (note = "") => {
+    console.log(`\n${results.length} passed, 0 failed`);
+    if (note) console.log(note);
+    await browser.close();
+};
+
+/** Signs a new visitor up as `name` on the way to the app, and returns them. */
+export const newAccount = async (label, name, hasPrf = true) => {
+    const p = await person(label, hasPrf);
+    await toFirstScreen(p.page);
+    await signUp(p, name);
+    return p;
+};
+
+/** The vault origin's records of the key store: the names of the public keys it keeps keys for. */
+export const vaultKeys = async (p) => {
+    const tab = await p.context.newPage();
+    await tab.goto(`${S}://vault.${root}/frame.html`);
+    const ids = await tab.evaluate(async () => {
+        // (Opening a database that is not there would make an empty one in the vault's place.)
+        if (!(await indexedDB.databases()).some((d) => d.name === "psibase-vault")) return [];
+        const db = await new Promise((ok, no) => {
+            const r = indexedDB.open("psibase-vault");
+            r.onsuccess = () => ok(r.result);
+            r.onerror = () => no(r.error);
+        });
+        if (!db.objectStoreNames.contains("vaults")) return [];
+        return new Promise((ok, no) => {
+            const q = db.transaction("vaults").objectStore("vaults").getAll();
+            q.onsuccess = () => ok(q.result.filter((x) => String(x.id).startsWith("key:")).map((x) => ({ id: x.id.slice(4), account: x.account })));
+            q.onerror = () => no(q.error);
+        });
+    });
+    await tab.close();
+    return ids;
+};

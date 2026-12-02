@@ -18,7 +18,7 @@
 //        Shows the account's signing (active) key to its holder, as a key
 //        file for the command line or a bot, after the passkey is used
 //        anew. The key is derived and shown here; it goes to no other page.
-//   ?do=vault&account=<name>[&fresh=1]&return=<a page of this network>
+//   ?do=vault&account=<name>[&fresh=1][&again=1]&return=<a page of this network>
 //        Opens the account's vault with its passkey, for the vault's own
 //        page or an app that found it locked. `fresh`: the passkey is used
 //        anew for one action on the vault's page.
@@ -369,7 +369,18 @@ const openVault = async () => {
             const record = await store.load(await idOf(account));
             // The passkeys this vault is wrapped for, where there is one.
             const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
-            unlocked = await unlockWith(await withGesture("Use your passkey", () => readPasskey(known)));
+            // If the passkey the vault was made with is not on this
+            // device (the account's passkey was replaced since), the
+            // visitor picks from what the device has, and is told below
+            // what that passkey can and cannot do here.
+            unlocked = await unlockWith(
+                await withGesture("Use your passkey", () =>
+                    readPasskey(known).catch((e) => {
+                        if (!known || !(e instanceof Cancelled)) throw e;
+                        return readPasskey();
+                    }),
+                ),
+            );
             if (!record) {
                 // No vault here yet (a new browser, or one being restored
                 // from its file): it is made for the passkey that says it
@@ -389,6 +400,17 @@ const openVault = async () => {
                         false,
                     );
                 throw e;
+            }
+            if (query.get("again") === "1" && back) {
+                // Sent here because something on that page needed the
+                // account's signature while its vault was locked. That was
+                // not sent, and the page cannot carry it on by itself (it
+                // is loaded anew): the visitor is told to do it again.
+                screen(
+                    "Your vault is unlocked",
+                    `What you were doing on ${back.hostname} was not sent, because the vault was locked. Go back and do it again: your passkey will not be asked for.`,
+                );
+                await button(`Back to ${back.hostname}`);
             }
             location.replace(done);
         } catch (e) {

@@ -1,7 +1,7 @@
 // What the views of the sign-in page share.
 import { type GuestSession } from "../guest-session";
 import { type Network } from "./device";
-import { type Unlocked } from "./passkey";
+import { type Carried, type Unlocked } from "./passkey";
 
 export type View =
     | "welcome"
@@ -34,7 +34,23 @@ export interface PageContext {
      * on the first screen, which may use what their passkey unlocked there
      * instead of asking again.
      */
-    unlock: (why: string, detail?: string, account?: string, creating?: boolean) => Promise<Unlocked>;
+    unlock: (
+        why: string,
+        detail?: string,
+        account?: string,
+        creating?: boolean,
+        /**
+         * What the passkey is for, so that the step can finish it when the
+         * visitor is back from the vault's page (`carried`).
+         */
+        carry?: Carried,
+    ) => Promise<Unlocked>;
+    /**
+     * What the visitor chose on this step before they were sent to the
+     * vault's page for their passkey, once: they are back, the passkey was
+     * used, and the step carries the action on without asking for it again.
+     */
+    carried: () => Carried | undefined;
     /**
      * Leaves for the app: as `account`, or as a guest. `signedIn` says the
      * account was just signed in to the app and need not be again.

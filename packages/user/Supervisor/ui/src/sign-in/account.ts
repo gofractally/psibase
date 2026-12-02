@@ -791,6 +791,13 @@ export const runAccountStep = async (ctx: PageContext) => {
         links(loadDevice().accounts.length ? backLink : guestLink);
     };
 
+    // Changing an account over to the passkey takes both the passkey and
+    // the owner key. The passkey is asked for on the vault's page, which
+    // means leaving this one: so it is asked for FIRST, before the key is
+    // pasted, and what it unlocked is kept here until the key is in.
+    // Otherwise the key would have to be pasted a second time.
+    let passkeyForConvert: Unlocked | undefined;
+
     const importAccount = async (name: string, text: string, convert: boolean) => {
         notice();
         let unlocked: Unlocked | undefined;
@@ -844,11 +851,14 @@ export const runAccountStep = async (ctx: PageContext) => {
             // The owner key, used once: it installs this passkey's signing
             // key. Kept in the browser it could not sign for the account
             // anyway, since the account's signing key is a different one.
-            unlocked = await ctx.unlock(
-                "Confirm with your passkey",
-                `It makes the signing key ${name} will use here.`,
-                name,
-            );
+            unlocked =
+                passkeyForConvert ??
+                (await ctx.unlock(
+                    "Confirm with your passkey",
+                    `It makes the signing key ${name} will use here.`,
+                    name,
+                ));
+            passkeyForConvert = undefined;
             const offer = await signingKeyOffer(net, unlocked, name);
             if (!offer) throw new Error(`${name} could not be read.`);
             ctx.working("Updating " + name, "Installing your passkey's signing key");
@@ -1000,7 +1010,18 @@ export const runAccountStep = async (ctx: PageContext) => {
     // Shows whatever comes next for this guest.
     const refresh = async () => {
         if (intent === "recover") return showRecoverName();
-        if (intent === "import") return showImport(params.get("convert") === "1");
+        if (intent === "import") {
+            const convert = params.get("convert") === "1";
+            if (convert && subject && !passkeyForConvert) {
+                passkeyForConvert = await ctx
+                    .unlock("Confirm with your passkey", `It makes the signing key ${subject} will use here.`, subject)
+                    .catch((e) => {
+                        report(e);
+                        return undefined;
+                    });
+            }
+            return showImport(convert);
+        }
         // What this browser lists is checked against the chain before it
         // is offered: an account that is gone, or whose keys were replaced
         // since the last sign-in, is not a way in.

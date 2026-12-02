@@ -1,144 +1,82 @@
-// Passkey accounts end to end (gofractally/psibase#2275), in Chromium with
-// virtual passkeys and a stand-in sign-in provider.
-// Usage: node accounts.mjs <port> <nameA> <nameB>
-import { chromium } from "playwright-core";
+// An account held by a key file whose owner wants to use it with a passkey
+// without giving the passkey the owner key (gofractally/psibase#2275): the
+// passkey offers a signing key, the owner installs it with the key file
+// from the command line, and from then on the passkey signs as the account
+// (its signing key kept in the vault) and can take no owner action.
+//
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem \
+//   CHAIN_DIR=<chain directory> PSIBASE=<path to the psibase client> \
+//   node signing-key-offer.mjs <port>
+//
+// Run from a tree that has signin-lib.mjs beside it and
+// ../../../Tokens2/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI).
+import crypto from "node:crypto";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const S = "https";
-const port = process.argv[2] ?? "8443";
-const A = process.argv[3] ?? "alicetest1";
-const B = process.argv[4] ?? "bobtester1";
-const A2 = process.argv[5] ?? A.slice(0, -1) + "z";
-const A3 = A.slice(0, -1) + "y";
-// The app the visitor is on their way to. It has to have a page on the
-// chain under test: set APP where "exchange" is not installed.
-const app = process.env.APP ?? "exchange";
-const root = `psibase.localhost:${port}`;
-const shots = process.env.SHOTS ?? "/tmp/pw-signin/shots";
-const exe = path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
-    "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-const browser = await chromium.launch({ executablePath: exe, headless: true });
+import { SIGN_IN, T, app, carryOn, check, done, person, port, prompts, rand, record, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
-const person = async (label) => {
-    const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
-    await context.addInitScript(() => {
-        if (!navigator.credentials) return;
-        for (const m of ["get", "create"]) {
-            const orig = navigator.credentials[m].bind(navigator.credentials);
-            navigator.credentials[m] = (o) => { if (o && o.publicKey && o.uiMode !== "immediate") console.log("PASSKEY_PROMPT " + m); return orig(o); };
-        }
-    });
-    const page = await context.newPage();
-    const log = [];
-    page.on("console", (m) => log.push(`[${label} console.${m.type()}] ${m.text().slice(0, 400)}`));
-    page.on("pageerror", (e) => log.push(`[${label} pageerror] ${e.message.slice(0, 300)}`));
-    page.on("request", (r) => { if (r.method() === "PUT" && r.url().includes("/list/")) log.push(`[${label} LIST_PUT]`); });
-    page.on("response", (r) => { if (r.status() >= 400) log.push(`[${label} http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`); });
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal",
-        hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true } });
-    return { context, page, log, cdp, label, authenticatorId };
-};
-
-let n = 0, current;
-const snap = async (p, label) => { await p.page.waitForTimeout(600); await p.page.screenshot({ path: `${shots}/pk-${String(++n).padStart(2, "0")}-${label}.png`, fullPage: true }); };
-const step = async (p, label, fn) => {
-    current = p;
-    try { const out = await fn(p.page); console.log(`ok   ${label}${out ? " — " + out : ""}`); }
-    catch (e) {
-        console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
-        await p.page.screenshot({ path: `${shots}/pk-fail.png`, fullPage: true });
-        console.log("     at " + p.page.url());
-        console.log("     text: " + (await p.page.locator(".si-card, main").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 500));
-        for (const l of p.log.slice(-40)) console.log("     " + l);
-        await browser.close(); process.exit(1);
-    }
-};
-
-const record = async (p, name) => {
-    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, { headers: { "Content-Type": "application/graphql" },
-        data: `{ account(name: "${name}") { state partner owner { seq } active { seq } pending { kind partner } } }` });
-    if (!r.ok()) throw new Error("record query " + r.status() + " " + (await r.text()).slice(0, 120));
-    return (await r.json()).data?.account;
-};
-
-const sessionSub = async (p, host = app) => {
-    const c = (await p.context.cookies(`${S}://${host}.${root}/`)).find((c) => c.name === "__Host-SESSION");
-    if (!c) return undefined;
-    return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
-};
-const expectSub = async (p, name) => { const sub = await sessionSub(p); if (sub !== name) throw new Error(`app session is ${sub}, expected ${name}`); return "sub=" + sub; };
-// (An app with no page of its own is served a placeholder that keeps asking the network, and is never idle.)
-const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
-const onApp = async (page) => { await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === "/", { timeout: 60000 }); await idle(page); await page.waitForTimeout(500); };
-const manage = async (page, name) => { await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=${app}&path=/&account=${name}`); await page.waitForSelector("#view-manage:not([hidden])", { timeout: 30000 }); };
-const provider = async (page, handle) => { await page.waitForSelector("#login", { timeout: 30000 }); await page.fill("#login", handle); await page.click("#approve"); };
-const until = async (what, fn, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await fn(); if (last) return last; await new Promise((r) => setTimeout(r, 700)); } throw new Error("timed out: " + what); };
-
-
-import fs from "node:fs";
-import { execFileSync } from "node:child_process";
-const dir = "/tmp/pw-signin/adopt"; fs.mkdirSync(dir, { recursive: true });
-// The command-line client, pointed at the node under test through its socket.
-//   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
-//   CHAIN_DIR  the node's directory, which holds its `socket`
-const psibase = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
-const chainDir = process.env.CHAIN_DIR ?? "/tmp/tokens2-chain-c";
-const cli = (args) => { try { return execFileSync(psibase, [args[0], "-a", "http://psibase.localhost/", "--proxy", `unix:${chainDir}/socket`, ...args.slice(1)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { return "FAILED: " + (e.stderr || e.message).trim().split("\n").slice(-2).join(" | "); } };
-const T = B;   // the existing account, held by a key file
-execFileSync("openssl", ["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:secp256k1", "-out", `${dir}/${T}.pem`]);
-execFileSync("openssl", ["pkey", "-in", `${dir}/${T}.pem`, "-pubout", "-out", `${dir}/${T}.pub`]);
-console.log("create:", cli(["create", "-k", `${dir}/${T}.pub`, T]).trim().split("\n").pop().slice(0, 120));
-// On a network that bills, an account the command line made has no fuel
-// and can send nothing: it is funded as a sign-up is. The helper is beside
-// the wallet's scripts; CHAIN_CLI names it when this one is run from a copy.
 const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
-findCli(port)?.fund(T);
-const a = await person("A");
-await step(a, "the account's name, no passkey that opens it: the page offers recovery and a key file", async (page) => {
-    await page.goto(`${S}://${app}.${root}/`);
-    await page.waitForSelector("#view-welcome:not([hidden])");
-    await page.fill("#start-name", T);
+const cli = findCli(port);
+if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
+
+const K = `so${rand()}1`;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "key-offer-"));
+const pair = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" });
+const keyFile = path.join(dir, `${K}.pem`);
+fs.writeFileSync(keyFile, pair.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+fs.writeFileSync(path.join(dir, `${K}.pub`), pair.publicKey.export({ format: "pem", type: "spki" }));
+cli.run(["create", "-k", path.join(dir, `${K}.pub`), K]);
+cli.fund(K);
+
+const a = await person("A", true);
+let offer = "";
+
+await step(a, `${K} is held by a key file; a visitor with no passkey for it asks for it with a new passkey, and is offered a signing key for its owner to install: a file with no private key in it`, async (page) => {
+    await toFirstScreen(page);
+    await page.fill("#start-name", K);
+    await page.waitForSelector("#btn-create:not([disabled])", { timeout: T });
     await page.click("#btn-create");
-    await page.waitForSelector("#below button", { timeout: 60000 });
-    const notice = await page.textContent("#notice");
-    const offered = (await page.locator("#below button").allTextContents()).join(" / ");
-    await page.click('#below button:has-text("Recover it")');
-    await page.waitForURL((u) => u.searchParams.get("intent") === "recover", { timeout: 60000 });
-    await idle(page);
-    return `"${notice}" offers: ${offered}`;
-});
-let file;
-await step(a, "asks for the existing account and is offered a signing key for its owner to install", async (page) => {
-    await page.goto(`${S}://supervisor.${root}/sign-in.html?step=account&intent=recover&app=${app}&path=/`);
-    await page.waitForSelector("#acct-name-form:not([hidden])", { timeout: 30000 });
-    await page.fill("#acct-name", T); await page.waitForSelector("#acct-create:not([disabled])"); await page.click("#acct-create");
-    await page.waitForSelector("text=is controlled by another key", { timeout: 60000 });
+    await page.waitForSelector("#cancel:not([hidden])", { timeout: T });
+    await page.click("#cancel");
+    await page.click('#below button:has-text("Recover it")', { timeout: T });
+    await page.waitForSelector("text=is controlled by another key", { timeout: 90000 });
+    check(prompts(a).create === 1, `passkeys made: ${prompts(a).create}`);
     await snap(a, "key-offer");
-    const [download] = await Promise.all([page.waitForEvent("download"), page.click("#acct-list button >> nth=0")]);
-    file = `${dir}/${download.suggestedFilename()}`; await download.saveAs(file);
-    const json = fs.readFileSync(file, "utf8");
-    if (json.includes("PRIVATE")) throw new Error("the file holds a private key");
-    return `${download.suggestedFilename()}; command: ${await page.textContent(".si-code")}`;
+    const [download] = await Promise.all([page.waitForEvent("download", { timeout: T }), page.click("#acct-list button >> nth=0")]);
+    offer = path.join(dir, download.suggestedFilename());
+    await download.saveAs(offer);
+    const json = fs.readFileSync(offer, "utf8");
+    check(!json.includes("PRIVATE"), "the file holds a private key");
+    check((await vaultKeys(a)).length === 0, `the vault keeps a key before the account is the passkey's: ${JSON.stringify(await vaultKeys(a))}`);
+    return `${download.suggestedFilename()}; command: ${(await page.textContent(".si-code")).trim().split("\n")[0]}`;
 });
-await step(a, "the owner sends it with the key file, and the passkey can sign in as the account", async (page) => {
-    const out = cli(["push", "-s", `${dir}/${T}.pem`, file]);
-    if (out.startsWith("FAILED")) throw new Error(out);
-    await page.click(`text=I've done that`);
-    await onApp(page);
-    const r = await record(a, T);
-    return `${await expectSub(a, T)}; active seq ${r.active.seq}, owner seq ${r.owner.seq}`;
+
+await step(a, `the owner sends it with the key file, and the passkey signs in as ${K} with a signing key the vault keeps for it`, async (page) => {
+    cli.run(["push", "-s", keyFile, offer]);
+    await page.click("text=I've done that");
+    await carryOn(a, K);
+    check((await sessionSub(a)) === K, `the app's session is ${await sessionSub(a)}`);
+    const r = await record(a, K);
+    check(String(r.active.seq) === "1" && String(r.owner.seq) === "0", `the keys are ${JSON.stringify(r)}`);
+    const kept = await vaultKeys(a);
+    check(kept.length === 1 && kept[0].account === K, `the vault keeps ${JSON.stringify(kept)}`);
+    return `signing key number ${r.active.seq}, owner key number ${r.owner.seq}`;
 });
-await step(a, "the passkey cannot take an owner action on it; the key file still can", async (page) => {
-    await manage(page, T);
-    await page.click(".si-tab >> text=Security");
-    await page.click("text=Pause this account"); await page.click("text=click again to confirm");
-    await page.waitForSelector("#mg-notice:not([hidden])", { timeout: 60000 });
-    const notice = await page.textContent("#mg-notice");
-    const r = await record(a, T);
-    if (r.state.toLowerCase() !== "normal") throw new Error("the passkey paused it");
-    return notice.slice(0, 110);
+
+await step(a, "the passkey cannot take an owner action on it: pausing is refused, and says who can", async (page) => {
+    await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${K}`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    await page.click('#view-manage .si-tab:has-text("Security")');
+    await page.locator('#view-manage button:has-text("Pause this account")').first().click();
+    await page.locator('#view-manage button:has-text("click again to confirm")').first().click();
+    await page.waitForFunction(() => (document.getElementById("mg-notice")?.textContent ?? "").trim().length > 0 && !document.getElementById("view-manage").hidden, null, { timeout: 60000 });
+    const said = (await page.locator("#mg-notice").innerText()).trim();
+    check(said.includes("does not hold the owner key"), `the page said: "${said}"`);
+    check(String((await record(a, K)).state).toLowerCase() === "normal", "the passkey paused it");
+    return `"${said}"`;
 });
-await browser.close();
+
+fs.rmSync(dir, { recursive: true });
+await done(`account: ${K}`);

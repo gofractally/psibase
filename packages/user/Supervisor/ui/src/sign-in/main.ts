@@ -58,6 +58,7 @@ import {
 } from "./device";
 import {
     Cancelled,
+    type Carried,
     type PasskeyLabel,
     type Resume,
     type Returned,
@@ -1236,6 +1237,8 @@ const takeOverWith = async (
 // What a passkey unlocked on the vault's page, for an owner action on one
 // of this page's steps (see `unlock` below).
 let returnedForUnlock: Unlocked | undefined;
+// And what it was for, where the step carries that on by itself.
+let returnedAction: Carried | undefined;
 
 const bytesToB64Url = (bytes: Uint8Array) =>
     btoa(String.fromCharCode(...bytes))
@@ -1252,7 +1255,12 @@ const pageContext = (session: GuestSession): PageContext => ({
     $,
     show,
     working,
-    unlock: async (why, detail, account, creating) => {
+    carried: () => {
+        const action = returnedAction;
+        returnedAction = undefined;
+        return action;
+    },
+    unlock: async (why, detail, account, creating, carry) => {
         if (creating) {
             // Creating the account the visitor just asked for: what their
             // passkey unlocked a page ago is still here (held-root.ts).
@@ -1288,7 +1296,7 @@ const pageContext = (session: GuestSession): PageContext => ({
             unlocked.wipe();
             unlocked = undefined;
         }
-        unlocked ??= await readPasskey(wantedId, { kind: "unlock" }, false, account);
+        unlocked ??= await readPasskey(wantedId, { kind: "unlock", action: carry }, false, account);
         if (!known && unlocked.guest.publicKey !== session.publicKey) {
             unlocked.wipe();
             throw new Error(
@@ -1415,6 +1423,10 @@ const start = async () => {
                     `${siblingOrigin("vault")}/passkey.html?${new URLSearchParams({
                         do: "vault",
                         account: locked,
+                        // What they were doing was not sent, and the page
+                        // they go back to starts afresh: the vault's page
+                        // says so before it sends them back.
+                        again: "1",
                         return: `${origin}${safe ? path : "/"}`,
                     })}`,
                 );
@@ -1544,9 +1556,13 @@ const start = async () => {
     }
     if (back?.resume.kind === "unlock") {
         // An owner action on a step of this page. The step is shown again
-        // and the visitor chooses the action again; the passkey is not
-        // asked for a second time.
-        if (back.unlocked) returnedForUnlock = back.unlocked;
+        // and, where it says what the passkey was for, carries that on
+        // (manage.ts); otherwise the visitor chooses the action again. The
+        // passkey is not asked for a second time.
+        if (back.unlocked) {
+            returnedForUnlock = back.unlocked;
+            returnedAction = back.resume.action;
+        }
     }
 
     // "intent=guest": an app's Log out. The account leaves this app, and

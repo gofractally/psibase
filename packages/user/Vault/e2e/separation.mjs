@@ -524,7 +524,12 @@ await step(`with ${A}'s vault locked, a transaction as ${A} sends the visitor to
     await page.waitForURL((u) => u.origin === VAULT && u.pathname === "/passkey.html", { timeout: T });
     const asked = new URL(page.url()).searchParams;
     check(asked.get("do") === "vault" && asked.get("account") === A, `the vault's page was opened as ${page.url()}`);
-    // The passkey is used there; then the visitor is back on the step they were on.
+    // The passkey is used there; the page says that what they were doing
+    // was not sent and is to be done again, and takes them back to the
+    // step they were on.
+    await page.waitForFunction(() => document.getElementById("title")?.textContent === "Your vault is unlocked", null, { timeout: T });
+    check((await text("#lede")).includes("was not sent") && (await text("#lede")).includes("do it again"), `the vault's page says: ${await text("#lede")}`);
+    await page.click("#act");
     await page.waitForURL((u) => u.origin === SUPERVISOR && u.searchParams.get("step") === "account", { timeout: T });
     check(once(), `unlocking asked for the passkey ${prompts()} times, ${prompts(`vault.${root}`)} of them at the vault`);
     check((await sessionSub(`exchange.${root}`)) === undefined, "the app was entered while the vault was locked");

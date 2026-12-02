@@ -115,6 +115,9 @@ export const addRecord = <T extends { id: string }>(record: T) =>
         () => false,
     );
 export const deleteRecord = (id: string) => run("readwrite", (s) => s.delete(id));
+/** The ids of everything kept whose id starts with `prefix`. */
+export const idsWith = async (prefix: string) =>
+    (await run<IDBValidKey[]>("readonly", (s) => s.getAllKeys())).map(String).filter((id) => id.startsWith(prefix));
 
 const aad = (id: string) => new TextEncoder().encode(`psibase/vault/v1\n${id}`);
 const aes = (raw: Uint8Array, usage: KeyUsage[]) =>
@@ -147,6 +150,17 @@ export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["
     // Only over one that was made for an account that never came to be.
     if (there && !(there.provisional && provisional)) throw new Error("This account already has a vault in this browser.");
     await save({ id, revision: 1, wrappers: [wrapper], state, ...(provisional ? { provisional } : {}) });
+};
+
+/**
+ * One more passkey opens this vault: its wrapper of V is added beside the
+ * ones that are there (section 10: both stand until the old one is taken
+ * away, which is harmless).
+ */
+export const addWrapper = async (id: string, wrapper: Wrapper) => {
+    const record = await load(id);
+    if (!record) throw new Error("No vault to add a passkey to.");
+    await save({ ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] });
 };
 
 /** The account exists and its passkey opened this vault: it is the account's from now on. */

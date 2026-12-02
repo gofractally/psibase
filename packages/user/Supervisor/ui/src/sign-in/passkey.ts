@@ -150,8 +150,18 @@ export type Resume =
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }
-    /** An owner action on a step of this page: the visitor chooses it again. */
-    | { kind: "unlock" };
+    /**
+     * An owner action on a step of this page. `action` says which, where
+     * the step can carry it on by itself when the visitor is back.
+     */
+    | { kind: "unlock"; action?: Carried };
+
+/** What the visitor chose before they were sent to the vault's page for their passkey. */
+export interface Carried {
+    what: string;
+    account: string;
+    arg?: string;
+}
 
 interface Hop {
     state: string;

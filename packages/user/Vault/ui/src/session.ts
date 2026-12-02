@@ -149,7 +149,23 @@ export const openWith = async (
                 // Not this wrapper's key.
             }
         }
-        if (!v) throw new Error("wrong-passkey");
+        if (!v) {
+            // The account's passkey was replaced (it was recovered with a
+            // new one). If the vault is unlocked here, V is at hand: it is
+            // wrapped for the new passkey too, checked to open with it,
+            // and from now on the new passkey opens the vault (section
+            // 10). If the vault is locked, nothing here can read V, and
+            // the vault is left exactly as it is: it comes back from its
+            // backup file.
+            const open = await store.recall(id);
+            if (!open) throw new Error("wrong-passkey");
+            const added = await store.wrap(id, key, credentialId, open);
+            const again = await store.unwrap(id, key, added);
+            if (again.length !== open.length || again.some((b, i) => b !== open[i])) throw new Error("wrong-passkey");
+            again.fill(0);
+            await store.addWrapper(id, added);
+            v = open;
+        }
     }
     if (!forNewAccount) await store.confirm(id);
     await store.remember(id, v);

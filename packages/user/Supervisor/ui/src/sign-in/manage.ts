@@ -83,12 +83,15 @@ export const runManageStep = async (ctx: PageContext) => {
             keys: AccountKeys,
             record: ChainRecord,
         ) => Promise<string | void>,
+        /** Which action this is, to be carried on after the passkey was used on the vault's page. */
+        what: string,
+        arg?: string,
     ) => {
         notice();
         let unlocked: Unlocked | undefined;
         let message: string | void = undefined;
         try {
-            unlocked = await ctx.unlock("Confirm with your passkey", why, name);
+            unlocked = await ctx.unlock("Confirm with your passkey", why, name, false, { what, account: name, arg });
             const found = await keysFor(net, unlocked, name);
             if (!found || !found.ownsIt) {
                 throw new Error(
@@ -128,26 +131,26 @@ export const runManageStep = async (ctx: PageContext) => {
             await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
             rememberOnDevice(entry, false);
             return `Other devices can no longer sign as ${name}. They get the new key the next time they sign in with your passkey.`;
-        });
+        }, "rotate");
 
     const pause = (name: string) =>
         asOwner(name, `Pausing ${name}.`, async (_u, keys, record) => {
             await owner(name, keys, "pause", {});
             return `${name} is paused for ${duration(record.pauseSeconds)}. Nothing can be done as ${name} until then, unless its recovery partner ends the pause.`;
-        });
+        }, "pause");
 
     const freeze = (name: string) =>
         asOwner(name, `Freezing ${name}.`, async (_u, keys) => {
             await owner(name, keys, "freeze", {});
             dropHeld(name);
             return `${name} is frozen. Only its recovery partner can release it, with new keys.`;
-        });
+        }, "freeze");
 
     const changePartner = (name: string, partner: string) =>
         asOwner(name, `Asking to make ${partner} the recovery partner.`, async (_u, keys, record) => {
             await owner(name, keys, "requestPartnerChange", { partner });
             return `Requested. ${name} is paused until ${partnerName(record.partner)} approves, or for ${duration(record.pauseSeconds)} if they do not.`;
-        });
+        }, "partner", partner);
 
     const proposeKeys = (name: string) =>
         asOwner(name, `Sending new keys for ${name} to its recovery partner.`, async (unlocked, keys, record) => {
@@ -157,7 +160,7 @@ export const runManageStep = async (ctx: PageContext) => {
                 active: spec(fresh.active),
             });
             return `Sent. When ${partnerName(record.partner)} approves, use Recover an account to bring ${name} back to this browser.`;
-        });
+        }, "propose");
 
     // A paused or frozen account cannot sign, so this browser's key for it
     // is of no use until it is released.
@@ -546,4 +549,20 @@ export const runManageStep = async (ctx: PageContext) => {
     };
 
     await render();
+
+    // The visitor chose one of the actions above, was sent to the vault's
+    // page for the passkey, and is back with it used: the action is carried
+    // on. It is the one they chose (and, for the ones that take a second
+    // click, confirmed) on this page in this tab; a link cannot bring one.
+    const carried = ctx.carried();
+    if (carried && loadDevice().accounts.some((a) => a.name === carried.account)) {
+        selected = carried.account;
+        const name = carried.account;
+        if (carried.what === "rotate") await rotateActive(name);
+        else if (carried.what === "pause") await pause(name);
+        else if (carried.what === "freeze") await freeze(name);
+        else if (carried.what === "propose") await proposeKeys(name);
+        else if (carried.what === "partner" && carried.arg && ANY_NAME_RULE.test(carried.arg))
+            await changePartner(name, carried.arg);
+    }
 };
