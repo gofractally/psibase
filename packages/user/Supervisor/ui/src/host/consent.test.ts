@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, checkHostTransaction, checkSubmit, denied, readAutoFill, sameActions, unitsOf, wholeUnits } from "./consent";
+import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, checkHostTransaction, checkSubmit, denied, readAutoFill, sameActions, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { NO_ARGUMENTS, type Transfer, accountNumber, actionsOf, packTransaction, packTransfer } from "./transaction";
@@ -293,12 +293,12 @@ describe("the check as each place that hands a transaction on makes it (`checkSu
 
 describe("the auto-fill setting is read as an INTEGER of the smallest unit (`readAutoFill`)", () => {
     const UNITS = /bufferCapacityUnits autoFillThresholdPercent/;
-    /** A node: `units` is its answer to the one query; `before` to the query a node without the field is asked; `token` the wallet's. */
-    const node = (answers: { units?: unknown; before?: unknown; token?: unknown }) => {
+    /** A node: `units` is its answer to the one query. Anything else asked of it is recorded, and answered nothing. */
+    const node = (answers: { units?: unknown; before?: unknown }) => {
         const asked: string[] = [];
         const ask = async (service: string, query: string) => {
             asked.push(`${service} ${query}`);
-            const answer = service === "tokens2" ? (answers.token ?? { data: { token: { id: 1, precision: 4 } } }) : UNITS.test(query) ? answers.units : answers.before;
+            const answer = service === "vserver" && UNITS.test(query) ? answers.units : undefined;
             if (answer === "throws") throw new Error("no answer");
             return answer === undefined || answer === "none" ? undefined : JSON.stringify(answer);
         };
@@ -324,44 +324,24 @@ describe("the auto-fill setting is read as an INTEGER of the smallest unit (`rea
             expect(!read.ok && read.why, String(written)).toMatch(/not a whole number of the billing token's smallest unit/);
         }
     });
-    it("a node WITHOUT the field: the decimal text is scaled by the token's precision, read explicitly, and exactly", async () => {
+    it("a node WITHOUT the field refuses the refill, in words: no decimal text is read instead, and nothing else is asked", async () => {
         const { ask, asked } = node({ units: NO_FIELD, before: row({ bufferCapacity: "122.0000" }) });
-        expect(await readAutoFill("alice", ask)).toEqual({ ok: true, setting: { token: 1, capacity: 1220000n, thresholdPercent: 20 } });
-        expect(asked).toHaveLength(3);
-        expect(asked[1]).toMatch(/^vserver query \{ getBillingConfig \{ enabled token \} userResources\(account: "alice"\) \{ bufferCapacity autoFillThresholdPercent/);
-        expect(asked[2]).toBe("tokens2 query { token(tokenId: 1) { id precision } }");
-        // Text that does not have the token's precision is refused there, and says so.
-        for (const text of ["122.000", "122", 1220000, null]) {
-            const read = await readAutoFill("alice", node({ units: NO_FIELD, before: row({ bufferCapacity: text }) }).ask);
-            expect(!read.ok && read.why, String(text)).toMatch(/not written with the billing token's precision/);
-        }
-        // The wallet does not answer, answers another token, or knows none: the network could not be asked.
-        for (const token of ["none", "throws", { data: { token: { id: 2, precision: 4 } } }, { data: { token: null } }]) {
-            const read = await readAutoFill("alice", node({ units: NO_FIELD, before: row({ bufferCapacity: "122.0000" }), token }).ask);
-            expect(!read.ok && read.why).toMatch(/the network could not be asked/);
-        }
+        const read = await readAutoFill("alice", ask);
+        expect(read).toEqual({ ok: false, why: "this node does not say the fuel buffer in whole units: it is older than the host" });
+        expect(asked).toHaveLength(1);
+        // And a node that answers the decimal field too: only the whole units are read.
+        const both = await readAutoFill("alice", node({ units: row({ bufferCapacityUnits: "1000", bufferCapacity: "999.0000" }) }).ask);
+        expect(both.ok && both.setting.capacity).toBe(1000n);
+        const onlyDecimal = await readAutoFill("alice", node({ units: row({ bufferCapacity: "122.0000" }) }).ask);
+        expect(!onlyDecimal.ok && onlyDecimal.why).toMatch(/not a whole number of the billing token's smallest unit/);
     });
-    it("the older way is taken ONLY when the node's refusal names the field: any other refusal is a network that could not be asked", async () => {
+    it("any other refusal is a network that could not be asked", async () => {
         for (const units of [{ data: null, errors: [{ message: "unauthorized" }] }, { errors: [] }, "none", "throws"]) {
-            const { ask, asked } = node({ units, before: row({ bufferCapacity: "122.0000" }) });
+            const { ask, asked } = node({ units });
             const read = await readAutoFill("alice", ask);
             expect(!read.ok && read.why).toMatch(/the network could not be asked/);
             expect(asked).toHaveLength(1);
         }
-    });
-    it("`unitsOf`: digits after the point are exactly the precision, or nothing is read", () => {
-        expect(unitsOf("122.0000", 4)).toBe(1220000n);
-        expect(unitsOf("0.0001", 4)).toBe(1n);
-        expect(unitsOf("7", 0)).toBe(7n);
-        expect(unitsOf("18446744073709551615", 0)).toBe(2n ** 64n - 1n);
-        for (const [text, precision] of [["122.000", 4], ["122.00000", 4], ["122", 4], ["122.0", 0], ["122.", 4], [".5000", 4]] as const)
-            expect(unitsOf(text, precision), text).toBeUndefined();
-        for (const text of ["1e3", "-1.0000", "+1.0000", "1,000.0000", " 1.0000", "01.0000", "1.0000 ", "", "NaN"]) expect(unitsOf(text, 4), text).toBeUndefined();
-        expect(unitsOf(122, 0)).toBeUndefined();
-        expect(unitsOf({ value: 1220000 }, 4)).toBeUndefined();
-        expect(unitsOf("1.0000", undefined)).toBeUndefined();
-        expect(unitsOf("1.0000", 4.5)).toBeUndefined();
-        expect(unitsOf("18446744073709551616", 0)).toBeUndefined();
     });
     it("says the network could not be asked when it could not: never that auto-fill is off", async () => {
         const cases: [string, unknown][] = [
