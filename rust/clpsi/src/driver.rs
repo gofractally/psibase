@@ -165,22 +165,52 @@ pub enum Msg {
     Verifiers { app: String, list: Result<Vec<String>> },
 }
 
-/// The verify services `app`'s plugin may name in evidence, from what one
-/// installed package says: `packages` is each installed package's owner
-/// and accounts; `owner` is the account that owns `app` (none: the app
-/// has no owner the chain names). The rule: `app` itself; and every
-/// account of a package that lists `app` AND whose owner is `app`'s owner.
-/// (The second half matters: `packages.postinstall` records what its
-/// sender says, under the sender's own name; only the app's owner speaks
-/// for the app.) The chain's key verifiers are never among them.
-pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[(String, Vec<String>)]) -> Vec<String> {
-    let mut allowed = vec![app.to_string()];
+/// The most accounts of an app's package(s) whose owners are read for
+/// [`allowed_verifiers`]: a package's list is small; what is beyond this
+/// many (in the order of their names) is not read and not allowed.
+pub const MAX_PACKAGE_ACCOUNTS: usize = 32;
+
+/// The accounts that could be `app`'s verify services, before their own
+/// owners are looked at: every account of an installed package that lists
+/// `app` AND whose recorded owner is `app`'s owner (`packages`: each
+/// installed package's owner and accounts). Without `app` itself and
+/// without the chain's key verifiers; sorted; at most
+/// [`MAX_PACKAGE_ACCOUNTS`] (the second value says whether some were left
+/// out).
+pub fn package_accounts(app: &str, owner: Option<&str>, packages: &[(String, Vec<String>)]) -> (Vec<String>, bool) {
+    let mut accounts = Vec::new();
     if let Some(owner) = owner {
-        for (package_owner, accounts) in packages {
-            if package_owner == owner && accounts.iter().any(|account| account == app) {
-                allowed.extend(accounts.iter().cloned());
+        for (package_owner, listed) in packages {
+            if package_owner == owner && listed.iter().any(|account| account == app) {
+                accounts.extend(listed.iter().filter(|account| *account != app).cloned());
             }
         }
+    }
+    accounts.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
+    accounts.sort();
+    accounts.dedup();
+    let more = accounts.len() > MAX_PACKAGE_ACCOUNTS;
+    accounts.truncate(MAX_PACKAGE_ACCOUNTS);
+    (accounts, more)
+}
+
+/// The verify services `app`'s plugin may name in evidence. The rule:
+/// `app` itself; and an account that an installed package lists together
+/// with `app` under `app`'s owner ([`package_accounts`]) AND whose owner
+/// NOW, as the chain's `auth-delg` says (`owners`: account and owner, for
+/// the accounts that have one), is `app`'s owner.
+///
+/// Why both: `packages.postinstall` records what its sender says under the
+/// sender's own name (and refuses accounts the sender does not control),
+/// so only the app's owner speaks for the app; but a package's row is of
+/// the time it was installed, and an account can change owner later. An
+/// account with no owner on `auth-delg` is not allowed (except `app`
+/// itself). The chain's key verifiers are never among them.
+pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[(String, Vec<String>)], owners: &[(String, String)]) -> Vec<String> {
+    let mut allowed = vec![app.to_string()];
+    if let Some(owner) = owner {
+        let (accounts, _) = package_accounts(app, Some(owner), packages);
+        allowed.extend(accounts.into_iter().filter(|account| owners.iter().any(|(a, o)| a == account && o == owner)));
     }
     allowed.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
     allowed.sort();
@@ -189,10 +219,11 @@ pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[(String, Ve
 }
 
 /// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
-/// (`auth-delg`'s `owner(account)`) and the installed packages
-/// (`packages`' `installed`, page by page; the table is keyed by name and
-/// owner, not by account, so the pages are read until the app is found in
-/// a package of its owner's, within a bound).
+/// (`auth-delg`'s `owner(account)`), the installed packages (`packages`'
+/// `installed`, page by page; the table is keyed by name and owner, not by
+/// account, so the pages are read until the app is found in a package of
+/// its owner's, within a bound), and then the owner, now, of each account
+/// of that package (one request, at most [`MAX_PACKAGE_ACCOUNTS`] reads).
 async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     let ask = |service: &'static str, query: String| {
         let node = node.clone();
@@ -213,6 +244,9 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     // packages than that lists an app's package among the first, or the
     // app names no verify service but itself.
     for _ in 0..20 {
+        if owner.is_none() {
+            break;
+        }
         let query = format!(
             r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
             if after.is_empty() { String::new() } else { format!(r#", after: "{after}""#) }
@@ -233,7 +267,25 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             break;
         }
     }
-    Ok(allowed_verifiers(app, owner.as_deref(), &packages))
+    // Who owns each of those accounts NOW: one request, a field for each.
+    let (accounts, more) = package_accounts(app, owner.as_deref(), &packages);
+    if more {
+        crate::dev_log(&format!("{app}: its package lists more than {MAX_PACKAGE_ACCOUNTS} accounts: the rest are not read and not allowed in evidence"));
+    }
+    let mut owners = Vec::new();
+    // (A name is put into the query's text only if it is an account's: the chain wrote it, and it is checked all the same.)
+    let plain = |name: &str| !name.is_empty() && name.len() <= 20 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+');
+    let asked: Vec<&String> = accounts.iter().filter(|account| plain(account)).collect();
+    if !asked.is_empty() {
+        let fields: Vec<String> = asked.iter().enumerate().map(|(n, account)| format!(r#"a{n}: owner(account: "{account}") {{ owner }}"#)).collect();
+        let answer = ask("auth-delg", format!("query {{ {} }}", fields.join(" "))).await?;
+        for (n, account) in asked.iter().enumerate() {
+            if let Some(now) = answer[format!("a{n}")]["owner"].as_str() {
+                owners.push(((*account).clone(), now.to_string()));
+            }
+        }
+    }
+    Ok(allowed_verifiers(app, owner.as_deref(), &packages, &owners))
 }
 
 /// How long an app's next subscription is held back after `failures` of
@@ -1581,14 +1633,18 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
-    use super::allowed_verifiers;
+    use super::{allowed_verifiers, package_accounts, MAX_PACKAGE_ACCOUNTS};
 
     fn package(owner: &str, accounts: &[&str]) -> (String, Vec<String>) {
         (owner.to_string(), accounts.iter().map(|a| a.to_string()).collect())
     }
 
+    fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(account, owner)| (account.to_string(), owner.to_string())).collect()
+    }
+
     #[test]
-    fn an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it() {
+    fn an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now() {
         let installed = [
             package("root", &["tokens2", "r-tokens2"]),
             package("bridgeco", &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"]),
@@ -1600,17 +1656,83 @@ mod tests {
             // A package that lists a key verifier with the app.
             package("bridgeco", &["ethbridge", "verify-sig", "verify-k1"]),
         ];
+        let now = owned(&[
+            ("ethbridge", "bridgeco"),
+            ("r-ethbridge", "bridgeco"),
+            ("ethrelay", "bridgeco"),
+            ("verify-eth", "bridgeco"),
+            ("verify-evil", "mallory"),
+            ("verify-btc", "bridgeco"),
+            ("verify-sig", "bridgeco"),
+            ("verify-k1", "bridgeco"),
+        ]);
         assert_eq!(
-            allowed_verifiers("ethbridge", Some("bridgeco"), &installed),
+            allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &now),
             ["ethbridge", "ethrelay", "r-ethbridge", "verify-eth"],
             "its own account and its owner's package with it: not mallory's, not another package's, never a key verifier"
         );
         // An app the chain names no owner for, or one no package lists: itself alone.
-        assert_eq!(allowed_verifiers("ethbridge", None, &installed), ["ethbridge"]);
-        assert_eq!(allowed_verifiers("shop", Some("bridgeco"), &installed), ["shop"]);
+        assert_eq!(allowed_verifiers("ethbridge", None, &installed, &now), ["ethbridge"]);
+        assert_eq!(allowed_verifiers("shop", Some("bridgeco"), &installed, &now), ["shop"]);
         // An owner who is not the package's: nothing of that package.
-        assert_eq!(allowed_verifiers("ethbridge", Some("mallory"), &installed), ["ethbridge", "verify-evil"]);
+        assert_eq!(allowed_verifiers("ethbridge", Some("mallory"), &installed, &now), ["ethbridge", "verify-evil"]);
         // An app that IS a key verifier does not get to name itself.
-        assert_eq!(allowed_verifiers("verify-sig", Some("root"), &[]), Vec::<String>::new());
+        assert_eq!(allowed_verifiers("verify-sig", Some("root"), &[], &[]), Vec::<String>::new());
+
+        // The package's row is of the day it was installed. An account
+        // that has another owner NOW is not the app's any more...
+        let sold = owned(&[("r-ethbridge", "bridgeco"), ("ethrelay", "bridgeco"), ("verify-eth", "mallory")]);
+        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &sold), ["ethbridge", "ethrelay", "r-ethbridge"]);
+        // ...nor one the chain names no owner for (it does not delegate)...
+        let undelegated = owned(&[("ethrelay", "bridgeco")]);
+        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &undelegated), ["ethbridge", "ethrelay"]);
+        // ...and with no owners read at all, only the app itself is left.
+        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &[]), ["ethbridge"]);
+        // An owner read for an account the package does not list gives nothing.
+        let stray = owned(&[("verify-btc", "bridgeco"), ("tokens2", "bridgeco")]);
+        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &stray), ["ethbridge"]);
+    }
+
+    #[test]
+    fn the_accounts_whose_owners_are_read_are_bounded() {
+        let names: Vec<String> = (0..40).map(|n| format!("acct{n:02}")).collect();
+        let mut listed: Vec<&str> = names.iter().map(String::as_str).collect();
+        listed.push("big");
+        let installed = [package("owner", &listed)];
+        let (accounts, more) = package_accounts("big", Some("owner"), &installed);
+        assert!(more);
+        assert_eq!(accounts.len(), MAX_PACKAGE_ACCOUNTS);
+        assert_eq!(accounts.last().unwrap(), "acct31", "the first of them by name; the app itself is not counted");
+        // Beyond the bound: not allowed, whoever owns them.
+        let now: Vec<(String, String)> = names.iter().map(|name| (name.clone(), "owner".to_string())).collect();
+        let allowed = allowed_verifiers("big", Some("owner"), &installed, &now);
+        assert_eq!(allowed.len(), MAX_PACKAGE_ACCOUNTS + 1);
+        assert!(allowed.contains(&"acct31".to_string()) && !allowed.contains(&"acct32".to_string()));
+        let (accounts, more) = package_accounts("ethbridge", Some("bridgeco"), &[package("bridgeco", &["ethbridge", "verify-eth"])]);
+        assert_eq!((accounts, more), (vec!["verify-eth".to_string()], false));
+    }
+
+    /// The chain's key verifiers, as the `psibase` crate lists them for
+    /// each key type, are all in the runtime's `KEY_VERIFIERS` (what no
+    /// evidence may name). A key type added there, with its verifier,
+    /// fails here until the verifier is added to that list.
+    #[test]
+    fn every_verifier_of_every_key_type_is_a_key_verifier_no_evidence_names() {
+        use psibase::KeyType;
+        let every = [KeyType::Secp256k1, KeyType::Secp256r1];
+        for key_type in every {
+            // No wildcard: a new key type does not compile until it is in `every`.
+            match key_type {
+                KeyType::Secp256k1 | KeyType::Secp256r1 => {}
+            }
+            for verifier in key_type.allowed_verifiers() {
+                assert!(
+                    psibase_client_plugin::host::KEY_VERIFIERS.contains(&verifier.to_string().as_str()),
+                    "{verifier} verifies keys ({key_type:?}) and is not in KEY_VERIFIERS"
+                );
+            }
+        }
+        // (`verify-sig` stays in the list though no such service is installed on head today.)
+        assert!(psibase_client_plugin::host::KEY_VERIFIERS.contains(&"verify-sig"));
     }
 }
