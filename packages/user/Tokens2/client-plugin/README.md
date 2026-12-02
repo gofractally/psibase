@@ -132,6 +132,34 @@ else. `pay` counts a payment before it is sent (conditionally on what it
 read, so two at once cannot both count from the same total) and submits it
 with `submit_under`: nobody is asked, the permission is the check.
 
+The host is told of it (`host::vouch` / `host::unvouch`): `vouch(app)` right
+after a row was written for `app` on a request the wallet's OWN view started
+(`allow`, or `decide` / `decide_standing` of a request an app made), and `unvouch(app)` when a
+row was removed (`revoke`, `give_up`) and none remains for that app, of any
+token. A host that signs under a standing permission without asking does so
+only while it has that on record; one that keeps no such record (`clpsi`)
+answers ok. A
+permission is never removed for running out: what was taken stops counting
+when its days have passed, so there is no such `unvouch`. A name no app can
+have (`envelope::valid_app`) is not told to the host. Tests: `tests/vouch.rs`.
+
+When a host that keeps such records refuses the vouch (the browser host,
+when the grant was not made on an open call from a page of the wallet): the
+command (`allow`, `decide`, `decide_standing`) fails with the host's sentence, and the row,
+which was written first, STAYS in the wallet's table on that host. What the
+user then has, exactly: the permission is listed in the wallet, with its
+limits; a request an app made is still waiting (`decide` did not finish);
+and a payment under it is NOT signed on that host, because the host signs
+under a standing permission only while it has the vouch on record. `pay`
+counts the payment before it is sent (as always) and then fails with the
+host's refusal. Giving the permission again in the wallet's own page says
+the vouch again; taking it back removes the row. The terminal client is not
+such a host: it keeps no record, never refuses a vouch for an app's name,
+and asks nobody for a payment under a permission, so there the permission
+is usable as soon as its row is written. The two do not share the row
+either: each host keeps the wallet's persistent tables for itself, so a
+permission is given on each device and client where it is to be used.
+
 `sync` is `starting`, `live`, `answered` (read at a block; the node sends
 no events now; still shown) or `stale`. A failed `Request` has its kind.
 

@@ -544,7 +544,40 @@ async fn give_permission(app: &str, token: u32, each: &str, total: &str, days: u
     .map_err(|why| refusal(why, info.precision))?;
     Table::<StandingRow>::new().put(&standing_row(&permission)).await?;
     state::permission_changed(&app, token);
+    // The host is told that the user gave `app` a standing permission
+    // here, in the wallet's own view: a host that signs under one without
+    // asking does so only while it has that on record. Only when this is
+    // on a request the wallet's own view started; a host that keeps no
+    // such record answers ok.
+    // (A name no app can have is not told: no plugin could ever use it.)
+    if host::origin() == host::service() && envelope::valid_app(&app) {
+        host::vouch(app.clone()).await?;
+    }
     Ok(())
+}
+
+/// After a permission of `app` was removed: if none remains for that app,
+/// of any token, the host forgets its record of having seen one given
+/// ([`host::unvouch`]). Said again when nothing was there to remove: it
+/// changes nothing, and mends a record that an earlier failure left.
+async fn unvouch_if_none_remains(app: &str) -> Result<()> {
+    // What could never have been vouched for is not unvouched: the
+    // wallet's own name, and a name no app can have.
+    if app == host::service() || !envelope::valid_app(app) {
+        return Ok(());
+    }
+    let mut page = Page::first(psibase_client_plugin::page::MAX_PAGE);
+    loop {
+        let rows = Table::<StandingRow>::new().range(page).await?;
+        if rows.nodes().any(|row| row.app == app) {
+            return Ok(());
+        }
+        if !rows.page_info.has_next_page {
+            break;
+        }
+        page = Page::after(psibase_client_plugin::page::MAX_PAGE, rows.page_info.end_cursor.clone());
+    }
+    host::unvouch(app).await
 }
 
 /// The transfer `tag` that `creditor` sent to `debitor` and that waits.
@@ -1346,7 +1379,7 @@ impl ApiHandler for Tokens2 {
         REFUSED.with(|r| r.borrow_mut().remove(&(app.clone(), token)));
         Table::<StandingRow>::new().erase(&(app.clone(), token)).await?;
         state::permission_changed(&app, token);
-        Ok(())
+        unvouch_if_none_remains(&app).await
     }
 
     // ---- for other apps' plugins ----
@@ -1441,7 +1474,7 @@ impl ApiHandler for Tokens2 {
         let app = calling_app()?;
         Table::<StandingRow>::new().erase(&(app.clone(), token)).await?;
         state::permission_changed(&app, token);
-        Ok(())
+        unvouch_if_none_remains(&app).await
     }
 
     async fn request_permission(&self, token: u32, each: String, total: String, days: u32) -> Result<bool> {
