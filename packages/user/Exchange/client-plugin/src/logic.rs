@@ -262,6 +262,8 @@ pub fn order(market: &Market, bid: bool, price: u64, remaining: u128, remaining_
         },
         proceeds: with_symbol(proceeds, earned),
         status: status.to_string(),
+        reserved: remaining.min(u64::MAX as u128) as u64,
+        reserved_token: offered.id,
     }
 }
 
@@ -278,6 +280,8 @@ pub fn stop(market: &Market, generation: u64, sell: bool, trigger: u64, status: 
         remaining: with_symbol(remaining, input),
         received: with_symbol(output, out),
         returned: with_symbol(refund, input),
+        reserved: remaining.min(u64::MAX as u128) as u64,
+        reserved_token: input.id,
     }
 }
 
@@ -294,7 +298,27 @@ pub fn loan(market: &Market, long: bool, price: u64, units: u64, collateral_unit
         collateral: if active { with_symbol(units as u128 * collateral_unit as u128, pledge) } else { String::new() },
         surplus: if active { String::new() } else { with_symbol(surplus, debt) },
         active,
+        reserved: if active { (units as u128 * collateral_unit as u128).min(u64::MAX as u128) as u64 } else { 0 },
+        reserved_token: pledge.id,
     }
+}
+
+/// What rows keep committed in a market, added up for each of its two
+/// tokens (`rows`: a token's number and units).
+pub fn reserved(market: &Market, rows: impl Iterator<Item = (u32, u64)>, more: bool) -> Vec<crate::api::Reserved> {
+    let mut sums = [0u128; 2];
+    for (token, units) in rows {
+        if token == market.base.id {
+            sums[0] += units as u128;
+        } else if token == market.quote.id {
+            sums[1] += units as u128;
+        }
+    }
+    [&market.base, &market.quote]
+        .into_iter()
+        .zip(sums)
+        .map(|(token, sum)| crate::api::Reserved { token: token.clone(), units: sum.min(u64::MAX as u128) as u64, text: with_symbol(sum, token), more })
+        .collect()
 }
 
 pub fn lending(market: &Market, base: bool, shares: u64) -> Share {
@@ -470,5 +494,32 @@ mod tests {
         // 10 of 100 shares of a vault worth 200.
         assert_eq!(lending(&m, false, 10).worth, "0.002 USD");
         assert_eq!(liquidity(&m, 500).worth, "0.5 BTC + 32,500 USD");
+    }
+
+    #[test]
+    fn what_is_reserved_is_added_up_for_each_token_of_the_market() {
+        let m = btc_usd();
+        // A bid keeps quote, an ask base; an armed sell stop base; an active
+        // long loan its collateral in base; a liquidated one nothing.
+        let rows = [
+            order(&m, true, 64_990, 194_970, 30_000, 0, "open"),
+            order(&m, false, 65_010, 20_000, 20_000, 0, "open"),
+        ];
+        let stops = [stop(&m, 12, true, 60_000, "armed", 10_000, 0, 0), stop(&m, 13, false, 70_000, "filled", 0, 0, 5)];
+        let loans = [loan(&m, true, 50_000, 2, 20_000, 50_000, true, 0), loan(&m, true, 50_000, 2, 20_000, 50_000, false, 9)];
+        assert_eq!((rows[0].reserved, rows[0].reserved_token), (194_970, 3));
+        assert_eq!((stops[0].reserved, stops[0].reserved_token, stops[1].reserved), (10_000, 2, 0));
+        assert_eq!((loans[0].reserved, loans[0].reserved_token, loans[1].reserved), (40_000, 2, 0));
+        let all = rows
+            .iter()
+            .map(|o| (o.reserved_token, o.reserved))
+            .chain(stops.iter().map(|s| (s.reserved_token, s.reserved)))
+            .chain(loans.iter().map(|l| (l.reserved_token, l.reserved)))
+            .chain([(99, 5)]);
+        let sums = reserved(&m, all, true);
+        assert_eq!(sums.len(), 2);
+        assert_eq!((sums[0].token.id, sums[0].units, sums[0].text.as_str(), sums[0].more), (2, 70_000, "0.0007 BTC", true));
+        assert_eq!((sums[1].token.id, sums[1].units, sums[1].text.as_str()), (3, 194_970, "19.497 USD"));
+        assert_eq!(reserved(&m, [].into_iter(), false)[0].text, "");
     }
 }
