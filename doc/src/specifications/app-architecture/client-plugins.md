@@ -354,8 +354,10 @@ Every host follows the same rule: the browser host checks the same export.
     broker mislabels B's action as A's, the host cannot tell. That is the wasm's own
     correctness, and it is as far as a guard in JS can go.
   - *A module is started only under an account's name* (`valid_app` in the broker, the same
-    rule in each host before anything is fetched for a name): lowercase letters, digits and
-    hyphens, no `/`. An address is an app's name, or that with `/view`; a plugin under a name
+    rule in each host before anything is fetched for a name): a letter first, then lowercase
+    letters, digits and single hyphens, ten characters at most, no `/`. It is at least as
+    strict as the chain's rule for an account's name (the chain also takes a digit first and
+    sub-accounts, `name+N`; neither is an app here). An address is an app's name, or that with `/view`; a plugin under a name
     of a view's form would be taken for a view and its requests for a page's. A name beginning
     `x-` is a node-local service (one operator's node, not the chain): no client plugin is
     loaded from one. Default deny; revisit only if someone needs it. A transaction an add fails in

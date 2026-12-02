@@ -106,12 +106,14 @@ export const fromHex = (hex: string) => {
 
 /**
  * Whether `name` can be an app: a psibase account name (the broker's
- * `valid_app`, rust/psibase_broker/src/broker.rs). Above all it has no "/":
+ * `valid_app`, rust/psibase_broker/src/broker.rs, which is at least as
+ * strict as the chain's rule): a letter first, then letters, digits and
+ * single hyphens, not ending with a hyphen, 10 at most. Above all it has no "/":
  * a module's address is its app's name, or that with "/view", and nothing
  * else may read as either. A name beginning "x-" is a node-local service
  * (one operator's node, not the chain): no client plugin is loaded from one.
  */
-export const validApp = (name: string) => /^[a-z](?:[a-z0-9-]{0,16}[a-z0-9])?$/.test(name) && !name.startsWith("x-");
+export const validApp = (name: string) => name.length <= 10 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(name) && !name.startsWith("x-");
 
 /**
  * The page a transaction is signed for: the one whose OWN call, still open,
@@ -171,6 +173,15 @@ export class ClientHost {
                 });
             this.broker!.listen(channel.app);
             channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
+        }, (e) => {
+            // The plugin could not be started (its file could not be had, or it
+            // was refused: not a client plugin, or of a contract this host does
+            // not run). The page is told why; the next page that asks tries again.
+            if (!this.channels.has(channel)) return;
+            channel.send({
+                kind: "state",
+                state: { ...this.stateFor(channel.app, false), status: "stale", reason: String((e as Error)?.message ?? e) },
+            });
         });
     }
 
