@@ -88,7 +88,19 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
             const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
-            return res.ok ? res : undefined;
+            if (res.ok) return res;
+            // ONLY "not there" says the app has no client plugin (the host keeps that answer for as
+            // long as it lives). A token the node no longer takes (the user signed out of an app a
+            // moment ago: the token was retired, and this host has not been told the new one yet)
+            // is a REFUSAL, as for a query: the frames are asked for the token again, and this load
+            // FAILS, so that the next page that asks tries again. So does any other answer (the
+            // node is busy, or cannot say): what could not be asked is not "there is none".
+            if (res.status === 404) return undefined;
+            if (res.status === 401 || res.status === 403) {
+                env.refused?.();
+                throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
+            }
+            throw new Error(failure("refused", `the node did not give ${app}'s client plugin (${res.status})`));
         },
         query: async (app, contentType, body) => (await post(app, contentType, body, true)).body,
         read: (app, contentType, body) => post(app, contentType, body, true),

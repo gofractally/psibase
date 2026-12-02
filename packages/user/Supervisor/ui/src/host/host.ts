@@ -236,6 +236,11 @@ export class ClientHost {
     /** A page of `channel.app` is there: its plugin is started if it is not. */
     attach(channel: Channel) {
         this.channels.add(channel);
+        this.serve(channel);
+    }
+
+    /** Starts the plugin of an attached page's app, if it is not started, and tells the page what came of it. */
+    private serve(channel: Channel) {
         channel.send({ kind: "state", state: this.stateFor(channel.app, false) });
         void this.plugin(channel.app).then((there) => {
             if (!this.channels.has(channel)) return;
@@ -313,6 +318,11 @@ export class ClientHost {
      */
     renewed() {
         this.socket?.reconnect("the sign-in was renewed");
+        // A page whose app's plugin could not be had while the node refused the old token (deps.ts,
+        // `loadPlugin`: that load failed, and a failed load is forgotten) is served again now, with
+        // the new one: it does not stay "stale" until somebody loads the page again. An app that HAS
+        // no plugin (the node said "not there") is not asked about again.
+        for (const channel of this.channels) if (!this.plugins.has(channel.app)) this.serve(channel);
     }
 
     /** The host is over (another account): what was open is answered so. */
