@@ -114,17 +114,15 @@ impl Node {
     }
 
     /// A GraphQL query of a service, as the signed-in user. The answer's text.
-    pub async fn graphql(&self, service: &str, text: String) -> Result<String> {
-        let request = self
-            .client
-            .post(self.url(service, "/graphql")?)
-            .header("Content-Type", "application/graphql")
-            .body(text);
+    pub async fn query(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<Vec<u8>> {
+        // The service's query endpoint: `/graphql` for GraphQL text. The
+        // request and the answer are carried as they are.
+        let request = self.client.post(self.url(service, "/graphql")?).header("Content-Type", content_type).body(body);
         let reply = self.authorized(request).send().await?;
         let status = reply.status();
-        let body = reply.text().await?;
+        let body = reply.bytes().await?.to_vec();
         if !status.is_success() {
-            bail!("{service}: query refused ({status}): {}", body.chars().take(200).collect::<String>());
+            bail!("{service}: query refused ({status}): {}", String::from_utf8_lossy(&body).chars().take(200).collect::<String>());
         }
         Ok(body)
     }
@@ -136,6 +134,17 @@ impl Node {
             bail!("{service}{path}: {}", reply.status());
         }
         Ok(reply.bytes().await?.to_vec())
+    }
+
+    /// A service's schema (its actions with their argument types), as the
+    /// `packages` service gives it.
+    pub async fn schema(&self, service: &str) -> Result<psibase::ServiceSchema> {
+        let request = self.client.get(self.url("packages", &format!("/schema?service={service}"))?);
+        let reply = self.authorized(request).send().await?;
+        if !reply.status().is_success() {
+            bail!("{service}: no schema ({})", reply.status());
+        }
+        Ok(serde_json::from_str(&reply.text().await?)?)
     }
 
     /// Signs in: the node checks a signed `loginSys` that is never

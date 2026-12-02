@@ -106,11 +106,15 @@ fn balances_are_shown_and_an_event_changes_the_row() {
     assert!(screen.lines().any(|l| l.contains("PSI") && l.contains("100.0000")), "{screen}");
     assert!(screen.lines().any(|l| l.contains("#7") && l.contains("3.0000")), "{screen}");
 
-    // The plugin says a balance changed: the row shown is replaced, and
-    // nothing is asked.
+    // The plugin says a balance changed: the view folds nothing itself, it
+    // reads the page it shows again (the same size), and shows that.
     let changed = balance(1, "psi", "125.0000");
-    client::request(view, PLUGIN, 0, "balance_changed", psio::to_pssz(&(changed,)));
-    let (frame, asked) = sent();
+    client::request(view, PLUGIN, 0, "balance_changed", psio::to_pssz(&(changed.clone(),)));
+    let (_, asked) = sent();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "balances");
+    assert_eq!(psio::from_pssz::<args::balances>(&asked[0].body).unwrap().page, Page::first(9));
+    let (frame, asked) = reply(&asked[0], &page(vec![changed, balance(7, "", "3.0000")], false));
     assert!(asked.is_empty());
     let screen = frame.unwrap();
     assert!(screen.contains("125.0000") && !screen.contains("100.0000"), "{screen}");
@@ -154,7 +158,8 @@ fn the_send_form_turns_keys_into_one_command() {
     assert!(screen.contains("bob") && screen.contains("2.5") && screen.contains("psi"), "{screen}");
     // Enter on the last field: the token is looked up, then sent.
     let (frame, asked) = key("Enter");
-    assert!(frame.unwrap().contains("Sending"));
+    assert!(frame.unwrap().contains("Working"));
+    let asked: Vec<Envelope> = asked.into_iter().filter(|e| e.method == "find_token").collect();
     assert_eq!(asked[0].method, "find_token");
     let (_, asked) = reply(&asked[0], &Some(token(1, "psi")));
     assert_eq!(asked[0].method, "send");

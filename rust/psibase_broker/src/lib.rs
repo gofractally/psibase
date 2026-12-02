@@ -18,4 +18,4 @@ pub mod reflect;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
-pub use broker::{Broker, HostCall, Kind, ModuleIo, Outside, Submit, TxAction};
+pub use broker::{Broker, HostCall, Kind, ModuleIo, Outside, Presentation, Submit, TxAction, VaultCall};

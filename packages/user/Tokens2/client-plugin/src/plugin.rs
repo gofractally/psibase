@@ -3,7 +3,11 @@
 
 use crate::api::{self, ApiHandler, Receipt};
 use crate::logic;
-use crate::state::{self, Balance, HeldRow, RequestRow, Token, Waiting};
+use crate::pages::{self, At, List};
+use crate::standing::{Permission, Refusal};
+use crate::state::{self, Balance, HeldRow, Owned, Reader, RequestRow, StandingRow, Token, Waiting};
+use psibase_client_plugin::{envelope, Remote};
+use std::future::Future;
 use psibase::services::tokens::Quantity;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
@@ -13,6 +17,108 @@ use tokens2::{Address, Wrapper as Service};
 use tokens2_core::kind;
 
 pub struct Tokens2;
+
+/// Continues a list after what the tables hold: `size` rows from the
+/// node's connections `lists`, one after the other, from `at`. Returns the
+/// rows (as the lines of a wallet that holds nothing else), whether there
+/// are more, and the cursor to go on from. A read at a block: not kept,
+/// not folded with events.
+async fn beyond(lists: &[List], mut at: At, size: usize, rows: fn(&logic::WalletData) -> usize) -> Result<(logic::WalletData, bool, String)> {
+    let (user, me, block) = (host::user(), state::me()?, state::block());
+    loop {
+        let Some(&list) = lists.get(at.list) else {
+            return Ok((logic::WalletData::default(), false, String::new()));
+        };
+        if at.cursor.is_empty() {
+            // After the node's first page, which is what the tables hold:
+            // where that ends is the node's to say.
+            let end = pages::end_from_json(list, &host::query(pages::first_page_end_query(list, &user)?).await?)?;
+            if !end.more {
+                at = At { list: at.list + 1, cursor: String::new() };
+                continue;
+            }
+            at.cursor = end.cursor;
+        }
+        let answer = host::query(pages::page_query(list, &user, size, &at.cursor)?).await?;
+        let (wallet, end) = pages::page_from_json(list, &answer, me, block)?;
+        let next = if end.more { At { list: at.list, cursor: end.cursor } } else { At { list: at.list + 1, cursor: String::new() } };
+        let more = next.list < lists.len();
+        if rows(&wallet) == 0 && more {
+            at = next;
+            continue;
+        }
+        return Ok((wallet, more, next.text()));
+    }
+}
+
+/// A page read from the node as a connection. Every row's cursor is the
+/// page's end: after any of them comes the page after this one.
+fn node_page<T>(nodes: impl Iterator<Item = T>, more: bool, end: String) -> Connection<T> {
+    Connection {
+        edges: nodes.map(|node| psibase_client_plugin::page::Edge { node, cursor: end.clone() }).collect(),
+        page_info: psibase_client_plugin::page::PageInfo {
+            has_next_page: more,
+            has_previous_page: true,
+            start_cursor: end.clone(),
+            end_cursor: end,
+        },
+        block: state::block(),
+    }
+}
+
+/// The node's cursor a page names, if it continues past the tables. Such a
+/// list is read forward only.
+fn at_node(page: &Page) -> Result<Option<(At, usize)>> {
+    if page.before.as_deref().and_then(At::parse).is_some() {
+        return Err(Error::new("past the first rows a list is read forward: `first` and `after`"));
+    }
+    let Some(at) = page.after.as_deref().and_then(At::parse) else { return Ok(None) };
+    let (size, forward) = page.size()?;
+    if !forward {
+        return Err(Error::new("past the first rows a list is read forward: `first` and `after`"));
+    }
+    Ok(Some((at, size.max(1))))
+}
+
+/// A page of a table that reached the table's end, where the service said
+/// the user has more rows: it goes on at the node.
+fn goes_on<T>(mut rows: Connection<T>, page: &Page, more: bool, at: String) -> Connection<T> {
+    if more && page.first.is_some() && !rows.page_info.has_next_page {
+        rows.page_info.has_next_page = true;
+        rows.page_info.end_cursor = at;
+    }
+    rows
+}
+
+fn infos(wallet: &logic::WalletData) -> BTreeMap<u32, api::TokenInfo> {
+    wallet.tokens.iter().map(|t| (t.id, state::token_info(t))).collect()
+}
+
+fn pending_transfer(w: Waiting, tokens: &BTreeMap<u32, api::TokenInfo>, user: &str) -> api::PendingTransfer {
+    api::PendingTransfer {
+        token: label(tokens, w.token_id),
+        token_id: w.token_id,
+        incoming: w.debitor == user,
+        creditor: w.creditor,
+        debitor: w.debitor,
+        amount: w.amount,
+        memo: w.memo,
+        tag: w.tag,
+    }
+}
+
+fn held(h: HeldRow, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Held {
+    api::Held {
+        token: label(tokens, h.token_id),
+        token_id: h.token_id,
+        custodian: h.custodian,
+        amount: h.amount,
+        kind: h.kind,
+        tag: h.tag,
+        withdrawable: h.withdrawable,
+        whole_only: h.whole_only,
+    }
+}
 
 /// A token's details: from the tables if the wallet mentions it, otherwise
 /// asked of the node (and not kept).
@@ -81,6 +187,126 @@ async fn command(what: String, action: psibase::Action) -> Result<Receipt> {
     Ok(Receipt { request: request.id, transaction: applied.id })
 }
 
+/// One command that other apps' plugins add to: recorded as a request; one
+/// transaction that this plugin opens, `build` fills (handing it to the
+/// plugins of the other services for their steps) and this plugin submits.
+async fn command_across<F, Fut>(what: String, build: F) -> Result<Receipt>
+where
+    F: FnOnce(host::SharedTransaction) -> Fut,
+    Fut: Future<Output = Result<host::SharedTransaction>>,
+{
+    let request = state::request_asked(what).await?;
+    let outcome = async {
+        let tx = host::open_transaction().await?;
+        build(tx).await?.submit().await
+    }
+    .await;
+    state::request_done(request.clone(), &outcome).await?;
+    let applied = outcome?;
+    Ok(Receipt { request: request.id, transaction: applied.id })
+}
+
+async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()> {
+    tx.add(action.method.to_string(), action.rawData.to_vec()).await
+}
+
+fn symbol() -> symbol_client_api::api::Proxy<Remote> {
+    symbol_client_api::api::Proxy(Remote::new(symbol_client_api::SERVICE))
+}
+
+/// The plugin of another app that is calling, by its app's name. A view
+/// (this app's own) and the host are not one.
+fn calling_app() -> Result<String> {
+    let sender = host::sender();
+    if envelope::is_view(&sender) || sender == envelope::HOST || sender == host::service() {
+        return Err(Error::new("this is for another app's plugin to ask"));
+    }
+    Ok(sender)
+}
+
+/// A token as the service has it (with the NFT that carries its ownership).
+async fn raw_token(id: u32) -> Result<tokens2_core::view::TokenInfo> {
+    let answer = host::query(logic::token_query(id)).await?;
+    Ok(logic::token_from_json(&answer)?.ok_or(crate::errors::ErrorType::TokenNotFound(id))?.1)
+}
+
+fn now_seconds() -> u64 {
+    psibase_client_plugin::now_ms() / 1000
+}
+
+fn refusal(why: Refusal, precision: u8) -> Error {
+    use crate::errors::ErrorType;
+    let text = |amount| tokens2_core::decimal::format(amount, precision);
+    match why {
+        Refusal::Limits | Refusal::Days => ErrorType::BadLimits,
+        Refusal::Zero => ErrorType::AmountIsZero,
+        Refusal::OverEach(each) => ErrorType::OverEach(text(each)),
+        Refusal::OverTotal(left) => ErrorType::OverTotal(text(left)),
+    }
+    .into()
+}
+
+async fn permission_of(app: &str, token: u32) -> Result<Option<Permission>> {
+    // None also for one that cannot be read: then nothing is allowed.
+    Ok(Table::<StandingRow>::new()
+        .get(&(app.to_string(), token))
+        .await?
+        .and_then(|row| psio::from_pssz::<Permission>(&row.permission).ok()))
+}
+
+fn standing_row(permission: &Permission) -> StandingRow {
+    StandingRow { app: permission.app.clone(), token_id: permission.token_id, permission: psio::to_pssz(permission) }
+}
+
+fn standing_permission(permission: &Permission, info: &api::TokenInfo, now: u64) -> api::StandingPermission {
+    let text = |amount| tokens2_core::decimal::format(amount, info.precision);
+    api::StandingPermission {
+        app: permission.app.clone(),
+        token_id: permission.token_id,
+        token: info.label(),
+        each: text(permission.each),
+        total: text(permission.total),
+        days: permission.days,
+        taken: text(permission.taken(now)),
+        left: text(permission.left(now)),
+        since: permission.since,
+        payments: permission
+            .recent
+            .iter()
+            .rev()
+            .map(|paid| api::StandingPayment { at: paid.at, amount: text(paid.amount), memo: paid.memo.clone() })
+            .collect(),
+    }
+}
+
+/// Gives (or changes) a permission. What the app has taken stays counted.
+async fn give_permission(app: &str, token: u32, each: &str, total: &str, days: u32) -> Result<()> {
+    use crate::errors::ErrorType;
+    // The name as the chain writes it, which is how the app is known when
+    // its plugin calls.
+    let app = logic::account(app)?.to_string();
+    if app == host::service() {
+        return Err(ErrorType::StandingForSelf.into());
+    }
+    let info = known_token(token).await?;
+    let each = logic::parse_amount(each, info.precision)?;
+    let total = logic::parse_amount(total, info.precision)?;
+    let now = now_seconds();
+    let permission = match permission_of(&app, token).await? {
+        Some(had) => had.with_limits(each, total, days, now),
+        None => {
+            if Table::<StandingRow>::new().range(Page::first(100)).await?.edges.len() >= crate::standing::MAX_PERMISSIONS {
+                return Err(ErrorType::TooManyStanding.into());
+            }
+            Permission::new(&app, token, each, total, days, now)
+        }
+    }
+    .map_err(|why| refusal(why, info.precision))?;
+    Table::<StandingRow>::new().put(&standing_row(&permission)).await?;
+    state::permission_changed(&app, token);
+    Ok(())
+}
+
 /// The transfer `tag` that `creditor` sent to `debitor` and that waits.
 async fn waiting_transfer(token: u32, creditor: &str, debitor: &str, tag: &str) -> Result<(Address, Waiting)> {
     let tag = logic::pending_tag(tag)?;
@@ -127,55 +353,54 @@ impl ApiHandler for Tokens2 {
     async fn balances(&self, page: Page) -> Result<Connection<api::BalanceLine>> {
         state::ready().await;
         let block = state::block();
-        let rows = Table::<Balance>::new().range(page).await?;
+        let line = |balance: &Balance, tokens: &BTreeMap<u32, api::TokenInfo>| {
+            let info = tokens
+                .get(&balance.token_id)
+                .cloned()
+                .unwrap_or_else(|| api::TokenInfo { id: balance.token_id, ..api::TokenInfo::default() });
+            state::balance_line(balance, info)
+        };
+        if let Some((at, size)) = at_node(&page)? {
+            let (wallet, more, end) = beyond(&[List::Holdings], at, size, |w| w.balances.len()).await?;
+            let tokens = infos(&wallet);
+            return Ok(node_page(wallet.balances.iter().map(|l| line(&state::balance_of(l), &tokens)), more, end));
+        }
+        let rows = Table::<Balance>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|b| b.token_id)).await?;
-        Ok(rows
-            .map(|balance| {
-                let info = tokens
-                    .get(&balance.token_id)
-                    .cloned()
-                    .unwrap_or_else(|| api::TokenInfo { id: balance.token_id, ..api::TokenInfo::default() });
-                state::balance_line(&balance, info)
-            })
-            .at_block(block))
+        let rows = rows.map(|balance| line(&balance, &tokens)).at_block(block);
+        Ok(goes_on(rows, &page, state::more_of(List::Holdings), At { list: 0, cursor: String::new() }.text()))
     }
 
     async fn waiting(&self, page: Page) -> Result<Connection<api::PendingTransfer>> {
         state::ready().await;
         let (block, user) = (state::block(), host::user());
-        let rows = Table::<Waiting>::new().range(page).await?;
+        const LISTS: [List; 2] = [List::WaitingForMe, List::WaitingFromMe];
+        if let Some((at, size)) = at_node(&page)? {
+            let (wallet, more, end) = beyond(&LISTS, at, size, |w| w.pending.len()).await?;
+            let tokens = infos(&wallet);
+            return Ok(node_page(wallet.pending.iter().map(|l| pending_transfer(state::waiting_of(l), &tokens, &user)), more, end));
+        }
+        let rows = Table::<Waiting>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|w| w.token_id)).await?;
-        Ok(rows
-            .map(|w| api::PendingTransfer {
-                token: label(&tokens, w.token_id),
-                token_id: w.token_id,
-                incoming: w.debitor == user,
-                creditor: w.creditor,
-                debitor: w.debitor,
-                amount: w.amount,
-                memo: w.memo,
-                tag: w.tag,
-            })
-            .at_block(block))
+        let rows = rows.map(|w| pending_transfer(w, &tokens, &user)).at_block(block);
+        Ok(goes_on(rows, &page, state::more_of(List::WaitingForMe), At { list: 0, cursor: String::new() }.text()))
     }
 
     async fn held_for_me(&self, page: Page) -> Result<Connection<api::Held>> {
         state::ready().await;
         let block = state::block();
-        let rows = Table::<HeldRow>::new().range(page).await?;
+        // Held for the user are the escrows with rows of their own and
+        // those kept in the records of what the user holds.
+        const LISTS: [List; 2] = [List::HeldForMe, List::Holdings];
+        if let Some((at, size)) = at_node(&page)? {
+            let (wallet, more, end) = beyond(&LISTS, at, size, |w| w.held_for_me.len()).await?;
+            let tokens = infos(&wallet);
+            return Ok(node_page(wallet.held_for_me.iter().map(|l| held(state::held_of(l), &tokens)), more, end));
+        }
+        let rows = Table::<HeldRow>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|h| h.token_id)).await?;
-        Ok(rows
-            .map(|h| api::Held {
-                token: label(&tokens, h.token_id),
-                token_id: h.token_id,
-                custodian: h.custodian,
-                amount: h.amount,
-                kind: h.kind,
-                tag: h.tag,
-                withdrawable: h.withdrawable,
-                whole_only: h.whole_only,
-            })
-            .at_block(block))
+        let rows = rows.map(|h| held(h, &tokens)).at_block(block);
+        Ok(goes_on(rows, &page, state::more_of(List::HeldForMe), At { list: 0, cursor: String::new() }.text()))
     }
 
     async fn token(&self, id: u32) -> Result<Option<api::TokenInfo>> {
@@ -194,21 +419,26 @@ impl ApiHandler for Tokens2 {
     }
 
     async fn owned_tokens(&self, page: Page) -> Result<Connection<api::OwnedToken>> {
-        page.size()?;
-        let user = host::user();
-        if user.is_empty() {
-            return Ok(Connection::default());
+        // What an account owns is that account's to see: for the wallet's
+        // own views, never for another app's plugin.
+        own_view_only()?;
+        state::ready().await;
+        state::owned_ready().await?;
+        let token = |owned: Owned| api::OwnedToken { token: owned.info, ownership_pending: owned.ownership_pending, nft: owned.nft };
+        // Past the table (the first page): from the node, after a token's
+        // number, which is this connection's cursor.
+        if let Some((at, size)) = at_node(&page)? {
+            let (rows, more) = state::owned_page(size, &at.cursor).await?;
+            let end = At { list: 0, cursor: rows.last().map(|o| o.token_id.to_string()).unwrap_or(at.cursor) }.text();
+            return Ok(node_page(rows.into_iter().map(token), more, end));
         }
-        // The service's query gives all of them: the page is cut here.
-        let answer = host::query(logic::owned_tokens_query(&user)?).await?;
-        let owned: BTreeMap<Vec<u8>, api::OwnedToken> = logic::owned_from_json(&answer)?
-            .into_iter()
-            .map(|owned| {
-                let token = state::token_info(&logic::token_details(owned.id, &owned.info));
-                (psio::to_key(&owned.id), api::OwnedToken { token, ownership_pending: owned.ownership_pending })
-            })
-            .collect();
-        page_of(&owned, &page, |_, token| token.clone())
+        let rows = Table::<Owned>::new().range(page.clone()).await?;
+        let last = rows.nodes().last().map(|o| o.token_id.to_string());
+        let rows = rows.map(token).at_block(state::block());
+        Ok(match last {
+            Some(last) => goes_on(rows, &page, state::owned_more(), At { list: 0, cursor: last }.text()),
+            None => rows,
+        })
     }
 
     async fn history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
@@ -278,10 +508,56 @@ impl ApiHandler for Tokens2 {
     }
 
     async fn permissions(&self, page: Page) -> Result<Connection<api::StandingPermission>> {
-        // Not built here yet: the legacy plugin's standing permissions
-        // (standing.rs) are still the ones in force in a browser.
-        page.size()?;
-        Ok(Connection::default())
+        // What the user allowed is theirs to see, in their own wallet.
+        own_view_only()?;
+        let rows = Table::<StandingRow>::new().range(page).await?;
+        let tokens = tokens_of(rows.nodes().map(|row| row.token_id)).await?;
+        let now = now_seconds();
+        Ok(rows.map(|row| {
+            let info = tokens
+                .get(&row.token_id)
+                .cloned()
+                .unwrap_or_else(|| api::TokenInfo { id: row.token_id, ..api::TokenInfo::default() });
+            match psio::from_pssz::<Permission>(&row.permission) {
+                Ok(permission) => standing_permission(&permission, &info, now),
+                // One that cannot be read allows nothing; it is listed so
+                // that it can be taken back.
+                Err(_) => api::StandingPermission { app: row.app, token_id: row.token_id, token: info.label(), ..Default::default() },
+            }
+        }))
+    }
+
+    async fn profile_of(&self, account: String) -> Result<Option<api::Person>> {
+        own_view_only()?;
+        // Profiles owns this; its plugin decides whether the wallet may
+        // read it (and asks the user, once). The failure, if it says no,
+        // is the view's to take: it keeps its kind.
+        let profile = profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE)).profile(account).await?;
+        Ok(profile.map(|p| api::Person { account: p.account, display_name: p.display_name, avatar: p.avatar }))
+    }
+
+    async fn symbols(&self, page: Page) -> Result<Connection<api::HeldSymbol>> {
+        own_view_only()?;
+        Ok(symbol().free_symbols(page).await?.map(|held| api::HeldSymbol { symbol: held.symbol, offered: held.offered }))
+    }
+
+    async fn symbol_price(&self, name: String) -> Result<api::Price> {
+        let quote = symbol().quote(name).await?;
+        let units: u64 = quote.price.parse().map_err(|_| Error::new("the symbol service gave a price that is not a number"))?;
+        let (token, price) = if quote.token_id == 0 {
+            (String::new(), String::new())
+        } else {
+            let info = known_token(quote.token_id).await?;
+            (info.label(), tokens2_core::decimal::format(units, info.precision))
+        };
+        Ok(api::Price {
+            symbol: quote.symbol,
+            taken: quote.taken,
+            for_sale: !quote.taken && quote.on_sale && quote.open,
+            token_id: quote.token_id,
+            token,
+            price,
+        })
     }
 
     async fn requests(&self, page: Page) -> Result<Connection<api::Request>> {
@@ -376,11 +652,383 @@ impl ApiHandler for Tokens2 {
         command(format!("{state} deposits of {}", info.label()), action).await
     }
 
+    async fn deposit_for(
+        &self,
+        token: u32,
+        custodian: String,
+        beneficiary: String,
+        kind: u8,
+        amount: String,
+        memo_text: String,
+    ) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let memo = memo(&memo_text)?;
+        let info = known_token(token).await?;
+        let units = logic::parse_nonzero(&amount, info.precision)?;
+        let to = Address {
+            trustee: logic::account(&custodian)?,
+            beneficiary: logic::account(&beneficiary)?,
+            kind,
+            tag: String::new(),
+        };
+        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo, vec![], false);
+        command(format!("deposit {} {} with {custodian} for {beneficiary}", amount.trim(), info.label()), action).await
+    }
+
+    // ---- the issuer's ----
+
+    async fn create(&self, precision: u8, max_issued: String) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        logic::check_precision(precision)?;
+        let units = logic::parse_amount(&max_issued, precision)?;
+        let places = psibase::services::tokens::Precision::new(precision)
+            .map_err(|_| Error::from(crate::errors::ErrorType::BadPrecision))?;
+        let action = Service::pack().create(places, Quantity::new(units));
+        let receipt = command(format!("create a token: {precision} decimals, at most {}", max_issued.trim()), action).await;
+        state::owned_after_command().await;
+        receipt
+    }
+
+    async fn accept_ownership(&self, token: u32) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let info = known_token(token).await?;
+        let nft = raw_token(token).await?.nft;
+        // Whoever holds the token's NFT owns the token; accepting it is an
+        // action of the nft service, added by its plugin.
+        let receipt = command_across(format!("accept the ownership of {}", info.label()), |tx| async move {
+            nft_client_api::api::Proxy(Remote::new(nft_client_api::SERVICE))
+                .accept(tx.handle(), nft, "token ownership".to_string())
+                .await?;
+            Ok(tx)
+        })
+        .await;
+        state::owned_after_command().await;
+        receipt
+    }
+
+    async fn mint(&self, token: u32, amount: String, memo_text: String) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let memo = memo(&memo_text)?;
+        let info = known_token(token).await?;
+        let units = logic::parse_nonzero(&amount, info.precision)?;
+        let action = Service::pack().mint(token, Quantity::new(units), memo);
+        let receipt = command(format!("mint {} {}", amount.trim(), info.label()), action).await;
+        state::owned_after_command().await;
+        receipt
+    }
+
+    async fn recall(&self, token: u32, from: String, amount: String, memo_text: String) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let (from_account, memo) = (logic::account(&from)?, memo(&memo_text)?);
+        let info = known_token(token).await?;
+        let units = logic::parse_nonzero(&amount, info.precision)?;
+        let action = Service::pack().recall(token, Address::own(from_account), Quantity::new(units), memo);
+        command(format!("recall {} {} from {from}", amount.trim(), info.label()), action).await
+    }
+
+    async fn set_flag(&self, token: u32, flag: String, enabled: bool) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let index = match flag.as_str() {
+            api::flag::UNRECALLABLE => 0,
+            _ => return Err(Error::new("a token's flag is: unrecallable")),
+        };
+        let info = known_token(token).await?;
+        let action = Service::pack().setTokenConf(token, index, enabled);
+        let receipt = command(format!("{} {flag} on {}", if enabled { "set" } else { "clear" }, info.label()), action).await;
+        state::owned_after_command().await;
+        receipt
+    }
+
+    async fn set_icon(&self, token: u32, image: Vec<u8>, mime: String) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let info = known_token(token).await?;
+        let kind = logic::check_icon(&image, &mime)?;
+        let hash = psibase::sha256(&image);
+        let content_type = tokens2_core::ledger::IconType::from_u8(kind).unwrap().mime().to_string();
+        // The wallet's own corner of the user's site (the sites plugin
+        // lets an app store there and nowhere else).
+        let path = format!("/.{}/icon-{}", host::service(), logic::to_hex(&hash));
+        // One transaction: the image is stored on the user's own site, the
+        // token service takes the stored file as the icon by its hash (and
+        // from then on keeps it stored itself), and the user's copy is
+        // removed. The first and the last are the sites service's.
+        let sites = || sites_client_api::api::Proxy(Remote::new(sites_client_api::SERVICE));
+        let receipt = command_across(format!("set the icon of {}", info.label()), |tx| async move {
+            sites().store(tx.handle(), path.clone(), content_type, image).await?;
+            add(&tx, Service::pack().setIcon(token, hash, kind)).await?;
+            sites().remove(tx.handle(), path).await?;
+            Ok(tx)
+        })
+        .await;
+        state::owned_after_command().await;
+        receipt
+    }
+
+    async fn remove_icon(&self, token: u32) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let info = known_token(token).await?;
+        let receipt = command(format!("remove the icon of {}", info.label()), Service::pack().removeIcon(token)).await;
+        state::owned_after_command().await;
+        receipt
+    }
+
+    async fn buy_symbol(&self, token: u32, name: String, max_price: String) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let info = known_token(token).await?;
+        let quote = symbol().quote(name.clone()).await?;
+        if quote.taken {
+            return Err(Error::new(format!("{} is taken", quote.symbol)));
+        }
+        if !quote.on_sale || !quote.open || quote.token_id == 0 {
+            return Err(Error::new(format!("symbols of {} letters are not for sale now", quote.symbol.len())));
+        }
+        let sold_for = known_token(quote.token_id).await?;
+        let max = logic::parse_nonzero(&max_price, sold_for.precision)?;
+        let price: u64 = quote.price.parse().map_err(|_| Error::new("the symbol service gave a price that is not a number"))?;
+        if price > max {
+            return Err(Error::new(format!(
+                "{} costs {} {} now, more than the {} you allowed",
+                quote.symbol,
+                tokens2_core::decimal::format(price, sold_for.precision),
+                sold_for.label(),
+                max_price.trim()
+            )));
+        }
+        // ONE transaction: the payment into what the symbol service holds
+        // for the user (this service's action), then the purchase (the
+        // symbol service's, added by its plugin). Both or neither.
+        let custodian = logic::account(symbol_client_api::SERVICE)?;
+        let escrow = Address { trustee: custodian, beneficiary: me, kind: symbol_client_api::PAYMENT, tag: String::new() };
+        let pay = Service::pack().transfer(
+            quote.token_id,
+            Address::own(me),
+            escrow,
+            Quantity::new(max),
+            memo(&format!("symbol {}", quote.symbol))?,
+            vec![],
+            false,
+        );
+        let what = format!("buy the symbol {} for {}, for at most {} {}", quote.symbol, info.label(), max_price.trim(), sold_for.label());
+        let symbol_name = quote.symbol.clone();
+        let receipt = command_across(what, |tx| async move {
+            add(&tx, pay).await?;
+            symbol().buy_for(tx.handle(), token, symbol_name, max.to_string()).await?;
+            Ok(tx)
+        })
+        .await;
+        state::owned_after_command().await;
+        receipt
+    }
+
+    async fn name_token(&self, token: u32, symbol_name: String) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let info = known_token(token).await?;
+        let receipt = command_across(format!("put the symbol {} on {}", symbol_name.trim(), info.label()), |tx| async move {
+            symbol().assign(tx.handle(), token, symbol_name).await?;
+            Ok(tx)
+        })
+        .await;
+        state::owned_after_command().await;
+        receipt
+    }
+
+    async fn unname_token(&self, token: u32) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let info = known_token(token).await?;
+        let receipt = command_across(format!("take the symbol off {}", info.label()), |tx| async move {
+            symbol().unassign(tx.handle(), token).await?;
+            Ok(tx)
+        })
+        .await;
+        state::owned_after_command().await;
+        receipt
+    }
+
     async fn watch(&self, token: u32, on: bool) -> Result<()> {
         own_view_only()?;
         if on {
             known_token(token).await?;
         }
         state::watch(token, on).await
+    }
+
+    async fn allow(&self, app: String, token: u32, each: String, total: String, days: u32) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        give_permission(&app, token, &each, &total, days).await
+    }
+
+    async fn revoke(&self, app: String, token: u32) -> Result<()> {
+        own_view_only()?;
+        Table::<StandingRow>::new().erase(&(app.clone(), token)).await?;
+        state::permission_changed(&app, token);
+        Ok(())
+    }
+
+    // ---- for other apps' plugins ----
+
+    async fn balances_of_user(&self, page: Page) -> Result<Connection<api::UserBalance>> {
+        let app = calling_app()?;
+        signed_in()?;
+        page.size()?;
+        // The user is asked once per app; the answer is kept on this
+        // device, a refusal too, so that an app cannot ask until it wears
+        // the user down. (The wallet's own Permissions screen forgets it.)
+        let allowed = match Table::<Reader>::new().get(&app).await? {
+            Some(reader) => reader.allowed,
+            None => {
+                let question = host::Question {
+                    title: format!("Let {app} see your balances?"),
+                    text: format!("The app {app} asks which tokens you hold and how much of each.\nIt is asked once; you can take it back in the wallet."),
+                    choices: vec!["Let it see them".to_string(), "No".to_string()],
+                };
+                let allowed = host::ask(question).await? == 0;
+                Table::<Reader>::new().put(&Reader { app: app.clone(), allowed }).await?;
+                allowed
+            }
+        };
+        if !allowed {
+            return Err(Error::of(psibase_client_plugin::kind::DECLINED, format!("you did not let {app} see your balances")));
+        }
+        state::ready().await;
+        let block = state::block();
+        let rows = Table::<Balance>::new().range(page).await?;
+        let tokens = tokens_of(rows.nodes().map(|b| b.token_id)).await?;
+        Ok(rows
+            .map(|balance| {
+                let info = tokens.get(&balance.token_id).cloned().unwrap_or_default();
+                api::UserBalance { token_id: balance.token_id, symbol: info.symbol, precision: info.precision, balance: balance.amount }
+            })
+            .at_block(block))
+    }
+
+    async fn pay(&self, token: u32, amount: String, memo_text: String, expected_user: String) -> Result<Receipt> {
+        use crate::errors::ErrorType;
+        let app = calling_app()?;
+        let me = signed_in()?;
+        // The payment is taken by the app the user is in (the app whose
+        // view started this, not a plugin that app called on the way),
+        // from the account its view showed.
+        if !crate::standing::may_ask(&host::origin(), &app, &host::user(), &expected_user) {
+            return Err(ErrorType::NotAsShown.into());
+        }
+        let Some(mut permission) = permission_of(&app, token).await? else {
+            return Err(ErrorType::NoStanding(app).into());
+        };
+        let memo = memo(&memo_text)?;
+        let info = known_token(token).await?;
+        let units = logic::parse_nonzero(&amount, info.precision)?;
+        let now = now_seconds();
+        permission.check(units, now).map_err(|why| refusal(why, info.precision))?;
+        // Counted before it is sent, and for good: a count that came back
+        // when a transaction failed could be kept low by an app that ends
+        // at the right moment. Conditional on what was read: two payments
+        // at once cannot both count from the same total.
+        let before = standing_row(&permission);
+        permission.record(units, &memo_text, now);
+        if !Table::<StandingRow>::new().put_if(&standing_row(&permission), Some(&before)).await? {
+            return Err(Error::new("another payment was being counted: ask again"));
+        }
+        state::permission_changed(&app, token);
+        let action = Service::pack().transfer(
+            token,
+            Address::own(me),
+            Address::own(logic::account(&app)?),
+            Quantity::new(units),
+            memo,
+            vec![],
+            false,
+        );
+        let what = format!("pay {} {} to {app} (standing permission)", amount.trim(), info.label());
+        let request = state::request_asked(what.clone()).await?;
+        let mut transaction = host::transaction();
+        transaction.add(action.method.to_string(), action.rawData.to_vec());
+        // Nobody is asked: what the user allowed this app is the check.
+        let outcome = transaction.submit_under(what).await;
+        state::request_done(request.clone(), &outcome).await?;
+        Ok(Receipt { request: request.id, transaction: outcome?.id })
+    }
+
+    async fn my_permission(&self, token: u32) -> Result<Option<api::StandingPermission>> {
+        // What the calling app is told is its own permission, nobody else's.
+        let app = calling_app()?;
+        let Some(permission) = permission_of(&app, token).await? else { return Ok(None) };
+        Ok(Some(standing_permission(&permission, &known_token(token).await?, now_seconds())))
+    }
+
+    async fn give_up(&self, token: u32) -> Result<()> {
+        let app = calling_app()?;
+        Table::<StandingRow>::new().erase(&(app.clone(), token)).await?;
+        state::permission_changed(&app, token);
+        Ok(())
+    }
+
+    async fn request_permission(&self, token: u32, each: String, total: String, days: u32) -> Result<bool> {
+        let app = calling_app()?;
+        signed_in()?;
+        // Only the app the user is in asks: not a plugin it called.
+        if host::origin() != app {
+            return Err(crate::errors::ErrorType::NotAsShown.into());
+        }
+        let info = known_token(token).await?;
+        // Checked before the user is asked: a question is never put for
+        // limits that could not be given.
+        let (each_units, total_units) = (logic::parse_amount(&each, info.precision)?, logic::parse_amount(&total, info.precision)?);
+        Permission::new(&app, token, each_units, total_units, days, now_seconds()).map_err(|why| refusal(why, info.precision))?;
+        let text = |units| tokens2_core::decimal::format(units, info.precision);
+        let question = host::Question {
+            title: format!("Let {app} take payments in {}?", info.label()),
+            text: format!(
+                "The app {app} asks to take {} from your balance without asking each time:\n  at most {} {} a payment\n  at most {} {} in any {days} days\nPayments go to the account {app} only. You can take this back in the wallet at any time.",
+                info.label(),
+                text(each_units),
+                info.label(),
+                text(total_units),
+                info.label(),
+            ),
+            choices: vec!["Allow".to_string(), "No".to_string()],
+        };
+        if host::ask(question).await? != 0 {
+            return Ok(false);
+        }
+        give_permission(&app, token, &each, &total, days).await?;
+        Ok(true)
+    }
+
+    async fn to_units(&self, token: u32, amount: String) -> Result<u64> {
+        Ok(logic::parse_amount(&amount, known_token(token).await?.precision)?)
+    }
+
+    async fn to_decimal(&self, token: u32, units: u64) -> Result<String> {
+        Ok(tokens2_core::decimal::format(units, known_token(token).await?.precision))
+    }
+
+    async fn deposit_into(&self, tx: u64, token: u32, kind: u8, amount_units: String, memo_text: String) -> Result<()> {
+        // An app asks for a deposit into what IT holds for the user and
+        // nowhere else: the custodian is the caller, by the broker's word.
+        let app = calling_app()?;
+        let me = signed_in()?;
+        let units: u64 = amount_units.trim().parse().map_err(|_| Error::new("an amount in the smallest unit is digits"))?;
+        if units == 0 {
+            return Err(crate::errors::ErrorType::AmountIsZero.into());
+        }
+        if kind < tokens2_core::kind::FIRST_FREE {
+            return Err(Error::new("an app's escrow has a type of its own (16 or more)"));
+        }
+        known_token(token).await?;
+        let to = Address { trustee: logic::account(&app)?, beneficiary: me, kind, tag: String::new() };
+        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo(&memo_text)?, vec![], false);
+        add(&host::join_transaction(tx), action).await
     }
 }
