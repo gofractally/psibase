@@ -455,48 +455,40 @@ await step(c, `BEFORE the first browser knows: the terminal sign-in page hands o
     return `handed over: the old key (not the account's signing key number ${now.seq}); the listener, in its test mode: ok=${arrived.ok}; its tab: "${said.slice(0, 80)}"`;
 });
 
-await step(c, `in the first browser the wallet, already open, cannot sign as ${C}: the transfer is not sent, and the page says why`, async () => {
-    const tried = await sendOne(c);
-    check(!tried.sent, "the transfer was sent with a key that is no longer the account's");
-    check(/No key for this account is kept in this browser/.test(tried.said) && /Sign in again/.test(tried.said), `the wallet says: ${tried.said}`);
-    check(xOf((await vaultKeys(c))[0].id) === xOf(stale), "the vault's key changed");
-    return `"${tried.said.slice(0, 150)}"`;
-});
-
-await step(c, `the sign-in page, asked for the wallet again, sends ${C} straight back to it (the browser's session is good): nothing there takes the present key`, async (page) => {
-    await page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
-    await page.waitForURL((u) => u.host === `${wallet}.${root}`, { timeout: T });
-    check(xOf((await vaultKeys(c))[0].id) === xOf(stale), "the vault's key changed");
-    const tried = await sendOne(c);
-    check(!tried.sent, "the transfer was sent");
-    return `back in the wallet with no question asked; it still says "${tried.said.slice(0, 60)}…"`;
-});
-
-await step(c, `signed out of the browser and logged in to ${C} by name with its passkey: the vault takes the PRESENT key, and the wallet sends again`, async (page) => {
-    await page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
-    await page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
-    await page.click("#btn-forget");
-    await welcome(page);
-    // (What the sign-out leaves in the vault is reported, not required:
-    // it forgets the key the CHAIN has for the account, and the old one,
-    // which signs nothing any more, is still there until the log-in below.)
-    const left = await vaultKeys(c);
-    await page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
-    await welcome(page);
+let told = "";
+await step(c, `in the first browser, NOT signed out: a transfer in the open wallet is not sent; the visitor is taken through ${C}'s passkey, the vault takes the PRESENT key, and they are told the transfer was not sent and can be done again`, async (page) => {
+    await page.goto(`${S}://${wallet}.${root}/send`);
+    await page.waitForSelector("#send-to", { timeout: T });
+    await page.fill("#send-to", "prod");
+    await page.fill("#send-amount", "1");
+    await page.waitForSelector('form button[type="submit"]:not([disabled])', { timeout: T });
     c.log.length = 0;
     c.visited.length = 0;
-    await page.fill("#start-name", C);
-    await buttonSays(page, "Log in");
-    await page.click("#btn-create");
-    await carryOn(c, C, { host: `${wallet}.${root}`, password: c.password });
+    await page.click('form button[type="submit"]');
+    // The wallet's page is sent to the sign-in page, which asks for the
+    // account's passkey (and, for this passkey, its password) on the
+    // vault's page, and then says what happened.
+    await withPassword(c, c.password, () => visible(page, "#view-done:not([hidden]) #done-go:not([hidden])"));
+    told = (await page.locator("#done-detail").innerText()).trim();
+    check(new URL(page.url()).host === `supervisor.${root}`, `the visitor is at ${page.url()}`);
+    check(told.includes(`${C} is signed in on this browser again`) && told.includes("was not sent") && told.includes("do it again"), `the page says: ${told}`);
     const now = await chainKey(c, C);
     const kept = await vaultKeys(c);
     check(kept.length === 1 && kept[0].account === C && xOf(kept[0].id) === xOf(now.key), `the vault keeps ${JSON.stringify(kept)}`);
     const did = hopped(c);
     check(did.get === 1 && did.create === 0, `the passkey: ${JSON.stringify(did)}`);
+    const button = (await page.locator("#done-go").innerText()).trim();
+    await page.click("#done-go");
+    await page.waitForURL((u) => u.host === `${wallet}.${root}`, { timeout: T });
+    return `"${told}" [${button}]; passkey used ${did.get} time(s); the vault keeps signing key number ${now.seq}`;
+});
+
+await step(c, "done again, the transfer goes through, and the passkey is not asked for", async () => {
+    c.log.length = 0;
     const tried = await sendOne(c);
     check(tried.sent, `the wallet still cannot send: ${tried.said}`);
-    return `after the sign-out the vault still kept ${left.length} key(s)${left.length ? ` (the old one: ${xOf(left[0].id) === xOf(stale)})` : ""}; passkey used ${did.get} time(s); the vault now keeps signing key number ${now.seq} and no other; the wallet sends`;
+    check(prompts(c).get === 0, "the passkey was asked for again");
+    return "sent";
 });
 
 await step(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signing key`, async () => {
@@ -505,6 +497,22 @@ await step(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signin
     check(arrived.ok && arrived.account === C, `the listener says ${JSON.stringify(arrived)}`);
     check(xOf(arrived.publicKey) === xOf(now.key), "the key handed over is not the account's signing key");
     return `signing key number ${now.seq}; the listener's tab: "${said.slice(0, 60)}"`;
+});
+
+await step(c, `the signing key is replaced on the other device once more, and the first browser, which again keeps an old key, is signed out: the vault keeps no key of ${C}'s`, async (page) => {
+    await manage(d.page, C);
+    await act(d.page, "Sign out other devices");
+    await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
+    const now = await chainKey(d, C);
+    const before = await vaultKeys(c);
+    check(before.length === 1 && xOf(before[0].id) !== xOf(now.key), `the first browser's vault keeps ${JSON.stringify(before)}`);
+    await page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
+    await page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
+    await page.click("#btn-forget");
+    await welcome(page);
+    const left = await vaultKeys(c);
+    check(left.length === 0, `after the sign-out the vault still keeps ${JSON.stringify(left)}`);
+    return `signing key number ${now.seq} on the chain; the vault kept an older one, and keeps none after the sign-out`;
 });
 
 await step(a, "signing out of the browser removes every key the vault kept for its accounts", async () => {
