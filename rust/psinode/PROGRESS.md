@@ -91,9 +91,10 @@ and end up in `NOTES.md`.
 |---|---|---|
 | 1 | merge `rust-node-sync` (six add/add conflicts in `rust/psinode`) | done: commit `3e43914d9`; offline tests of both sides passed at it |
 | 2 | the binary reads the C++ command line and config file; ported logging; "not implemented" report | code done and committed; offline: psinode-options 17 tests, psinode 19 (3 new in `tests/cli.rs`: help bytes, the 301-entry corpus through the binary: 179 taken / 122 refused as the C++, 160 host configurations equal, 120 messages equal; a start on the stock config). `live/sync_live.py` adapted (Rust nodes get the C++ harness's config file and command line; regexes read the C++ line format; new phase `kill`) |
-| 3 | crash recovery (SIGKILL), `database-sync` none and flush | not started |
-| 4 | threads: handles, notes, `run.rs` structure for a second subsystem | not started |
-| 5 | acceptance runs, notes, review notes | not started |
+| 3 | crash recovery (SIGKILL), `database-sync` none and flush | done: `live/sync_live.py --phase kill`, two runs, 22 of 22 checks each |
+| 4 | threads: handles, notes, `run.rs` structure for a second subsystem | done: `run::Subsystem` / `NodeHandle` (the status endpoint is one); `NOTES.md`, "Threads" |
+| 5 | acceptance runs, notes, review notes | done: see the runs below; `NOTES.md` is the one document; `doc/rust-node-review-notes.md` updated |
+| 6 | (addition) merge `rust-node-http`, one binary that syncs and serves | **not done, not started**: see the end of this file and `NOTES.md`, "Not done: the merge of `rust-node-http`" |
 
 ## Judgment calls so far
 
@@ -233,13 +234,33 @@ and end up in `NOTES.md`.
   ignored): all pass.
 * capture replays (`PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`):
   7 of 7, 224 s.
-* running: `psinode-options/capture/config_check.py` against the live C++
-  node with the node's binary (`/tmp/psinode-rs-integ-build/config-check.log`).
+* `psinode-options/capture/config_check.py` against the live C++ node with
+  the node's binary (25 minutes): no difference between the programs. 297
+  of 301 entries agreed at once; 4 consecutive ones failed because the C++
+  node did not start ("share/psibase/packages/index.json: json: expected
+  '{'": another session rewrote that file of the build tree at that
+  minute); their group of 28 was run again (`--only 'style:'`) and agrees.
+  Rewrites 83 of 83 identical; help equal. The new record is not committed
+  (free ports differ).
 
 ## Addition from the coordinator (arrived during the acceptance runs)
 
 Merge `rust-node-http` (`4452df94e`) and make `psinode-rs` sync and serve
 HTTP, AFTER the original scope is committed; allowed to stop after the
-original scope if it cannot be finished cleanly. State: not started. The
-original scope is committed first (see the last commit with "integration:
-notes" in its subject).
+original scope if it cannot be finished cleanly.
+
+**Decision: stopped after the original scope. The HTTP merge is not
+started; the tree is not half-merged.** Reason: it is a second integration
+of this one's size (two run loops onto one thread, the local services, the
+watchdog and sockets inside a syncing node, and then every live phase and
+`http_diff.py` again), and every result in this file is about the
+committed code; a merged tree whose live gate had not been rerun would not
+be. What was looked at without changing anything (`git merge-tree`: three
+one-line conflicts; `psinode-http` must depend on `psinode-options`; how
+its `Executor` maps onto `NodeHandle`) and the order of work are in
+`NOTES.md`, "Not done: the merge of `rust-node-http`, and what the next
+tasks need".
+
+The clean point to fall back to, or to start the HTTP merge from, is the
+commit whose subject starts "One NOTES.md for the node and its
+configuration".
