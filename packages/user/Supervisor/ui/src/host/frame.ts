@@ -155,6 +155,15 @@ export const createClientPluginHost = (legacy: Legacy) => {
                     // supervisor's own surface, which this host does not
                     // have yet. Unconfirmed is not sent.
                     throw new Error(failure("declined", "this needs your confirmation, which this client cannot ask for yet"));
+                // The broker wrote each action's service as the plugin's
+                // own that added it, and asks for confirmation when a
+                // transaction crosses apps. This is the same rule once
+                // more, where the key is reached: unconfirmed, a page gets
+                // its own app's actions signed and no other's.
+                const app = serviceFromOrigin(origin);
+                const foreign = request.actions.find((a) => a.service !== app);
+                if (!app || foreign)
+                    throw new Error(failure("host", `a transaction of ${foreign?.service ?? "another app"} is not signed for a page of ${app ?? "this origin"} unasked`));
                 await legacy.submit(origin, user, request.actions);
                 // The key store does not say the transaction's id.
                 return { id: "" };
