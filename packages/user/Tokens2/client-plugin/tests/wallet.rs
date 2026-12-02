@@ -57,13 +57,13 @@ fn start() -> u64 {
     broker::reply(plugin, range.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default()));
     // Then one subscription: the wallet query.
     let subscribe = one(sent(), "subscribe");
-    let query = psio::from_pssz::<args::subscribe>(&subscribe.body).unwrap().query;
+    let query = String::from_utf8(psio::from_pssz::<args::subscribe>(&subscribe.body).unwrap().request.body).unwrap();
     assert!(query.contains("wallet(user: \"alice\""), "{query}");
     subscribe.request
 }
 
 fn answer(subscription: u64, block: u32) -> Vec<Envelope> {
-    let update = host::Update { block, answer: Some(SNAPSHOT.to_string()), events: vec![] };
+    let update = host::Update { block, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     sent()
 }
@@ -127,7 +127,10 @@ fn events_change_the_tables_and_say_so() {
         data: vec![],
     };
     let out = block(subscription, 42, vec![paid]);
-    assert_eq!(events_of(&out), ["balance_changed", "synced"]);
+    // In words for the client's frame, that the history moved, the line.
+    assert_eq!(events_of(&out), ["notice", "history_changed", "balance_changed", "synced"]);
+    let told = psio::from_pssz::<api::events::api::args::notice>(&one(out.clone(), "notice").body).unwrap().text;
+    assert_eq!(told, "You received 2.5000 PSI from bob: hi");
     let changed = one(out, "balance_changed");
     let line = psio::from_pssz::<api::events::api::args::balance_changed>(&changed.body).unwrap().balance;
     assert_eq!(line.amount, "102.5000");
@@ -145,7 +148,7 @@ fn events_change_the_tables_and_say_so() {
         data: vec![],
     };
     let out = block(subscription, 43, vec![waits]);
-    assert_eq!(events_of(&out), ["balance_changed", "escrow_changed", "synced"]);
+    assert_eq!(events_of(&out), ["history_changed", "balance_changed", "escrow_changed", "synced"]);
     let waiting: Connection<api::PendingTransfer> = call("waiting", psio::to_pssz(&(Page::first(10),))).unwrap();
     assert_eq!(waiting.edges.len(), 1);
     let transfer = &waiting.edges[0].node;
@@ -171,8 +174,9 @@ fn when_the_subscription_ends_the_plugin_says_stale_and_asks_again() {
     broker::reply(plugin, range.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default()));
     let again = one(sent(), "subscribe");
     let out = answer(again.request, 50);
-    // Nothing changed meanwhile: only that it is current again.
-    assert_eq!(events_of(&out), ["synced"]);
+    // No figure changed meanwhile. The wallet was read anew, so a page of
+    // history a view shows is to be read again; and it is current again.
+    assert_eq!(events_of(&out), ["history_changed", "synced"]);
     let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
     assert_eq!((summary.status.as_str(), summary.block), (sync::LIVE, 50));
 }

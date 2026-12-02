@@ -248,3 +248,51 @@ impl Future for Waiting {
         }
     }
 }
+
+/// Keeps one read of a view current: `run` calls the plugin and hands the
+/// answer to the view; it is run again whenever one of the events that can
+/// change the answer arrives ([`Watcher::run`] is called from the event's
+/// handler). One call is in flight at a time, and the newest answer wins:
+/// an event that arrives while a call is out makes one more call when that
+/// one returns, however many events came.
+///
+/// A view written this way applies no event to what it shows (folding a
+/// row into a list is logic, and logic is the plugin's): it reads again.
+/// The same shape on a web page is `watch(method, args, handler, events)`.
+#[derive(Clone, Default)]
+pub struct Watcher(Rc<WatcherState>);
+
+#[derive(Default)]
+struct WatcherState {
+    busy: Cell<bool>,
+    again: Cell<bool>,
+}
+
+impl Watcher {
+    pub fn new() -> Watcher {
+        Watcher::default()
+    }
+
+    /// Runs `read` now, unless a run is in flight: then that run reads
+    /// once more when it returns. The result is the last read's.
+    pub async fn run<F, Fut>(&self, mut read: F) -> Result<()>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        let state = &self.0;
+        if state.busy.get() {
+            state.again.set(true);
+            return Ok(());
+        }
+        state.busy.set(true);
+        loop {
+            state.again.set(false);
+            let result = read().await;
+            if !state.again.get() {
+                state.busy.set(false);
+                return result;
+            }
+        }
+    }
+}

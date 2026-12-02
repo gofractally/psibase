@@ -153,6 +153,8 @@ impl State {
     fn host_call(&mut self, call: HostCall) -> HostCallOut {
         let json = if call.method == SUBMIT {
             psio::from_pssz::<Submit>(&call.body).map(|s| psio::to_json(&s)).map_err(|e| e.to_string())
+        } else if call.method == crate::broker::PRESENT || call.method == crate::broker::DISMISS {
+            psio::from_pssz::<crate::broker::Presentation>(&call.body).map(|p| psio::to_json(&p)).map_err(|e| e.to_string())
         } else {
             self.host.request_json(&call.method, &call.body).map_err(|e| format!("{e:#}"))
         };

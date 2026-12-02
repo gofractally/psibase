@@ -36,6 +36,10 @@ pub struct Envelope {
 
 /// The broker's own services.
 pub const HOST: &str = "host";
+/// The vault: where the user's keys are. Named here so that it can be
+/// refused: no module may address it; only the broker has something sent
+/// to it, and only the digest of a transaction it let through.
+pub const VAULT: &str = "vault";
 /// From a plugin: its own app's views.
 pub const VIEWS: &str = "view";
 

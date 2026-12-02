@@ -22,6 +22,10 @@ pub mod sync {
     pub const STARTING: &str = "starting";
     /// Current as of `block`, and kept so by events.
     pub const LIVE: &str = "live";
+    /// Read at `block`, but the node sends no events now (it is at its
+    /// limit of subscribers): a snapshot, still to be shown. Asked again
+    /// later by the host.
+    pub const ANSWERED: &str = "answered";
     /// As of `block`, and no longer kept current: being read again.
     pub const STALE: &str = "stale";
 }
@@ -46,6 +50,12 @@ pub struct Summary {
     pub held_for_me: u32,
     /// Commands that are not finished.
     pub open_requests: u32,
+    /// The counts above are of what the plugin holds, which for a long
+    /// list is its first page: where one of these is set there are more,
+    /// and a view says "100+" (never a total it does not have).
+    pub more_balances: bool,
+    pub more_waiting: bool,
+    pub more_held: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -125,7 +135,10 @@ pub struct Held {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OwnedToken {
     pub token: TokenInfo,
+    /// Offered to the user and not yet accepted (`accept_ownership`).
     pub ownership_pending: bool,
+    /// The NFT that carries the ownership: whoever holds it owns the token.
+    pub nft: u32,
 }
 
 /// A movement in the user's history. See the legacy plugin's
@@ -169,6 +182,11 @@ pub struct Request {
     pub transaction: String,
     /// When it was asked for: milliseconds since the epoch.
     pub at: u64,
+    /// What kind of failure, if it failed (`psibase_client_plugin::kind`):
+    /// "declined" (the user said no), "chain" (the chain refused it:
+    /// `error` is the service's sentence), "unknown-outcome" (no word came
+    /// back: it may still have happened; the balances will say), ...
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -178,15 +196,86 @@ pub struct Receipt {
     pub transaction: String,
 }
 
-/// An app's standing permission to take payments. (Not built in the client
-/// plugin yet: `permissions` answers an empty page.)
+/// A payment an app took under a standing permission.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct StandingPayment {
+    /// Seconds since 1970.
+    pub at: u64,
+    pub amount: String,
+    pub memo: String,
+}
+
+/// What the user lets an app take from their balance without being asked
+/// each time: one app, one token, at most `each` a payment and `total` in
+/// any `days` days. Kept on this device only (the chain holds nothing of
+/// it); taking it back needs no transaction.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct StandingPermission {
     pub app: String,
     pub token_id: u32,
+    /// The token's label ("PSI", "#7").
+    pub token: String,
     pub each: String,
     pub total: String,
     pub days: u32,
+    /// Taken in the last `days` days, and what is left for now.
+    pub taken: String,
+    pub left: String,
+    /// When it was given: seconds since 1970.
+    pub since: u64,
+    /// The latest payments, newest first.
+    pub payments: Vec<StandingPayment>,
+}
+
+/// A symbol the user holds that is on no token yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HeldSymbol {
+    pub symbol: String,
+    /// Offered to the user and not yet accepted: putting it on a token
+    /// accepts it.
+    pub offered: bool,
+}
+
+/// What a symbol costs now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Price {
+    pub symbol: String,
+    /// It exists already: it cannot be bought.
+    pub taken: bool,
+    /// It can be bought now.
+    pub for_sale: bool,
+    /// The token it is sold for, and the price of the moment in it, as a
+    /// decimal amount ("5.0000"). It moves with demand.
+    pub token_id: u32,
+    pub token: String,
+    pub price: String,
+}
+
+/// One of the user's balances, as another app is told it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct UserBalance {
+    pub token_id: u32,
+    pub symbol: String,
+    pub precision: u8,
+    pub balance: String,
+}
+
+/// What an account says of itself, as the wallet shows it beside the
+/// account's name. Profiles' data, read through profiles' plugin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Person {
+    pub account: String,
+    /// Empty: it has given none.
+    pub display_name: String,
+    /// Where its picture is served (a path of the profiles service's
+    /// site); empty for none known.
+    pub avatar: String,
+}
+
+/// A token's settings an issuer may change.
+pub mod flag {
+    /// Once set the issuer can no longer recall the token from holders.
+    pub const UNRECALLABLE: &str = "unrecallable";
 }
 
 interface! {
@@ -213,9 +302,22 @@ interface! {
         /// token or (0) of all. `block` is the block it was read at: never
         /// older than what `summary` says.
         fn history(token: u32, page: Page) -> Connection<Activity>;
+        /// The standing permissions the user gave, by app and token.
         fn permissions(page: Page) -> Connection<StandingPermission>;
         /// Commands, newest first.
         fn requests(page: Page) -> Connection<Request>;
+        /// The user's symbols that are on no token (from symbol's plugin).
+        fn symbols(page: Page) -> Connection<HeldSymbol>;
+        /// What a symbol costs now (from symbol's plugin), as an amount.
+        fn symbol_price(name: String) -> Price;
+        /// The display name and picture of an account, for showing beside
+        /// its name. Asked of PROFILES' plugin, which decides whether the
+        /// wallet may read profiles and asks the user the first time (the
+        /// client draws that question). Refused: this fails with the kind
+        /// `declined`, and a view shows the plain account name. One
+        /// account a call: a view asks for the accounts it shows, as it
+        /// shows them, never for a list.
+        fn profile_of(account: String) -> Option<Person>;
 
         // ---- commands: one transaction each ----
         fn send(token: u32, to: String, amount: String, memo: String, require_ack: bool) -> Receipt;
@@ -224,13 +326,72 @@ interface! {
         fn cancel(token: u32, debitor: String, tag: String) -> Receipt;
         fn withdraw(token: u32, custodian: String, kind: u8, tag: String, amount: String) -> Receipt;
         fn deposit(token: u32, custodian: String, kind: u8, amount: String, memo: String) -> Receipt;
+        /// A deposit that `beneficiary`, not the user, will own.
+        fn deposit_for(token: u32, custodian: String, beneficiary: String, kind: u8, amount: String, memo: String) -> Receipt;
         fn burn(token: u32, amount: String, memo: String) -> Receipt;
         /// `state::*`
         fn set_token_state(token: u32, state: String) -> Receipt;
 
+        // ---- the issuer's ----
+        /// A new token with `precision` decimal places, of which at most
+        /// `max_issued` will ever exist. The user owns it.
+        fn create(precision: u8, max_issued: String) -> Receipt;
+        /// Takes the ownership of a token that was offered (its NFT; the
+        /// step is the nft service's, added by its plugin).
+        fn accept_ownership(token: u32) -> Receipt;
+        fn mint(token: u32, amount: String, memo: String) -> Receipt;
+        fn recall(token: u32, from: String, amount: String, memo: String) -> Receipt;
+        /// `flag::*`
+        fn set_flag(token: u32, flag: String, enabled: bool) -> Receipt;
+        /// The token's icon: the image's bytes (in JSON, hex digits; a
+        /// terminal view reads a file) and its type ("image/png",
+        /// "image/svg+xml", ...). At most 32 KiB. One transaction: stored
+        /// on the user's site (by the sites plugin), taken by the token
+        /// service by its hash, and the user's copy removed.
+        fn set_icon(token: u32, image: Vec<u8>, mime: String) -> Receipt;
+        fn remove_icon(token: u32) -> Receipt;
+        /// Buys the symbol `name` for a token the user owns, for at most
+        /// `max_price` (an amount of the token symbols are sold for). ONE
+        /// transaction: the payment into the symbol service's escrow, and
+        /// the purchase, which symbol's plugin adds.
+        fn buy_symbol(token: u32, name: String, max_price: String) -> Receipt;
+        /// Puts a symbol the user holds on a token the user owns.
+        fn name_token(token: u32, symbol: String) -> Receipt;
+        /// Takes the symbol off a token.
+        fn unname_token(token: u32) -> Receipt;
+
         // ---- on this device, no transaction ----
         /// Shows a token though none is held (or stops showing it).
         fn watch(token: u32, on: bool);
+        /// Lets `app` take up to `each` per payment and `total` in any
+        /// `days` days of `token`. For the wallet's own view.
+        fn allow(app: String, token: u32, each: String, total: String, days: u32);
+        fn revoke(app: String, token: u32);
+
+        // ---- for other apps' plugins (the sender is not this app) ----
+        /// The user's balances. The user is asked once per app whether it
+        /// may read them; the answer is kept on this device.
+        fn balances_of_user(page: Page) -> Connection<UserBalance>;
+        /// A payment to the calling app's own account under the standing
+        /// permission the user gave it. Nobody is asked: the permission is
+        /// the check. `expected_user` is who the app believes is signed in.
+        fn pay(token: u32, amount: String, memo: String, expected_user: String) -> Receipt;
+        /// The calling app's own permission for `token`, if it has one.
+        fn my_permission(token: u32) -> Option<StandingPermission>;
+        /// The calling app gives its permission up.
+        fn give_up(token: u32);
+        /// The calling app asks the user for a standing permission. The
+        /// client asks (never a view); true if it was given.
+        fn request_permission(token: u32, each: String, total: String, days: u32) -> bool;
+        fn to_units(token: u32, amount: String) -> u64;
+        fn to_decimal(token: u32, units: u64) -> String;
+        /// Adds, to a transaction the calling app's plugin opened, a
+        /// deposit of the user's into what THAT app holds for them
+        /// (`<caller>.<user>`, type `kind`): the payment half of a
+        /// purchase. `amount_units` is digits, the smallest unit. It
+        /// submits nothing; the user sees the transaction before it is
+        /// signed, because it crosses apps.
+        fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
     }
 }
 
@@ -251,6 +412,23 @@ pub mod events {
             fn escrow_changed(token_id: u32);
             fn token_changed(token: TokenInfo);
             fn request_changed(request: Request);
+            /// The tokens the user owns, or the offers of ownership, changed.
+            fn owned_changed();
+            /// The wallet took a movement that names the user (or was read
+            /// anew): a page of history a view shows is to be read again.
+            /// A change of a figure alone does not say this.
+            fn history_changed(since: u32, moves: u32);
+            /// A standing permission was given, changed, used or taken back.
+            fn permission_changed(app: String, token_id: u32);
+            /// Read at `block`, and the node sends no events now: what is
+            /// shown is a snapshot until it does.
+            fn answered(block: u32, reason: String);
+            /// Something happened that the user would want to know of even
+            /// when the wallet is not what they are looking at, in words:
+            /// "bob sent you 5.0000 PSI: it waits for you to accept". A
+            /// client shows it on its frame when this app is in the
+            /// background. It changes nothing a view shows.
+            fn notice(text: String);
         }
     }
 }

@@ -69,15 +69,43 @@ clpsi --dev tokens2=<dir> describe tokens2
 clpsi --dev tokens2=<dir> call tokens2 balances '{"page":{"first":10}}'
 ```
 
+## The whole of it
+
+Reads: `summary`, `balances`, `waiting`, `held_for_me`, `token`,
+`find_token`, `owned_tokens` (a table kept current), `history`,
+`permissions`, `requests`, `symbols`, `symbol_price`. Commands: `send`,
+`accept`, `decline`, `cancel`, `withdraw`, `deposit`, `deposit_for`, `burn`,
+`set_token_state`; the issuer's `create`, `accept_ownership`, `mint`,
+`recall`, `set_flag`, `set_icon`, `remove_icon`, `buy_symbol`, `name_token`,
+`unname_token`; on this device `watch`, `allow`, `revoke`. For other apps'
+plugins: `balances_of_user` (the user is asked once per app), `pay`,
+`my_permission`, `give_up`, `request_permission` (the client asks),
+`to_units`, `to_decimal`, `deposit_into`.
+
+What is another service's is done by that service's plugin, in ONE
+transaction this plugin opens and hands over (`host::open_transaction`):
+`buy_symbol` (this service's payment, then `symbol.buy_for`), `name_token`
+and `unname_token` (`symbol.assign` / `unassign`, which hand on to `nft`),
+`set_icon` (`sites.store`, this service's `setIcon`, `sites.remove`),
+`accept_ownership` (`nft.accept`). The user is asked before such a
+transaction is signed, by the client, with each action's arguments decoded.
+
+A standing permission (`standing.rs` of the legacy plugin, reused unedited)
+is a row of the persistent table `Standing`, on this device and nowhere
+else. `pay` counts a payment before it is sent (conditionally on what it
+read, so two at once cannot both count from the same total) and submits it
+with `submit_under`: nobody is asked, the permission is the check.
+
+`sync` is `starting`, `live`, `answered` (read at a block; the node sends
+no events now; still shown) or `stale`. A failed `Request` has its kind.
+
 ## Not built yet
 
-- Standing permissions (`permissions` answers an empty page; `allow`,
-  `revoke`, `pay`, `request_permission` are not in the interface): the
-  legacy plugin's `standing.rs` is still what is in force in a browser.
-- The issuer's commands (`create`, `mint`, `recall`, flags, icon), symbols,
-  `deposit_for`, and the methods for other apps' plugins (`balances_of_user`, ...).
-- `owned_tokens` is asked of the node on each call and is not kept current
-  by events.
-- Paging toward the node: the service's `wallet` query answers all of the
-  user's holdings and escrows, and `ownedTokens` all tokens; the plugin
-  pages over what it holds. Only `history` is paged by the service.
+- Paging toward the node for balances and escrows (the service's root
+  connections are landing separately): the plugin pages over what the
+  subscription's answer holds. `history` is paged by the service.
+- `Owned` is read again on a token's change, a movement, and the user's
+  own commands; a change of owner made elsewhere is seen at the next of
+  those (the service emits no event for it).
+- The native tests (`tests/wallet.rs`) cover what was there before; the
+  rest is covered against a node by `rust/clpsi/tests/wallet_test.py`.

@@ -5,14 +5,15 @@
 //! One driver is one session: one user on one network.
 
 use crate::apps::Apps;
-use psibase_broker::broker::{Broker, HostCall, Kind, Submit, TxAction};
+use psibase_broker::broker::{Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT};
 use crate::config::{write_private, Home};
 use crate::events::{self, Connection, Head};
 use crate::node::Node;
-use crate::vault::{FileVault, Vault};
+use crate::vaultd::VaultClient;
 use anyhow::{anyhow, Result};
 use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
 use psibase_client_plugin::envelope::{NEXT, OK};
+use psibase_client_plugin::{failure, kind};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::term::{self, Frame};
@@ -21,6 +22,88 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
+
+/// A file the user named to a view, read for it: a plain file, at most
+/// `term::MAX_FILE` bytes. `~/` is the user's home.
+fn read_user_file(path: &str) -> Result<Vec<u8>> {
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        None => std::path::PathBuf::from(path),
+    };
+    let meta = std::fs::metadata(&path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(anyhow!("{} is not a file", path.display()));
+    }
+    if meta.len() as usize > term::MAX_FILE {
+        return Err(anyhow!("{} is larger than {} bytes", path.display(), term::MAX_FILE));
+    }
+    Ok(std::fs::read(&path)?)
+}
+
+/// A decoded argument as a person reads it: text as it is; a record of
+/// one member as that member (an amount is `{value}`); another record as
+/// its members, `name=value`.
+fn plain(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Object(members) if members.len() == 1 => plain(members.values().next().unwrap()),
+        serde_json::Value::Object(members) => {
+            members.iter().map(|(name, value)| format!("{name}={}", plain(value))).collect::<Vec<_>>().join(" ")
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Each action as `service.method` and its arguments by name, decoded by
+/// the service's schema (asked of the node). Long values are cut.
+async fn describe_actions(node: &Node, actions: &[psibase::Action]) -> Vec<String> {
+    let mut schemas: psibase::SchemaMap = HashMap::new();
+    for action in actions {
+        if !schemas.contains_key(&action.service) {
+            if let Ok(schema) = node.schema(&action.service.to_string()).await {
+                schemas.insert(action.service, std::sync::Arc::new(schema));
+            }
+        }
+    }
+    let handlers = psibase::schema_handlers();
+    let mut lines = Vec::new();
+    for action in actions {
+        match psibase::action_data_to_json(&schemas, &handlers, action.service, action.method, &action.rawData) {
+            Some((name, json)) => {
+                lines.push(format!("  {}.{name}", action.service));
+                match serde_json::from_str::<serde_json::Value>(&json) {
+                    Ok(serde_json::Value::Object(members)) => {
+                        for (key, value) in members {
+                            let text = plain(&value);
+                            let shown: String = text.chars().take(60).collect();
+                            let more = if text.chars().count() > 60 { format!("… ({} characters)", text.chars().count()) } else { String::new() };
+                            lines.push(format!("      {key}: {shown}{more}"));
+                        }
+                    }
+                    _ => lines.push(format!("      {}", json.chars().take(70).collect::<String>())),
+                }
+            }
+            None => lines.push(format!(
+                "  {}.{}  ({} bytes of arguments, which the service's schema does not describe)",
+                action.service,
+                action.method,
+                action.rawData.len()
+            )),
+        }
+    }
+    lines
+}
+
+/// Holds the lock of a tables file until dropped: one writer at a time
+/// among the programs of this user on this machine.
+fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
+    if let Some(dir) = tables.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(tables.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -33,6 +116,9 @@ pub enum Msg {
     Done { id: u64, result: Result<Vec<u8>> },
     /// The tapos a transaction waited for.
     Tapos { id: u64, result: Result<(u32, u8)> },
+    /// A transaction's actions with their arguments decoded, for the
+    /// question that is asked before it is signed.
+    Described { id: u64, app: String, lines: Vec<String> },
 }
 
 /// A question only clpsi asks: drawn by clpsi, answered to clpsi.
@@ -101,7 +187,7 @@ pub struct Driver {
     pub user: String,
     pub chain: String,
     key: Option<String>,
-    vault: FileVault,
+    vault: VaultClient,
     tx: mpsc::UnboundedSender<Msg>,
     rx: mpsc::UnboundedReceiver<Msg>,
     socket: Option<mpsc::UnboundedSender<events::Command>>,
@@ -120,6 +206,18 @@ pub struct Driver {
     pub frames: HashMap<String, Frame>,
     pub hints: HashMap<String, String>,
     pub quit: bool,
+    /// Whether a view can be brought to the front here (a terminal is
+    /// open): otherwise a plugin's `present` is answered "not now".
+    pub can_present: bool,
+    /// Views to bring to the front for a decision, and decisions made,
+    /// until the terminal acts on them.
+    pub presentations: VecDeque<Presentation>,
+    pub dismissed: VecDeque<Presentation>,
+    /// The view that said it is done, until the terminal acts on it.
+    pub view_done: Option<String>,
+    /// The user asked to be somebody else (`Some(None)`: nobody): the
+    /// session ends and another begins. One user per broker.
+    pub switch: Option<Option<String>>,
     /// Whether the last transaction's tapos came from the socket (true) or
     /// was fetched (false): for the curious, and for tests.
     pub tapos_from_socket: Option<bool>,
@@ -138,7 +236,7 @@ impl Driver {
             broker,
             apps,
             node,
-            vault: FileVault::new(&home),
+            vault: VaultClient::new(&home),
             home,
             user: user.to_string(),
             chain: chain.to_string(),
@@ -159,13 +257,21 @@ impl Driver {
             frames: HashMap::new(),
             hints: HashMap::new(),
             quit: false,
+            can_present: false,
+            presentations: VecDeque::new(),
+            dismissed: VecDeque::new(),
+            view_done: None,
+            switch: None,
             tapos_from_socket: None,
         }
     }
 
-    pub fn vault(&mut self) -> &mut FileVault {
-        &mut self.vault
+    /// The accounts this client could sign in as: the keys of the vault
+    /// (a key is named for its account).
+    pub fn accounts(&self) -> Vec<String> {
+        self.vault.names().unwrap_or_default()
     }
+
 
     // -----------------------------------------------------------------
     // The loop
@@ -235,6 +341,16 @@ impl Driver {
                     self.broker.host_fail(id, &format!("{error:#}"));
                 }
             },
+            Msg::Described { id, app, lines } => {
+                if self.waiting.contains_key(&id) {
+                    self.ask(Question {
+                        app,
+                        title: "Sign this transaction?".to_string(),
+                        lines,
+                        kind: QuestionKind::Sign { call: id },
+                    });
+                }
+            }
             Msg::Socket(event) => self.socket_event(event),
         }
     }
@@ -277,7 +393,8 @@ impl Driver {
                 entry.answered = Some(block);
                 let update = host::Update {
                     block,
-                    answer: Some(String::from_utf8_lossy(&body).into_owned()),
+                    // As the service gave it: what it is, is the plugin's to know.
+                    answer: Some(body),
                     events: vec![],
                 };
                 self.broker.host_reply(call, NEXT, psio::to_pssz(&update));
@@ -320,8 +437,49 @@ impl Driver {
                 self.hints.insert(call.app.clone(), a.text);
             }),
             "quit" => {
-                self.quit = true;
+                self.view_done = Some(call.app.clone());
                 Ok(())
+            }
+            // The bytes of a file the user named, for a view (which has
+            // no file system): a plain file of bounded size, nothing else.
+            "file" => {
+                let read = psio::from_pssz::<screen::file>(&call.body).map_err(|e| anyhow!("{e}")).and_then(|a| read_user_file(&a.path));
+                if !call.notification {
+                    match read {
+                        Ok(bytes) => self.broker.host_reply(call.id, OK, psio::to_pssz(&bytes)),
+                        Err(error) => self.broker.host_fail(call.id, &format!("{error:#}")),
+                    }
+                }
+                return;
+            }
+            "identity" => {
+                let identity = term::Identity {
+                    user: self.user.clone(),
+                    network: self.node.root_host().to_string(),
+                    accounts: self.accounts(),
+                };
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, psio::to_pssz(&identity));
+                }
+                return;
+            }
+            "switch_to" | "sign_out" => {
+                let to = match call.method.as_str() {
+                    "switch_to" => psio::from_pssz::<screen::switch_to>(&call.body).ok().map(|a| a.account),
+                    _ => None,
+                };
+                if call.method == "switch_to" && to.as_ref().map_or(true, |a| !self.accounts().contains(a)) {
+                    if !call.notification {
+                        self.broker.host_fail(call.id, "the vault has no key for that account");
+                    }
+                    return;
+                }
+                self.switch = Some(to);
+                self.quit = true;
+                if !call.notification {
+                    self.broker.host_reply(call.id, OK, vec![]);
+                }
+                return;
             }
             _ => {
                 if !call.notification {
@@ -346,7 +504,7 @@ impl Driver {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
                 let (node, tx, service) = (self.node.clone(), self.tx.clone(), call.app.clone());
                 tokio::spawn(async move {
-                    let result = node.graphql(&service, a.text).await.map(|text| psio::to_pssz(&text));
+                    let result = node.query(&service, &a.request.content_type, a.request.body).await.map(|bytes| psio::to_pssz(&bytes));
                     let _ = tx.send(Msg::Done { id, result });
                 });
             }
@@ -355,8 +513,34 @@ impl Driver {
                 self.next_sub += 1;
                 let sub = self.next_sub;
                 self.subs.insert(sub, Sub { call: id, answered: None });
-                let command = events::Command::Subscribe { sub, service: call.app.clone(), query: a.query };
+                // The event socket takes a query's body as text, with its
+                // content type; the node's default is GraphQL.
+                let query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
+                let content_type = Some(a.request.content_type).filter(|t| t != host::GRAPHQL);
+                let command = events::Command::Subscribe { sub, service: call.app.clone(), query, content_type };
                 self.events_socket().send(command).map_err(|_| anyhow!("the event socket is gone"))?;
+            }
+            // From the broker: an app's own view to bring to the front,
+            // for a decision that app explains. Whose view and on whose
+            // account are the broker's word.
+            PRESENT => {
+                let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
+                if !self.can_present {
+                    // Nobody is there to be shown it. The request is on
+                    // the plugin's record; the user decides it in that app
+                    // whenever they open it.
+                    self.broker.end_presentation(&presentation.app, &presentation.request);
+                    return Err(anyhow!(
+                        "{}",
+                        psibase_client_plugin::Error::needs_user(&presentation.app, &presentation.request, "no view can be shown now")
+                    ));
+                }
+                self.presentations.push_back(presentation);
+                self.broker.host_reply(id, OK, vec![]);
+            }
+            DISMISS => {
+                let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
+                self.dismissed.push_back(presentation);
             }
             // From the broker: one transaction, its actions stamped with
             // the service of the plugin that added each.
@@ -369,13 +553,26 @@ impl Driver {
                 if a.question.choices.is_empty() {
                     return Err(anyhow!("a question has choices"));
                 }
-                if self.unattended.is_some() {
-                    return Err(anyhow!("nobody is here to be asked: {}", a.question.title));
+                match &self.unattended {
+                    // `--yes` is the user's word given beforehand: the
+                    // first choice of a question is the one that agrees.
+                    Some(unattended) if unattended.approve => {
+                        crate::dev_log(&format!("{} asks: {} (answered by --yes: {})", call.app, a.question.title, a.question.choices[0]));
+                        self.broker.host_reply(id, OK, psio::to_pssz(&0u32));
+                        return Ok(());
+                    }
+                    Some(_) => return Err(anyhow!("declined: nobody is here to be asked: {}", a.question.title)),
+                    None => {}
+                }
+                let mut lines: Vec<String> = a.question.text.lines().map(str::to_string).collect();
+                if call.origin != call.app {
+                    // Whose view started what led to the question.
+                    lines.push(format!("(asked while you are in the app {})", call.origin));
                 }
                 self.ask(Question {
                     app: call.app.clone(),
                     title: a.question.title,
-                    lines: a.question.text.lines().map(str::to_string).collect(),
+                    lines,
                     kind: QuestionKind::Ask { call: id, choices: a.question.choices },
                 });
             }
@@ -399,11 +596,17 @@ impl Driver {
             }
             "table_apply" => {
                 let a: args::table_apply = psio::from_pssz(&call.body).map_err(bad)?;
+                // Another clpsi of the same user may write the same file:
+                // a group of writes is applied to what the file holds NOW,
+                // under a lock, so a conditional write sees the other's.
+                let path = self.tables_of(&call.app).path.clone();
+                let lock = lock_file(&path)?;
                 let tables = self.tables_of(&call.app);
                 let applied = tables.store.apply(&a.writes);
                 if applied {
                     write_private(&tables.path, &psio::to_pssz(&tables.store))?;
                 }
+                drop(lock);
                 self.broker.host_reply(id, OK, psio::to_pssz(&applied));
             }
             other => return Err(anyhow!("the host has no service `{other}`")),
@@ -430,17 +633,18 @@ impl Driver {
     }
 
     /// A plugin's persistent tables: a file per user and service on this
-    /// device, read when first used.
+    /// device. Read again at every use: it is small, and another clpsi of
+    /// the same user may have written it (the design's answer is one
+    /// broker per user that others attach to; until then the file is the
+    /// one copy, replaced whole and atomically, written under a lock).
     fn tables_of(&mut self, service: &str) -> &mut Tables {
-        let (home, chain, user) = (&self.home, &self.chain, &self.user);
-        self.tables.entry(service.to_string()).or_insert_with(|| {
-            let path = home.tables(chain, user, service);
-            let store = std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| psio::from_pssz::<Store>(&bytes).ok())
-                .unwrap_or_default();
-            Tables { store, path }
-        })
+        let path = self.home.tables(&self.chain, &self.user, service);
+        let store = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| psio::from_pssz::<Store>(&bytes).ok())
+            .unwrap_or_default();
+        self.tables.insert(service.to_string(), Tables { store, path });
+        self.tables.get_mut(service).unwrap()
     }
 
     // -----------------------------------------------------------------
@@ -469,11 +673,13 @@ impl Driver {
             (QuestionKind::Ask { call, .. }, Answer::Choice(index)) => {
                 self.broker.host_reply(call, OK, psio::to_pssz(&(index as u32)));
             }
-            (QuestionKind::Ask { call, .. }, _) => self.broker.host_fail(call, "the question was not answered"),
+            (QuestionKind::Ask { call, .. }, _) => {
+                self.broker.host_fail(call, &failure(kind::DECLINED, "the question was not answered"))
+            }
             (QuestionKind::Sign { call }, Answer::Choice(0)) => self.approved(call),
             (QuestionKind::Sign { call }, _) => {
                 self.waiting.remove(&call);
-                self.broker.host_fail(call, "you did not approve the transaction");
+                self.broker.host_fail(call, &failure(kind::DECLINED, "you did not approve the transaction"));
             }
             (QuestionKind::Passphrase { call }, Answer::Text(passphrase)) => {
                 let key = self.key.clone().unwrap_or_default();
@@ -492,7 +698,7 @@ impl Driver {
             }
             (QuestionKind::Passphrase { call }, _) => {
                 self.waiting.remove(&call);
-                self.broker.host_fail(call, "the key stayed locked");
+                self.broker.host_fail(call, &failure(kind::DECLINED, "the key stayed locked"));
             }
         }
         self.settle();
@@ -508,18 +714,13 @@ impl Driver {
     fn submit(&mut self, call: HostCall, actions: Vec<TxAction>) -> Result<()> {
         let sender = AccountNumber::from_exact(&self.user).map_err(|_| anyhow!("not an account: {}", self.user))?;
         let mut packed = Vec::new();
-        let mut lines = vec![format!("{} asks to send, as {}:", call.app, self.user)];
         for action in actions {
             // The service is the broker's word: the app of the plugin that
             // added the action. A plugin has no way to name another.
             let service =
                 AccountNumber::from_exact(&action.service).map_err(|_| anyhow!("not a service: {}", action.service))?;
             let method = MethodNumber::from_str(&action.method).map_err(|_| anyhow!("not a method: {}", action.method))?;
-            lines.push(format!("  {}.{}  ({} bytes of arguments)", action.service, action.method, action.data.len()));
             packed.push(psibase::Action { sender, service, method, rawData: action.data.into() });
-        }
-        if call.origin != call.app {
-            lines.push(format!("on behalf of the app {}", call.origin));
         }
         let id = call.id;
         crate::dev_log(&format!(
@@ -529,7 +730,7 @@ impl Driver {
             if call.confirm { ", the user is asked" } else { "" },
             packed.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + ")
         ));
-        self.waiting.insert(id, (call.app.clone(), packed));
+        self.waiting.insert(id, (call.app.clone(), packed.clone()));
         // The signed-in user's own view asked its own app's plugin to act
         // on its own service: nothing is asked (the vault is unlocked once
         // per run). What crosses apps is asked.
@@ -542,15 +743,24 @@ impl Driver {
             Some(_) => {
                 self.waiting.remove(&id);
                 return Err(anyhow!(
-                    "a transaction that crosses apps needs your approval: run with --yes to give it"
+                    "declined: a transaction that crosses apps needs your approval: run with --yes to give it"
                 ));
             }
-            None => self.ask(Question {
-                app: call.app,
-                title: "Sign this transaction?".to_string(),
-                lines,
-                kind: QuestionKind::Sign { call: id },
-            }),
+            None => {
+                // What is signed is shown as the services' own schemas
+                // read it: each action's arguments by name. The schemas
+                // are the node's to give; an action it cannot describe is
+                // shown as what it is, bytes.
+                let mut lines = vec![match call.origin == call.app {
+                    true => format!("{} asks to send, as {}:", call.app, self.user),
+                    false => format!("{}, for the app {}, asks to send, as {}:", call.app, call.origin, self.user),
+                }];
+                let (node, tx, app) = (self.node.clone(), self.tx.clone(), call.app.clone());
+                tokio::spawn(async move {
+                    lines.extend(describe_actions(&node, &packed).await);
+                    let _ = tx.send(Msg::Described { id, app, lines });
+                });
+            }
         }
         Ok(())
     }
@@ -561,7 +771,7 @@ impl Driver {
         let app = app.clone();
         let Some(key) = self.key.clone() else {
             self.waiting.remove(&id);
-            return self.broker.host_fail(id, "no key for this account: `clpsi key import`, then `clpsi login`");
+            return self.broker.host_fail(id, &failure(kind::HOST, "no key for this account: `clpsi key import`, then `clpsi login`"));
         };
         if !self.vault.is_unlocked(&key) {
             if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
@@ -571,7 +781,7 @@ impl Driver {
                 }
             } else if self.unattended.is_some() {
                 self.waiting.remove(&id);
-                return self.broker.host_fail(id, "the key is locked: set CLPSI_PASSPHRASE");
+                return self.broker.host_fail(id, &failure(kind::HOST, "the key is locked: set CLPSI_PASSPHRASE"));
             } else {
                 return self.ask(Question {
                     app,
@@ -611,10 +821,15 @@ impl Driver {
                 claims: vec![],
             };
             let key = self.key.clone().unwrap_or_default();
-            let signed = self.vault.sign(&key, transaction)?;
-            let txid: String =
-                psibase::sha256(signed.transaction.bytes()).iter().map(|b| format!("{b:02x}")).collect();
-            Ok((psio::to_pssz(&signed), txid))
+            // The transaction with the key's claim, and its digest.
+            let (packed, digest) = self.vault.prepare(&key, transaction)?;
+            // What reaches the vault is the broker's decision: a digest,
+            // for a transaction it handed out, once. clpsi only carries it
+            // to the vault's process and the signature back.
+            let call = self.broker.sign(id, digest.to_vec()).map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
+            let signature = self.vault.sign_digest(&key, &call.digest)?;
+            let txid: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            Ok((VaultClient::assemble(packed, signature), txid))
         })();
         let (signed, txid) = match signed {
             Ok(signed) => signed,
@@ -623,9 +838,11 @@ impl Driver {
         let (node, tx) = (self.node.clone(), self.tx.clone());
         tokio::spawn(async move {
             let result = match node.push(signed).await {
-                Err(error) => Err(error),
+                // Sent, and no word of what became of it: it may still be applied.
+                Err(error) => Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))),
                 Ok(trace) => match trace.error_text().filter(|e| !e.is_empty()) {
-                    Some(error) => Err(anyhow!("{error}")),
+                    // The service's own sentence.
+                    Some(error) => Err(anyhow!("{}", failure(kind::CHAIN, error))),
                     None => Ok(psio::to_pssz(&host::Applied { id: txid })),
                 },
             };
