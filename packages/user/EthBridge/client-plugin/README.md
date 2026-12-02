@@ -26,28 +26,44 @@ account's own stretch of the index). On a chain whose `EthBridge` package is
 older than that every read fails and the summary says `stale`, with the
 node's word.
 
-## It is not live, and why
+## How it stays current
 
-`ethbridge`, `ethrelay` and `signing` emit **no events**. That is a gap in the
-SERVICES (a service whose state a client shows emits a UI event when it
-changes): there is nothing to follow, so nothing here is kept current.
+For a signed-in user `login` starts one task: it sends the state's query with
+`host::subscribe`; the node answers at a block and follows with the bridge's
+events from the next block. `stateChanged` (reserve, locked, the outstanding
+batch, paused) is folded into the one row the plugin holds, tagged with the
+block; `depositCredited`, `withdrawalChanged` (both sent to their owner only)
+and `batchChanged` say `activity_changed`: a view reads the page it shows
+again (lists are read at a block and not kept). A deposit credited and a
+withdrawal allocated are also said in words (`notice`). When the subscription
+ends it says `stale(reason)` and subscribes again at once (the host paces);
+the new answer stands whatever its block. With nobody signed in (a host sends
+no subscription for a guest), or when the node is at its limit of subscribers,
+the state is as of the block it was read at (`sync` = `read`) and `refresh`
+reads it again. Nothing polls.
 
-- The bridge's state is read when the plugin starts, after each of the user's
-  own commands (what `makeBatch` or `gather` changed only the service can
-  compute, so it cannot be written from what was sent), and when a view asks
-  (`refresh`). An answer of an earlier block than what is held is dropped.
-- Lists are read from the node a page at a time, at a block the page says
-  (`Connection.block`), and are not kept.
-- What somebody else did (a deposit proved by a relayer, a provider's
-  signature published, a batch finalized) is seen at the next read, not
-  before. Nothing polls.
+**Two things no event of the bridge's says**, because a subscription carries
+ONE service's events: that a signing provider published its signature
+(`signhash`'s fact), and that Ethereum's finality moved (`ethrelay`'s). Both
+are read when asked for: a batch that is opened shows each signer's state as
+of that read, and `refresh` reads the relay. Two possible remedies, for the
+owner: `signhash` calls the key's owner back when a signature is published
+(the bridge then emits it); or the relay is driven only through
+`ethbridge.relay`, which then emits the new slot.
 
-The events the services need, with who is told, are in the bridge's port
-(one service change): `depositCredited(id, owner, credited)` and
-`withdrawalChanged(id, owner, status, batch)` to the owner;
-`batchChanged(nonce, status, signatures, ready)`, `stateChanged()` and
-`ethrelay.finalityChanged(slot, paused)` to everybody;
-`signhash.signaturePublished(request, owner)` to the owner of the key.
+## Where the money is
+
+The bridge's token is a `tokens2` token. What the bridge credits (a deposit,
+a cancelled allowance) is HELD FOR THE ACCOUNT BY THE BRIDGE
+(`ethbridge.<account>.16`): it is not in the account's balance; the wallet
+shows it as held for them by ethbridge, to take into their balance, and
+`held()` says it here. `withdraw` takes the amount and the fee from it. When
+it is not enough, the wallet's plugin adds a deposit of exactly what is
+missing (`tokens2.deposit_into`), in ONE transaction with this service's
+`withdraw` that this plugin opens: a plugin adds only its own service's
+actions, and the client shows the user a transaction that crosses apps before
+it is signed. (A browser host refuses such a transaction until it can show
+it: there the page deposits in the wallet first.)
 
 ## No Ethereum key, nothing sent to Ethereum
 
@@ -76,7 +92,8 @@ clpsi --dev ethbridge=<dir> call ethbridge deposit_request '{"amount":"0.1"}'
 | (Ethereum) `vault.deposit(account)` | `deposit_request(amount)`: described, not sent | Deposit (2) `d` | E2, E7 |
 | `deposit(block, fact)` + a `verify-eth` claim | NOT BUILT: a client plugin cannot attach evidence to a transaction yet (the runtime request R1). A relayer publishes it | | E3 (by the relayer) |
 | (read) deposits | `deposits(mine, page)`, `deposit(id)` | Activity (4) `Tab`; Explorer (5) | E3 |
-| `withdraw(address, amount)` | NOT BUILT: it moves tokens, and waits for the bridge's port from the legacy `tokens` to `tokens2` | Withdraw (3) says so | E4 (with the `psibase` tool) |
+| `withdraw(address, amount)` (after, when needed, `tokens2.transfer` into `ethbridge.<user>.16`, added by the wallet's plugin) | `withdraw(address, amount)` | Withdraw (3) `w` | E4, E7 |
+| (read) what the bridge holds for the user | `held()` | Withdraw (3) | E3, E4 |
 | (read) withdrawals | `withdrawals(mine, page)` | Activity (4); Explorer (5) | E4, E6 |
 | `cancel(request)` | `cancel(request)` | Activity (4) `c` | E4 |
 | `makeBatch()` | `make_batch()` | Relay (6) `m` | E5 |
@@ -89,12 +106,4 @@ clpsi --dev ethbridge=<dir> call ethbridge deposit_request '{"amount":"0.1"}'
 | `requestKeys`, `init` | the service account's own, once: not a user's | | the test's setup |
 
 Events to its views: `synced(block)`, `stale(reason)`, `state_changed`,
-`activity_changed`. Table: `State` (transient, one row).
-
-## What the user sees because of the token ledger
-
-The bridge's token is in the legacy `tokens` ledger until the port: the
-terminal wallet (`clpsi tokens2`) does not show it, and this plugin shows no
-balance (a balance is the token service's to say). After the port it is an
-ordinary `tokens2` token: in the wallet, live, and what the bridge holds for
-the user is "held for me by ethbridge".
+`activity_changed`, `notice(text)`. Table: `State` (transient, one row).

@@ -1,14 +1,17 @@
 //! The ETH bridge's client plugin: `ethbridge`'s `/client-plugin.wasm`.
 //!
 //! What it holds of the chain is one row, the bridge's state, tagged with
-//! the block it was read at. Lists (deposits, withdrawals, batches) are
-//! read from the node a page at a time, at a block, and are not kept.
+//! the block it is as of. For a signed-in user it is LIVE: one
+//! subscription answers the state at a block and then carries the
+//! bridge's events, which are folded in (`stateChanged`) or passed on as
+//! "read that list again" (`depositCredited`, `withdrawalChanged`,
+//! `batchChanged`). Lists (deposits, withdrawals, batches) are read from
+//! the node a page at a time, at a block, and are not kept. Nothing polls.
 //!
-//! NOTHING HERE IS LIVE, and that is a gap in the SERVICES: `ethbridge`,
-//! `ethrelay` and `signing` emit no event, so there is nothing to follow.
-//! The state is read when the plugin starts, after each of the user's own
-//! commands (whose effects only the service can compute), and when a view
-//! asks (`refresh`). Nothing polls.
+//! What no event of the bridge's says (a subscription carries ONE
+//! service's events): that a signing provider published its signature
+//! (`signhash`), and that Ethereum's finality moved (`ethrelay`). Both are
+//! read when asked for (a batch that is opened; `refresh`).
 //!
 //! It holds no Ethereum key and sends nothing to Ethereum: see
 //! `ethbridge_client_api::EthCall`.
@@ -16,27 +19,33 @@
 pub use ethbridge_client_api as api;
 pub mod logic;
 
-use api::{events, ApiHandler, Batch, Deposit, EthCall, Receipt, Summary, Withdrawal};
-use logic::State;
-use psibase_client_plugin::{self as pcp, envelope, host, kind, stamp, table, Connection, Error, Notify, Page, Result, Table};
+use api::{events, ApiHandler, Batch, Deposit, EthCall, Held, Receipt, Summary, Withdrawal};
+use logic::{Event, State};
+use psibase_client_plugin::{self as pcp, envelope, host, kind, stamp, table, Connection, Error, Notify, Page, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
+
+/// The type of the escrow the bridge holds for an account at the token
+/// service (`ethbridge.<account>.16`), which a withdrawal is taken from.
+pub const HELD_KIND: u8 = 16;
 
 /// The bridge's state as held, as a row: a table that is written says to
 /// the client that this app's card may have changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Held {
+pub struct HeldState {
     pub key: u8,
     pub summary: Summary,
 }
-table!(Held as "State", transient, u8, |row| row.key);
+table!(HeldState as "State", transient, u8, |row| row.key);
 
 #[derive(Default)]
 struct Memory {
     state: Option<State>,
     /// The block the state is as of.
     stamp: Option<stamp::Stamp>,
-    /// Why the last read failed, if it did.
+    /// Followed: events keep it current.
+    live: bool,
+    /// Why what is held can no longer be trusted, if so.
     stale: Option<String>,
     /// The first read has come back, with an answer or a failure.
     read_once: bool,
@@ -83,9 +92,19 @@ fn commanding() -> Result<String> {
     Ok(user)
 }
 
-/// A read of this app's own service, with the block the answer is of.
-/// (A client without that service: the plain query, which says no block.)
+/// A read of this app's own service, with the block the answer is of,
+/// and never of a block before the one the state is as of: what an event
+/// of block N said is in an answer of N or later, and a node can answer
+/// a moment behind its own events. (A client without these services: the
+/// plain read, then the plain query, which says no block.)
 async fn read(query: String) -> Result<stamp::Stamped> {
+    let known = MEMORY.with(|m| m.borrow().stamp.as_ref().map_or(0, |s| s.number));
+    if known > 0 {
+        match host::read_at(query.clone(), known).await {
+            Err(error) if error.is_unknown_method() => {}
+            answer => return answer,
+        }
+    }
     match host::read(query.clone()).await {
         Ok(read) => Ok(read),
         Err(error) if error.is_unknown_method() => Ok(stamp::Stamped { body: host::query(query).await?.into_bytes(), block: None }),
@@ -104,6 +123,9 @@ fn summary() -> Summary {
             Some(state) => state.summary.clone(),
             None => Summary { user: host::user(), sync: api::sync::STARTING.to_string(), ..Summary::default() },
         };
+        if m.state.is_some() {
+            summary.sync = if m.live { api::sync::LIVE } else { api::sync::READ }.to_string();
+        }
         if let Some(reason) = &m.stale {
             summary.sync = api::sync::STALE.to_string();
             summary.reason = reason.clone();
@@ -112,24 +134,28 @@ fn summary() -> Summary {
     })
 }
 
-/// Reads the bridge's state and keeps it, unless what is held is of a
-/// later block (an answer that was on its way while a newer one arrived).
-async fn read_state() -> Result<()> {
-    let user = host::user();
-    let answer = match read(logic::state_query(&user)).await.and_then(|read| Ok((logic::state_from_json(&read.body, &user, block_of(&read))?, read.block))) {
-        Ok(answer) => answer,
-        Err(error) => {
-            MEMORY.with(|m| m.borrow_mut().stale = Some(error.text().to_string()));
-            read_came_back();
-            emit().stale(error.text().to_string());
-            return Err(error);
-        }
-    };
-    let (state, block) = answer;
+fn went_stale(reason: &str) {
+    MEMORY.with(|m| {
+        let mut m = m.borrow_mut();
+        m.stale = Some(reason.to_string());
+        m.live = false;
+    });
+    read_came_back();
+    emit().stale(reason.to_string());
+}
+
+/// Keeps a state that was read, unless what is held is of a later block
+/// (an answer that was on its way while a newer one arrived). `fresh`: it
+/// is the answer of a new subscription, which stands whatever its block
+/// (what was held is from before a reset or a gap) and is followed.
+async fn keep(state: State, block: Option<stamp::Stamp>, fresh: bool) -> Result<()> {
     let kept = MEMORY.with(|m| {
         let mut m = m.borrow_mut();
         m.stale = None;
-        if stamp::apply_if_newer(&mut m.stamp, block.as_ref()) == stamp::Order::Older && m.state.is_some() {
+        if fresh {
+            m.live = true;
+            m.stamp = block.clone();
+        } else if stamp::apply_if_newer(&mut m.stamp, block.as_ref()) == stamp::Order::Older && m.state.is_some() {
             return None;
         }
         // The same state at a later block is not a change: only its tag moves.
@@ -141,11 +167,123 @@ async fn read_state() -> Result<()> {
     read_came_back();
     let Some(changed) = kept else { return Ok(()) };
     if changed {
-        Table::<Held>::new().put(&Held { key: 0, summary: state.summary.clone() }).await?;
+        Table::<HeldState>::new().put(&HeldState { key: 0, summary: state.summary.clone() }).await?;
         emit().state_changed();
     }
     emit().synced(state.summary.block);
     Ok(())
+}
+
+/// Reads the bridge's state once, at a block.
+async fn read_state() -> Result<()> {
+    let user = host::user();
+    match read(logic::state_query(&user)).await.and_then(|read| Ok((logic::state_from_json(&read.body, &user, block_of(&read))?, read.block))) {
+        Ok((state, block)) => keep(state, block, false).await,
+        Err(error) => {
+            went_stale(error.text());
+            Err(error)
+        }
+    }
+}
+
+/// One block of the bridge's events, folded into what is held.
+async fn fold(block: u32, bodies: &[Vec<u8>]) -> Result<()> {
+    let mut state_changed = false;
+    let mut activity = false;
+    let mut unknown = false;
+    for body in bodies {
+        match logic::event(body) {
+            Some(Event::StateChanged { reserve, escrow, active, paused }) => {
+                MEMORY.with(|m| {
+                    if let Some(state) = m.borrow_mut().state.as_mut() {
+                        logic::apply_state(&mut state.summary, reserve, escrow, active, paused);
+                    }
+                });
+                state_changed = true;
+            }
+            Some(event) => {
+                if let Some(text) = logic::notice(&event) {
+                    emit().notice(text);
+                }
+                activity = true;
+            }
+            // An event a later version of the service emits: what it
+            // changed is not known here, so the state is read again.
+            None => {
+                pcp::log(&format!("an event of the bridge's this plugin does not know: {}", body.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+                unknown = true;
+            }
+        }
+    }
+    let summary = MEMORY.with(|m| {
+        let mut m = m.borrow_mut();
+        let number = m.stamp.as_ref().map_or(0, |s| s.number).max(block);
+        m.stamp = Some(stamp::Stamp { number, id: String::new() });
+        m.state.as_mut().map(|state| {
+            state.summary.block = number;
+            state.summary.clone()
+        })
+    });
+    if state_changed {
+        if let Some(summary) = summary {
+            Table::<HeldState>::new().put(&HeldState { key: 0, summary }).await?;
+        }
+        emit().state_changed();
+    }
+    if activity || state_changed {
+        emit().activity_changed();
+    }
+    emit().synced(block);
+    if unknown {
+        let _ = read_state().await;
+    }
+    Ok(())
+}
+
+/// One subscription, from its query's answer to its end. Returns why it
+/// ended.
+async fn follow() -> Result<String> {
+    let user = host::user();
+    let mut updates = host::subscribe(logic::state_query(&user));
+    while let Some(update) = updates.next().await {
+        let update = match update {
+            Ok(update) => update,
+            Err(error) => return Ok(error.to_string()),
+        };
+        match &update.answer {
+            Some(answer) => {
+                // An answer that cannot be read is no answer: the stream
+                // is let go of, and the failure is the reason.
+                let state = logic::state_from_json(answer, &user, update.block).map_err(|e| Error::of(kind::REFUSED, e.text()))?;
+                keep(state, Some(stamp::Stamp { number: update.block, id: String::new() }), true).await?;
+            }
+            None => fold(update.block, &update.events).await?,
+        }
+    }
+    Ok("the subscription ended".to_string())
+}
+
+/// Keeps the state current for as long as the instance lives: subscribe,
+/// follow, and when that can no longer be trusted say so and start again
+/// AT ONCE. The host answers the next subscription when the node can be
+/// asked (and paces one that came to nothing): this waits on the host and
+/// never on a timer.
+async fn keep_current() -> Result<()> {
+    loop {
+        let reason = match follow().await {
+            Ok(reason) => reason,
+            Err(error) => error.to_string(),
+        };
+        let (failure, text) = pcp::failure_parts(&reason);
+        if failure == kind::NO_PLACE && MEMORY.with(|m| m.borrow().state.is_some()) {
+            // Answered and not followed: what was read stands, as of its block.
+            MEMORY.with(|m| m.borrow_mut().live = false);
+            read_came_back();
+            emit().state_changed();
+        } else {
+            went_stale(if text.is_empty() { &reason } else { text });
+        }
+    }
 }
 
 /// The state: what is held, or read now if the first read failed.
@@ -158,23 +296,45 @@ async fn state() -> Result<State> {
     MEMORY.with(|m| m.borrow().state.clone()).ok_or_else(|| Error::new("the bridge's state could not be read"))
 }
 
-/// One transaction of one action of this service. What it changed only
-/// the service can say (it emits no event), so the state is read again:
-/// the host answers no read of this session with a block before the one
-/// the transaction was applied in.
+fn receipt(applied: host::Applied, text: String) -> Receipt {
+    Receipt { transaction: applied.id, block: applied.block.map_or(0, |b| b.number), text }
+}
+
+/// After a command of the user's own was applied: where the state is
+/// followed its effect arrives by the bridge's events; where it is not
+/// (`read`) the state is read again once (the host answers no read of
+/// this session with a block before the one the transaction was applied
+/// in).
+async fn after_command() {
+    if !MEMORY.with(|m| m.borrow().live) {
+        let _ = read_state().await;
+        emit().activity_changed();
+    }
+}
+
+/// One transaction of one action of this service.
 async fn command(method: &str, args: Vec<u8>, text: String) -> Result<Receipt> {
     let mut transaction = host::transaction();
     transaction.add(method, args);
     let applied = transaction.submit().await?;
-    let _ = read_state().await;
-    emit().activity_changed();
-    Ok(Receipt { transaction: applied.id, block: applied.block.map_or(0, |b| b.number), text })
+    after_command().await;
+    Ok(receipt(applied, text))
+}
+
+async fn held_units(user: &str) -> Result<(u64, u32)> {
+    let read = read(logic::held_query(user)?).await?;
+    Ok((logic::held_from_json(&read.body)?, block_of(&read)))
 }
 
 impl ApiHandler for Bridge {
-    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
-        // The first read. A failure is said by `stale` and in the summary.
-        let _ = read_state().await;
+    async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
+        if user.is_empty() {
+            // Nobody is signed in: a host sends no subscription of a
+            // service's query for a guest. Read once; `refresh` reads again.
+            let _ = read_state().await;
+        } else {
+            pcp::spawn(keep_current());
+        }
         Ok(())
     }
 
@@ -246,6 +406,13 @@ impl ApiHandler for Bridge {
         Ok(logic::batch_from_json(&read.body)?.map(|(batch, _)| batch))
     }
 
+    async fn held(&self) -> Result<Held> {
+        // The user's own figure: for this app's own view, nobody else.
+        let user = commanding()?;
+        let (units, block) = held_units(&user).await?;
+        Ok(Held { units: units.to_string(), text: logic::eth(units), block })
+    }
+
     async fn deposit_request(&self, amount: String) -> Result<EthCall> {
         let units = logic::units(&amount)?;
         logic::deposit_call(&state().await?, units)
@@ -263,11 +430,48 @@ impl ApiHandler for Bridge {
         logic::claim_call(&state().await?, &recipient)
     }
 
+    async fn withdraw(&self, address: String, amount: String) -> Result<Receipt> {
+        let user = commanding()?;
+        let address = logic::address(&address)?;
+        let units = logic::units(&amount)?;
+        let state = state().await?;
+        if !state.summary.initialized || state.summary.paused || state.summary.relay_paused {
+            return Err(Error::new("the bridge is not taking withdrawals now"));
+        }
+        let fee: u64 = state.summary.withdrawal_fee.parse().unwrap_or(0);
+        let locked = units.checked_add(fee).ok_or_else(|| Error::new("that is more than the bridge's token can hold"))?;
+        // What the bridge already holds for the user counts: only what is
+        // missing is put in. (Read now; the service TAKES the amount in the
+        // action that records the lock, so a figure that moved in between
+        // fails the transaction and loses nothing.)
+        let (held, _) = held_units(&user).await?;
+        let text = format!("Withdrawal of {} to 0x{address} asked for", logic::eth(units));
+        // The service's `withdraw(address: String, amount: u64)`.
+        let args = psio::to_pssz(&(address, units));
+        if held >= locked {
+            return command("withdraw", args, text).await;
+        }
+        // One transaction across two apps: the wallet's plugin adds the
+        // user's deposit into what this app holds for them (its own
+        // service's action), then this service's withdraw. The client
+        // shows it to the user because it crosses apps.
+        let transaction = host::open_transaction().await?;
+        let wallet = tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE));
+        let missing = locked - held;
+        wallet
+            .deposit_into(transaction.handle(), state.summary.token, HELD_KIND, missing.to_string(), "ETH withdrawal".to_string())
+            .await?;
+        transaction.add("withdraw", args).await?;
+        let applied = transaction.submit().await?;
+        after_command().await;
+        Ok(receipt(applied, text))
+    }
+
     async fn cancel(&self, request: String) -> Result<Receipt> {
         commanding()?;
         let id = logic::id(&request)?;
         // The service's `cancel(request: u64)`.
-        command("cancel", psio::to_pssz(&(id,)), format!("Withdrawal {id} cancelled")).await
+        command("cancel", psio::to_pssz(&(id,)), format!("Withdrawal {id} cancelled: what was locked is held for you again")).await
     }
 
     async fn make_batch(&self) -> Result<Receipt> {
@@ -289,7 +493,7 @@ impl ApiHandler for Bridge {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Held],
+    tables: [HeldState],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Bridge, &m.method, &m.body).await
     },
