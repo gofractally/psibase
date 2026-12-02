@@ -922,14 +922,18 @@ tests):
   commands follow the service's port to `tokens2`.
 
 - The ETH bridge (`packages/user/EthBridge/client-plugin`, `cli-view`; tested against a node by
-  `rust/clpsi/tests/bridge_test.py`, not in ctest): the bridge's state, deposits, withdrawals
-  and batches as connections read at a block, cancel / make a batch / gather, and the three
-  transactions that happen on Ethereum DESCRIBED (to, value, data, a command line) for the
-  user's own Ethereum wallet: a plugin has no network and holds no Ethereum key. It is NOT
-  live: `ethbridge`, `ethrelay` and `signhash` emit no event (a gap in the services; the events
-  come with the bridge's move to tokens2). Not built: asking for a withdrawal (it moves
-  tokens of the legacy ledger), and proofs (a client plugin cannot attach evidence, a verify
-  service's claim and its proof, to a transaction yet).
+  `rust/clpsi/tests/bridge_test.py`, not in ctest): the bridge's state LIVE from the bridge's
+  events (its totals folded in; a deposit credited and a withdrawal changed sent to their owner
+  only), deposits, withdrawals and batches as connections read at a block, withdraw (taken
+  from what the bridge holds for the user, `ethbridge.<user>.16` at tokens2; what is missing
+  is added by the wallet's plugin in ONE transaction across the two apps), cancel / make a
+  batch / gather, and the three transactions that happen on Ethereum DESCRIBED (to, value,
+  data, a command line) for the user's own Ethereum wallet: a plugin has no network and holds
+  no Ethereum key. Not in any event of the bridge's, so read on demand: a signing provider's
+  published signature and Ethereum's finality (a subscription carries one service's events).
+  Not built: proofs (a client plugin cannot attach evidence, a verify service's claim and its
+  proof, to a transaction yet). Its page is a view on `clientPlugin()`; the wallet extension
+  (`window.ethereum`) is the one thing the VIEW talks to besides its plugin.
 
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
