@@ -1,0 +1,990 @@
+//! Snapshots (plan T26), offline.
+//!
+//! * a snapshot file made by the C++ `psibase create-snapshot`, loaded by
+//!   `psinode::load_snapshot` (the port of `psibase load-snapshot`);
+//! * corrupted files, refused with the C++ program's reason, the database
+//!   left as it was;
+//! * the snapshot transfer recorded between two C++ nodes
+//!   (`cluster/relay-g-e.p2pcap`: `e`, loaded from a snapshot file, serves
+//!   the new node `g`), replayed into the Rust node as the receiver, and
+//!   compared frame by frame with the Rust node as the sender;
+//! * the same transfer with a part, a header or the signatures changed.
+//!
+//! Most tests need a full capture: `PSINODE_DIFFTEST_CORPUS=<dir>` (see
+//! `../psinode-difftest/NOTES.md`); without it they print SKIPPED. The
+//! stored fixtures are reduced (no `service` rows), so with them only the
+//! refusal of a file whose rows do not match its checksum is tested.
+
+mod common;
+
+use common::{logged, open, record_log, Harness};
+use psibase::{BlockInfo, Checksum256, DbId, StatusRow};
+use psinode::load_snapshot::{load_snapshot, read_input, Refused};
+use psinode_difftest::capture::{self, Dir};
+use psinode_difftest::snapshot_file::{Row, SnapshotFile};
+use psinode_native::db::SharedDatabase;
+use psinode_native::fork_db::ForkDb;
+use psinode_native::system_context::SystemContext;
+use psinode_net::{Frame, Message};
+use psinode_storage::OpenMode;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+const SERVICE: u32 = 0;
+const NATIVE: u32 = 2;
+const BLOCK_LOG: u32 = DbId::BlockLog as u32;
+const BLOCK_PROOF: u32 = DbId::BlockProof as u32;
+const FOOTER: u32 = 0xffff_ffff;
+
+fn corpus() -> Option<PathBuf> {
+    let corpus = psinode_difftest::corpus::full_corpus();
+    if corpus.is_none() {
+        eprintln!("SKIPPED: PSINODE_DIFFTEST_CORPUS is not set");
+    }
+    corpus
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// The head a snapshot file's state names.
+fn file_head(file: &SnapshotFile) -> BlockInfo {
+    let key = psio::to_key(&psibase::status_key());
+    let row = file
+        .rows
+        .iter()
+        .find(|r| r.db == NATIVE && r.key == key)
+        .expect("status row");
+    psio::from_pssz::<StatusRow>(&row.value).unwrap().head.expect("head")
+}
+
+fn rows_of(file: &SnapshotFile, db: u32) -> Vec<(Vec<u8>, Vec<u8>)> {
+    file.rows
+        .iter()
+        .filter(|r| r.db == db)
+        .map(|r| (r.key.clone(), r.value.clone()))
+        .collect()
+}
+
+/// The rows of `dbs` at the store's head.
+fn dump(shared: &SharedDatabase, dir: &Path, dbs: &[u32]) -> SnapshotFile {
+    let out = dir.join("rs.statedump");
+    psinode::status::dump_state(shared, &shared.get_head(), dbs, &out).unwrap();
+    SnapshotFile::read(&out).unwrap()
+}
+
+fn assert_rows_equal(what: &str, ours: &SnapshotFile, theirs: &SnapshotFile, db: u32) -> usize {
+    let (a, b) = (rows_of(ours, db), rows_of(theirs, db));
+    assert_eq!(a.len(), b.len(), "{what}: database {db}: number of rows");
+    for (x, y) in a.iter().zip(&b) {
+        assert!(x == y, "{what}: database {db}: key {} differs", hex(&y.0));
+    }
+    a.len()
+}
+
+/// Node-local rows whose key starts with `prefix`.
+fn subjective_rows(chain: &ForkDb, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut rows = Vec::new();
+    chain
+        .system_context()
+        .shared_database
+        .kv_scan_subjective(chain.writer(), DbId::NativeSubjective, prefix, |k, v| {
+            rows.push((k.to_vec(), v.to_vec()))
+        })
+        .unwrap();
+    rows
+}
+
+fn load_bytes(system_context: &Rc<SystemContext>, bytes: &[u8]) -> Result<psinode::load_snapshot::Loaded, Refused> {
+    load_snapshot(system_context, bytes)
+}
+
+/// The database is as a new one: no head, no state, no snapshot row.
+fn assert_empty(dir: &Path, system_context: Rc<SystemContext>, shared: &SharedDatabase, what: &str) {
+    let rows = dump(shared, dir, &[0, 1, 2, 3, 4, 5]);
+    assert!(rows.rows.is_empty(), "{what}: {} rows were left in the database", rows.rows.len());
+    let chain = ForkDb::new(system_context).unwrap();
+    assert_eq!(chain.get_head().blockNum, 1, "{what}: the database has a head");
+    assert_eq!(chain.get_log_start(), 0, "{what}: a LogTruncateRow was written");
+    assert!(
+        subjective_rows(&chain, &[]).is_empty(),
+        "{what}: node-local rows were written"
+    );
+}
+
+/// Every snapshot file of the capture, loaded into a new database: the
+/// state is the file's, row for row; the fork database starts at the
+/// file's head with the block log starting where the C++ program puts it;
+/// the snapshot can be served (`get_last_snapshot_id`); and loading the
+/// same file again over the result is accepted.
+#[test]
+fn cpp_snapshot_files_load_into_an_empty_database() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    for (name, log_start_is_head, refusal) in [
+        ("single/a.light.snapshot", true, None),
+        ("single/a.snapshot", false, None),
+        ("cluster/c.light.snapshot", true, None),
+        // As the C++ program (checked with `psibase load-snapshot` of the
+        // reference build on this file: "tester wasm asserted: BFT requires
+        // auxConsensusData to prove irreversibility"): `create-snapshot
+        // --blocks` writes no block data rows, so a file with the whole
+        // block log of a chain that left BFT cannot prove that change to a
+        // new database. See NOTES.md, "In the C++".
+        (
+            "cluster/c.snapshot",
+            false,
+            Some("BFT requires auxConsensusData to prove irreversibility"),
+        ),
+        ("cluster/g.light.snapshot", true, None),
+    ] {
+        let path = corpus.join(name);
+        let file = SnapshotFile::read(&path).unwrap();
+        let head = file_head(&file);
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        let bytes = read_input(name, std::fs::File::open(&path).unwrap()).unwrap();
+        if let Some(reason) = refusal {
+            let refused = load_bytes(&system_context, &bytes).unwrap_err();
+            assert_eq!(refused.0, reason, "{name}");
+            assert_empty(dir.path(), system_context, &shared, name);
+            eprintln!("{name}: refused as by the C++ program: {reason}");
+            continue;
+        }
+        let loaded = load_bytes(&system_context, &bytes).unwrap_or_else(|e| panic!("{name}: refused: {e}"));
+        assert_eq!(loaded.head, head, "{name}: head");
+        assert!(loaded.notes.contains(&"Verified signature".to_string()), "{name}: {:?}", loaded.notes);
+
+        let ours = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
+        let service = assert_rows_equal(name, &ours, &file, SERVICE);
+        let native = assert_rows_equal(name, &ours, &file, NATIVE);
+
+        let chain = ForkDb::new(system_context.clone()).unwrap();
+        assert_eq!(*chain.get_head_state().block_id(), head.blockId, "{name}: fork database head");
+        assert_eq!(chain.commit_index(), head.header.blockNum, "{name}: irreversible");
+        let blocks: Vec<u32> = rows_of(&file, BLOCK_LOG)
+            .iter()
+            .map(|(k, _)| u32::from_be_bytes(k[..].try_into().unwrap()))
+            .collect();
+        if log_start_is_head {
+            assert_eq!(chain.get_log_start(), head.header.blockNum, "{name}: log start");
+        } else {
+            assert_eq!(chain.get_log_start(), blocks[0], "{name}: log start");
+        }
+        assert_eq!(chain.get_last_snapshot_id().unwrap(), head.blockId, "{name}: last snapshot");
+        let row = chain.get_snapshot_info(&head.blockId).unwrap();
+        let footer = file.footer().unwrap();
+        let state = row.state.expect("snapshot row state");
+        assert_eq!(Some(state.state), footer.hash, "{name}: snapshot row checksum");
+        assert_eq!(state.signatures, footer.signatures, "{name}: snapshot row signatures");
+        // The checksum of what was loaded is the signed one.
+        let checksum =
+            psinode_native::fork_db::build_state_checksum(&system_context, &chain.get_head_revision()).unwrap();
+        assert_eq!(Some(checksum), footer.hash, "{name}: state checksum");
+        drop(chain);
+
+        // Again, over itself (the path with an existing status row).
+        load_bytes(&system_context, &bytes).unwrap_or_else(|e| panic!("{name}: refused the second time: {e}"));
+        let again = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
+        assert_rows_equal(name, &again, &file, SERVICE);
+        assert_rows_equal(name, &again, &file, NATIVE);
+        eprintln!(
+            "{name}: head {} {}, {service} service rows and {native} native rows equal, log start {}, {} block log rows",
+            head.header.blockNum,
+            hex(&head.blockId),
+            loaded.log_start,
+            blocks.len()
+        );
+    }
+}
+
+/// What is done to a file, and the reason the C++ program gives for
+/// refusing the result (recorded from `psibase load-snapshot` of the
+/// reference build by `live/sync_live.py --phase snapshot`, which runs
+/// both programs on the same files).
+struct Corruption {
+    name: &'static str,
+    apply: fn(&mut SnapshotFile) -> Option<Vec<u8>>,
+    reason: &'static str,
+}
+
+fn last_row(file: &mut SnapshotFile, db: u32) -> &mut Row {
+    file.rows.iter_mut().rev().find(|r| r.db == db).expect("row")
+}
+
+fn corruptions() -> Vec<Corruption> {
+    vec![
+        Corruption {
+            name: "one bit of a state signature",
+            apply: |file| {
+                // The signature is the last field of the last footer row.
+                let row = last_row(file, FOOTER);
+                let at = row.value.len() - 5;
+                row.value[at] ^= 1;
+                None
+            },
+            reason: "Signature verification failed: service 'verify-k1' aborted with message: signature invalid\nSnapshot is not signed by the block producers",
+        },
+        Corruption {
+            name: "one bit of a service row",
+            apply: |file| {
+                let row = file.rows.iter_mut().find(|r| r.db == SERVICE && r.value.len() > 8).unwrap();
+                let at = row.value.len() - 1;
+                row.value[at] ^= 0x40;
+                None
+            },
+            reason: "Snapshot checksum failed",
+        },
+        Corruption {
+            name: "one bit of a native row",
+            apply: |file| {
+                let row = last_row(file, NATIVE);
+                let at = row.value.len() - 1;
+                row.value[at] ^= 0x40;
+                None
+            },
+            reason: "Snapshot checksum failed",
+        },
+        Corruption {
+            name: "the tail cut inside the last row",
+            apply: |file| {
+                let mut bytes = file.to_bytes();
+                bytes.truncate(bytes.len() - 20);
+                Some(bytes)
+            },
+            reason: "read",
+        },
+        Corruption {
+            name: "the tail cut inside a service row",
+            apply: |file| {
+                let mut bytes = file.to_bytes();
+                bytes.truncate(1_000_003);
+                Some(bytes)
+            },
+            reason: "read",
+        },
+        Corruption {
+            name: "the tail cut before the signatures",
+            apply: |file| {
+                let checksum = psibase::StateChecksum {
+                    serviceRoot: [0; 32],
+                    nativeRoot: [0; 32],
+                }
+                .key();
+                file.rows.retain(|r| r.db != FOOTER || r.key == checksum);
+                None
+            },
+            reason: "Snapshot is not signed",
+        },
+        Corruption {
+            name: "the tail cut before the footer",
+            apply: |file| {
+                file.rows.retain(|r| r.db != FOOTER);
+                None
+            },
+            reason: "Snapshot is not signed",
+        },
+        Corruption {
+            name: "the header that starts the last consensus change removed",
+            apply: |file| {
+                // The block log of a file without `--blocks` holds, for
+                // each consensus change, the header that announces it, the
+                // one it commits at and the one that ends it. Without the
+                // announcing header the producers do not chain.
+                let announcing = file
+                    .rows
+                    .iter()
+                    .filter(|r| r.db == BLOCK_LOG)
+                    .filter(|r| {
+                        psio::from_pssz::<psibase::Block>(&r.value)
+                            .unwrap()
+                            .header
+                            .newConsensus
+                            .is_some()
+                    })
+                    .map(|r| r.key.clone())
+                    .next_back()
+                    .expect("a header with newConsensus");
+                file.rows.retain(|r| !(r.db == BLOCK_LOG && r.key == announcing));
+                None
+            },
+            reason: "consensus state does not match",
+        },
+        Corruption {
+            name: "one bit of the signature of the header that ends the last consensus change",
+            apply: |file| {
+                let row = last_row(file, BLOCK_PROOF);
+                let at = row.value.len() - 1;
+                row.value[at] ^= 1;
+                None
+            },
+            reason: "Signature verification failed: service 'verify-k1' aborted with message: signature invalid",
+        },
+        Corruption {
+            name: "every header of the block log removed",
+            apply: |file| {
+                file.rows.retain(|r| r.db != BLOCK_LOG);
+                None
+            },
+            reason: "Snapshot cannot be loaded in a new database",
+        },
+        Corruption {
+            name: "the first header removed",
+            apply: |file| {
+                let first = file.rows.iter().position(|r| r.db == BLOCK_LOG).unwrap();
+                file.rows.remove(first);
+                None
+            },
+            reason: "Snapshot cannot be loaded in a new database",
+        },
+        Corruption {
+            name: "the magic",
+            apply: |file| {
+                let mut bytes = file.to_bytes();
+                bytes[1] ^= 1;
+                Some(bytes)
+            },
+            reason: "Not a snapshot file",
+        },
+        Corruption {
+            name: "a row of a database that is not part of a snapshot",
+            apply: |file| {
+                let at = file.rows.iter().position(|r| r.db == NATIVE).unwrap();
+                file.rows.insert(
+                    at,
+                    Row {
+                        db: 1,
+                        key: vec![1],
+                        value: vec![2],
+                    },
+                );
+                None
+            },
+            reason: "Unexpected database id: 1",
+        },
+        Corruption {
+            name: "the databases out of order",
+            apply: |file| {
+                let row = file.rows.iter().find(|r| r.db == SERVICE).unwrap().clone();
+                let at = file.rows.iter().position(|r| r.db == BLOCK_LOG).unwrap();
+                file.rows.insert(at, row);
+                None
+            },
+            reason: "Databases are in the wrong order",
+        },
+    ]
+}
+
+/// The corruptions, as files: `live/sync_live.py --phase snapshot` gives the
+/// same files to the C++ `psibase load-snapshot` and compares the reasons.
+/// `PSINODE_RS_WRITE_CORRUPT=<dir>` writes them (and `expected.txt`).
+#[test]
+fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let source = std::env::var_os("PSINODE_RS_CORRUPT_SOURCE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| corpus.join("single/a.light.snapshot"));
+    let original = SnapshotFile::read(&source).unwrap();
+    let write_to = std::env::var_os("PSINODE_RS_WRITE_CORRUPT").map(PathBuf::from);
+    let mut expected = String::new();
+
+    // A database that already holds the good snapshot: a refused file must
+    // leave it exactly so.
+    let good_dir = tempfile::tempdir().unwrap();
+    let (good_context, good_shared) = open(good_dir.path(), OpenMode::CreateNew);
+    load_bytes(&good_context, &original.to_bytes()).unwrap();
+    let good_state = dump(&good_shared, good_dir.path(), &[0, 1, 2, 3, 4, 5]);
+    let good_subjective = {
+        let chain = ForkDb::new(good_context.clone()).unwrap();
+        subjective_rows(&chain, &[])
+    };
+
+    for (index, corruption) in corruptions().iter().enumerate() {
+        let mut file = original.clone();
+        let bytes = (corruption.apply)(&mut file).unwrap_or_else(|| file.to_bytes());
+        assert!(bytes != original.to_bytes(), "{}: nothing changed", corruption.name);
+        if let Some(out) = &write_to {
+            let name = format!("corrupt-{index:02}.snapshot");
+            std::fs::write(out.join(&name), &bytes).unwrap();
+            expected.push_str(&format!("{name}\t{}\t{}\n", corruption.name, corruption.reason.replace('\n', "\\n")));
+        }
+
+        // into a new database
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        let refused = match load_bytes(&system_context, &bytes) {
+            Ok(_) => panic!("{}: the file was accepted", corruption.name),
+            Err(refused) => refused,
+        };
+        assert_eq!(refused.0, corruption.reason, "{}", corruption.name);
+        assert_empty(dir.path(), system_context, &shared, corruption.name);
+
+        // over the good one. A database that is already at the file's
+        // head has verified the producers up to there, so (as in the C++
+        // program: headers at or below the old head are skipped, and block
+        // log rows are only added) a file whose only fault is in its block
+        // log is accepted; the state must then be the good one all the
+        // same. Anything else is refused. Either way the database ends as
+        // it was.
+        let in_block_log = corruption.name.contains("header");
+        match load_bytes(&good_context, &bytes) {
+            Ok(_) => assert!(in_block_log, "{}: accepted over an existing database", corruption.name),
+            Err(_) => assert!(!in_block_log, "{}: refused over an existing database", corruption.name),
+        }
+        let state = dump(&good_shared, good_dir.path(), &[0, 1, 2, 3, 4, 5]);
+        assert!(state == good_state, "{}: the existing state changed", corruption.name);
+        let chain = ForkDb::new(good_context.clone()).unwrap();
+        assert!(
+            subjective_rows(&chain, &[]) == good_subjective,
+            "{}: the existing node-local rows changed",
+            corruption.name
+        );
+        drop(chain);
+        eprintln!("{}: refused: {}", corruption.name, refused.0.replace('\n', " / "));
+    }
+    if let Some(out) = &write_to {
+        std::fs::write(out.join("expected.txt"), expected).unwrap();
+    }
+}
+
+/// With the stored fixtures alone: a reduced snapshot file has lost rows,
+/// so its rows do not hash to its signed checksum.
+#[test]
+fn a_file_whose_rows_do_not_match_its_checksum_is_refused() {
+    record_log();
+    let path = psinode_difftest::corpus::stored_fixtures().join("single/a.light.reduced.snapshot.gz");
+    let bytes = read_input("fixture", std::fs::File::open(&path).unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+    let refused = load_bytes(&system_context, &bytes).unwrap_err();
+    assert_eq!(refused.0, "Snapshot checksum failed");
+    assert_empty(dir.path(), system_context, &shared, "reduced fixture");
+}
+
+// ---- the transfer between peers ----
+
+struct Recording {
+    /// What `e` (the node that serves) sent.
+    from_sender: Vec<Vec<u8>>,
+    /// What `g` (the new node) sent.
+    from_receiver: Vec<Vec<u8>>,
+}
+
+fn recording(corpus: &Path) -> Recording {
+    let records = capture::read(&corpus.join("cluster/relay-g-e.p2pcap")).unwrap();
+    let frames = |dir: Dir| -> Vec<Vec<u8>> {
+        records
+            .iter()
+            .filter(|r| r.is_frame() && r.dir == dir)
+            .map(|r| r.payload.clone())
+            .collect()
+    };
+    Recording {
+        from_sender: frames(Dir::ToClient),
+        from_receiver: frames(Dir::ToServer),
+    }
+}
+
+fn is_snapshot_frame(frame: &[u8]) -> bool {
+    matches!(
+        psinode_net::decode_frame(frame),
+        Ok(Frame::Native(Message::BlockHeader(_) | Message::SnapshotPart(_) | Message::SnapshotVerify(_)))
+    )
+}
+
+fn new_node(dir: &Path) -> (Harness, SharedDatabase) {
+    let (system_context, shared) = open(dir, OpenMode::CreateNew);
+    (Harness::new(ForkDb::new(system_context).unwrap()), shared)
+}
+
+/// The Rust node in the place of C++ node `g`: it gets what `e` sent,
+/// loads the snapshot, and ends with `g`'s state.
+#[test]
+fn the_recorded_transfer_replays_into_the_receiver() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let recording = recording(&corpus);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut harness, shared) = new_node(dir.path());
+    harness.connect(0).unwrap();
+    for frame in &recording.from_sender {
+        harness.recv_frame(0, frame).unwrap();
+    }
+    assert!(
+        harness.disconnected.is_empty(),
+        "the node disconnected its peer: {:?}",
+        harness.node.stats.last_peer_error
+    );
+    let stats = harness.node.snapshot.stats.clone();
+    let count = |name: &str| {
+        recording
+            .from_sender
+            .iter()
+            .filter(|f| matches!(psinode_net::decode_frame(f), Ok(Frame::Native(m)) if m.name() == name))
+            .count() as u64
+    };
+    assert_eq!(stats.headers_received, count("BlockHeaderMessage"));
+    assert_eq!(stats.parts_received, count("SnapshotPartMessage"));
+    assert_eq!(stats.snapshots_applied, 1);
+
+    // The head, the irreversible block and the block log start: g's.
+    let cpp_dump = SnapshotFile::read(&corpus.join("cluster/node-1.statedump")).unwrap();
+    let head = file_head(&cpp_dump);
+    let chain = &harness.node.chain;
+    assert_eq!(*chain.get_head_state().block_id(), head.blockId);
+    assert_eq!(chain.commit_index(), head.header.blockNum);
+    assert_eq!(chain.get_log_start(), head.header.blockNum);
+    assert_eq!(stats.applied.map(|x| x.id), Some(head.blockId));
+    let texts: Vec<String> = logged().into_iter().map(|(_, _, text)| text).collect();
+    for phrase in ["Receiving snapshot from peer", "Verifying snapshot with producers: CFT:[a,b,c]"] {
+        assert!(texts.iter().any(|t| t.contains(phrase)), "not logged: {phrase}");
+    }
+
+    // The state against the dump of g's database, and against the
+    // snapshot file the C++ made from g's database.
+    let ours = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
+    let native = assert_rows_equal("g's dump", &ours, &cpp_dump, NATIVE);
+    let g_file = SnapshotFile::read(&corpus.join("cluster/g.light.snapshot")).unwrap();
+    let service = assert_rows_equal("g's snapshot", &ours, &g_file, SERVICE);
+    assert_rows_equal("g's snapshot", &ours, &g_file, NATIVE);
+
+    // The node-local rows a snapshot file is later made from: equal to
+    // g's, row for row (snapshot rows, consensus changes, block data, the
+    // block log start).
+    let cpp_subjective = rows_of(&cpp_dump, DbId::NativeSubjective as u32);
+    let table = |rows: &[(Vec<u8>, Vec<u8>)], prefix: &[u8]| -> Vec<(Vec<u8>, Vec<u8>)> {
+        rows.iter().filter(|(k, _)| k.starts_with(prefix)).cloned().collect()
+    };
+    let ours_subjective = subjective_rows(chain, &[]);
+    let mut compared = 0;
+    for prefix in [
+        psio::to_key(&psibase::snapshot_prefix()),
+        psio::to_key(&psibase::consensus_change_prefix()),
+        psio::to_key(&psibase::block_data_prefix()),
+        psio::to_key(&psibase::log_truncate_key()),
+    ] {
+        let (a, b) = (table(&ours_subjective, &prefix), table(&cpp_subjective, &prefix));
+        assert!(!b.is_empty(), "g has no rows with prefix {}", hex(&prefix));
+        assert!(a == b, "node-local rows with prefix {} differ: {} against {}", hex(&prefix), a.len(), b.len());
+        compared += a.len();
+    }
+
+    // The block log and the proofs: what `create-snapshot` of g's
+    // directory wrote.
+    let logs = dump(&shared, dir.path(), &[BLOCK_LOG, BLOCK_PROOF]);
+    let headers = assert_rows_equal("g's snapshot", &logs, &g_file, BLOCK_LOG);
+    let proofs = assert_rows_equal("g's snapshot", &logs, &g_file, BLOCK_PROOF);
+
+    // What the node sent back, by type, against what g sent.
+    let by_type = |frames: &mut dyn Iterator<Item = &Vec<u8>>| {
+        let mut counts = std::collections::BTreeMap::new();
+        for frame in frames {
+            if let Ok(Frame::Native(message)) = psinode_net::decode_frame(frame) {
+                *counts.entry(message.name().to_string()).or_insert(0usize) += 1;
+            }
+        }
+        counts
+    };
+    let cpp_sent = by_type(&mut recording.from_receiver.iter());
+    let mut rust_sent = by_type(&mut harness.sent.iter().map(|(_, frame)| frame));
+    *rust_sent.entry("InitMessage".to_string()).or_default() += 1;
+    assert_eq!(rust_sent, cpp_sent, "the frames sent differ by type");
+    eprintln!(
+        "snapshot {} {} applied: {} headers, {} parts, {} rows; {service} service and {native} native rows equal to g's; {compared} node-local rows, {headers} block log rows and {proofs} proofs equal; sent {rust_sent:?}",
+        head.header.blockNum,
+        hex(&head.blockId),
+        stats.headers_received,
+        stats.parts_received,
+        stats.rows_received,
+    );
+
+    // After a restart the node is where the snapshot put it.
+    drop(harness);
+    drop(shared);
+    let (system_context, _shared) = open(dir.path(), OpenMode::ReadWrite);
+    let chain = ForkDb::new(system_context).unwrap();
+    assert_eq!(*chain.get_head_state().block_id(), head.blockId);
+    assert_eq!(chain.commit_index(), head.header.blockNum);
+    assert_eq!(chain.get_log_start(), head.header.blockNum);
+    assert_eq!(chain.get_last_snapshot_id().unwrap(), head.blockId);
+}
+
+/// The Rust node in the place of C++ node `e`: loaded from the snapshot
+/// file `e` was loaded from, it gets what `g` sent, and what it sends is
+/// what `e` sent: every header, every part and the verify message, byte
+/// for byte.
+#[test]
+fn the_sender_sends_the_frames_the_cpp_sender_sent() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let recording = recording(&corpus);
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    let path = corpus.join("cluster/c.light.snapshot");
+    let bytes = read_input("c.light.snapshot", std::fs::File::open(&path).unwrap()).unwrap();
+    load_bytes(&system_context, &bytes).unwrap();
+    let mut harness = Harness::new(ForkDb::new(system_context).unwrap());
+    harness.connect(0).unwrap();
+    for frame in &recording.from_receiver {
+        harness.recv_frame(0, frame).unwrap();
+    }
+    assert!(harness.disconnected.is_empty(), "{:?}", harness.node.stats.last_peer_error);
+    let ours: Vec<&Vec<u8>> = harness
+        .sent
+        .iter()
+        .map(|(_, frame)| frame)
+        .filter(|frame| is_snapshot_frame(frame))
+        .collect();
+    let theirs: Vec<&Vec<u8>> = recording.from_sender.iter().filter(|f| is_snapshot_frame(f)).collect();
+    assert_eq!(ours.len(), theirs.len(), "number of snapshot frames");
+    let mut bytes = 0;
+    for (i, (a, b)) in ours.iter().zip(&theirs).enumerate() {
+        assert!(
+            a == b,
+            "frame {i} differs: {} against {}",
+            psinode_net::message_to_string(a),
+            psinode_net::message_to_string(b)
+        );
+        bytes += a.len();
+    }
+    let stats = &harness.node.snapshot.stats;
+    assert_eq!(stats.snapshots_sent, 1);
+    assert!(matches!(
+        harness.node.peers[0].state,
+        psinode::blocknet::ConnectionState::Ready { .. }
+    ));
+    eprintln!(
+        "{} frames ({} headers, {} parts, 1 verify), {bytes} bytes: byte-identical to the C++ sender's",
+        ours.len(),
+        stats.headers_sent,
+        stats.parts_sent
+    );
+}
+
+/// A Rust node that got its state from a snapshot serves it to another
+/// Rust node (the propagation the C++ test `test_snapshot.py` ends with:
+/// "nodes can sync with a node that loaded a snapshot").
+#[test]
+fn a_node_that_received_a_snapshot_serves_it() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let recording = recording(&corpus);
+    let dir_a = tempfile::tempdir().unwrap();
+    let (mut a, shared_a) = new_node(dir_a.path());
+    a.connect(0).unwrap();
+    for frame in &recording.from_sender {
+        a.recv_frame(0, frame).unwrap();
+    }
+    assert_eq!(a.node.snapshot.stats.snapshots_applied, 1);
+
+    // b: a new node; peer 7 of a, whose peer 3 is a.
+    let dir_b = tempfile::tempdir().unwrap();
+    let (mut b, shared_b) = new_node(dir_b.path());
+    let (mut a_seen, mut b_seen) = (a.sent.len(), b.sent.len());
+    a.connect(7).unwrap();
+    b.connect(3).unwrap();
+    for _ in 0..1000 {
+        let to_b: Vec<Vec<u8>> = a.sent[a_seen..].iter().filter(|(p, _)| *p == 7).map(|(_, f)| f.clone()).collect();
+        a_seen = a.sent.len();
+        let to_a: Vec<Vec<u8>> = b.sent[b_seen..].iter().filter(|(p, _)| *p == 3).map(|(_, f)| f.clone()).collect();
+        b_seen = b.sent.len();
+        if to_a.is_empty() && to_b.is_empty() {
+            break;
+        }
+        for frame in to_b {
+            b.recv_frame(3, &frame).unwrap();
+        }
+        for frame in to_a {
+            a.recv_frame(7, &frame).unwrap();
+        }
+    }
+    assert!(a.disconnected.is_empty() && b.disconnected.is_empty());
+    assert_eq!(b.node.snapshot.stats.snapshots_applied, 1);
+    assert_eq!(
+        b.node.chain.get_head_state().block_id(),
+        a.node.chain.get_head_state().block_id()
+    );
+    let (state_a, state_b) = (
+        dump(&shared_a, dir_a.path(), &[SERVICE, NATIVE, BLOCK_LOG, BLOCK_PROOF]),
+        dump(&shared_b, dir_b.path(), &[SERVICE, NATIVE, BLOCK_LOG, BLOCK_PROOF]),
+    );
+    assert!(state_a == state_b, "the states differ");
+    assert!(subjective_rows(&a.node.chain, &[]) == subjective_rows(&b.node.chain, &[]));
+    eprintln!(
+        "served {} headers and {} parts; {} rows equal",
+        a.node.snapshot.stats.headers_sent,
+        a.node.snapshot.stats.parts_sent,
+        state_a.rows.len()
+    );
+}
+
+/// What a relay could do to the transfer, and what the node says. In
+/// every case the peer is disconnected and the node's chain is untouched.
+#[test]
+fn a_changed_transfer_is_refused() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let recording = recording(&corpus);
+    type Change = fn(&mut Vec<Message>);
+    let cases: Vec<(&str, Change, &str)> = vec![
+        (
+            "one bit of a row of a part",
+            |messages| {
+                for m in messages.iter_mut() {
+                    if let Message::SnapshotPart(p) = m {
+                        if p.rows.len() > 3 {
+                            let at = p.rows[2].value.len() - 1;
+                            p.rows[2].value[at] ^= 1;
+                            return;
+                        }
+                    }
+                }
+            },
+            "State checksum does not match",
+        ),
+        (
+            "a row removed from a part",
+            |messages| {
+                for m in messages.iter_mut() {
+                    if let Message::SnapshotPart(p) = m {
+                        if p.rows.len() > 3 {
+                            p.rows.remove(1);
+                            return;
+                        }
+                    }
+                }
+            },
+            "State checksum does not match",
+        ),
+        (
+            "a part withheld",
+            |messages| {
+                let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
+                messages.remove(at + 1);
+            },
+            "Incomplete snapshot",
+        ),
+        (
+            "a part sent twice",
+            |messages| {
+                let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
+                let copy = messages[at].clone();
+                messages.insert(at + 1, copy);
+            },
+            "Snapshot parts overlap",
+        ),
+        (
+            "a part of another database",
+            |messages| {
+                for m in messages.iter_mut() {
+                    if let Message::SnapshotPart(p) = m {
+                        p.db = DbId::BlockLog as u32;
+                        return;
+                    }
+                }
+            },
+            "Wrong database in snapshot",
+        ),
+        (
+            "a part of another snapshot",
+            |messages| {
+                let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
+                if let Message::SnapshotPart(p) = &mut messages[at + 2] {
+                    p.blockId[31] ^= 1;
+                }
+            },
+            "Unexpected snapshot blockId",
+        ),
+        (
+            "one bit of a signature of the snapshot",
+            |messages| {
+                for m in messages.iter_mut() {
+                    if let Message::SnapshotVerify(v) = m {
+                        v.signatures[0].rawData[5] ^= 1;
+                    }
+                }
+            },
+            "service 'verify-k1' aborted with message: signature invalid",
+        ),
+        (
+            "the signatures removed",
+            |messages| {
+                for m in messages.iter_mut() {
+                    if let Message::SnapshotVerify(v) = m {
+                        v.signatures.clear();
+                    }
+                }
+            },
+            "Not enough signatures on snapshot",
+        ),
+        (
+            "a signature by an account that is not a producer",
+            |messages| {
+                for m in messages.iter_mut() {
+                    if let Message::SnapshotVerify(v) = m {
+                        v.signatures[0].account = "mallory".parse().unwrap();
+                    }
+                }
+            },
+            "Not a producer mallory",
+        ),
+        (
+            "another checksum under the signatures",
+            |messages| {
+                for m in messages.iter_mut() {
+                    if let Message::SnapshotVerify(v) = m {
+                        v.hash.serviceRoot[0] ^= 1;
+                    }
+                }
+            },
+            "service 'verify-k1' aborted with message: signature invalid",
+        ),
+        (
+            "the header that announces the first producers withheld",
+            |messages| {
+                let at = messages.iter().position(|m| matches!(m, Message::BlockHeader(_))).unwrap();
+                messages.remove(at);
+            },
+            // The next header changes the verify services again, and its
+            // code is the difference to the services of the header that is
+            // missing (`BlockAuthState::next`).
+            "code must be provided when changing auth services",
+        ),
+        (
+            "the header that announces the last producers withheld",
+            |messages| {
+                let at = messages
+                    .iter()
+                    .rposition(|m| match m {
+                        Message::BlockHeader(h) => h
+                            .block
+                            .decode()
+                            .is_ok_and(|b: psibase::SignedBlock| b.block.header.newConsensus.is_some()),
+                        _ => false,
+                    })
+                    .unwrap();
+                messages.remove(at);
+            },
+            "consensus state does not match",
+        ),
+        (
+            "every header withheld",
+            |messages| messages.retain(|m| !matches!(m, Message::BlockHeader(_))),
+            "Not a producer",
+        ),
+        (
+            "one bit of a commit of the proof in the header that ends the change from BFT",
+            |messages| {
+                for m in messages.iter_mut() {
+                    if let Message::BlockHeader(h) = m {
+                        let mut block: psibase::SignedBlock = h.block.decode().unwrap();
+                        if let Some(aux) = &block.auxConsensusData {
+                            let mut confirm: psinode_net::BlockConfirm = psio::from_pssz(aux).unwrap();
+                            confirm.commits[0].signature[7] ^= 1;
+                            block.auxConsensusData = Some(psio::to_pssz(&confirm));
+                            h.block = psio::pssz::Nested::unchecked(psio::to_pssz(&block));
+                            return;
+                        }
+                    }
+                }
+                panic!("no header with a proof");
+            },
+            "service 'verify-k1' aborted with message: signature invalid",
+        ),
+    ];
+    for (name, change, reason) in cases {
+        let mut messages: Vec<Message> = recording
+            .from_sender
+            .iter()
+            .filter_map(|frame| match psinode_net::decode_frame(frame) {
+                Ok(Frame::Native(message)) => Some(message),
+                _ => None,
+            })
+            .collect();
+        let before = messages.clone();
+        change(&mut messages);
+        assert!(messages != before, "{name}: nothing changed");
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, shared) = new_node(dir.path());
+        harness.connect(0).unwrap();
+        for message in messages {
+            harness.recv(0, message).unwrap();
+        }
+        assert_eq!(harness.disconnected, vec![0], "{name}: the peer was not disconnected");
+        let error = harness.node.stats.last_peer_error.clone().unwrap_or_default();
+        assert!(error.contains(reason), "{name}: the reason was: {error}");
+        assert_eq!(harness.node.snapshot.stats.snapshots_applied, 0, "{name}");
+        let chain = &harness.node.chain;
+        assert_eq!(chain.get_head().blockNum, 1, "{name}: the head moved");
+        assert_eq!(chain.commit_index(), 1, "{name}");
+        assert_eq!(chain.get_log_start(), 0, "{name}");
+        assert!(harness.node.snapshot.loaders.is_empty() && harness.node.snapshot.validators.is_empty());
+        // The store's head is still the empty state; nothing of the
+        // snapshot is in it, also after a restart.
+        let state = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
+        assert!(state.rows.is_empty(), "{name}: {} rows reached the head state", state.rows.len());
+        drop(harness);
+        drop(shared);
+        let (system_context, _shared) = open(dir.path(), OpenMode::ReadWrite);
+        let chain = ForkDb::new(system_context).unwrap();
+        assert_eq!(chain.get_head().blockNum, 1, "{name}: after a restart");
+        assert_eq!(chain.get_last_snapshot_id().unwrap(), Checksum256::default(), "{name}");
+        eprintln!("{name}: refused: {error}");
+    }
+}
+
+/// One bit of the block signature of each header in turn. The light
+/// validator checks a header's signature only where the C++ does: on the
+/// header that ends a consensus change under CFT with producers
+/// (`cft::light_verify`). The other headers are taken as they come (what
+/// they announce is committed to by the `consensusState` of the header
+/// that ends the change); a changed signature there is stored in the block
+/// log. See NOTES.md, "In the C++".
+#[test]
+fn which_header_signatures_the_light_validator_checks() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let recording = recording(&corpus);
+    let original: Vec<Message> = recording
+        .from_sender
+        .iter()
+        .filter_map(|frame| match psinode_net::decode_frame(frame) {
+            Ok(Frame::Native(message)) => Some(message),
+            _ => None,
+        })
+        .collect();
+    let mut refused = Vec::new();
+    let mut accepted = Vec::new();
+    for (index, message) in original.iter().enumerate() {
+        let Message::BlockHeader(header) = message else { continue };
+        let mut block: psibase::SignedBlock = header.block.decode().unwrap();
+        if block.signature.is_empty() {
+            continue;
+        }
+        block.signature[3] ^= 1;
+        let mut messages = original.clone();
+        messages[index] = Message::BlockHeader(psinode_net::BlockHeaderMessage {
+            block: psio::pssz::Nested::unchecked(psio::to_pssz(&block)),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, _shared) = new_node(dir.path());
+        harness.connect(0).unwrap();
+        for message in messages {
+            harness.recv(0, message).unwrap();
+        }
+        let num = block.block.header.blockNum;
+        if harness.disconnected.is_empty() {
+            assert_eq!(harness.node.snapshot.stats.snapshots_applied, 1);
+            accepted.push(num);
+        } else {
+            let error = harness.node.stats.last_peer_error.clone().unwrap_or_default();
+            assert!(error.contains("signature invalid"), "block {num}: {error}");
+            assert_eq!(harness.node.chain.get_head().blockNum, 1);
+            refused.push(num);
+        }
+    }
+    eprintln!("a changed header signature is refused at blocks {refused:?} and not noticed at blocks {accepted:?}");
+    assert!(!refused.is_empty(), "no header signature is checked");
+}

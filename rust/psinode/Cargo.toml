@@ -37,6 +37,9 @@ psinode-net = { path = "../psinode-net" }
 tokio = { version = "1.49", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
 log = "0.4"
 rand = "0.9"
+# T26: a snapshot file may be gzip (`psibase create-snapshot --gzip`), and
+# load_snapshot.rs reads it. Already in the lock file (psinode-difftest).
+flate2 = "1.0"
 
 [dev-dependencies]
 # Reads the recordings and snapshot files of the C++ captures.

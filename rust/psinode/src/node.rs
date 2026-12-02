@@ -78,6 +78,9 @@ pub struct Node {
     pub bft: BftState,
 
     pub stats: Stats,
+
+    /// T26: what the snapshot states of the connections own (snapshot.rs).
+    pub snapshot: crate::snapshot::SnapshotStates,
 }
 
 /// C++ `ProducerSet::operator==` (defaulted): the algorithm, the producers
@@ -126,6 +129,7 @@ impl Node {
             cft: CftState::default(),
             bft: BftState::default(),
             stats: Stats::default(),
+            snapshot: Default::default(),
         };
         node.load_producers()?;
         Ok(node)

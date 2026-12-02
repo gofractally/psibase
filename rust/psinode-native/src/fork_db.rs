@@ -26,6 +26,16 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+// Snapshots (plan T26): `LightHeaderState`, `SnapshotLoader`,
+// `SnapshotSender` and the `ForkDb` members that use them. A child module
+// in a file of its own: it uses this class's private members.
+#[path = "fork_db_snapshot.rs"]
+mod snapshot;
+pub use snapshot::{
+    consensus_state_hash, KeyRange, KeyRanges, LightHeaderState, LightVerify, SnapshotLoader,
+    SnapshotPart, SnapshotSender,
+};
+
 /// C++ `getBlockNum(id)`: the number is the first four bytes of an id.
 pub fn get_block_num(id: &Checksum256) -> BlockNum {
     psibase::get_block_num(id)

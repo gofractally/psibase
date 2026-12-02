@@ -2547,6 +2547,7 @@ dependencies = [
 name = "psinode"
 version = "0.29.0"
 dependencies = [
+ "flate2",
  "log",
  "psibase",
  "psinode-difftest",

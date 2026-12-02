@@ -11,7 +11,9 @@
 //! |---|---|
 //! | [`node`] | `node.hpp`, the receive path of `routing_base.hpp`, the glue of `programs/psinode/main.cpp` |
 //! | [`shortest_path_routing`] | `shortest_path_routing.hpp` |
-//! | [`blocknet`] | `blocknet.hpp` (no production, no snapshot transfer) |
+//! | [`blocknet`] | `blocknet.hpp` (no production) |
+//! | [`load_snapshot`] | `programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp`: a snapshot file into a database |
+//! | [`snapshot`] | `blocknet.hpp`: the fast-forward and snapshot connection states; `light_verify` |
 //! | [`cft`] | `cft.hpp`, what a node that does not vote runs |
 //! | [`bft`] | `bft.hpp`, what a node that does not vote runs |
 //! | [`run`] | the event loop: the peer link, signals, the status endpoint |
@@ -23,9 +25,11 @@
 pub mod bft;
 pub mod blocknet;
 pub mod cft;
+pub mod load_snapshot;
 pub mod logger;
 pub mod node;
 pub mod options;
 pub mod run;
 pub mod shortest_path_routing;
+pub mod snapshot;
 pub mod status;

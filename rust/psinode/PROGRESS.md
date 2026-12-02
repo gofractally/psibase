@@ -75,3 +75,40 @@ Reruns with the fixed binary (in order): through, single, bad, cluster.
 
 Not done: a last full `single` run after the script was told to wait for
 the node behind `rs3` (run 3 is the record: 35 of 37, see above).
+
+# Snapshots (plan T26; branch `rust-node-snapshot`)
+
+Updated after each step. Order: file -> replay -> receive -> create -> serve.
+Scratch: `/tmp/psinode-rs-snap-*`. Build dir: `CARGO_TARGET_DIR=/tmp/psinode-rs-snap-build/target`.
+
+Plan of files (new modules; edits to existing files are listed at the end):
+
+* `../psinode-native/src/fork_db_snapshot.rs` (child module of `fork_db`,
+  so it reaches `ForkDb`'s private fields with a one-line `mod`):
+  `LightHeaderState`, `SnapshotLoader` (`KeyRanges`), `SnapshotSender`,
+  `ForkDb::{light_validate, push_light_header, get_next_light_header_num,
+  start_snapshot, add_to_snapshot, apply_snapshot, get_last_snapshot_id,
+  send_snapshot}`.
+* `src/snapshot.rs` (psinode): the four connection states and their
+  handlers (`blocknet.hpp:535-587`, `:1193-1386`), `light_verify` of cft/bft.
+* `src/load_snapshot.rs` + `src/bin/psinode-rs-load-snapshot.rs`: the port
+  of `programs/snapshot/load-snapshot.cpp` + `LightValidator.hpp` (native,
+  since `psitest` is not ported).
+
+| Step | State | Notes |
+|---|---|---|
+| reading (plan, C++ sources, existing Rust) | done | |
+| `fork_db_snapshot.rs` (native): LightHeaderState, SnapshotLoader, SnapshotSender, apply_snapshot, get_last_snapshot_id, get_next_light_header_num | written, compiles, 3 unit tests of `KeyRanges` | |
+| `snapshot.rs` (psinode): the 4 connection states, sender + receiver, light_verify | written | marked edits in blocknet.rs / node.rs / bft.rs / lib.rs |
+| `load_snapshot.rs` + `src/bin/psinode-rs-load-snapshot.rs` | written; loads `single/a.light.snapshot` of the capture (head 204) | new dep of psinode: flate2 (already in the lock file) |
+| offline tests `tests/snapshot.rs` (need `PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`) | **8 of 8 pass** (12 s) | file load x5 (4 load, `cluster/c.snapshot` refused exactly as the C++ tool refuses it), 14 corrupted files refused with db unchanged, replay of `relay-g-e.p2pcap` into the receiver (state = g's: 854 + 124 rows, 7 node-local rows, 7 block log rows, 2 proofs), the sender's 30 frames byte-identical to C++ `e`'s (35,066,785 bytes), Rust->Rust serve, 15 changed transfers refused, header signature check map |
+
+Found so far (details go to NOTES.md):
+* C++: `create-snapshot --blocks` of a chain that left BFT cannot be loaded into a new database by `load-snapshot` ("BFT requires auxConsensusData to prove irreversibility"): confirmed with the C++ tool on `cluster/c.snapshot`.
+* C++: a node that got its snapshot over p2p stores no block proof for a header with an empty signature; the producer does (empty value). So `create-snapshot` of such a node differs from the producer's by those rows (capture: `c.light.snapshot` 35,060,255 bytes, `g.light.snapshot` 35,060,223: two empty BlockProof rows).
+* C++: `KeyRanges::add` "merge both" then falls through to "merge left" and loses the right range's end.
+* C++: `apply_snapshot` "Producers must be in order": `prev` never advanced (as verifyMsig).
+* C++: light headers: only the header that ends a CFT change has its signature checked (block 20 of the capture); the others (block 43) are stored unverified.
+* C++: `LightValidator::stateHash` and `StateChecksum hash` in load-snapshot.cpp are uninitialized.
+
+Next: cargo test of all crates + clippy, commit; then `sync_live.py --phase snapshot` (file, receive, create, serve live).
