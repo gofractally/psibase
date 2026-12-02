@@ -26,13 +26,14 @@ const ORIGIN = "http://tokens2.psibase.localhost:8080";
 const vault = vi.hoisted(() => ({
     request: vi.fn(),
     noteLocked: vi.fn(),
+    noteMissing: vi.fn(),
     signIn: vi.fn(),
 }));
 vi.mock("./vault-client", () => ({
     vaultRequest: vault.request,
     vaultPage: (account: string) => `https://vault.psibase.localhost/#${account}`,
 }));
-vi.mock("./vault-locked", () => ({ noteVaultLocked: vault.noteLocked }));
+vi.mock("./vault-locked", () => ({ noteVaultLocked: vault.noteLocked, noteKeyMissing: vault.noteMissing }));
 vi.mock("./guest-session", async (original) => ({
     ...(await original<typeof import("./guest-session")>()),
     requestSignIn: vault.signIn,
@@ -687,10 +688,12 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(pushed).toEqual([]);
     });
 
-    it("no key for the account in this browser: the account must log in again", async () => {
+    it("no key for the account in this browser (none, or one from before its key was replaced elsewhere): the visitor is sent to log in to it with its passkey, as for a locked vault", async () => {
         const { supervisor, pushed, signatures } = signingSupervisor("alice");
         vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY) } });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^not-signed-in: no key for alice .* Log in again/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^needs-user: no key for alice .* Use your passkey to sign in to alice again/);
+        expect(vault.noteMissing).toHaveBeenCalledWith("alice");
+        expect(vault.signIn).toHaveBeenCalledTimes(1);
         expect(vault.noteLocked).not.toHaveBeenCalled();
         expect(signatures).toEqual([]);
         expect(pushed).toEqual([]);
@@ -867,7 +870,11 @@ describe("what is left when a call is over", () => {
                 replies.push(result);
             });
             let during: ReturnType<typeof left> | undefined;
-            vi.spyOn(supervisor as unknown as { call: (args: unknown) => unknown }, "call").mockImplementation(() => {
+            vi.spyOn(supervisor as unknown as { call: (args: { service: string; plugin: string }) => unknown }, "call").mockImplementation((args) => {
+                // The supervisor's own questions (who is signed in, the transaction's start and end) are answered;
+                // the page's call is the plugin under test.
+                if (args.service === "host" && args.plugin === "accounts") return "alice";
+                if (args.service !== "tokens2") return null;
                 during = left(supervisor);
                 return plugin(supervisor);
             });
@@ -890,7 +897,12 @@ describe("what is left when a call is over", () => {
         });
         // The vault refuses: locked, and no key.
         await run((s) => s.sign(DIGEST, PUBLIC_KEY), { ok: false, code: "locked", detail: { account: "alice" } });
+        vault.noteMissing.mockClear();
+        vault.signIn.mockClear();
         await run((s) => s.sign(DIGEST, PUBLIC_KEY), { ok: false, code: "no-key", detail: { publicKey: "" } });
+        // (An app's page that finds no key is sent to sign in, with a note of the account.)
+        expect(vault.noteMissing).toHaveBeenCalledWith("alice");
+        expect(vault.signIn).toHaveBeenCalled();
         // A prompt.
         await run((s) => s.requestPrompt());
     });

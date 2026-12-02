@@ -59,7 +59,7 @@ import {
     commitRoundWrites,
     endQueryRounds,
 } from "./plugin/plugin-host";
-import { noteVaultLocked } from "./vault-locked";
+import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
@@ -473,11 +473,27 @@ export class Supervisor implements AppInterface {
             requestSignIn();
             throw new Error(`${account || "The account"}'s vault is locked. Use your passkey to unlock it, then try again.`);
         }
-        throw new Error(
-            answer.code === "no-key"
-                ? `No key for this account is kept in this browser (${String(answer.detail?.publicKey ?? "").slice(0, 16)}…). Sign in again.`
-                : (answer.message ?? "The vault did not sign."),
-        );
+        if (answer.code === "no-key") {
+            // The vault keeps no key for the one the account has on the
+            // chain: none, or the one from before its signing key was
+            // replaced elsewhere. The account's passkey puts that right
+            // (logging in makes the vault take the present key), so an
+            // app's page is sent to the sign-in page as for a locked
+            // vault, with a note of which account (vault-locked.ts). Not
+            // when the sign-in page itself is the one calling: it sees
+            // this error and asks for the passkey there and then.
+            if (this.parentOrigination && this.parentOrigination.origin !== window.origin) {
+                const account = String(
+                    this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? "",
+                );
+                noteKeyMissing(account);
+                requestSignIn();
+            }
+            throw new Error(
+                `No key for this account is kept in this browser (${String(answer.detail?.publicKey ?? "").slice(0, 16)}…). Sign in again.`,
+            );
+        }
+        throw new Error(answer.message ?? "The vault did not sign.");
     }
 
     /** The vault's answers to what the call in progress has asked so far. */
@@ -940,10 +956,10 @@ export class Supervisor implements AppInterface {
     // was signed (as `lockedEntry` does for a legacy plugin's call, with
     // its rule for a transaction that has grown too old meanwhile). A
     // vault that does not sign ends it: locked, the visitor is sent to
-    // unlock it, as `sign` sends them (`needs-user`); with no key for the
-    // account in this browser, the account must log in again
-    // (`not-signed-in`). Why the checks still hold across rounds is
-    // written where the vault is asked.
+    // unlock it, as `sign` sends them; with no key for the account in this
+    // browser, to log in to it again with its passkey (`needs-user`, both).
+    // Why the checks still hold across rounds is written where the vault
+    // is asked.
     //
     // Resolves when `finish-tx` returns (the node has the transaction in a
     // block); rejects with the plugin's or the node's reason, as text with
@@ -1160,10 +1176,19 @@ export class Supervisor implements AppInterface {
                                     `needs-user: ${user}'s vault is locked. Use your passkey to unlock it, then try again.`,
                                 );
                             }
-                            if (answer.code === "no-key")
+                            if (answer.code === "no-key") {
+                                // As `sign` does: the vault keeps no key
+                                // the network takes for the account (none,
+                                // or one from before its key was replaced
+                                // elsewhere); the visitor is sent to log
+                                // in to it with its passkey, and comes
+                                // back to where they were.
+                                noteKeyMissing(user);
+                                requestSignIn();
                                 throw new Error(
-                                    `not-signed-in: no key for ${user} is kept in this browser. Log in again.`,
+                                    `needs-user: no key for ${user} is kept in this browser. Use your passkey to sign in to ${user} again, then try again.`,
                                 );
+                            }
                             throw new Error(`host: ${answer.message ?? "the vault did not sign"}`);
                         }
                         if (remade < MAX_REMADE && Date.now() - heldAt > STALE_SIGNATURE_MS) {

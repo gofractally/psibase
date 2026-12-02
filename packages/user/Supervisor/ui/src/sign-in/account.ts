@@ -329,7 +329,20 @@ export const runAccountStep = async (ctx: PageContext) => {
     const enter = async (name: string) => {
         notice();
         const entry = loadDevice().accounts.find((a) => a.name === name);
-        if (entry?.held === false) return ctx.go("manage", { account: name });
+        if (entry?.held === false) {
+            // This browser knows the account and has no key for it. If the
+            // account is in use, its keys were replaced on another device:
+            // the first screen says so and offers the account's passkey.
+            // Paused or frozen, the account's settings say what can be done.
+            const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token).catch(() => undefined);
+            if (record?.state === "normal") {
+                window.location.replace(
+                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, relogin: name, why: "replaced" })}`,
+                );
+                return;
+            }
+            return ctx.go("manage", { account: name });
+        }
         try {
             ctx.working("Signing you in", `as ${name}`);
             setCurrent(name);

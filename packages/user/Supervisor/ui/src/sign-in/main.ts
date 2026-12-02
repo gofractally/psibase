@@ -27,7 +27,7 @@ import {
 } from "./context";
 import { clearHostState } from "../host/storage-keys";
 import { dropHeld, holdRoot, takeHeldRoot } from "./held-root";
-import { takeVaultLocked } from "../vault-locked";
+import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import {
     type GuestSigner,
     type SignupEnv,
@@ -1064,6 +1064,24 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
                 return;
             }
             rememberChoice(destination.app, name);
+            if (query.get("again") === "1") {
+                // Sent here because something in the app needed the
+                // account's signature and the vault had no key for it. That
+                // was not sent, and the app's page cannot carry it on by
+                // itself (it is loaded anew): the visitor is told to do it
+                // again, as after a locked vault was unlocked.
+                const host = `${destination.app}.${rootName}`;
+                $("done-detail").textContent =
+                    `${name} is signed in on this browser again. What you were doing on ${host} was not sent, because this browser did not have ${name}'s present signing key. Go back and do it again: your passkey will not be asked for.`;
+                const back = $<HTMLButtonElement>("done-go");
+                back.textContent = `Back to ${host}`;
+                back.hidden = false;
+                show("done");
+                await new Promise<void>((resolve) => (back.onclick = () => resolve()));
+                back.hidden = true;
+                await goToDestination(session, false);
+                return;
+            }
             await goToDestination(session, true);
             return;
         }
@@ -1443,6 +1461,32 @@ const start = async () => {
             }
         }
     }
+    // A transaction in an app found that the vault keeps no key for the
+    // account (none, or the one from before its signing key was replaced
+    // on another device), and the app's page sent the visitor here
+    // (vault-locked.ts): the account is logged in to again with its
+    // passkey, which makes the vault take its present key, and the visitor
+    // is told that what they were doing was not sent. Once: if that was
+    // tried a moment ago and did not help, the page says what it can below.
+    if (query.has("refresh")) {
+        const missing = takeKeyMissing();
+        if (missing && ANY_NAME_RULE.test(missing)) {
+            const mark = `psibase.sign-in.key-again.${missing}`;
+            if (window.sessionStorage.getItem(mark)) {
+                window.sessionStorage.removeItem(mark);
+            } else {
+                window.location.replace(
+                    `${window.location.pathname}?${new URLSearchParams({
+                        app: query.get("app") ?? "",
+                        path: query.get("path") ?? "/",
+                        relogin: missing,
+                        again: "1",
+                    })}`,
+                );
+                return;
+            }
+        }
+    }
     // Back from the vault's page, where a passkey was made or used: the
     // log-in goes on from here, and what it needs is started at once.
     if (query.has("pk_state") && query.has("pk")) warmForLogIn();
@@ -1613,6 +1657,21 @@ const start = async () => {
 // Sent from the account step: this account's key is not in the
         // vault, and logging in to it with its passkey puts it there.
         const relogin = query.get("relogin");
+        if (relogin && ANY_NAME_RULE.test(relogin) && query.get("why") === "replaced") {
+            // The account's keys on the chain are no longer the ones this
+            // browser has (they were replaced on another device): said,
+            // with the account's name filled in and its passkey offered.
+            const kept = new URLSearchParams(window.location.search);
+            kept.delete("relogin");
+            kept.delete("why");
+            window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
+            renderWelcome();
+            startName.value = relogin;
+            onNameChange();
+            $("lede").textContent =
+                `The keys of ${relogin} were replaced on another device, so this browser can no longer sign as ${relogin}. Log in with ${relogin}'s passkey to use it here again.`;
+            return;
+        }
         if (relogin && ANY_NAME_RULE.test(relogin)) {
             const kept = new URLSearchParams(window.location.search);
             kept.delete("relogin");

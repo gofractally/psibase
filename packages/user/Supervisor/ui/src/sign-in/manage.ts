@@ -308,6 +308,22 @@ export const runManageStep = async (ctx: PageContext) => {
                 row("State", stateText(record)),
                 row("Signing key", `number ${record.active.seq}`),
             );
+            // This browser knows the account and has no key for it, though
+            // the account is in use: its keys were replaced on another
+            // device. Said, with the way to put it right.
+            if (loadDevice().accounts.find((a) => a.name === name)?.held === false && record.state === "normal") {
+                facts.append(
+                    el("p", {
+                        class: "si-hint",
+                        text: `The keys of ${name} were replaced on another device, so this browser can no longer sign as ${name}.`,
+                    }),
+                    linkButton(`Log in to ${name} with its passkey`, () =>
+                        window.location.assign(
+                            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, relogin: name, why: "replaced" })}`,
+                        ),
+                    ),
+                );
+            }
             // This signing key was sealed for a terminal from this browser
             // (on the vault's page, Vault cli-login/page.ts; noted above
             // from what the vault says). Whether it arrived this browser cannot
