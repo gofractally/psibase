@@ -786,6 +786,37 @@ impl EventsHandler for View {
     async fn book_changed(&self, market: u64) -> Result<()> {
         self.market_changed(market).await
     }
+
+    async fn executed(&self, market: u64) -> Result<()> {
+        // Something executed in the open market: its executions and its
+        // bars are asked for again (the plugin reads them at that block).
+        if with(|d| d.market.as_ref().map(|m| m.id) == Some(market) && d.tab != Tab::Markets) {
+            let read = async {
+                load_trades().await?;
+                load_bars().await
+            };
+            if let Err(error) = read.await {
+                say(Err(error));
+            }
+            redraw();
+        }
+        Ok(())
+    }
+
+    async fn positions_changed(&self) -> Result<()> {
+        if with(|d| d.tab == Tab::Mine) {
+            if let Err(error) = load_mine(false).await {
+                say(Err(error));
+            }
+            redraw();
+        }
+        Ok(())
+    }
+
+    async fn funds_changed(&self, _token: u32) -> Result<()> {
+        // No screen shows a trading balance yet.
+        Ok(())
+    }
 }
 
 psibase_client_plugin::export! {
