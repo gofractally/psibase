@@ -948,6 +948,11 @@ async fn build(
 }
 
 async fn build_plugins(args: &Args, packages: &[&Package]) -> Result<Vec<ArtifactFile>, Error> {
+    // A package with no plugin builds none. (With no `-p` at all, cargo
+    // would build every component of the workspace.)
+    if packages.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut command = tokio::process::Command::new(get_cargo());
     command
         .arg("component")
