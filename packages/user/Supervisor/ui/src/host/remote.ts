@@ -25,11 +25,16 @@ export type ToHost =
     | { t: "detach"; ch: string }
     | { t: "call"; ch: string; id: number; method: string; args: string }
     | { t: "submitted"; n: number; ok: true; id: string }
-    | { t: "submitted"; n: number; ok: false; error: string };
+    | { t: "submitted"; n: number; ok: false; error: string }
+    /** The user's token, read again from the key store (the answer to `renew`). */
+    | { t: "token"; token: string | undefined };
 
 export type FromHost =
     | { t: "payload"; ch: string; payload: Payload }
-    | { t: "submit"; n: number; request: SubmitRequest }
+    /** `ch`: the page of this frame the transaction is for. */
+    | { t: "submit"; n: number; ch: string; request: Omit<SubmitRequest, "channel"> }
+    /** The node no longer takes the token: read it again and say it (`token`). */
+    | { t: "renew" }
     | { t: "refused"; reason: string };
 
 /** Either end's port: a MessagePort, or anything that carries these messages. */
@@ -49,25 +54,51 @@ type Connected = { port: Port<ToHost, FromHost>; channels: Map<string, Channel> 
  * `make` is given who it is for and how to have a transaction signed.
  */
 export const serveHost = (
-    make: (hello: Extract<ToHost, { t: "hello" }>, submit: (request: SubmitRequest) => Promise<{ id: string }>) => Promise<ClientHost>,
+    make: (
+        hello: Extract<ToHost, { t: "hello" }>,
+        services: {
+            /** The user's token as it is now. */
+            token(): string | undefined;
+            submit(request: SubmitRequest): Promise<{ id: string }>;
+            /** The node refused the token: the frames are asked for it again. */
+            refused(): void;
+        },
+    ) => Promise<ClientHost>,
     whenGone: (lock: string, run: () => void) => void,
+    now: () => number = Date.now,
 ) => {
     let host: Promise<ClientHost> | undefined;
     let user: string | undefined;
     let chain: string | undefined;
+    let token: string | undefined;
+    let askedAt = -Infinity;
     const frames = new Set<Connected>();
     let lastSubmit = 0;
     const waiting = new Map<number, { resolve(v: { id: string }): void; reject(e: Error): void; frame: Connected }>();
 
-    // The frame that signs: one with a page of the app whose view started it.
+    // The frame that signs is the one that owns the page the host found to
+    // have asked (`request.channel`): never another frame, though it may
+    // have a page of the same app. If that frame is gone, nobody signs.
     const submit = (request: SubmitRequest) =>
         new Promise<{ id: string }>((resolve, reject) => {
-            const frame = [...frames].find((f) => [...f.channels.values()].some((c) => c.app === request.origin));
-            if (!frame) return reject(new Error(failure("host", `no page of ${request.origin} is open to sign this`)));
+            let found: { frame: Connected; ch: string } | undefined;
+            for (const frame of frames)
+                for (const [ch, channel] of frame.channels) if (channel === request.channel) found = { frame, ch };
+            if (!found) return reject(new Error(failure("host", `the page of ${request.origin} that asked for this is gone`)));
             const n = ++lastSubmit;
-            waiting.set(n, { resolve, reject, frame });
-            frame.port.post({ t: "submit", n, request });
+            waiting.set(n, { resolve, reject, frame: found.frame });
+            const { channel: _page, ...rest } = request;
+            void _page;
+            found.frame.port.post({ t: "submit", n, ch: found.ch, request: rest });
         });
+
+    const refused = () => {
+        // Asked of every frame, at most once in a while: each reads the
+        // key store again and says what it holds now.
+        if (now() - askedAt < 5000) return;
+        askedAt = now();
+        for (const frame of frames) frame.port.post({ t: "renew" });
+    };
 
     const gone = (frame: Connected) => {
         if (!frames.delete(frame)) return;
@@ -89,15 +120,24 @@ export const serveHost = (
                     return port.post({ t: "refused", reason: "this host is another account's" });
                 user = message.user;
                 chain = message.chain;
+                // Any frame's token is this user's; the newest is used.
+                token = message.token ?? token;
                 greeted = true;
                 frames.add(frame);
                 whenGone(message.lock, () => gone(frame));
-                host ??= make(message, submit);
+                host ??= make(message, { token: () => token, submit, refused });
                 // A host that could not be made is made again at the next hello.
                 host.catch(() => (host = undefined));
                 return;
             }
             if (!greeted || !host) return;
+            if (message.t === "token") {
+                if (message.token && message.token !== token) {
+                    token = message.token;
+                    void host.then((h) => h.renewed());
+                }
+                return;
+            }
             if (message.t === "submitted") {
                 const asked = waiting.get(message.n);
                 if (!asked || asked.frame !== frame) return;
@@ -147,7 +187,10 @@ export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "end">;
 export const remoteHost = (
     port: Port<FromHost, ToHost>,
     hello: Extract<ToHost, { t: "hello" }>,
+    /** Has a transaction signed here, for `channel`: a page of this frame. */
     sign: (request: SubmitRequest) => Promise<{ id: string }>,
+    /** The user's token, read again from the key store. */
+    renew: () => Promise<string | undefined>,
     refused: (reason: string) => void,
 ): HostLike => {
     const channels = new Map<string, Channel>();
@@ -156,11 +199,25 @@ export const remoteHost = (
     port.onMessage((message) => {
         if (message.t === "payload") channels.get(message.ch)?.send(message.payload);
         else if (message.t === "refused") refused(message.reason);
-        else if (message.t === "submit")
-            sign(message.request).then(
-                ({ id }) => port.post({ t: "submitted", n: message.n, ok: true, id }),
-                (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
+        else if (message.t === "renew")
+            renew().then(
+                (token) => port.post({ t: "token", token }),
+                () => undefined,
             );
+        else if (message.t === "submit") {
+            const answer = (work: Promise<{ id: string }>) =>
+                work.then(
+                    ({ id }) => port.post({ t: "submitted", n: message.n, ok: true, id }),
+                    (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
+                );
+            // Signed only for a page this frame still has.
+            const channel = channels.get(message.ch);
+            answer(
+                channel
+                    ? sign({ ...message.request, channel })
+                    : Promise.reject(new Error(failure("host", "the page that asked for this is gone"))),
+            );
+        }
     });
     port.post(hello);
     return {

@@ -84,6 +84,10 @@ export const createClientPluginHost = (legacy: Legacy) => {
     /** Has a client plugin's transaction signed by the key store, for the page at `origin`. */
     const sign = (origin: string, user: string) => async (request: SubmitRequest) => {
         if (!user) throw new Error(failure("not-signed-in", "sign in to do this"));
+        // The page the host found to have asked must be a page of THIS
+        // frame, which has one page: the one at `origin`.
+        if (![...pages.values()].some((p) => p.channel === request.channel && p.origin === origin))
+            throw new Error(failure("host", "the page that asked for this is not this frame's"));
         if (request.confirm)
             // What crosses apps is confirmed by the user on the
             // supervisor's own surface, which this host does not have
@@ -108,7 +112,7 @@ export const createClientPluginHost = (legacy: Legacy) => {
         new ClientHost(
             await makeDeps({
                 user: identity.user,
-                token: identity.token,
+                token: () => identity.token,
                 chain: await chainIdPromise,
                 session: Date.now(),
                 sibling: (app, path) => siblingUrl(null, app, path),
@@ -142,6 +146,13 @@ export const createClientPluginHost = (legacy: Legacy) => {
                 lock,
             },
             sign(origin, identity.user),
+            // The node refused the token the host holds: what the key store
+            // has for this page's app now, if it is still the same account.
+            async () => {
+                const app = serviceFromOrigin(origin);
+                const now = app ? await identityOf(app, origin) : undefined;
+                return now && now.user === identity.user ? now.token : undefined;
+            },
             (reason) => console.error(`client host: the shared host refused this frame: ${reason}`),
         );
     };

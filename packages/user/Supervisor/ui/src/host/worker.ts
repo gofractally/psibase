@@ -9,16 +9,17 @@ import { APP_PLACEHOLDER, type FromHost, type ToHost, serveHost } from "./remote
 declare const self: SharedWorkerGlobalScope;
 
 const connect = serveHost(
-    async (hello, submit) =>
+    async (hello, services) =>
         new ClientHost(
             await makeDeps({
                 user: hello.user,
-                token: hello.token,
+                token: services.token,
                 chain: hello.chain,
                 // Told apart from every host a page may have talked to before.
                 session: Date.now(),
                 sibling: (app, path) => hello.siblingTemplate.replace(APP_PLACEHOLDER, app).replace(/\/$/, "") + path,
-                submit,
+                submit: services.submit,
+                refused: services.refused,
                 log: (line) => console.debug(`client host (worker): ${line}`),
             }),
         ),

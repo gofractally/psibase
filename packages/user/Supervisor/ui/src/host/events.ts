@@ -46,8 +46,8 @@ export type EventSocketDeps = {
     accountNumber: (name: string) => bigint;
     /** A new connection to the node's event service. */
     connect: () => SocketLike;
-    /** The user's token; none: the socket reads as nobody. */
-    token: string | undefined;
+    /** The user's token as it is now; none: the socket reads as nobody. */
+    token(): string | undefined;
     setTimeout: (run: () => void, ms: number) => unknown;
     random?: () => number;
 };
@@ -156,7 +156,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             // Who everything after is read as, and the node's block event.
             mine.send(
                 deps.codec.pack({
-                    token: deps.token ?? "",
+                    token: deps.token() ?? "",
                     subscribe: [{ service: transact, mask: BLOCK_EVENT_BIT, kinds: KIND_UI }],
                 }),
             );
@@ -207,6 +207,18 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 started = true;
                 connect();
             }
+        },
+        /** Drops the connection and makes it again (a new token): what was subscribed ends as lost. */
+        reconnect(why: string) {
+            const mine = socket;
+            if (!mine || stopped) return;
+            mine.onclose = null;
+            try {
+                mine.close();
+            } catch {
+                /* already gone */
+            }
+            lost(failure("lost", why), false);
         },
         stop() {
             stopped = true;

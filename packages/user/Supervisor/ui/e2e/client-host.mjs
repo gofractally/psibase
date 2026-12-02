@@ -13,7 +13,8 @@
 //   node client-host.mjs [port] [name]
 //
 // Every step asserts what it says and prints PASS or FAIL.
-import { createRequire } from "node:module";
+import fs from "node:fs";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -24,6 +25,7 @@ const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math
 const port = process.argv[2] ?? "8573";
 const A = process.argv[3] ?? `host${rand()}`;
 const root = `psibase.localhost:${port}`;
+const here = path.dirname(new URL(import.meta.url).pathname);
 const exe =
     process.env.CHROME ??
     path.join(
@@ -218,29 +220,49 @@ await step("a second tab of the same user is served by the SAME host: one sessio
     return `session ${mine.session}`;
 });
 
-await step("the host's tables can be deleted while a tab's host holds them open: the deletion completes at once, and the host goes on", async () => {
-    // What `clearHostState()` does last (src/host/storage-keys.ts), from a
-    // second tab's supervisor frame, while this tab's host has the database
-    // open. A host that did not close its connection when told would block it.
+await step("clearHostState(), as sign-out will call it, while a tab's host holds the tables open: it resolves at once with the database gone, and the host goes on", async () => {
+    // The function itself (src/host/storage-keys.ts, which imports nothing),
+    // run in a page of the supervisor's origin in a second tab. A host that
+    // did not close its connection when told would hold the deletion up.
+    const source = fs.readFileSync(path.join(here, "../src/host/storage-keys.ts"), "utf8");
+    const script = `${stripTypeScriptTypes(source)}\nwindow.clearHostState = clearHostState; window.ready = true;`;
+    await context.route(`https://supervisor.${root}/__clear-host-state.html`, (route) =>
+        route.fulfill({ status: 200, contentType: "text/html", body: '<!doctype html><script type="module" src="/__clear-host-state.js"></script>' }),
+    );
+    await context.route(`https://supervisor.${root}/__clear-host-state.js`, (route) =>
+        route.fulfill({ status: 200, contentType: "text/javascript", body: script }),
+    );
+    // The plugin keeps a row on the device first, so there is something to remove.
+    await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
     const other = await context.newPage();
-    await other.goto(`https://supervisor.${root}/password-field-test.html`);
-    const took = await other.evaluate(
+    await other.goto(`https://supervisor.${root}/__clear-host-state.html`);
+    await other.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
+    const rowsBefore = await other.evaluate(
         () =>
             new Promise((resolve) => {
-                const began = performance.now();
-                const request = indexedDB.deleteDatabase("psibase-client-plugin-tables");
-                request.onsuccess = () => resolve(Math.round(performance.now() - began));
-                request.onerror = () => resolve(-1);
-                setTimeout(() => resolve(-2), 5000);
+                const open = indexedDB.open("psibase-client-plugin-tables", 1);
+                open.onupgradeneeded = () => open.result.createObjectStore("rows");
+                open.onsuccess = () => {
+                    const count = open.result.transaction("rows").objectStore("rows").count();
+                    count.onsuccess = () => (open.result.close(), resolve(count.result));
+                };
             }),
     );
+    expect(rowsBefore > 0, "the plugin kept nothing on the device, so the step proves nothing");
+    const took = await other.evaluate(async () => {
+        const began = performance.now();
+        await window.clearHostState();
+        return Math.round(performance.now() - began);
+    });
+    const left = await other.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
     await other.close();
-    expect(took >= 0, took === -2 ? "the deletion was still blocked after 5 s" : "the deletion failed");
-    // The plugin's persistent tables are read and written again afterwards.
+    expect(took < 1500, `it took ${took} ms: the deletion was held up`);
+    expect(!left.includes("psibase-client-plugin-tables"), "the database is still there");
+    // The plugin's persistent tables are written and read again afterwards.
     await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     expect(got.edges.length > 0, "the plugin no longer answers");
-    return `deleted in ${took} ms`;
+    return `${rowsBefore} row(s) removed, database deleted, in ${took} ms`;
 });
 
 await step("a page of another app reaches that app's plugin, not tokens2's", async () => {

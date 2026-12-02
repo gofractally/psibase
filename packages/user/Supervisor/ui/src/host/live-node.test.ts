@@ -29,7 +29,7 @@ describe.skipIf(!live)("the host against a node", () => {
         const host = new ClientHost({
             user,
             chain,
-            token,
+            token: () => token,
             session: 1,
             broker: await WebAssembly.compile(readFileSync(`${dir}/supervisor.wasm`)),
             loadPlugin: async (app) => {

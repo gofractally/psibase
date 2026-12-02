@@ -55,9 +55,15 @@ export type SubmitRequest = {
     actions: TxAction[];
     /** The user is asked first (the broker's decision). */
     confirm: boolean;
-    /** The plugin that submits, and the app whose view started it. */
+    /** The plugin that submits, and the app whose view started it (the broker's word). */
     app: string;
     origin: string;
+    /**
+     * The page whose call this transaction answers, as THE HOST knows it
+     * (not the broker): the one channel of `origin`'s app with a call open.
+     * Whoever signs, signs for this page and for no other.
+     */
+    channel: Channel;
 };
 
 export type HostDeps = {
@@ -65,7 +71,8 @@ export type HostDeps = {
     user: string;
     /** The chain's id, hex. */
     chain: string;
-    token: string | undefined;
+    /** The user's token as it is now (it is replaced when the node refuses it). */
+    token(): string | undefined;
     /** Numbers this host among those a page may have talked to. */
     session: number;
     broker: WebAssembly.Module;
@@ -95,6 +102,19 @@ export const fromHex = (hex: string) => {
     const out = new Uint8Array(hex.length >> 1);
     for (let i = 0; i < out.length; ++i) out[i] = parseInt(hex.substr(i * 2, 2), 16);
     return out;
+};
+
+/**
+ * The ONE page of `origin`'s app that has a call open, among the channels
+ * of the calls that are open; or why there is none (a sentence). This is
+ * what the host knows of who asked, without the broker's word.
+ */
+export const pageThatAsked = (open: Channel[], origin: string): Channel | string => {
+    const asking = new Set(open.filter((c) => c.app === origin));
+    if (asking.size === 1) return [...asking][0];
+    return asking.size
+        ? `more than one page of ${origin} has a call open: which one asked for this transaction is not known`
+        : `no page of ${origin} asked for this transaction`;
 };
 
 type Sub = { call: number; app: string; answered: number | undefined; head: boolean };
@@ -163,6 +183,14 @@ export class ClientHost {
             },
             (e) => fail("unavailable", String((e as Error)?.message ?? e)),
         );
+    }
+
+    /**
+     * The token was replaced: the socket is made again as who the new token
+     * says. Every subscription ends as `lost` and its plugin asks again.
+     */
+    renewed() {
+        this.socket?.reconnect("the sign-in was renewed");
     }
 
     /** The host is over (another account): what was open is answered so. */
@@ -318,20 +346,28 @@ export class ClientHost {
                     }
                 return;
             }
-            case "submit":
-                return void settle(
-                    this.deps.submit({
-                        // The broker's own record: its bytes are hex text or a list of numbers.
-                        actions: (args.actions as { service: string; method: string; data: string | number[] }[]).map((a) => ({
-                            service: a.service,
-                            method: a.method,
-                            data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
-                        })),
-                        confirm: call.confirm,
-                        app: call.app,
-                        origin: call.origin,
-                    }),
-                );
+            case "submit": {
+                // WHICH PAGE asked is established here, without the broker:
+                // a transaction is signed only for a page that has a call
+                // of its own open, and that page's app must be the app the
+                // broker says started it. A transaction that no page's
+                // open call accounts for (one a plugin starts from an event
+                // or a timer) is refused; so is one that two pages of the
+                // app could each have started, since the broker does not
+                // yet say which call a host call belongs to.
+                const channel = pageThatAsked([...this.open.values()].map((o) => o.channel), call.origin);
+                if (typeof channel === "string") return this.fail(id, failure("host", channel));
+                // The broker's own record: its bytes are hex text or a list of numbers.
+                const actions = (args.actions as { service: string; method: string; data: string | number[] }[]).map((a) => ({
+                    service: a.service,
+                    method: a.method,
+                    data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
+                }));
+                const foreign = actions.find((a) => a.service !== channel.app);
+                if (foreign && !call.confirm)
+                    return this.fail(id, failure("host", `an action of ${foreign.service} is not signed for a page of ${channel.app} unasked`));
+                return void settle(this.deps.submit({ actions, confirm: call.confirm, app: call.app, origin: call.origin, channel }));
+            }
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
             case "table_get":

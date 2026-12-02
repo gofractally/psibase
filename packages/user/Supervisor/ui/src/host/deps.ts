@@ -12,7 +12,8 @@ import { compileResponse } from "./wasm-module";
 
 export type Environment = {
     user: string;
-    token: string | undefined;
+    /** The user's token as it is now. */
+    token(): string | undefined;
     /** The chain's id, hex. */
     chain: string;
     session: number;
@@ -28,7 +29,7 @@ export type Environment = {
 let broker: Promise<WebAssembly.Module> | undefined;
 
 export const makeDeps = async (env: Environment): Promise<HostDeps> => {
-    const { user, token, chain } = env;
+    const { user, chain } = env;
     const module = await (broker ??= compileResponse(fetch(env.sibling("supervisor", "/supervisor.wasm"))));
     // A load that failed is tried again by the next host.
     broker.catch(() => (broker = undefined));
@@ -38,23 +39,26 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     } catch {
         tables = createTableStore(user, memoryBackend());
     }
-    const authorized: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    const authorized = (): Record<string, string> => {
+        const token = env.token();
+        return token ? { Authorization: `Bearer ${token}` } : {};
+    };
     return {
         user,
         chain,
-        token,
+        token: env.token,
         session: env.session,
         broker: module,
         loadPlugin: async (app) => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
-            const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized });
+            const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
             return res.ok ? res : undefined;
         },
         query: async (app, contentType, body) => {
             const res = await fetch(env.sibling(app, "/graphql"), {
                 method: "POST",
-                headers: { "Content-Type": contentType, ...authorized },
+                headers: { "Content-Type": contentType, ...authorized() },
                 body: body as BodyInit,
             });
             if (res.status === 401 || res.status === 403) {
