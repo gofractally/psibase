@@ -279,10 +279,42 @@ namespace SystemService
          };
       }
 
-      bool shouldCache(const HttpRequest& request, const std::string& etag)
+      // The header's form of a content's version: an entity tag is quoted.
+      std::string entityTag(const std::string& version)
+      {
+         return "\"" + version + "\"";
+      }
+
+      // Whether If-None-Match names this version: `*`, or a list in which
+      // one tag is it. A weak tag counts (the comparison for If-None-Match
+      // is the weak one), and so does the bare value, which is what this
+      // service sent before it quoted its tags. (gofractally/psibase#2361)
+      bool shouldCache(const HttpRequest& request, const std::string& version)
       {
          auto ifNoneMatch = get_header_value(request, "If-None-Match");
-         return ifNoneMatch && *ifNoneMatch == etag;
+         if (!ifNoneMatch)
+            return false;
+         std::string_view rest = *ifNoneMatch;
+         while (true)
+         {
+            auto             comma = rest.find(',');
+            std::string_view tag   = rest.substr(0, comma);
+            while (!tag.empty() && (tag.front() == ' ' || tag.front() == '\t'))
+               tag.remove_prefix(1);
+            while (!tag.empty() && (tag.back() == ' ' || tag.back() == '\t'))
+               tag.remove_suffix(1);
+            if (tag == "*")
+               return true;
+            if (tag.starts_with("W/"))
+               tag.remove_prefix(2);
+            if (tag.size() >= 2 && tag.front() == '"' && tag.back() == '"')
+               tag = tag.substr(1, tag.size() - 2);
+            if (tag == version)
+               return true;
+            if (comma == std::string_view::npos)
+               return false;
+            rest.remove_prefix(comma + 1);
+         }
       }
 
       struct VersionQuery
@@ -588,7 +620,8 @@ namespace SystemService
                // Chrome bug - Devtools still shows 200 status code sometimes
                return HttpReply{
                    .status  = HttpStatus::notModified,
-                   .headers = {{"ETag", etag},
+                   .headers = {{"ETag", entityTag(etag)},
+                               {"Vary", "Accept-Encoding"},
                                {"Content-Security-Policy", cspHeader},
                                {"Cache-Control", cacheControl},
                                {"Access-Control-Allow-Origin", "*"},
@@ -607,13 +640,17 @@ namespace SystemService
                                 {"Access-Control-Allow-Headers", "*"}},
             };
 
+            // The body, its encoding or a refusal depends on what encodings
+            // the request takes; a page served in place of a missing file
+            // also depends on what the request accepts.
             if (notFound)
             {
-               reply.headers.push_back({"Vary", "Accept"});
+               reply.headers.push_back({"Vary", "Accept, Accept-Encoding"});
             }
             else
             {
-               reply.headers.push_back({"ETag", etag});
+               reply.headers.push_back({"Vary", "Accept-Encoding"});
+               reply.headers.push_back({"ETag", entityTag(etag)});
                // Readable by a page of another origin, so that whoever
                // keeps a copy of the file (the supervisor keeps plugins)
                // knows which version the bytes it was given are.
