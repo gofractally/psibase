@@ -63,9 +63,9 @@ jobs:
             $ubuntu-${{ matrix.ubuntu-version }}-caches-
       - name: Build
         env:
-          BUILDER_IMAGE_2204: a6d8868fe80fb0935858f542f9f8f86124dae3e1
-          BUILDER_IMAGE_2404: a6d8868fe80fb0935858f542f9f8f86124dae3e1
-          BUILDER_IMAGE_2604: a6d8868fe80fb0935858f542f9f8f86124dae3e1
+          BUILDER_IMAGE_2204: aba8a0cfb24239de4e891c27b5e606f7a9a2bdc8
+          BUILDER_IMAGE_2404: aba8a0cfb24239de4e891c27b5e606f7a9a2bdc8
+          BUILDER_IMAGE_2604: aba8a0cfb24239de4e891c27b5e606f7a9a2bdc8
         run: |
           BUILDER_IMAGE="ghcr.io/${{ github.repository_owner }}/psibase-builder-ubuntu-${{ matrix.ubuntu-version }}:$BUILDER_IMAGE_${{ matrix.ubuntu-version }}"
           echo $BUILDER_IMAGE
