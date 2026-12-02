@@ -1,7 +1,9 @@
 #!/bin/bash
-# Puts on a RUNNING test chain what the page test needs and the packages do
-# not carry yet: the Supervisor's built pages (with the host-only frame and
-# supervisor.wasm), common-lib, the exchange's client plugin (and its
+# NOT NEEDED on a chain whose packages are head's and whose Exchange package
+# was built by CMake (or by CMake's commands): those carry all of this.
+# For a chain booted from OLDER packages it puts, on the RUNNING chain, what
+# the page test needs: the Supervisor's built pages (with the host-only frame
+# and supervisor.wasm), common-lib, the exchange's client plugin (and its
 # terminal view) and the wallet's client plugin; and the exchange's page as
 # built in this tree (ui/dist), over the one the installed package has.
 # An app's account needs fuel to store files.
