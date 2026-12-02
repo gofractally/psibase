@@ -20,6 +20,7 @@ Sites = "0.29.0"
 
 [dependencies]
 psibase.workspace = true
+psio.workspace = true
 psibase_service.workspace = true
 psibase-rust-workspace-hack.workspace = true
 serde.workspace = true
