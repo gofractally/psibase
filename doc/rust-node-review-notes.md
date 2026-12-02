@@ -39,11 +39,26 @@ consensus rule as the network runs it, or needs your decision.
    entry**, and **a condition in `bft.hpp` `set_producers`** that resets the
    second view vector when the producer sets are equal looks inverted. Both
    are from reading (the plan, section 7); neither was run.
-6. Small: `create-snapshot` leaves a partial file when it fails;
+6. **A second change of verify services while the first is pending looks
+   like it would reject the producer's own block** (`ForkDb.hpp:583-584`
+   takes the current producers' auth state as the base where
+   `initAuthState`, `:404-407`, takes the pending one's). From reading; not
+   run. And `kvOpen`'s "database access disabled during proof verification"
+   cannot be reached. (`rust/psinode-native/NOTES.md`, "In the C++".)
+7. Small: `create-snapshot` leaves a partial file when it fails;
    `push_transaction?wait_for=applied` returns before the next push sees the
    effect; `psibase install` with no package source exits 0.
 
 ## Decisions made without you (please check)
+
+- **There is a node workspace, and its root is `rust/psinode-vm`.**
+  `psinode-native` moved into it (it needs the node's wasmtime) and the
+  replay tool is a new crate in it, `rust/psinode-replay`, not part of
+  `psinode-difftest` as the plan says (that crate has to stay in `rust/`).
+  The crates without wasmtime stay members of `rust/` and are used from the
+  node workspace as path dependencies. The node workspace's lock file has
+  `rust/psibase`'s dependency tree at newer versions than `rust/Cargo.lock`
+  (resolved offline); unifying the two is yours to decide.
 
 - **The node work is on branch `rust-node`**, not on `bytemaster/head`: the
   new crates change the Rust workspace other sessions build from. It is
@@ -87,6 +102,7 @@ consensus rule as the network runs it, or needs your decision.
 | T01 protocol types, T02 hashing | done | blocks, rows and ids equal a C++ chain's |
 | T05 peer message codec | done | 2,768 captured frames re-encode identically |
 | T04 wasmtime engine, T07 admission | done | 444 cases agree with the C++ reference; admission agrees on about 290,000 inputs |
-| T03 storage, T08 database layer | in progress | |
+| T03 storage, T08 database layer | done | `rust/psinode-storage/NOTES.md` |
 | T15 peer link | in progress | |
-| T09 onward | not started | |
+| T09 native functions, T10 contexts, T11 block context, T12 auth and verify, T13 replay (milestone M0) | done | four C++ chains (383 blocks) replay to the C++ state: 291 signed state checksums, 8,200 rows, 173 transaction traces, 114 native-function cases equal; `rust/psinode-native/NOTES.md` |
+| T14 onward | not started | |

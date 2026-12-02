@@ -1141,6 +1141,44 @@ impl Drop for Session<'_> {
     }
 }
 
+/// A [`Session`] that keeps its database alive instead of borrowing it: for
+/// an owner that holds both in one object, as the C++ `BlockContext` holds
+/// `db` and `session` (execution task). Same rules as [`Session`].
+#[must_use = "a session that is dropped is aborted"]
+pub struct OwnedSession {
+    db: Option<Rc<Database>>,
+}
+
+impl OwnedSession {
+    pub fn commit(mut self) -> Result<()> {
+        if let Some(db) = self.db.take() {
+            let result = db.imp.borrow_mut().commit();
+            if result.is_err() {
+                // As `Session::commit`: the session is still open and is
+                // aborted when the object goes.
+                self.db = Some(db);
+            }
+            return result;
+        }
+        Ok(())
+    }
+    pub fn write_revision(mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
+        let Some(db) = self.db.clone() else {
+            return fail("Session ended; can not create revision");
+        };
+        let result = db.imp.borrow_mut().write_revision(block_id)?;
+        self.db = None;
+        Ok(result)
+    }
+}
+impl Drop for OwnedSession {
+    fn drop(&mut self) {
+        if let Some(db) = self.db.take() {
+            db.imp.borrow_mut().abort();
+        }
+    }
+}
+
 impl Database {
     pub fn new(shared: SharedDatabase, revision: ConstRevisionPtr) -> Database {
         Database {
@@ -1229,6 +1267,23 @@ impl Database {
     pub fn start_write(&self, writer: WriterPtr) -> Result<Session<'_>> {
         self.imp.borrow_mut().start_write(writer)?;
         Ok(Session { db: Some(self) })
+    }
+
+    /// [`Database::start_read`] with a session that owns a handle of the
+    /// database.
+    pub fn start_read_owned(self: &Rc<Self>) -> Result<OwnedSession> {
+        self.imp.borrow_mut().start_read()?;
+        Ok(OwnedSession {
+            db: Some(self.clone()),
+        })
+    }
+    /// [`Database::start_write`] with a session that owns a handle of the
+    /// database.
+    pub fn start_write_owned(self: &Rc<Self>, writer: WriterPtr) -> Result<OwnedSession> {
+        self.imp.borrow_mut().start_write(writer)?;
+        Ok(OwnedSession {
+            db: Some(self.clone()),
+        })
     }
 
     /// The `native` tree kept in `prevAuthServices`, as a revision whose

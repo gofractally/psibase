@@ -3969,16 +3969,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "psinode-native"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psinode-difftest",
- "psinode-storage",
- "psio",
-]
-
-[[package]]
 name = "psinode-net"
 version = "0.29.0"
 dependencies = [
