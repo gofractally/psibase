@@ -1,0 +1,172 @@
+#!/usr/bin/python
+
+# Every answer a service gives says which block it was read at
+# (gofractally/psibase#2357): the node adds Psibase-Block and
+# Psibase-Block-Id to the reply, and nothing else can.
+
+from predicates import *
+from test_psibase import TestPackage, make_package_repository
+from services import XAdmin
+import testutil
+import os
+import re
+import tempfile
+import unittest
+
+NUM = 'Psibase-Block'
+ID = 'Psibase-Block-Id'
+EXPOSE = 'Access-Control-Expose-Headers'
+FOREVER = 'max-age=31536000, immutable'
+
+class TestBlockStamp(unittest.TestCase):
+    @testutil.psinode_test
+    def test_block_stamp(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={
+            'index.html': 'foo home',
+            'assets/index-DiwrgTda.js': 'foo script',
+        })
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.install(sources=[testutil.test_packages()], packages=['AsyncQuery'])
+        XAdmin(a).install(os.path.join(testutil.test_packages(), 'XDelay.psi'))
+        a.wait(new_block())
+
+        # A query's stamp is the head: no lower than the head before it was
+        # asked, no higher than the head after it was answered, and the id is
+        # that block's.
+        before = self.head(a)
+        with a.post('/send', service='as-query', json={'t': 'send'}) as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.json(), {'t': 'send'})
+            (num, id) = self.stamp(reply)
+            # A page on another origin may read both
+            self.assertEqual(reply.headers[EXPOSE], 'Psibase-Block, Psibase-Block-Id')
+        self.assertLessEqual(before, num)
+        self.assertLessEqual(num, self.head(a))
+        self.assertEqual(id, self.block_id(a, num))
+
+        # The same for a query that is answered by returning from serveSys
+        before = self.head(a)
+        with a.post('/graphql', service='explorer', json={'query': 'query { blocks(last:1) { edges { node { header { blockNum } } } } }'}) as reply:
+            reply.raise_for_status()
+            (num, id) = self.stamp(reply)
+            # What the answer holds is not newer than what it says it was read at
+            self.assertEqual(reply.json()['data']['blocks']['edges'][0]['node']['header']['blockNum'], num)
+        self.assertLessEqual(before, num)
+        self.assertEqual(id, self.block_id(a, num))
+
+        # An answer the service itself gives up on is stamped too: it ran
+        with a.post('/undefined', service='as-query', json={}) as reply:
+            self.assertEqual(reply.status_code, 404)
+            self.stamp(reply)
+
+        # A reply sent by a later run carries that run's block, not the block
+        # of the run the request arrived in. as-query answers /send_async
+        # when the next block is applied.
+        with a.post('/send', service='as-query', json={}) as reply:
+            reply.raise_for_status()
+            (sent, _) = self.stamp(reply)
+        with a.post('/send_async', service='as-query', json={'t': 'async'}) as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.json(), {'t': 'async'})
+            (num, id) = self.stamp(reply)
+        self.assertGreater(num, sent)
+        self.assertEqual(id, self.block_id(a, num))
+
+        # x-delay answers from a timer, seconds (and so blocks) later
+        before = self.head(a)
+        with a.get('/wait?seconds=5', service='x-delay') as reply:
+            reply.raise_for_status()
+            (num, id) = self.stamp(reply)
+        after = self.head(a)
+        print('deferred: head before %d, stamp %d, head after %d' % (before, num, after))
+        self.assertGreaterEqual(num, before + 2)
+        self.assertLessEqual(num, after)
+        self.assertEqual(id, self.block_id(a, num))
+
+        # Only the node sets the stamp: what a service puts under either name
+        # is replaced, and the names are added to what the service exposed.
+        before = self.head(a)
+        with a.get('/claim-block', service='x-delay') as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.text, 'claimed')
+            (num, id) = self.stamp(reply)
+            self.assertEqual(reply.headers[EXPOSE], 'X-Delay, Psibase-Block, Psibase-Block-Id')
+        self.assertLessEqual(before, num)
+        self.assertGreater(before, 1)
+        self.assertEqual(id, self.block_id(a, num))
+        # Where the node does not stamp, the service's own are still removed
+        with a.get('/claim-block-cached', service='x-delay') as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.text, 'claimed')
+            self.assertEqual(reply.headers['Cache-Control'], 'private, Max-Age=60')
+            self.assertUnstamped(reply)
+            self.assertEqual(reply.headers[EXPOSE], 'X-Delay')
+
+        # A file that is checked with the server every time is an answer like
+        # any other; one that a cache may keep is not stamped, nor is a 304.
+        with a.get('/index.html', 'foo') as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.text, 'foo home')
+            self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
+            (num, id) = self.stamp(reply)
+            etag = reply.headers['ETag']
+        self.assertEqual(id, self.block_id(a, num))
+        with a.get('/assets/index-DiwrgTda.js', 'foo') as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.text, 'foo script')
+            self.assertEqual(reply.headers['Cache-Control'], FOREVER)
+            self.assertUnstamped(reply)
+            # and what the service exposed is left as it was
+            self.assertNotIn('Psibase-Block', reply.headers.get(EXPOSE, ''))
+        with a.get('/index.html', 'foo', headers={'If-None-Match': etag}) as reply:
+            self.assertEqual(reply.status_code, 304)
+            self.assertUnstamped(reply)
+
+        # What the node says without running a service is not stamped: no
+        # state was read for it.
+        with a.get('/native/admin/status', service='x-admin') as reply:
+            reply.raise_for_status()
+            self.assertUnstamped(reply)
+        with a.post('/abort', service='as-query', json={}) as reply:
+            self.assertEqual(reply.status_code, 500)
+            self.assertUnstamped(reply)
+
+    def head(self, node):
+        return node.get_block_header()['blockNum']
+
+    def block_id(self, node, num):
+        '''The id of a block, as the block after it names it'''
+        def has_next(node):
+            return node.get_block_header()['blockNum'] > num
+        node.wait(has_next)
+        header = node.get_block_header(num + 1)
+        self.assertEqual(header['blockNum'], num + 1)
+        return header['previous'].lower()
+
+    def stamp(self, reply):
+        '''The block a reply says it was read at: (number, id)'''
+        # Each appears once, whatever the service sent
+        self.assertEqual(len(reply.raw.headers.getlist(NUM)), 1, reply.raw.headers)
+        self.assertEqual(len(reply.raw.headers.getlist(ID)), 1, reply.raw.headers)
+        num = reply.headers[NUM]
+        id = reply.headers[ID]
+        self.assertRegex(num, r'\A[1-9][0-9]*\Z')
+        # The block id in lowercase hex
+        self.assertRegex(id, r'\A[0-9a-f]{64}\Z')
+        exposed = [name.strip() for name in reply.headers[EXPOSE].split(',')]
+        self.assertIn(NUM, exposed)
+        self.assertIn(ID, exposed)
+        return (int(num), id)
+
+    def assertUnstamped(self, reply):
+        self.assertNotIn(NUM, reply.headers)
+        self.assertNotIn(ID, reply.headers)
+
+if __name__ == '__main__':
+    testutil.main()
