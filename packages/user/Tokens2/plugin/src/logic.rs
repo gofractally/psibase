@@ -195,9 +195,27 @@ pub fn tokens_query(ids: &[u32]) -> String {
     format!("query {{ tokens(ids: {}) {{ {TOKEN_FIELDS} }} }}", id_list(ids))
 }
 
+/// The first page of the tokens `user` owns.
 pub fn owned_tokens_query(user: &str) -> Result<String> {
+    owned_tokens_page_query(user, PAGE as u32, "")
+}
+
+/// A page of the tokens `user` owns: `first` of them after `after`, the
+/// number of the last token of the page before (empty: from the start).
+pub fn owned_tokens_page_query(user: &str, first: u32, after: &str) -> Result<String> {
     let user = account(user)?;
-    Ok(format!("query {{ ownedTokens(user: \"{user}\") {{ {TOKEN_FIELDS} ownershipPending }} }}"))
+    let mut args = format!("user: \"{user}\", first: {}", page_size(first));
+    if !after.is_empty() {
+        // A cursor is a token's number. Anything else is not put in a query.
+        if after.len() > 10 || !after.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ErrorType::BadCursor(after.to_string()));
+        }
+        args.push_str(&format!(", after: \"{after}\""));
+    }
+    Ok(format!(
+        "query {{ ownedTokens({args}) {{ edges {{ node {{ token {{ {TOKEN_FIELDS} }} ownershipPending }} }} \
+         pageInfo {{ hasNextPage }} }} }}"
+    ))
 }
 
 /// What a person typed to name a token: its number ("3", "#3"), or its
@@ -554,7 +572,6 @@ struct TokensData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OwnedJson {
-    #[serde(flatten)]
     token: TokenJson,
     ownership_pending: bool,
 }
@@ -562,7 +579,7 @@ struct OwnedJson {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OwnedData {
-    owned_tokens: Vec<OwnedJson>,
+    owned_tokens: ListJson<OwnedJson>,
 }
 
 /// A token on its owner's page.
@@ -572,15 +589,31 @@ pub struct OwnedToken {
     pub ownership_pending: bool,
 }
 
-pub fn owned_from_json(json: &str) -> Result<Vec<OwnedToken>> {
+/// A page of the tokens an account owns, by number, and whether the
+/// account owns more after it. The cursor for the next page is the
+/// number of the last token here.
+pub struct OwnedPage {
+    pub tokens: Vec<OwnedToken>,
+    pub more: bool,
+}
+
+pub fn owned_page_from_json(json: &str) -> Result<OwnedPage> {
     let data: OwnedData = data(json)?;
-    data.owned_tokens
+    let tokens = data
+        .owned_tokens
+        .edges
         .iter()
-        .map(|owned| {
-            let (id, info) = owned.token.info()?;
-            Ok(OwnedToken { id, info, ownership_pending: owned.ownership_pending })
+        .map(|edge| {
+            let (id, info) = edge.node.token.info()?;
+            Ok(OwnedToken { id, info, ownership_pending: edge.node.ownership_pending })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok(OwnedPage { tokens, more: data.owned_tokens.page_info.has_next_page })
+}
+
+/// The tokens of a page, for a caller that shows one page and no more.
+pub fn owned_from_json(json: &str) -> Result<Vec<OwnedToken>> {
+    Ok(owned_page_from_json(json)?.tokens)
 }
 
 /// The tokens of the answer that exist, with their details.

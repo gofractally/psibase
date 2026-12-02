@@ -59,6 +59,7 @@ mod service {
     use crate::pages::{self, connection, cursor};
     use crate::types::{Activity, Escrow, Holding, OwnedToken, Token};
     use crate::{page_size, DEFAULT_PAGE, MAX_IDS, OWNER_SCAN};
+    use core::ops::RangeBounds;
     use async_graphql::connection::Connection;
     use async_graphql::*;
     use core::ops::Bound;
@@ -67,7 +68,7 @@ mod service {
     use tokens2::chain::Chain;
     use tokens2::tables::tables::TokenTable;
     use tokens2_core::kind;
-    use tokens2_core::ledger::{Addr, Ledger, LedgerRead};
+    use tokens2_core::ledger::{take_rows, Addr, Ledger, LedgerRead};
     use tokens2_core::view;
 
     fn ledger() -> Chain {
@@ -276,17 +277,32 @@ mod service {
         /// The tokens `user` owns, and those whose ownership has been
         /// sent to `user` and waits to be accepted (`ownershipPending`):
         /// a token `user` has just created, or one its owner is handing
-        /// over. By number, at most 100. Public.
+        /// over. A connection, by the token's number; a cursor is that
+        /// number. The user only: what an account owns is listed for
+        /// that account and nobody else.
         ///
         /// Whoever holds a token's NFT owns it, and that is the `nft`
         /// service's state, which only that service reads: it is asked
         /// about each token's NFT in turn. So only the newest 500 tokens
-        /// are looked at. (An action of `nft` listing an account's NFTs
-        /// and pending credits would make this one call.)
-        async fn ownedTokens(&self, user: AccountNumber) -> Vec<OwnedToken> {
+        /// are looked at, and the pages are of what is found among
+        /// those. (This is the one list here that is still found by
+        /// looking through rows; it waits for the owner's word on how
+        /// this service is to learn who owns what.)
+        async fn ownedTokens(
+            &self,
+            user: AccountNumber,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, OwnedToken>> {
+            self.check_user_auth(user)?;
+            let (after, before) =
+                (cursor(&after, pages::token_from_cursor)?, cursor(&before, pages::token_from_cursor)?);
+            let slice = pages::slice(first, last, after, before, (Bound::Unbounded, Bound::Unbounded))?;
             let chain = ledger();
             let nfts = nft::Wrapper::call();
-            let mut found: Vec<OwnedToken> = TokenTable::with_service(tokens2::SERVICE)
+            let mut found: Vec<(u32, OwnedToken)> = TokenTable::with_service(tokens2::SERVICE)
                 .get_index_pk()
                 .iter()
                 .rev()
@@ -301,12 +317,13 @@ mod service {
                         return None;
                     };
                     let token = read_token(&chain, row.id)?;
-                    Some(OwnedToken { token, ownership_pending })
+                    Some((row.id, OwnedToken { token, ownership_pending }))
                 })
-                .take(MAX_IDS)
                 .collect();
             found.reverse();
-            found
+            let stretch = found.into_iter().filter(|(id, _)| (slice.from, slice.to).contains(id));
+            let rows = take_rows(stretch, slice.limit, slice.from_end);
+            Ok(connection(rows, slice.from_end, after.is_some(), before.is_some(), pages::token_cursor, |_, owned| owned))
         }
 
         /// The block this answer was read at: the head block. `history`

@@ -750,9 +750,38 @@ fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain:
     let reply = ask(bob, "holding(user: \"bob\", tokenId: 999) { own }");
     assert_eq!(reply["data"]["holding"], serde_json::Value::Null);
 
+    // The tokens an account owns, by number, a page at a time: alice
+    // made the three.
+    let owned = |user: AccountNumber, args: &str| -> serde_json::Value {
+        let reply = ask(
+            user,
+            &format!(
+                "ownedTokens(user: \"{user}\"{args}) {{ edges {{ cursor node {{ token {{ id precision }} ownershipPending }} }} \
+                 pageInfo {{ hasNextPage hasPreviousPage }} }}"
+            ),
+        );
+        assert!(reply.get("errors").is_none(), "{user}'s ownedTokens{args}: {reply}");
+        reply["data"]["ownedTokens"].clone()
+    };
+    let ids = |page: &serde_json::Value| -> Vec<u64> {
+        page["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["token"]["id"].as_u64().unwrap()).collect()
+    };
+    let all: Vec<u64> = tokens.iter().map(|token| *token as u64).collect();
+    let page = owned(alice, ", first: 2");
+    assert_eq!((ids(&page), more(&page)), (all[..2].to_vec(), (false, true)));
+    assert_eq!(page["edges"][1]["cursor"], tokens[1].to_string());
+    assert_eq!(page["edges"][0]["node"]["ownershipPending"], false);
+    let page = owned(alice, &format!(", first: 2, after: \"{}\"", tokens[1]));
+    assert_eq!((ids(&page), more(&page)), (all[2..].to_vec(), (true, false)));
+    let page = owned(alice, ", last: 1");
+    assert_eq!((ids(&page), more(&page)), (all[2..].to_vec(), (true, false)));
+    assert_eq!(ids(&owned(alice, "")), all);
+    assert!(ids(&owned(bob, "")).is_empty());
+
     // Nobody's lists but one's own; and what is not a cursor is refused,
     // not taken for the start of the list.
     for query in [
+        "ownedTokens(user: \"alice\") { edges { cursor } }",
         "holdings(user: \"alice\") { edges { cursor } }",
         "holding(user: \"alice\", tokenId: 1) { own }",
         "heldForMe(user: \"alice\") { edges { cursor } }",

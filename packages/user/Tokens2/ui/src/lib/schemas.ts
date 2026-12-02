@@ -18,6 +18,12 @@ export const zOwnedToken = z.object({
     ownershipPending: z.boolean(),
 });
 
+/** The first hundred tokens a user owns, and whether there are more. */
+export const zOwnedTokens = z.object({
+    tokens: zOwnedToken.array(),
+    more: z.boolean(),
+});
+
 /**
  * What the user does with deposits of a token to their balance: they wait
  * to be accepted (ask, the default), they land (accept), or they fail

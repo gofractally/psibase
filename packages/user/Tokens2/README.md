@@ -276,4 +276,4 @@ The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2
 - A standing permission that follows the user between browsers (it is kept in the browser where it was given; see Payment requests).
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.
 - Reading past the first page of a list in a live view, and the wallet's pages paging through to it (see The live view). The plugin's `user-balances` for another app is likewise the first hundred.
-- `ownedTokens` as a connection for the account only: it still asks `nft` about the newest 500 tokens one by one, and answers anybody.
+- `ownedTokens` read from an index. It is a connection and answers the account itself only (the plugin gives another app the list only once the user has agreed), but what it pages through is still found by asking `nft` about the newest 500 tokens one by one. How this service is to learn who owns which token (nft telling the issuer when one of its NFTs moves, or read actions in nft for the issuer) is the owner's to say.

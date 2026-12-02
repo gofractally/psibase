@@ -56,7 +56,6 @@ pub fn token_details(id: u32) -> Option<Token> {
 /// account still has to accept its ownership.
 #[derive(SimpleObject)]
 pub struct OwnedToken {
-    #[graphql(flatten)]
     pub token: Token,
     /// The token's NFT was sent to the account and is not yet accepted.
     pub ownership_pending: bool,
