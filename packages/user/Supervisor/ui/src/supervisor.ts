@@ -47,7 +47,6 @@ import {
     isEmbedded,
     networkName,
     networkNamePromise,
-    parser,
     serviceFromOrigin,
     setQueryToken,
 } from "./utils";

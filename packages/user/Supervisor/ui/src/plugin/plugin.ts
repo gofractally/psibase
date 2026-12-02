@@ -2,7 +2,6 @@ import {
     QualifiedPluginId,
     assertTruthy,
     pluginString,
-    siblingUrl,
 } from "@psibase/common-lib";
 
 import { kebabToCamel, kebabToPascal } from "../case";
