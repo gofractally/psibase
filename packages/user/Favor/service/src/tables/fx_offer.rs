@@ -142,6 +142,12 @@ impl FxOffer {
         let conn = Connection::leftover(taker, poster, from_asset)
             .expect("nothing to convert in from_asset");
         let mut offer = Self::get_assert(poster, from_asset, to_asset, conn.creditor == poster);
+        // The taker owes the from-asset, so the to-asset is new debt booked
+        // with no line check. Zero is no cap there, so refuse it.
+        assert!(
+            conn.creditor != poster || min_to.value > 0,
+            "min_to must cap the new debt (zero would leave it uncapped)"
+        );
         offer.convert(taker, poster, amount_from, min_to)
     }
 

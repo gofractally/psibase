@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
 import { ArrowDownUp, Route } from "lucide-react";
@@ -108,13 +108,6 @@ export function SwapPage() {
     const pathCash = usePathCash();
     const relayIn = useTokenRelayIn();
     const [searchParams, setSearchParams] = useSearchParams();
-    const { hash } = useLocation();
-    // /relays redirects to /swap#pools; the router does not scroll to a hash.
-    useEffect(() => {
-        if (hash === "#pools") {
-            document.getElementById("pools")?.scrollIntoView();
-        }
-    }, [hash]);
     const [payAsset, setPayAsset] = useLocalStorage<number | null>(
         "favor.swap.fromAsset",
         null,

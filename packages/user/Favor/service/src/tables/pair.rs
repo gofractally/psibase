@@ -269,6 +269,27 @@ impl Pair {
         row.store();
     }
 
+    /// Lower `creditor`'s line to `debtor` by `amount`, down to a 0 limit.
+    /// The line stays, so the two still know each other. A depleting budget
+    /// is clamped to the new limit. No line: nothing to lower.
+    pub fn shrink_line(
+        creditor: AccountNumber,
+        debtor: AccountNumber,
+        asset_id: u16,
+        amount: Quantity,
+    ) {
+        let (mut row, creditor_is_low) = Self::load(creditor, debtor, asset_id);
+        let Some(mut line) = row.line_of(creditor_is_low) else {
+            return;
+        };
+        line.limit = Quantity::new(line.limit.value.saturating_sub(amount.value));
+        if line.remaining.value > line.limit.value {
+            line.remaining = line.limit;
+        }
+        row.set_line_of(creditor_is_low, Some(line));
+        row.store();
+    }
+
     /// Erase the line. The balance is untouched.
     pub fn remove_line(creditor: AccountNumber, debtor: AccountNumber, asset_id: u16) {
         let (mut row, creditor_is_low) = Self::load(creditor, debtor, asset_id);

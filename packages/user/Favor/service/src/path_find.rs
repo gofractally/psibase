@@ -279,13 +279,11 @@ fn admit(labels: &mut Vec<Label>, new: Label) -> bool {
 struct Known {
     /// `(who, them)`: `who` has lined `them` in some asset.
     lined: HashSet<(AccountNumber, AccountNumber)>,
-    /// `(who, them, asset)`: `who` already owes `them` in that asset.
-    owes: HashSet<(AccountNumber, AccountNumber, u16)>,
 }
 
 impl Known {
-    fn contains(&self, who: AccountNumber, them: AccountNumber, asset_id: u16) -> bool {
-        self.lined.contains(&(who, them)) || self.owes.contains(&(who, them, asset_id))
+    fn contains(&self, who: AccountNumber, them: AccountNumber, _asset_id: u16) -> bool {
+        self.lined.contains(&(who, them))
     }
 }
 
@@ -295,8 +293,7 @@ struct LineIndex<'a> {
 }
 
 /// Index lines by debtor for expansion. Known matches Connection::knows:
-/// who lined them in any asset, or who already owes them in this one. Them
-/// owing who is not enough (they can `deposit` alone); a hop with
+/// who lined them in any asset. A debt either way is not enough; a hop with
 /// new_draw == 0 still proceeds.
 fn index_lines(lines: &[LineEdge]) -> LineIndex<'_> {
     let mut by_debtor: HashMap<AccountNumber, Vec<&LineEdge>> = HashMap::new();
@@ -304,12 +301,6 @@ fn index_lines(lines: &[LineEdge]) -> LineIndex<'_> {
     for l in lines {
         if l.is_line {
             known.lined.insert((l.creditor, l.debtor));
-        }
-        if l.exposure > 0 {
-            known.owes.insert((l.debtor, l.creditor, l.asset_id));
-        }
-        if l.reverse_claim > 0 {
-            known.owes.insert((l.creditor, l.debtor, l.asset_id));
         }
         if l.capacity > 0 {
             by_debtor.entry(l.debtor).or_default().push(l);

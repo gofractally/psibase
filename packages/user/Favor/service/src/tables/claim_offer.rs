@@ -173,7 +173,7 @@ impl ClaimOffer {
         if take.new_draw(amount) > 0 {
             assert!(
                 Connection::knows(debtor, buyer, self.asset_id),
-                "debtor does not know buyer (no credit line to them in any asset, and no debt to them in this one)"
+                "debtor does not know buyer (no credit line to them in any asset)"
             );
         }
         take.accept_claim(seller, amount);

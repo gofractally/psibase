@@ -428,8 +428,8 @@ pub mod service {
 
     /// Seller (sender) sells claims on `debtor` to `buyer` under the buyer's
     /// **buy** offer. Buyer becomes creditor of `debtor`; seller receives face
-    /// after the offer spread. The debtor must know the buyer (line or
-    /// live claim). New exposure requires the buyer's credit line to the
+    /// after the offer spread. The debtor must know the buyer (a line to
+    /// them in any asset). New exposure requires the buyer's credit line to the
     /// debtor and is capped by that line's capacity.
     ///
     /// `min_proceeds` is the floor the seller signs. A positive bound rejects
@@ -730,9 +730,11 @@ pub mod service {
     /// `to_asset` claim the other way.
     ///
     /// `min_to` bounds the new to-asset amount. When the sender owes the
-    /// from-asset, that amount is new debt: a positive `min_to` caps it
-    /// and zero does not. When the sender is owed the from-asset, `min_to`
-    /// is a floor on what they receive.
+    /// from-asset, that amount is new debt: `min_to` caps it, and zero
+    /// rejects the convert, the same as `take_fx` rejects finishing in debt
+    /// at zero. The poster can replace their rate before the transaction
+    /// lands, so an uncapped debt is never the default. When the sender is
+    /// owed the from-asset, `min_to` is a floor on what they receive.
     #[action]
     fn convert(
         counterparty: AccountNumber,
@@ -881,6 +883,10 @@ pub mod service {
     /// the debt. Owing nothing is an error, so a mistyped account does not
     /// pass quietly.
     ///
+    /// The creditor's line to the sender shrinks by the same amount, so a
+    /// disowned debt cannot be drawn again. Without that, a revolving line
+    /// would refill and could be drawn and disowned without end.
+    ///
     /// `memo` says why. It is stored on the activity row both parties see.
     #[action]
     fn disown(creditor: AccountNumber, asset_id: u16, amount: Quantity, memo: Memo) {
@@ -892,6 +898,7 @@ pub mod service {
             "you do not owe this account anything in this asset"
         );
         let take = Pair::forgive(creditor, debtor, asset_id, amount);
+        Pair::shrink_line(creditor, debtor, asset_id, take);
         emit_pair_activity(
             debtor,
             creditor,
@@ -1113,7 +1120,7 @@ pub mod service {
     ///
     /// When the payee runs it, the payer did not choose the route, so the
     /// first hop must be the payee, an account the payer knows (a line to
-    /// them or a debt to them), or a draw that only unwinds a claim they owe
+    /// them in any asset), or a draw that only unwinds a claim they owe
     /// her. The payer's own run has no such limit.
     #[action]
     fn run_pay_ath(id: u32, route: String) {

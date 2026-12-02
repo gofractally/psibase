@@ -1214,26 +1214,27 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Favor"))]
-    fn test_a_debt_from_the_payer_makes_a_first_hop_known(
+    fn test_a_debt_from_the_payer_does_not_make_a_first_hop_known(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         let (alice, _gary, steve, carol, usd) = skim_net(&chain);
         let start = chain_seconds(&chain);
         let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
 
-        // Alice has no line to Carol, but she signs a deposit that makes her
-        // owe Carol 50. That is her own act, so Carol is now known to her.
+        // Alice owes Carol 50. A debt is not consent: other people's offers can
+        // create one. With no line from Alice, the payee cannot start her
+        // payment at Carol.
         Wrapper::push_from(&chain, alice)
             .deposit(carol, usd, Quantity::new(50), 0)
             .get()?;
         assert_eq!(exp(&chain, carol, alice, usd), 50);
-        Wrapper::push_from(&chain, steve)
-            .run_pay_ath(
-                id,
-                seal_auth(&chain, alice, vec![hop(carol, usd), hop(steve, usd)], id),
-            )
-            .get()?;
-        assert_eq!(exp(&chain, carol, alice, usd), 50 + 1_000);
+        let run = Wrapper::push_from(&chain, steve).run_pay_ath(
+            id,
+            seal_auth(&chain, alice, vec![hop(carol, usd), hop(steve, usd)], id),
+        );
+        let err = run.trace.error.clone().unwrap_or_default();
+        assert!(err.contains("payer does not know the first hop"), "{err}");
+        assert_eq!(exp(&chain, carol, alice, usd), 50);
         Ok(())
     }
 
@@ -3207,6 +3208,201 @@ mod tests {
         assert!(!grants(alice, "bob", "")
             .iter()
             .any(|(debtor, _, _)| debtor == "carol"));
+        Ok(())
+    }
+
+    /// Disowning a debt shrinks the creditor's line by the same amount, so a
+    /// revolving line cannot be drawn, disowned and drawn again.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_disown_shrinks_the_line_so_it_cannot_refill(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let bob = account!("bob");
+        let carol = account!("carol");
+        for a in [alice, bob, carol] {
+            chain.new_account(a).unwrap();
+        }
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        Wrapper::push_from(&chain, bob)
+            .st_crd_lne(alice, usd, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, carol)
+            .st_crd_lne(bob, usd, Quantity::new(100_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, bob)
+            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .get()?;
+        let pay = |chain: &psibase::Chain, amount: u64| {
+            let route = seal(
+                chain,
+                alice,
+                vec![hop(bob, usd), hop(carol, usd)],
+                Quantity::new(amount),
+            );
+            pay_error(chain, alice, route, amount, amount)
+        };
+
+        assert_eq!(pay(&chain, 600), "(no error: path_pay succeeded)");
+        Wrapper::push_from(&chain, alice)
+            .disown(bob, usd, Quantity::new(600), "".into())
+            .get()?;
+        let line = Pair::line(bob, alice, usd).expect("the line stays");
+        assert_eq!(
+            line.limit.value, 400,
+            "the line shrank by what was disowned"
+        );
+
+        // What is left is what Bob still lends: 400, not 1000 again.
+        assert!(pay(&chain, 401).contains("capacity"));
+        assert_eq!(pay(&chain, 400), "(no error: path_pay succeeded)");
+        assert_eq!(exp(&chain, carol, bob, usd), 1_000);
+
+        // Disowning past the limit leaves a 0 line, which still knows her.
+        Wrapper::push_from(&chain, alice)
+            .disown(bob, usd, Quantity::new(400), "".into())
+            .get()?;
+        assert_eq!(Pair::line(bob, alice, usd).unwrap().limit.value, 0);
+        Ok(())
+    }
+
+    /// A depleting line keeps its spent budget, and the clamp to the new
+    /// limit does not hand any back.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_disown_clamps_a_depleting_budget(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let bob = account!("bob");
+        chain.new_account(alice).unwrap();
+        chain.new_account(bob).unwrap();
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        Wrapper::push_from(&chain, bob)
+            .st_crd_lne(alice, usd, Quantity::new(1_000), true)
+            .get()?;
+        Wrapper::push_from(&chain, bob)
+            .book(alice, usd, Quantity::new(1), "".into())
+            .get()
+            .ok();
+        Wrapper::push_from(&chain, alice)
+            .deposit(bob, usd, Quantity::new(300), 0)
+            .get()?;
+        Wrapper::push_from(&chain, alice)
+            .disown(bob, usd, Quantity::new(300), "".into())
+            .get()?;
+        let line = Pair::line(bob, alice, usd).unwrap();
+        assert_eq!(line.limit.value, 700);
+        assert!(line.remaining.value <= line.limit.value);
+        Ok(())
+    }
+
+    /// A stranger cannot make a closed forward know them by getting the
+    /// poster to owe them: here by selling dust into the poster's token pool.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_debt_from_a_standing_offer_does_not_make_the_next_hop_known(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let john = account!("john");
+        let sender = account!("sender");
+        let mallory = account!("mallory");
+        for a in [john, sender, mallory] {
+            chain.new_account(a).unwrap();
+        }
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(&chain, john, john, 30_000);
+        post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(sender, aud, Quantity::new(10_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, mallory)
+            .st_crd_lne(john, aud, Quantity::new(10_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, john)
+            .st_glb_fwd(aud, Quantity::new(0), 0, never(), false)
+            .get()?;
+        let pay = |chain: &psibase::Chain| {
+            let route = seal(
+                chain,
+                sender,
+                vec![hop(john, aud), hop(mallory, aud)],
+                Quantity::new(100),
+            );
+            pay_error(chain, sender, route, 100, 100)
+        };
+        assert!(pay(&chain).contains("unknown counterparty"));
+
+        psibase::services::tokens::Wrapper::push_from(&chain, john)
+            .credit(
+                gas,
+                mallory,
+                Quantity::new(10),
+                "dust".to_string().try_into().unwrap(),
+            )
+            .get()?;
+        psibase::services::tokens::Wrapper::push_from(&chain, mallory)
+            .debit(
+                gas,
+                john,
+                Quantity::new(10),
+                "dust".to_string().try_into().unwrap(),
+            )
+            .get()?;
+        credit_relay(&chain, mallory, gas, 10);
+        Wrapper::push_from(&chain, mallory)
+            .tok_relay_in(john, aud, gas, Quantity::new(10), Quantity::new(1))
+            .get()?;
+        assert!(exp(&chain, mallory, john, aud) > 0, "John owes her now");
+        assert!(pay(&chain).contains("unknown counterparty"));
+        Ok(())
+    }
+
+    /// When the taker owes the from-asset, `convert` books the to-asset as new
+    /// debt with no line check, so zero is not accepted as "no cap".
+    #[psibase::test_case(packages("Favor"))]
+    fn test_convert_refuses_an_uncapped_debt(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let gary = account!("gary");
+        chain.new_account(alice).unwrap();
+        chain.new_account(gary).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        // Alice owes Gary 100 AUD. Gary converts what he is owed at 1:1.
+        Wrapper::push_from(&chain, alice)
+            .deposit(gary, aud, Quantity::new(100), 0)
+            .get()?;
+        Wrapper::push_from(&chain, gary)
+            .st_fx_ofr(
+                aud,
+                usd,
+                true,
+                Quantity::new(0),
+                RATE_SCALE,
+                Quantity::new(1_000),
+                never(),
+                false,
+            )
+            .get()?;
+
+        let err = Wrapper::push_from(&chain, alice)
+            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(0))
+            .trace
+            .error
+            .clone()
+            .unwrap_or_default();
+        assert!(err.contains("min_to must cap the new debt"), "{err}");
+        assert_eq!(exp(&chain, gary, alice, aud), 100);
+
+        // A cap below the price is refused, and one that covers it fills.
+        assert!(Wrapper::push_from(&chain, alice)
+            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(99))
+            .get()
+            .is_err());
+        Wrapper::push_from(&chain, alice)
+            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(100))
+            .get()?;
+        assert_eq!(exp(&chain, gary, alice, usd), 100);
         Ok(())
     }
 
@@ -11012,7 +11208,13 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, kwh, aud, Quantity::new(ten_kwh), Quantity::new(0))
+            .convert(
+                john,
+                kwh,
+                aud,
+                Quantity::new(ten_kwh),
+                Quantity::new(u64::MAX),
+            )
             .get()?;
 
         assert_eq!(exp(&chain, john, isabelle, kwh), 0);
@@ -11310,7 +11512,13 @@ mod tests {
             )
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, kwh, aud, Quantity::new(one_kwh), Quantity::new(0))
+            .convert(
+                john,
+                kwh,
+                aud,
+                Quantity::new(one_kwh),
+                Quantity::new(creditor_aud),
+            )
             .get()?;
 
         assert_eq!(exp(&chain, john, isabelle, kwh), 0);
@@ -11419,7 +11627,7 @@ mod tests {
             .deposit(john, usd, Quantity::new(ten), 0)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, usd, aud, Quantity::new(ten), Quantity::new(0))
+            .convert(john, usd, aud, Quantity::new(ten), Quantity::new(114_000))
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, usd), 0);
         assert_eq!(exp(&chain, john, isabelle, aud), 114_000);
@@ -11477,7 +11685,7 @@ mod tests {
             .deposit(john, aud, Quantity::new(ten), 0)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, aud, usd, Quantity::new(ten), Quantity::new(0))
+            .convert(john, aud, usd, Quantity::new(ten), Quantity::new(79_166))
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, aud), 0);
         assert_eq!(exp(&chain, john, isabelle, usd), 79_166);
@@ -11570,7 +11778,7 @@ mod tests {
             aud,
             usd,
             Quantity::new(100),
-            Quantity::new(0),
+            Quantity::new(u64::MAX),
         );
         let err = over.trace.error.as_deref().unwrap_or("(no error)");
         assert!(
@@ -11614,7 +11822,7 @@ mod tests {
             aud,
             usd,
             Quantity::new(100),
-            Quantity::new(0),
+            Quantity::new(u64::MAX),
         );
         let err = partial.trace.error.as_deref().unwrap_or("(no error)");
         assert!(

@@ -108,8 +108,7 @@ impl PayAuth {
     /// not pick. Anyone can extend a line to her unasked, so a line to her is
     /// not consent. This asks what a forwarder with `allow_unknown` off asks of
     /// its next hop: the first creditor is the payee she named, or she knows
-    /// them (she lined them in any asset, even at 0, or already owes them in
-    /// this one), or the draw only
+    /// them (she lined them in any asset, even at 0), or the draw only
     /// unwinds a claim they owe her and creates no new debt.
     fn assert_first_hop_agreed(&self, first: AccountNumber, draw: Quantity) {
         if first == self.payee {
@@ -120,7 +119,7 @@ impl PayAuth {
         }
         assert!(
             Connection::knows(self.payer, first, self.asset_id),
-            "payer does not know the first hop (she has no line to them in any asset, and no debt to them in this one)"
+            "payer does not know the first hop (she has no line to them in any asset)"
         );
     }
 
