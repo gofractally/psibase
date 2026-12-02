@@ -94,7 +94,7 @@ clpsi --dev ethbridge=<dir> call ethbridge deposit_request '{"amount":"0.1"}'
 |---|---|---|---|
 | (read) the bridge, the relay, the signers | `summary`, `refresh`, `card` | Bridge (1); `r` | E1, E6 |
 | (Ethereum) `vault.deposit(account)` | `deposit_request(amount)`: described, not sent | Deposit (2) `d` | E2, E7 |
-| `deposit(block, fact)` + a `verify-eth` claim | NOT BUILT: a client plugin cannot attach evidence to a transaction yet (the runtime request R1). A relayer publishes it | | E3 (by the relayer) |
+| `deposit(block, fact)` + a `verify-eth` claim | `prove(steps)`: a receipt's step with `block` and no `batch`. The transaction carries the evidence (`host.submit_with`: the claim is the fact's commitment, the proof its witness) | Relay (6) `p`, a file's path | E3 (through the plugin, by a third account) |
 | (read) deposits | `deposits(mine, page)`, `deposit(id)` | Activity (4) `Tab`; Explorer (5) | E3 |
 | `withdraw(address, amount)` (after, when needed, `tokens2.transfer` into `ethbridge.<user>.16`, added by the wallet's plugin) | `withdraw(address, amount)` | Withdraw (3) `w` | E4, E7 |
 | (read) what the bridge holds for the user | `held()` | Withdraw (3) | E3, E4 |
@@ -105,9 +105,39 @@ clpsi --dev ethbridge=<dir> call ethbridge deposit_request '{"amount":"0.1"}'
 | `gather(batch, signer)` | `gather(batch, signer)` | a batch, `g` | E5 |
 | (Ethereum) `vault.execute(...)` | `batch_call(nonce)`: described, not sent | a batch, `x` | E5 |
 | (Ethereum) `vault.claimFor(recipient)` | `claim_call(recipient)`: described, not sent | Relay (6) `c` | E5 |
-| `complete(batch, block, fact)` + claim | NOT BUILT (evidence, as `deposit`) | | E6 (by the relayer) |
-| `relay(fact, child)` + claim | NOT BUILT (evidence) | | E3, E6 (by the relayer) |
-| `requestKeys`, `init` | the service account's own, once: not a user's | | the test's setup |
+| `complete(batch, block, fact)` + claim | `prove(steps)`: a receipt's step with `block` and `batch` | Relay (6) `p` | E6 (from the terminal view) |
+| `relay(fact, child)` + claim | `prove(steps)`: a finality update's step, or a block header's with `child` | Relay (6) `p` | E6 (the finality update, from the terminal view; a header's step: native test of its packing only, the fixture has none) |
+| `requestKeys`, `init` (with its two claims), `ethrelay.init` (the bootstrap's claim) | the service accounts' own, once: not a user's. `prove` refuses a bootstrap or an account proof in words | | the test's setup (the relayer) |
+
+### Proofs
+
+`prove(steps)` takes what a proof source answers (one step, a list, or
+`{"steps": [...]}`; a step is `{"fact", "witness", "block"?, "batch"?,
+"child"?}`) and publishes each step as ONE transaction of the bridge's
+own action with ONE piece of evidence, the next when the one before was
+applied. The plugin has no source of a proof (it reaches nothing outside
+its host): the user, or a feeder, hands it the bytes. The terminal view
+reads them from a file the user names (the client's `file` service, at
+most 512 KiB).
+
+- The verify service named is always `verify-eth`. A host allows it
+  because the chain says it is `ethbridge`'s: an account of the package
+  that installed `ethbridge`, owned by the same owner (on the test chain
+  the client reads exactly `ethbridge`, `ethbridge+1` (its query service),
+  `ethrelay`, `verify-eth`). Nothing here can name another.
+- The claim is the fact's commitment (32 bytes), computed by
+  `ethrelay-core`, the code the service recomputes it with.
+- Sizes: the chain's own bound on a witness is 196608 bytes
+  (`ethrelay_core::MAX_WITNESS`, enforced by `verify-eth`), which the
+  plugin enforces too, so the host's bounds (8 pieces, 1 MiB a proof,
+  1 MiB together, a claim of 1 to 64 bytes) are never approached: one
+  piece, at most 192 KiB, a claim of 32 bytes. The fixture's largest
+  witness (a finality update with the next committee's 512 keys) is
+  105155 bytes; a receipt's about 1 KiB.
+- A BROWSER'S HOST does not carry evidence yet: there `prove` fails with
+  the host's words ("no verify service is known to be ethbridge's:
+  evidence is refused") and nothing is sent. The page says so where its
+  proof buttons were.
 
 Events to its views: `synced(block)`, `stale(reason)`, `state_changed`,
 `activity_changed`, `notice(text)`. Table: `State` (transient, one row).

@@ -226,7 +226,9 @@ not deployed by this change.
 
 (This section describes the LEGACY page and wallet plugin, which are gone: see
 "The client plugin, the terminal view and the page" at the end. What it says
-of proofs still holds: they are published with the relayer.)
+of proofs no longer holds for the terminal: the client plugin's `prove`
+publishes them, with the evidence in its transaction; a browser's host does
+not carry evidence yet, so from the page they are still refused.)
 
 The app connects through native Supervisor/Accounts/AuthSig. Its wallet plugin
 allows only this bridge's token transfers, withdrawals, queued cancellation,
@@ -264,5 +266,11 @@ Ethereum transactions described for the user's own Ethereum wallet (the page
 hands them to the wallet extension; the terminal prints them). What the
 bridge credits is HELD FOR THE ACCOUNT BY THE BRIDGE (`ethbridge.<account>.16`
 at `tokens2`), not put in the account's balance. `client-plugin/README.md` has
-the table of every action and where it is, and what is not built (proofs).
+the table of every action and where it is, and how proofs are published
+(`prove`: in the terminal now; in a browser when its host carries evidence).
 Tested against a node by `rust/clpsi/tests/bridge_test.py`.
+
+Build: the root `CMakeLists.txt` builds the two modules (`EthBridgeClientPlugin`)
+into `client-plugin/dist/` and the packages `EthBridge.psi` and `Signing.psi`
+beside the others (with the wasi-sdk's C compiler for `blst` and `secp256k1`);
+they are in no package index and no boot list.

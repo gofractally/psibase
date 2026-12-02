@@ -1200,9 +1200,12 @@ tests):
   data, a command line) for the user's own Ethereum wallet: a plugin has no network and holds
   no Ethereum key. Not in any event of the bridge's, so read on demand: a signing provider's
   published signature and Ethereum's finality (a subscription carries one service's events).
-  Not built: proofs (a client plugin cannot attach evidence, a verify service's claim and its
-  proof, to a transaction yet). Its page is a view on `clientPlugin()`; the wallet extension
-  (`window.ethereum`) is the one thing the VIEW talks to besides its plugin.
+  Proofs (finality, a deposit, a batch's execution) are published by its `prove`: the
+  bridge's action with its evidence, the claim checked by `verify-eth`, which the chain says
+  is the bridge's; the terminal view takes them from a file the user names. A plugin has no
+  source of a proof: it is handed one. In a browser `prove` is refused until the browser
+  host carries evidence, and the page says so. Its page is a view on `clientPlugin()`; the
+  wallet extension (`window.ethereum`) is the one thing the VIEW talks to besides its plugin.
 
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
