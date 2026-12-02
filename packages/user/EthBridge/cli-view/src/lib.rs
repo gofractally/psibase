@@ -7,7 +7,7 @@
 //! SHOWN (to, value, data, a ready command line) for the user's own
 //! Ethereum wallet: nothing here sends it.
 
-use ethbridge_client_api::{self as api, events::ApiHandler as EventsHandler, Batch, Deposit, EthCall, Summary, Withdrawal};
+use ethbridge_client_api::{self as api, events::ApiHandler as EventsHandler, Batch, Deposit, EthCall, Held, Summary, Withdrawal};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
 use psibase_client_plugin::{self as pcp, host, Connection, Page, Remote, Result};
 use ratatui::layout::Rect;
@@ -54,6 +54,9 @@ pub enum Row {
 pub enum Prompt {
     DepositAmount,
     ClaimRecipient,
+    /// A withdrawal: first where to, then how much.
+    WithdrawAddress,
+    WithdrawAmount,
 }
 
 #[derive(Default)]
@@ -77,6 +80,10 @@ pub struct Ui {
     pub detail: Option<Batch>,
     pub call: Option<EthCall>,
     pub input: Option<(Prompt, String)>,
+    /// What the bridge holds for the user, as last read.
+    pub held: Option<Held>,
+    /// A withdrawal being typed: where to.
+    pub to: String,
     pub message: String,
     pub failed: bool,
 }
@@ -132,6 +139,7 @@ impl Ui {
         let tabs = "1-6 screens   r read again   Esc leave";
         match self.tab {
             DEPOSIT => format!("d deposit   {tabs}"),
+            WITHDRAW => format!("w withdraw   {tabs}"),
             ACTIVITY => format!("Tab deposits/withdrawals   ↑↓ a row   c cancel   n older   p newer   {tabs}"),
             EXPLORER => format!("Tab which list   ↑↓ a row   Enter a batch   n older   p newer   {tabs}"),
             RELAY => format!("m make a batch   c collect allocated ETH   {tabs}"),
@@ -213,7 +221,8 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
     out.push(Line::from(spans));
     let s = u.summary.clone().unwrap_or_default();
     let status = match s.sync.as_str() {
-        "read" => Line::styled(format!("  as of block {}  ·  not live: the bridge's services emit no events (r reads again)", s.block), dim),
+        "live" => Line::styled(format!("  live  ·  block {}", s.block), dim),
+        "read" => Line::styled(format!("  as of block {}  ·  not followed (r reads again)", s.block), dim),
         "stale" => Line::styled(format!("  STALE, from block {}: {}", s.block, s.reason), warn),
         _ => Line::styled("  reading the bridge…", dim),
     };
@@ -313,6 +322,8 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
             out.push(Line::styled("Deposit ETH", head));
             out.push(Line::from("  ETH sent to the vault FOR YOUR ACCOUNT is credited here once Ethereum finalized it"));
             out.push(Line::from("  and its proof is published on this chain. A plain send to the vault is refused."));
+            out.push(Line::from("  The credit is HELD FOR YOU BY THE BRIDGE: your wallet shows it there, to take into"));
+            out.push(Line::from("  your balance or to withdraw from."));
             out.push(Line::from(format!(
                 "  Fee {}%. Amounts have at most eight decimal places.",
                 s.fee_bps as f64 / 100.0
@@ -336,10 +347,31 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
             out.push(Line::from(format!("  A withdrawal locks the amount and a fee of {}; two of three signers", s.withdrawal_fee_text)));
             out.push(Line::from("  approve a batch, and the ETH is then allocated to the recipient on Ethereum."));
             out.push(Line::from(""));
-            out.push(Line::styled("  NOT BUILT HERE YET: asking for a withdrawal moves tokens, and the bridge is being", warn));
-            out.push(Line::styled("  moved to the token service this client's wallet uses. Until then: the web page.", warn));
+            out.push(Line::from(match &u.held {
+                Some(held) => format!("  The bridge holds for you   {}   (as of block {})", held.text, held.block),
+                None if s.user.is_empty() => "  Sign in to withdraw.".to_string(),
+                None => "  The bridge holds for you   …".to_string(),
+            }));
+            out.push(Line::from("  A withdrawal is taken from that. What is missing is put in from your balance by the"));
+            out.push(Line::from("  wallet, in the same transaction: you are then shown both steps before it is signed."));
             out.push(Line::from(""));
-            out.push(Line::from("  A queued withdrawal of yours is cancelled on Activity (4)."));
+            match &u.input {
+                Some((Prompt::WithdrawAddress, typed)) => {
+                    out.push(Line::from(format!("  To (0x…)        {typed}")));
+                    cursor = Some((18 + typed.chars().count() as u16, (out.len() - 1) as u16));
+                }
+                Some((Prompt::WithdrawAmount, typed)) => {
+                    out.push(Line::from(format!("  To (0x…)        {}", u.to)));
+                    out.push(Line::from(format!("  Amount of ETH   {typed}")));
+                    cursor = Some((18 + typed.chars().count() as u16, (out.len() - 1) as u16));
+                }
+                _ => {
+                    hits.push((out.len(), "w".to_string()));
+                    out.push(Line::styled("  w   Withdraw: an Ethereum address, then an amount", bold));
+                }
+            }
+            out.push(Line::from(""));
+            out.push(Line::styled("  A queued withdrawal of yours is cancelled on Activity (4).", dim));
         }
         ACTIVITY | EXPLORER => {
             let kind = u.kind().unwrap_or(Kind::Deposits);
@@ -386,6 +418,8 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
             out.push(Line::styled("  Signatures are gathered and a batch is executed from its row on Explorer (5).", dim));
             out.push(Line::styled("  Proofs (finality, deposits, completed batches) are published by a relayer:", dim));
             out.push(Line::styled("  a client plugin cannot attach a proof to a transaction yet.", dim));
+            out.push(Line::styled("  That a provider published a signature, and Ethereum's finality, are not in the", dim));
+            out.push(Line::styled("  bridge's events: r reads them again.", dim));
         }
     }
     out.push(Line::from(""));
@@ -472,6 +506,18 @@ async fn load_list() {
     }
 }
 
+/// What the bridge holds for the user: read when the Withdraw screen is
+/// in front, and again when the plugin says something changed.
+async fn load_held() {
+    if with(|u| u.tab != WITHDRAW || u.summary.as_ref().map_or(true, |s| s.user.is_empty())) {
+        return;
+    }
+    match plugin().held().await {
+        Ok(held) => with(|u| u.held = Some(held)),
+        Err(error) => say(Err(error)),
+    }
+}
+
 async fn open_tab(tab: usize) {
     with(|u| {
         u.tab = tab.min(TABS.len() - 1);
@@ -480,6 +526,7 @@ async fn open_tab(tab: usize) {
         u.call = None;
     });
     load_list().await;
+    load_held().await;
 }
 
 async fn command(result: Result<api::Receipt>) {
@@ -495,6 +542,22 @@ async fn typed(prompt: Prompt, text: String) {
     let result = match prompt {
         Prompt::DepositAmount => plugin().deposit_request(text).await,
         Prompt::ClaimRecipient => plugin().claim_call(text).await,
+        Prompt::WithdrawAddress => {
+            // Then how much.
+            with(|u| {
+                u.to = text;
+                u.input = Some((Prompt::WithdrawAmount, String::new()));
+            });
+            return;
+        }
+        Prompt::WithdrawAmount => {
+            let to = with(|u| u.to.clone());
+            say(Ok("Asking for the withdrawal…".to_string()));
+            redraw();
+            command(plugin().withdraw(to, text).await).await;
+            load_held().await;
+            return;
+        }
     };
     match result {
         Ok(call) => with(|u| {
@@ -685,6 +748,7 @@ impl ViewHandler for View {
                 }
             }
             "d" if with(|u| u.tab == DEPOSIT) => with(|u| u.input = Some((Prompt::DepositAmount, String::new()))),
+            "w" if with(|u| u.tab == WITHDRAW) => with(|u| u.input = Some((Prompt::WithdrawAddress, String::new()))),
             "c" if with(|u| u.tab == RELAY) => with(|u| u.input = Some((Prompt::ClaimRecipient, String::new()))),
             "m" if with(|u| u.tab == RELAY) => {
                 say(Ok("Making a batch…".to_string()));
@@ -727,6 +791,13 @@ impl EventsHandler for View {
     }
     async fn activity_changed(&self) -> Result<()> {
         load_list().await;
+        load_held().await;
+        redraw();
+        Ok(())
+    }
+    async fn notice(&self, text: String) -> Result<()> {
+        // In front, the screen says it; in the background the client's frame does.
+        say(Ok(text));
         redraw();
         Ok(())
     }
@@ -768,11 +839,12 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_screen_says_what_it_is_as_of_and_that_it_is_not_live() {
+    fn the_bridge_screen_says_whether_it_is_live_and_as_of_which_block() {
         let u = Ui { summary: Some(summary()), ..Ui::default() };
         let (text, _) = text(&u);
-        assert!(text.contains("as of block 7"), "{text}");
-        assert!(text.contains("not live"), "{text}");
+        assert!(text.contains("as of block 7") && text.contains("not followed"), "{text}");
+        let live = Ui { summary: Some(Summary { sync: "live".into(), ..summary() }), ..Ui::default() };
+        assert!(self::text(&live).0.contains("live  ·  block 7"));
         assert!(text.contains("In the vault      1.00000000 ETH"), "{text}");
         let stale = Ui { summary: Some(Summary { sync: "stale".into(), reason: "the node is away".into(), ..summary() }), ..Ui::default() };
         assert!(self::text(&stale).0.contains("STALE, from block 7: the node is away"));
@@ -792,6 +864,21 @@ mod tests {
         assert_eq!(self::text(&relay).1.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["m", "c"]);
         let deposit = Ui { tab: DEPOSIT, ..Ui::default() };
         assert_eq!(self::text(&deposit).1.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["d"]);
+    }
+
+    #[test]
+    fn a_withdrawal_is_two_things_typed_and_says_what_the_bridge_holds() {
+        let held = Held { units: "999000".into(), text: "0.00999000 ETH".into(), block: 9 };
+        let u = Ui { tab: WITHDRAW, summary: Some(summary()), held: Some(held), ..Ui::default() };
+        let (text, hits) = text(&u);
+        assert!(text.contains("The bridge holds for you   0.00999000 ETH   (as of block 9)"), "{text}");
+        assert_eq!(hits.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["w"]);
+        let typing = Ui { tab: WITHDRAW, summary: Some(summary()), to: "0xabc".into(), input: Some((Prompt::WithdrawAmount, "0.0".into())), ..Ui::default() };
+        let (text, _) = self::text(&typing);
+        assert!(text.contains("To (0x…)        0xabc") && text.contains("Amount of ETH   0.0"), "{text}");
+        // Nothing here says a credit is in the user's balance: it is held by the bridge.
+        let deposit = self::text(&Ui { tab: DEPOSIT, ..Ui::default() }).0;
+        assert!(deposit.contains("HELD FOR YOU BY THE BRIDGE") && !deposit.contains("arrives in your balance"), "{deposit}");
     }
 
     #[test]
