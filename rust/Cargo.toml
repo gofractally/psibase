@@ -16,7 +16,9 @@ members = [
     "psibase_service",
     "psinode-admission",
     "psinode-difftest",
+    "psinode-native",
     "psinode-net",
+    "psinode-storage",
     "reserved-names",
     # must be present for `caro hakari` to find the workspace-hack
     "rust-workspace-hack",

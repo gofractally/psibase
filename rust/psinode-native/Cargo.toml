@@ -1,0 +1,18 @@
+[package]
+name = "psinode-native"
+version.workspace = true
+rust-version = "1.82"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "The native side of psinode (libraries/psibase/native). So far: the database layer (db.hpp, usePsitri.cpp)"
+license.workspace = true
+
+[dependencies]
+psibase.workspace = true
+psio.workspace = true
+psinode-storage = { path = "../psinode-storage" }
+
+[dev-dependencies]
+# Reads the snapshot files and state dumps captured from C++ nodes.
+psinode-difftest = { path = "../psinode-difftest" }
