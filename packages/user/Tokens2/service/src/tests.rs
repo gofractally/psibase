@@ -874,3 +874,120 @@ fn a_transfers_data_is_canonical_pjson(chain: psibase::Chain) -> Result<(), psib
     assert_eq!(Wrapper::push(&chain).getBalance(token, bob).get()?.value, taken.len() as u64);
     Ok(())
 }
+
+/// One root answers a query sent as text (`/graphql`) and the same query
+/// sent as pql (`/pql`): compiled by psio's client against the schema the
+/// service publishes, answered in PSSZ, and turned back into JSON by the
+/// client. The same data under the same names, and the same refusals:
+/// `/pql` is a second door to the same rooms, not a wider one.
+#[psibase::test_case(packages("Tokens2"))]
+fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 10_000.into(), "".into()).get()?;
+    // Two transfers wait for bob, who has said nothing about the token.
+    for (amount, memo) in [(30u64, "first"), (40, "second")] {
+        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()?;
+    }
+    chain.finish_block();
+
+    // As text.
+    let text = |user: AccountNumber, query: &str| -> serde_json::Value {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        chain.graphql_auth(Wrapper::SERVICE, query, &login).unwrap()
+    };
+    // As pql: psio's client fetches the schema, compiles the text against
+    // it, posts the compiled query and reads the answer. 64-bit integers
+    // as JSON numbers, as the text engine writes them. The client is given
+    // psibase's own leaf types (an account's name in text is a number on
+    // the wire): without them it cannot write an account as an argument.
+    let handlers = psibase::schema_handlers();
+    let pql = |user: AccountNumber, query: &str| -> serde_json::Value {
+        let login = chain.login(user, Wrapper::SERVICE).unwrap();
+        let mut client = psio::graphql::Client::plain_json();
+        let answer = client
+            .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), |post| {
+                let reply = match post {
+                    psio::graphql::Post::Schema => chain.get(Wrapper::SERVICE, "/pql-schema"),
+                    psio::graphql::Post::Query(body) => chain.post_auth(
+                        Wrapper::SERVICE,
+                        "/pql",
+                        HttpBody { contentType: "application/octet-stream".into(), body: body.to_vec().into() },
+                        &login,
+                    ),
+                }
+                .map_err(|error| error.to_string())?;
+                if reply.status != 200 {
+                    return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+                }
+                Ok(reply.body.to_vec())
+            })
+            .unwrap_or_else(|error| panic!("{query}: {error}"));
+        serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"))
+    };
+
+    // The same data, key for key. Among these: a field one engine renames
+    // from the Rust name (`max_issued`), an optional one (`iconHash`), an
+    // argument, a token that does not exist, a list with a hole in it, a
+    // record with a computed field, and a connection.
+    for (user, query) in [
+        (alice, format!("{{ token(tokenId: {token}) {{ id precision flags nft issued burned maxIssued iconHash symbol }} }}")),
+        (alice, "{ token(tokenId: 999) { id precision } }".to_string()),
+        (alice, format!("{{ tokens(ids: [{token}, 999]) {{ id maxIssued }} headBlock }}")),
+        (bob, format!("{{ holding(user: \"bob\", tokenId: {token}) {{ tokenId own heldForOthers heldForMe state claimable {{ trustee kind amount settings }} token {{ id precision }} }} }}")),
+        (
+            bob,
+            "{ waitingForMe(user: \"bob\", first: 1) { edges { cursor node { tokenId trustee beneficiary kind tag amount settings memo data token { id maxIssued } } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }".to_string(),
+        ),
+        (bob, "{ holdings(user: \"bob\") { edges { cursor node { tokenId heldForMe } } pageInfo { hasNextPage } } heldForMe(user: \"bob\") { edges { cursor } } }".to_string()),
+        (alice, format!("{{ waitingFromMe(user: \"alice\", tokenId: {token}, last: 1) {{ edges {{ node {{ amount memo }} }} pageInfo {{ hasPreviousPage }} }} ownedTokens(user: \"alice\") {{ edges {{ cursor node {{ token {{ id }} ownershipPending }} }} }} }}")),
+    ] {
+        let (as_text, as_pql) = (text(user, &query), pql(user, &query));
+        assert!(as_text.get("errors").is_none(), "{query}: {as_text}");
+        assert!(as_pql.get("errors").is_none(), "{query}: {as_pql}");
+        assert!(!as_text["data"].is_null(), "{query}: {as_text}");
+        assert_eq!(as_pql["data"], as_text["data"], "{query}");
+    }
+    // And it is something: the token, by the names a client asks for.
+    let seen = pql(alice, &format!("{{ token(tokenId: {token}) {{ id precision maxIssued iconHash }} }}"));
+    assert_eq!(seen["data"]["token"], serde_json::json!({ "id": token, "precision": 2, "maxIssued": "1000000", "iconHash": null }));
+
+    // The same refusals. Another account's record, a bad cursor: refused
+    // through either door, with the service's own words.
+    for (query, words) in [
+        (format!("{{ holding(user: \"alice\", tokenId: {token}) {{ own }} }}"), "permission denied"),
+        ("{ holdings(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
+        ("{ ownedTokens(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
+        ("{ waitingForMe(user: \"bob\", after: \"nope\") { edges { cursor } } }".to_string(), "not a cursor"),
+    ] {
+        for (door, answer) in [("text", text(bob, &query)), ("pql", pql(bob, &query))] {
+            let said = answer["errors"][0]["message"].as_str().unwrap_or("");
+            assert!(said.contains(words), "{door}, {query}: {answer}");
+            assert!(!answer.to_string().contains("\"own\":\""), "{door}, {query}: {answer}");
+        }
+    }
+    // What is not a compiled query is refused, not answered (1: refused,
+    // with why; 2: compiled for other field definitions than this
+    // service's).
+    let junk = chain.post(
+        Wrapper::SERVICE,
+        "/pql",
+        HttpBody { contentType: "application/octet-stream".into(), body: b"not a query".to_vec().into() },
+    )?;
+    assert!(matches!(junk.body.first().copied(), Some(1) | Some(2)), "{:?}", junk.body);
+
+    // Not yet answered as pql: the stored history, whose rows this service
+    // still reads as text from the events reader. The client is told the
+    // field is not there, and the text door has it as before.
+    let history = "{ history(user: \"bob\", last: 5) { edges { node { memo } } } }";
+    assert!(pql(bob, history).get("errors").is_some());
+    assert!(text(bob, history).get("errors").is_none());
+    Ok(())
+}

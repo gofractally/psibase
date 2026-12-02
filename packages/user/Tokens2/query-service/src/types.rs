@@ -1,4 +1,9 @@
 //! What the queries return.
+//!
+//! Each type has async-graphql's derive, for a query sent as text, and
+//! psio's, for one sent as pql (`psibase::serve_pql`): the same fields
+//! under the same names from one declaration. A computed field's `impl`
+//! block has both attributes, psio's outermost.
 
 use async_graphql::{ComplexObject, SimpleObject};
 use psibase::AccountNumber;
@@ -13,7 +18,7 @@ fn name(account: u64) -> String {
 }
 
 /// A token's public details. Amounts are the stored integers as digits.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct Token {
     pub id: u32,
     pub precision: u8,
@@ -54,7 +59,7 @@ pub fn token_details(id: u32) -> Option<Token> {
 
 /// A token on its owner's page: the token's details, and whether the
 /// account still has to accept its ownership.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct OwnedToken {
     pub token: Token,
     /// The token's NFT was sent to the account and is not yet accepted.
@@ -63,7 +68,7 @@ pub struct OwnedToken {
 
 /// An escrow kept in its beneficiary's record for the token: one the
 /// beneficiary may withdraw from and that has no tag.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct InlineEscrow {
     pub trustee: String,
     /// From 16 up, the trustee's own.
@@ -75,7 +80,7 @@ pub struct InlineEscrow {
 
 /// The reader's record for one token: its own figures, and the escrows
 /// kept in the record.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 #[graphql(complex)]
 pub struct Holding {
     pub token_id: u32,
@@ -112,6 +117,7 @@ impl Holding {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl Holding {
     /// The token's public details, looked up by its number.
@@ -122,7 +128,7 @@ impl Holding {
 
 /// An escrow with a row of its own that the reader is the beneficiary
 /// of, or a transfer that waits which the reader sent or is to accept.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 #[graphql(complex)]
 pub struct Escrow {
     pub token_id: u32,
@@ -156,6 +162,7 @@ impl Escrow {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl Escrow {
     /// The token's public details, looked up by its number.
