@@ -88,6 +88,18 @@ impl Node {
         self.api.domain().unwrap_or_default()
     }
 
+    /// The network's root as a browser must name it to reach this node:
+    /// the host, and the port where the node's address gives one (a
+    /// development chain on a port of its own). What a link to one of the
+    /// network's pages is built on; through a proxy socket the address
+    /// names no port, and neither does this.
+    pub fn root_authority(&self) -> String {
+        match self.api.port() {
+            Some(port) => format!("{}:{port}", self.root_host()),
+            None => self.root_host().to_string(),
+        }
+    }
+
     /// `path` on a service's own host.
     pub fn url(&self, service: &str, path: &str) -> Result<Url> {
         let mut url = self.api.clone();

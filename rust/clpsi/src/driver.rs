@@ -355,6 +355,11 @@ impl Driver {
         &self.vault
     }
 
+    /// The network's root with its port, for a link a browser opens.
+    pub fn root_authority(&self) -> String {
+        self.node.root_authority()
+    }
+
     /// The accounts this client could sign in as: the keys of the vault
     /// (a key is named for its account).
     pub fn accounts(&self) -> Vec<String> {

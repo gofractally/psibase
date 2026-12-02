@@ -161,7 +161,7 @@ impl App {
         }
         if let Some(then) = self.driver.sign_in_request.take() {
             let signin = crate::signin::SignIn::new(&self.driver.user, self.driver.accounts(), &then);
-            self.signin = Some(signin.on(&self.network, &self.driver.chain));
+            self.signin = Some(signin.at(&self.driver.root_authority()).on(&self.network, &self.driver.chain));
         }
         // A module changed on the network. Its plugin was started again by
         // the driver; the view is started again here, so that it reads

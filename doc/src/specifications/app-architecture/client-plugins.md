@@ -251,6 +251,8 @@ built by the sign-in pages' owners). The screen is the host's own: no app's view
 https://supervisor.<root>/cli-login.html#v=1&k=<K>&p=<port>&n=<N>
 ```
 
+- `<root>` is the network's root as a browser names it: its host, with the port where the
+  node's address has one (a development chain: `psibase.localhost:8713`).
 - `k`: the one-time public key, the uncompressed SEC1 point (65 bytes, `04 || X || Y`),
   base64url without padding. `n`: the nonce, base64url without padding. `p`: the port, decimal.
 - Everything is in the FRAGMENT: it reaches no server and no log. `cli-login.html` is a real
