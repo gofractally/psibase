@@ -808,6 +808,30 @@ impl ApiHandler for Exchange {
     async fn settle_all(&self, cursor: String) -> Result<Settled> {
         act::settle_all(cursor).await
     }
+    async fn reserved(&self, market: u64) -> Result<Vec<api::Reserved>> {
+        own_view()?;
+        let details = market_of(market).await?;
+        let page = || Page::first(pcp::page::MAX_PAGE);
+        let (orders, stops, loans) = (self.orders(market, page()).await?, self.stops(page()).await?, self.loans(market, page()).await?);
+        let more = orders.page_info.has_next_page || stops.page_info.has_next_page || loans.page_info.has_next_page;
+        let rows = orders
+            .edges
+            .iter()
+            .map(|e| (e.node.reserved_token, e.node.reserved))
+            .chain(stops.edges.iter().filter(|e| e.node.market == market).map(|e| (e.node.reserved_token, e.node.reserved)))
+            .chain(loans.edges.iter().map(|e| (e.node.reserved_token, e.node.reserved)));
+        Ok(logic::reserved(&details, rows, more))
+    }
+    async fn offered(&self, token: u32) -> Result<bool> {
+        let (data, _) = read(query::token_offered(token)).await?;
+        if !data["token"].is_object() {
+            return Err(Error::new(format!("there is no token {token}")));
+        }
+        Ok(data["tokenOffered"] == true)
+    }
+    async fn offer(&self, token: u32) -> Result<Receipt> {
+        act::one("offer", psio::to_pssz(&(token,))).await
+    }
 }
 
 psibase_client_plugin::export! {
