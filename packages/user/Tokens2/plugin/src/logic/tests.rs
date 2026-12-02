@@ -670,3 +670,25 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     }
     assert!(list_page_from_json(r#"{"data":{"waitingForMe":{"edges":[],"pageInfo":{"hasNextPage":false}}}}"#, carol).is_err());
 }
+
+/// One trustee's escrows within one token (an account's own pockets are
+/// those it holds for itself): the same fields and the same answer as a
+/// page of everything held for the account, asked with the token and the
+/// trustee, and from the start when there is no cursor.
+#[test]
+fn what_one_trustee_holds_for_the_account_in_one_token_is_asked_as_a_page_of_the_same_list() {
+    let whole = list_page_query("carol", List::HeldForMe, 5, "7/alice/16/000000000000000000000000000000a7").unwrap();
+    let within = held_for_me_within_query("carol", 7, "carol", 5, "").unwrap();
+    assert!(within.contains(r#"heldForMe(user: "carol", tokenId: 7, trustee: "carol", first: 5)"#), "{within}");
+    // The same fields after the arguments, and the block it was read at.
+    let fields = |query: &str| query[query.find(") {").unwrap()..].to_string();
+    assert_eq!(fields(&within), fields(&whole));
+    let on = held_for_me_within_query("carol", 7, "carol", 5, "7/carol/16/000000000000000000000000000000a7").unwrap();
+    assert!(on.contains(r#"first: 5, after: "7/carol/16/000000000000000000000000000000a7")"#), "{on}");
+    // What is not an account or a cursor is not put in a query.
+    assert!(held_for_me_within_query("carol", 7, "Carol\"", 5, "").is_err());
+    assert!(held_for_me_within_query("car ol", 7, "carol", 5, "").is_err());
+    for bad in ["7/carol/\" } evil", "7/Carol/", &"7".repeat(81)] {
+        assert!(held_for_me_within_query("carol", 7, "carol", 5, bad).is_err(), "{bad}");
+    }
+}
