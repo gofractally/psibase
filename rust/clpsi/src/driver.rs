@@ -5,7 +5,7 @@
 //! One driver is one session: one user on one network.
 
 use crate::apps::Apps;
-use crate::broker::{Broker, HostCall, Kind};
+use psibase_broker::broker::{Broker, HostCall, Kind, Submit, TxAction};
 use crate::config::{write_private, Home};
 use crate::events::{self, Connection, Head};
 use crate::node::Node;
@@ -131,7 +131,7 @@ impl Driver {
         let mut broker = Broker::new(user, chain);
         let loader = apps.clone();
         broker.set_loader(Box::new(move |service| {
-            Ok(Box::new(loader.plugin(service)?.start()?) as Box<dyn crate::broker::ModuleIo>)
+            Ok(Box::new(loader.plugin(service)?.start()?) as Box<dyn psibase_broker::ModuleIo>)
         }));
         broker.set_now(now_ms());
         Driver {
@@ -358,8 +358,10 @@ impl Driver {
                 let command = events::Command::Subscribe { sub, service: call.app.clone(), query: a.query };
                 self.events_socket().send(command).map_err(|_| anyhow!("the event socket is gone"))?;
             }
-            "submit" => {
-                let a: args::submit = psio::from_pssz(&call.body).map_err(bad)?;
+            // From the broker: one transaction, its actions stamped with
+            // the service of the plugin that added each.
+            psibase_broker::broker::SUBMIT => {
+                let a: Submit = psio::from_pssz(&call.body).map_err(bad)?;
                 self.submit(call, a.actions)?;
             }
             "ask" => {
@@ -503,34 +505,45 @@ impl Driver {
     // (with the psibase library). In the design this is the work of the
     // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
 
-    fn submit(&mut self, call: HostCall, actions: Vec<host::Action>) -> Result<()> {
-        if self.user.is_empty() {
-            return Err(anyhow!("sign in first"));
-        }
-        if actions.is_empty() {
-            return Err(anyhow!("a transaction has actions"));
-        }
+    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>) -> Result<()> {
         let sender = AccountNumber::from_exact(&self.user).map_err(|_| anyhow!("not an account: {}", self.user))?;
-        // A plugin adds actions of its own service only: it has no way to
-        // name another.
-        let service = AccountNumber::from_exact(&call.app).map_err(|_| anyhow!("not a service: {}", call.app))?;
         let mut packed = Vec::new();
         let mut lines = vec![format!("{} asks to send, as {}:", call.app, self.user)];
         for action in actions {
+            // The service is the broker's word: the app of the plugin that
+            // added the action. A plugin has no way to name another.
+            let service =
+                AccountNumber::from_exact(&action.service).map_err(|_| anyhow!("not a service: {}", action.service))?;
             let method = MethodNumber::from_str(&action.method).map_err(|_| anyhow!("not a method: {}", action.method))?;
-            lines.push(format!("  {}.{}  ({} bytes of arguments)", call.app, action.method, action.data.len()));
+            lines.push(format!("  {}.{}  ({} bytes of arguments)", action.service, action.method, action.data.len()));
             packed.push(psibase::Action { sender, service, method, rawData: action.data.into() });
         }
         if call.origin != call.app {
             lines.push(format!("on behalf of the app {}", call.origin));
         }
         let id = call.id;
+        crate::dev_log(&format!(
+            "transaction for {} (origin {}{}): {}",
+            call.app,
+            call.origin,
+            if call.confirm { ", the user is asked" } else { "" },
+            packed.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + ")
+        ));
         self.waiting.insert(id, (call.app.clone(), packed));
+        // The signed-in user's own view asked its own app's plugin to act
+        // on its own service: nothing is asked (the vault is unlocked once
+        // per run). What crosses apps is asked.
+        if !call.confirm {
+            self.approved(id);
+            return Ok(());
+        }
         match &self.unattended {
             Some(unattended) if unattended.approve => self.approved(id),
             Some(_) => {
                 self.waiting.remove(&id);
-                return Err(anyhow!("a transaction needs your approval: run with --yes to give it"));
+                return Err(anyhow!(
+                    "a transaction that crosses apps needs your approval: run with --yes to give it"
+                ));
             }
             None => self.ask(Question {
                 app: call.app,

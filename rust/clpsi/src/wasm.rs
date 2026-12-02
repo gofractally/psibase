@@ -12,7 +12,7 @@
 //! clock, exit). Those few are satisfied here by inert stand-ins: no file,
 //! no socket, no argument and no environment variable exists behind them.
 
-use crate::broker::ModuleIo;
+use psibase_broker::ModuleIo;
 use anyhow::{anyhow, bail, Context, Result};
 use psibase_client_plugin::Envelope;
 use psio::pssz::schema_ir::Schema;

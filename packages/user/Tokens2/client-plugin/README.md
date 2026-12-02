@@ -57,7 +57,7 @@ cargo build --release -p tokens2-client-plugin --target wasm32-wasip1
 service's action packers, `tokens2::Wrapper`) pulls `wasm-bindgen` imports
 on the latter. The price is five imports of Rust's standard library
 (`fd_write`, `environ_get`, `environ_sizes_get`, `clock_time_get`,
-`proc_exit`), which a host satisfies with inert stand-ins. `rust/clpsi/build-dev.sh`
+`proc_exit`), which a host satisfies with inert stand-ins. `rust/clpsi/dev-build.sh`
 builds this, the view and `clpsi` together.
 
 ## Test

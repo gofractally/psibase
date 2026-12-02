@@ -10,8 +10,10 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
   M2  the tokens2 client plugin's reads, live: a balance changes after a
       transfer made with the `psibase` tool, told by an event, not polled
   M3  its commands, each one transaction
-  M4  the terminal wallet: screens, a live balance, the confirmation
-      question in clpsi's reserved colour
+  M4  the terminal wallet: screens, a live balance, clpsi's own question
+      (the vault's passphrase, once per run) in its reserved colour
+  C2  one transaction across plugins, and when the user is asked: never for
+      their own view on its own service, always for what crosses apps
 
 Usage:
   wallet_test.py [--keep] [--tcp]
@@ -21,7 +23,7 @@ Environment (defaults in brackets):
   CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [~/psibase-clpsi-node]
   CLPSI_DEV    a directory with client-plugin.wasm and cli.view.wasm of tokens2   [/tmp/clpsi-dev/tokens2]
   CLPSI_ECHO   a directory with the echo test plugin's client-plugin.wasm        [/tmp/clpsi-dev/echo]
-  CLPSI_PORT   [8653]      CLPSI_CHAIN  [/tmp/clpsi-chain]
+  CLPSI_PORT   [8693]      CLPSI_CHAIN  [/tmp/clpsi-test-chain]
 
 --keep leaves the node running when the script ends.
 --tcp also checks the node over TLS on TCP with a bearer token (the
@@ -44,8 +46,8 @@ CLPSI = os.environ.get('CLPSI', HOME + '/psibase-clpsi-target/rust/release/clpsi
 NODE = os.environ.get('CLPSI_NODE', HOME + '/psibase-clpsi-node')
 DEV = os.environ.get('CLPSI_DEV', '/tmp/clpsi-dev/tokens2')
 ECHO = os.environ.get('CLPSI_ECHO', '/tmp/clpsi-dev/echo')
-PORT = os.environ.get('CLPSI_PORT', '8653')
-CHAIN = os.environ.get('CLPSI_CHAIN', '/tmp/clpsi-chain')
+PORT = os.environ.get('CLPSI_PORT', '8693')
+CHAIN = os.environ.get('CLPSI_CHAIN', '/tmp/clpsi-test-chain')
 PSIBASE = NODE + '/rust/release/psibase'
 API = ['-a', 'http://psibase.localhost/', '--proxy', 'unix:' + CHAIN + '/socket']
 PASSPHRASE = 'not a secret: a test'
@@ -132,12 +134,19 @@ class User:
         out = self.clpsi('login', self.name)
         check('signed in as ' + self.name in out, '%s signs in: the node gives a token' % self.name)
 
-    def session(self, service='tokens2', yes=True):
+    def session(self, service='tokens2', yes=False):
         return Session(self, service, yes)
 
-    def headless(self, keys, size='100x30', yes=False):
-        result = self.clpsi('open', 'tokens2', '--headless', '--size', size, '--keys', keys,
-                            *(['--yes'] if yes else []), ok=False)
+    def headless(self, keys, size='100x30', yes=False, locked=False):
+        """`locked`: nothing answers the vault's question but the keys."""
+        env = self.env
+        if locked:
+            self.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
+        try:
+            result = self.clpsi('open', 'tokens2', '--headless', '--size', size, '--keys', keys,
+                                *(['--yes'] if yes else []), ok=False)
+        finally:
+            self.env = env
         if result.returncode != 0:
             raise AssertionError('headless `%s`: %s\n%s' % (keys, result.stderr.strip(), result.stdout))
         return result.stdout
@@ -245,6 +254,30 @@ def m1_runtime(alice):
     check(wrong.returncode != 0, 'arguments of the wrong type are refused before anything is sent')
 
 
+def c2_transactions(alice):
+    print('C2: one transaction across plugins; when the user is asked')
+    # The echo plugin is two apps here, `echo` and `echo2`. Neither is a
+    # service on the chain, so what is signed is refused there: the checks
+    # are on what reached the signing, and on whether anybody was asked.
+    def call(method, args, yes=False):
+        return alice.clpsi('call', 'echo', method, json.dumps(args), *(['--yes'] if yes else []), ok=False)
+    own = call('act', {'method': 'ping', 'data': ''})
+    check(own.returncode != 0 and 'approval' not in own.stderr,
+          'a plugin\'s transaction for its own view is signed without a question (the chain then refuses it: %s)'
+          % own.stderr.strip()[-60:])
+    crossing = call('act_with', {'with': 'echo2', 'method': 'ping', 'their_method': 'pong'})
+    check(crossing.returncode != 0 and 'crosses apps' in crossing.stderr,
+          'a transaction two apps added to is not signed without the user\'s approval')
+    approved = call('act_with', {'with': 'echo2', 'method': 'ping', 'their_method': 'pong'}, yes=True)
+    check(approved.returncode != 0 and 'crosses apps' not in approved.stderr, 'with --yes it is signed (and refused by the chain)')
+    log = open(alice.home + '/dev.log').read()
+    check('echo.ping + echo2.pong' in log, 'one transaction with each plugin\'s action under its own service: echo.ping + echo2.pong')
+    grabbed = alice.call('echo', 'tempt', {'with': 'echo2'})
+    check('only the plugin that opened' in grabbed, 'a plugin that was handed a transaction cannot submit it')
+    stray = call('join', {'handle': 12345, 'method': 'pong'})
+    check(stray.returncode != 0 and 'no such transaction' in stray.stderr, 'a handle that names nothing adds nothing')
+
+
 def m2_reads(alice, bob):
     print('M2: the wallet, read side, live')
     described = alice.clpsi('describe', 'tokens2')
@@ -291,11 +324,10 @@ def m3_commands(alice, bob, a):
     b = bob.session()
     check(balance_of(b) == '100.0000', 'bob has 100.0000 PSI')
     # bob has not said what to do with deposits of PSI: a transfer waits.
-    refused = alice.clpsi('call', 'tokens2', 'send',
-                          json.dumps({'token': 1, 'to': 'bob', 'amount': '1', 'memo': '', 'require_ack': False}), ok=False)
-    check(refused.returncode != 0 and 'approval' in refused.stderr, 'without --yes no transaction is signed')
+    # Neither session was started with --yes: the user's own view asking
+    # its own app's plugin is not asked per transaction.
     receipt = a.call('send', {'token': 1, 'to': 'bob', 'amount': '5', 'memo': 'lunch', 'require_ack': True})
-    check(len(receipt['transaction']) == 64, 'send: one transaction, its id comes back')
+    check(len(receipt['transaction']) == 64, 'send: one transaction, its id comes back, and nothing was asked')
     request = a.call('requests', PAGE)['edges'][0]['node']
     check(request['status'] == 'confirmed' and 'send 5 PSI to bob' in request['what'], 'the request is recorded as confirmed')
     b.wait('escrow_changed')
@@ -372,31 +404,39 @@ def m4_terminal(alice, bob):
     screen = alice.headless('until:PSI Enter until:decimals dump Esc')
     check('Token PSI' in screen and 'decimals      4' in screen, 'a token\'s details')
 
-    # The send form, and clpsi's question before anything is signed.
+    # The send form. Nothing is asked per transaction; the vault's
+    # passphrase is, once in a run, by clpsi and in its colour.
+    secret = 'text:' + PASSPHRASE.replace(' ', '_')
     keys = ('until:PSI s text:bob Tab text:2.25 Tab Tab text:coffee dump Enter '
-            'until:Sign_this_transaction dump colours Enter until:Sent dump')
-    screen = alice.headless(keys)
+            'until:Passphrase_of_your_key dump colours %s Enter until:Sent dump '
+            's text:bob Tab text:0.25 Tab Tab Enter until:Sent_0.25 dump' % secret)
+    screen = alice.headless(keys, locked=True)
     parts = screen.split('----\n')
     check('Send' in parts[0] and 'bob' in parts[0] and '2.25' in parts[0], 'the send form')
     asked = parts[1]
-    check('clpsi asks, for the app tokens2' in asked and 'tokens2.transfer' in asked, 'clpsi asks before signing, and names the app and the action')
+    check('clpsi asks, for the app tokens2' in asked and 'Sign this transaction' not in asked,
+          'clpsi asks for the passphrase of the key, not whether to sign')
+    check(PASSPHRASE not in screen, 'what is typed into it is not shown')
     check('⚠ clpsi asks' in asked.splitlines()[-1], 'the status bar says who is asking')
     colours = parts[2].splitlines()
     check(colours[-1].startswith('####'), 'the status bar is in the reserved colour')
     check(any('#' in line for line in colours[5:-1]), 'and so is the question')
-    check('Sent 2.25 PSI to bob' in parts[3], 'the transaction is sent once confirmed')
-    check('122.7500' in alice.headless('until:122.7500'), 'and the balance shows it')
+    check('Sent 2.25 PSI to bob' in parts[3], 'the transaction is sent once the vault is open')
+    check('Sent 0.25 PSI to bob' in parts[4] and 'Passphrase' not in parts[4],
+          'a second transaction in the same run asks nothing: the vault is unlocked once')
+    check('122.5000' in alice.headless('until:122.5000'), 'and the balance shows both')
 
-    # Refused: nothing is sent.
-    screen = alice.headless('until:PSI s text:bob Tab text:1 Tab Tab Enter until:Sign_this_transaction Esc until:did_not_approve')
-    check('did not approve' in screen, 'Esc refuses: nothing is signed')
-    check('122.7500' in alice.headless('until:122.7500 wait:1500'), 'and nothing was sent')
+    # The vault stays locked: nothing is sent.
+    screen = alice.headless('until:PSI s text:bob Tab text:1 Tab Tab Enter until:Passphrase_of_your_key Esc until:stayed_locked',
+                            locked=True)
+    check('stayed locked' in screen, 'Esc at the passphrase: nothing is signed')
+    check('122.5000' in alice.headless('until:122.5000 wait:1500'), 'and nothing was sent')
 
     # The command line.
-    screen = alice.headless('until:PSI : text:send_bob_0.75_psi_thanks Enter until:Sign_this Enter until:Sent', yes=False)
+    screen = alice.headless('until:PSI : text:send_bob_0.75_psi_thanks Enter until:Sent')
     check('Sent 0.75 PSI to bob' in screen, ':send bob 0.75 psi thanks')
     b = bob.session()
-    until(b, '109.5000', 'bob received both: 109.5000')
+    until(b, '109.7500', 'bob received all three: 109.7500')
     b.close()
 
     # No view can draw in clpsi's colour or outside its region: see the unit
@@ -453,6 +493,7 @@ def main():
         alice.create()
         bob.create()
         m1_runtime(alice)
+        c2_transactions(alice)
         a = m2_reads(alice, bob)
         m3_commands(alice, bob, a)
         m4_terminal(alice, bob)

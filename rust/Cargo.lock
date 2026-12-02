@@ -800,6 +800,7 @@ dependencies = [
  "futures-util",
  "psibase",
  "psibase-rust-workspace-hack",
+ "psibase_broker",
  "psibase_client_plugin",
  "psio",
  "reqwest",
@@ -3742,6 +3743,15 @@ dependencies = [
  "tracing",
  "wasi",
  "zeroize",
+]
+
+[[package]]
+name = "psibase_broker"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "psibase_client_plugin",
+ "psio",
 ]
 
 [[package]]

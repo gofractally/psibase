@@ -34,6 +34,22 @@ interface! {
         /// One more than the last time, across starts of the program.
         fn count(name: String) -> u64;
         fn fail(why: String);
+        /// One transaction of one action of this plugin's own service.
+        fn act(method: String, data: Vec<u8>) -> String;
+        /// One transaction across two apps: this plugin opens it and adds
+        /// `method`, the plugin of `with` joins and adds `their_method`,
+        /// this plugin submits.
+        fn act_with(with: String, method: String, their_method: String) -> String;
+        /// Adds `method` of this plugin's own service to a transaction
+        /// another plugin opened and handed over.
+        fn join(handle: u64, method: String);
+        /// Opens a transaction and asks the plugin of `with` to submit it,
+        /// which is not its to do: the refusal, in words.
+        fn tempt(with: String) -> String;
+        /// Tries to submit a transaction it did not open: what the host said.
+        fn grab(handle: u64) -> String;
+        /// Asks the user, and says what was chosen.
+        fn ask(title: String, choices: Vec<String>) -> String;
     }
 }
 
@@ -78,6 +94,34 @@ impl ApiHandler for Echo {
     }
     async fn fail(&self, why: String) -> Result<()> {
         Err(why.into())
+    }
+    async fn act(&self, method: String, data: Vec<u8>) -> Result<String> {
+        let mut tx = host::transaction();
+        tx.add(method, data);
+        Ok(tx.submit().await?.id)
+    }
+    async fn act_with(&self, with: String, method: String, their_method: String) -> Result<String> {
+        let tx = host::open_transaction().await?;
+        tx.add(method, vec![]).await?;
+        api::Proxy(Remote::to(with)).join(tx.handle(), their_method).await?;
+        Ok(tx.submit().await?.id)
+    }
+    async fn join(&self, handle: u64, method: String) -> Result<()> {
+        host::join_transaction(handle).add(method, vec![]).await
+    }
+    async fn tempt(&self, with: String) -> Result<String> {
+        let tx = host::open_transaction().await?;
+        api::Proxy(Remote::to(with)).grab(tx.handle()).await
+    }
+    async fn grab(&self, handle: u64) -> Result<String> {
+        match host::join_transaction(handle).submit().await {
+            Ok(applied) => Ok(format!("submitted {}", applied.id)),
+            Err(error) => Ok(error.message().to_string()),
+        }
+    }
+    async fn ask(&self, title: String, choices: Vec<String>) -> Result<String> {
+        let index = host::ask(host::Question { title, text: String::new(), choices: choices.clone() }).await?;
+        Ok(choices.get(index as usize).cloned().unwrap_or_default())
     }
 }
 

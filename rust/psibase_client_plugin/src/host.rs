@@ -70,6 +70,15 @@ crate::interface! {
         /// Replies after this long. For the pause before trying again what
         /// just failed; nothing is polled with it.
         fn sleep(ms: u32);
+        /// One transaction that several plugins add to. `tx_open` gives its
+        /// handle; `tx_add` adds actions of the calling plugin's own
+        /// service; `tx_submit` (the opener only) has it signed and pushed;
+        /// `tx_drop` (the opener only) forgets it. Use [`open_transaction`]
+        /// and [`join_transaction`].
+        fn tx_open() -> u64;
+        fn tx_add(handle: u64, actions: Vec<Action>);
+        fn tx_submit(handle: u64) -> Applied;
+        fn tx_drop(handle: u64);
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
         fn table_apply(writes: Vec<Write>) -> bool;
@@ -123,6 +132,51 @@ impl Transaction {
     /// network's part.
     pub async fn submit(self) -> Result<Applied> {
         api::Proxy(Remote::new(HOST).timeout(0)).submit(self.actions).await
+    }
+}
+
+/// One transaction that several apps' plugins add to: "buy a symbol and
+/// pay for it" is one transaction or none.
+///
+/// The plugin that opens it (while serving a request) adds actions of its
+/// own service and may pass [`SharedTransaction::handle`] as an argument to
+/// another app's plugin. That plugin [`join_transaction`]s and adds actions
+/// of ITS own service; the broker accepts them only while it is serving a
+/// request the opener made. Only the opener submits. The transaction ends
+/// with the request its opener was serving: when that is answered, times
+/// out or is dropped, the handle is nothing.
+#[derive(Debug)]
+pub struct SharedTransaction {
+    handle: u64,
+}
+
+/// Opens a transaction; the caller is its opener.
+pub async fn open_transaction() -> Result<SharedTransaction> {
+    Ok(SharedTransaction { handle: proxy().tx_open().await? })
+}
+
+/// A transaction another plugin opened and handed over by its handle.
+pub fn join_transaction(handle: u64) -> SharedTransaction {
+    SharedTransaction { handle }
+}
+
+impl SharedTransaction {
+    /// What to pass to another app's plugin.
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
+    /// Adds an action of this plugin's own service.
+    pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
+        proxy().tx_add(self.handle, vec![Action { method: method.into(), data }]).await
+    }
+    /// The opener only: shown to the user where it crosses apps, signed,
+    /// pushed.
+    pub async fn submit(self) -> Result<Applied> {
+        api::Proxy(Remote::new(HOST).timeout(0)).tx_submit(self.handle).await
+    }
+    /// The opener only: nothing is sent.
+    pub async fn drop(self) -> Result<()> {
+        proxy().tx_drop(self.handle).await
     }
 }
 

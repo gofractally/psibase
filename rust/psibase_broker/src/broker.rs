@@ -21,13 +21,59 @@
 //!   it belongs to; the callee is told.
 //! - **Timeouts.** A request between modules that is not answered in time
 //!   is answered by the broker with a failure.
+//! - **A plugin names actions of its own service only.** An action a plugin
+//!   adds to a transaction has a method and arguments; the service is the
+//!   plugin's, written by the broker.
+//! - **One transaction across plugins.** A plugin opens a transaction and
+//!   may pass its handle, in a message, to another app's plugin, which adds
+//!   actions of its own service. Only a plugin that is serving a request
+//!   that descends from the opener's can add; only the opener submits; the
+//!   transaction ends with the request the opener was serving.
+//! - **When the user is asked.** Not for a transaction the signed-in user's
+//!   own view started at its own app's plugin with actions of that app's
+//!   service only: being signed in is the approval. For everything that
+//!   crosses apps the driver is told to ask ([`HostCall::confirm`]).
 
 use anyhow::Result;
-use psibase_client_plugin::envelope::{self, Envelope, ERROR, HOST, LOGIN, NEXT, VIEWS};
+use psibase_client_plugin::envelope::{self, Envelope, ERROR, HOST, LOGIN, NEXT, OK, VIEWS};
+use psibase_client_plugin::host::api::args;
+use psio::{JsonText, PsszPack, PsszUnpack};
 use std::collections::{HashMap, VecDeque};
 
 /// How long a module may take to answer another.
 pub const REQUEST_TIMEOUT_MS: u64 = 120_000;
+
+/// The most actions of one transaction.
+pub const MAX_ACTIONS: usize = 64;
+
+/// The host service the broker hands the driver for a transaction: its
+/// body is a packed [`Submit`].
+pub const SUBMIT: &str = "submit";
+
+/// An action of a transaction, with the service the broker wrote: the app
+/// of the plugin that added it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
+pub struct TxAction {
+    pub service: String,
+    pub method: String,
+    pub data: Vec<u8>,
+}
+
+/// One transaction for the driver to sign and push, as the signed-in user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
+pub struct Submit {
+    pub actions: Vec<TxAction>,
+}
+
+/// A transaction that is open: actions are being added.
+struct Tx {
+    opener: String,
+    opener_instance: u64,
+    /// The request the opener was serving when it opened it: the
+    /// transaction ends with it. None: opened by a task of the plugin's own.
+    request: Option<u64>,
+    actions: Vec<TxAction>,
+}
 
 /// A loaded module: one envelope in, the envelopes it sent out.
 pub trait ModuleIo {
@@ -62,6 +108,8 @@ struct Pending {
     origin: String,
     /// 0: no limit (the host answers in its own time).
     deadline: u64,
+    /// The request the requester was serving when it made this one.
+    parent: Option<u64>,
 }
 
 /// A request to one of the host's own services, for the driver to perform.
@@ -78,6 +126,10 @@ pub struct HostCall {
     pub body: Vec<u8>,
     /// A notification: there is nobody to answer.
     pub notification: bool,
+    /// For [`SUBMIT`]: the user is to be asked before it is signed (it
+    /// crosses apps). False: the signed-in user's own view asked its own
+    /// app's plugin for actions of that app's service; nothing is asked.
+    pub confirm: bool,
 }
 
 /// What reached somebody who is not a module: a reply to a request made
@@ -109,6 +161,7 @@ pub struct Broker {
     chain: String,
     members: HashMap<String, Member>,
     pending: HashMap<u64, Pending>,
+    txs: HashMap<u64, Tx>,
     next_id: u64,
     next_instance: u64,
     /// (sender's address, what it sent)
@@ -131,6 +184,7 @@ impl Broker {
             chain: chain.to_string(),
             members: HashMap::new(),
             pending: HashMap::new(),
+            txs: HashMap::new(),
             next_id: 0,
             next_instance: 0,
             queue: VecDeque::new(),
@@ -369,6 +423,8 @@ impl Broker {
                 .map(|p| p.origin.clone())
                 .unwrap_or_else(|| app.clone()),
         };
+        // The request the sender is serving, if it says one that is its own.
+        let serving = envelope.on_behalf_of.filter(|id| self.pending.get(id).map_or(false, |p| p.callee == sender));
         let to = envelope.to.clone();
         if to == HOST {
             let notification = envelope.request == 0;
@@ -385,10 +441,11 @@ impl Broker {
                         callee: HOST.to_string(),
                         origin: origin.clone(),
                         deadline: 0,
+                        parent: serving,
                     },
                 );
             }
-            self.host_calls.push(HostCall {
+            let call = HostCall {
                 id,
                 from: sender.to_string(),
                 app,
@@ -397,7 +454,13 @@ impl Broker {
                 method: envelope.method,
                 body: envelope.body,
                 notification,
-            });
+                confirm: false,
+            };
+            // Transactions are the broker's own: who may add what is policy.
+            if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "tx_open" | "tx_add" | "tx_submit" | "tx_drop") {
+                return self.transaction(call, instance, serving);
+            }
+            self.host_calls.push(call);
             return;
         }
         if to == VIEWS {
@@ -460,6 +523,7 @@ impl Broker {
                     callee: to.clone(),
                     origin: origin.clone(),
                     deadline: self.now + REQUEST_TIMEOUT_MS,
+                    parent: serving,
                 },
             );
         }
@@ -475,6 +539,129 @@ impl Broker {
             origin: Some(origin),
         };
         self.hand(&to, delivered);
+    }
+
+    /// Whether the request `id` is `ancestor` or was made, however
+    /// indirectly, while serving it.
+    fn descends(&self, id: Option<u64>, ancestor: u64) -> bool {
+        let mut at = id;
+        for _ in 0..32 {
+            match at {
+                Some(id) if id == ancestor => return true,
+                Some(id) => at = self.pending.get(&id).and_then(|p| p.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// A transaction ends with the request its opener was serving, and with
+    /// the opener.
+    fn sweep_transactions(&mut self) {
+        let (pending, members) = (&self.pending, &self.members);
+        self.txs.retain(|_, tx| {
+            tx.request.map_or(true, |r| pending.contains_key(&r))
+                && members.get(&tx.opener).map_or(false, |m| !m.dead && m.instance == tx.opener_instance)
+        });
+    }
+
+    /// The transaction services: `submit` (one plugin's actions, at once),
+    /// and `tx_open`, `tx_add`, `tx_submit`, `tx_drop` (one transaction
+    /// that several plugins add to).
+    fn transaction(&mut self, call: HostCall, instance: u64, serving: Option<u64>) {
+        self.sweep_transactions();
+        let id = call.id;
+        let result = self.transaction_step(call, instance, serving);
+        if id == 0 {
+            return;
+        }
+        match result {
+            Ok(Some(body)) => self.reply(HOST, id, OK, body),
+            // Handed to the driver: it answers.
+            Ok(None) => {}
+            Err(why) => self.reply(HOST, id, ERROR, psio::to_pssz(&why)),
+        }
+    }
+
+    fn transaction_step(&mut self, call: HostCall, instance: u64, serving: Option<u64>) -> std::result::Result<Option<Vec<u8>>, String> {
+        let bad = |e: psio::pssz::PsszError| format!("{}: bad arguments: {e}", call.method);
+        let stamp = |service: &str, actions: Vec<psibase_client_plugin::host::Action>| -> Vec<TxAction> {
+            actions.into_iter().map(|a| TxAction { service: service.to_string(), method: a.method, data: a.data }).collect()
+        };
+        const GONE: &str = "no such transaction (it ends with the request it was opened for)";
+        match call.method.as_str() {
+            "submit" => {
+                let a: args::submit = psio::from_pssz(&call.body).map_err(bad)?;
+                let actions = stamp(&call.app, a.actions);
+                self.hand_to_driver(call, actions)
+            }
+            "tx_open" => {
+                self.next_id += 1;
+                let handle = self.next_id;
+                self.txs.insert(
+                    handle,
+                    Tx { opener: call.from.clone(), opener_instance: instance, request: serving, actions: Vec::new() },
+                );
+                Ok(Some(psio::to_pssz(&handle)))
+            }
+            "tx_add" => {
+                let a: args::tx_add = psio::from_pssz(&call.body).map_err(bad)?;
+                let allowed = match self.txs.get(&a.handle) {
+                    None => return Err(GONE.to_string()),
+                    Some(tx) if tx.opener == call.from => tx.opener_instance == instance,
+                    // Another plugin: only while it serves a request that
+                    // the opener made, directly or not, for this transaction's.
+                    Some(tx) => tx.request.map_or(false, |root| serving.is_some() && self.descends(serving, root)),
+                };
+                if !allowed {
+                    self.counters.refused += 1;
+                    return Err("this transaction is not yours to add to: its opener did not ask you".to_string());
+                }
+                let tx = self.txs.get_mut(&a.handle).unwrap();
+                if tx.actions.len() + a.actions.len() > MAX_ACTIONS {
+                    return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
+                }
+                tx.actions.extend(stamp(&call.app, a.actions));
+                Ok(Some(Vec::new()))
+            }
+            "tx_submit" | "tx_drop" => {
+                let a: args::tx_drop = psio::from_pssz(&call.body).map_err(bad)?;
+                match self.txs.get(&a.handle) {
+                    None => return Err(GONE.to_string()),
+                    Some(tx) if tx.opener != call.from || tx.opener_instance != instance => {
+                        self.counters.refused += 1;
+                        return Err("only the plugin that opened a transaction submits or drops it".to_string());
+                    }
+                    Some(_) => {}
+                }
+                let tx = self.txs.remove(&a.handle).unwrap();
+                if call.method == "tx_drop" {
+                    return Ok(Some(Vec::new()));
+                }
+                self.hand_to_driver(call, tx.actions)
+            }
+            other => Err(format!("the host has no service `{other}`")),
+        }
+    }
+
+    fn hand_to_driver(&mut self, mut call: HostCall, actions: Vec<TxAction>) -> std::result::Result<Option<Vec<u8>>, String> {
+        if call.notification {
+            return Err("a transaction is a request: its result is awaited".to_string());
+        }
+        if self.user.is_empty() {
+            return Err("sign in first".to_string());
+        }
+        if actions.is_empty() {
+            return Err("a transaction has actions".to_string());
+        }
+        if actions.len() > MAX_ACTIONS {
+            return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
+        }
+        call.confirm = must_confirm(&call.origin, &call.app, &actions);
+        call.method = SUBMIT.to_string();
+        call.body = psio::to_pssz(&Submit { actions });
+        self.host_calls.push(call);
+        Ok(None)
     }
 
     /// Carries messages until every module waits. Returns the calls to the
@@ -493,7 +680,13 @@ impl Broker {
                 None => self.route_request(&sender, app, kind, instance, envelope),
             }
         }
+        self.sweep_transactions();
         std::mem::take(&mut self.host_calls)
+    }
+
+    /// Transactions that are open (for tests and for the curious).
+    pub fn open_transactions(&self) -> usize {
+        self.txs.len()
     }
 
     /// Fails the requests whose time is up. A module that is waited on by a
@@ -529,6 +722,15 @@ impl Broker {
     pub fn open_requests(&self) -> usize {
         self.pending.len()
     }
+}
+
+/// Whether the user is asked before a transaction is signed. Not when the
+/// signed-in user's own view of an app asked that app's plugin, and every
+/// action is of that app's service: being signed in is the approval.
+/// Whatever crosses apps is asked: another app's view started it, or
+/// another app's plugin added to it.
+pub fn must_confirm(origin: &str, opener_app: &str, actions: &[TxAction]) -> bool {
+    origin != opener_app || actions.iter().any(|a| a.service != opener_app)
 }
 
 #[cfg(test)]
@@ -811,5 +1013,218 @@ mod tests {
         let out = broker.take_outside();
         assert_eq!((out[0].in_reply_to, out[0].method.as_str()), (Some(id), "error"));
         assert_eq!(*loaded.borrow(), ["tokens2"]);
+    }
+
+    // ---- transactions ----
+
+    use psibase_client_plugin::host::Action;
+
+    fn host_request(method: &str, request: u64, body: Vec<u8>, serving: u64) -> Envelope {
+        Envelope { to: "host".into(), method: method.into(), request, body, on_behalf_of: Some(serving), ..Envelope::default() }
+    }
+
+    fn action(method: &str) -> Vec<Action> {
+        vec![Action { method: method.into(), data: vec![1, 2] }]
+    }
+
+    /// Delivers something to `module` so that what the test lined up is sent.
+    fn poke(broker: &mut Broker, address: &str) -> Vec<HostCall> {
+        broker.notify(address, "poke", vec![]);
+        broker.pump()
+    }
+
+    #[test]
+    fn a_users_own_view_on_its_own_service_is_not_asked_and_the_service_is_the_brokers() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, tokens) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        view.send_next(request("tokens2", "send", 1));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let serving = tokens.last().request;
+        tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving));
+        let calls = poke(&mut broker, "tokens2");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, SUBMIT);
+        assert!(!calls[0].confirm, "signed in is the approval");
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        assert_eq!(submit.actions, [TxAction { service: "tokens2".into(), method: "credit".into(), data: vec![1, 2] }]);
+    }
+
+    #[test]
+    fn what_another_apps_view_started_is_asked() {
+        let mut broker = Broker::new("alice", "c");
+        let (shop_view, shop, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view.clone()));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens2", "pay", 2) });
+        poke(&mut broker, "shop");
+        let serving = tokens.last().request;
+        assert_eq!(tokens.last().origin.as_deref(), Some("shop"));
+        tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving));
+        let calls = poke(&mut broker, "tokens2");
+        assert!(calls[0].confirm, "it crosses apps");
+        assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("tokens2", "shop"));
+        // Nobody signed in: no transaction at all.
+        let mut nobody = Broker::new("", "c");
+        let plugin = Fake::default();
+        plugin.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 1, body: psio::to_pssz(&(action("credit"),)), ..Envelope::default() });
+        nobody.add_plugin("tokens2", Box::new(plugin.clone()));
+        assert!(nobody.pump().is_empty());
+        assert_eq!(psio::from_pssz::<String>(&plugin.last().body).unwrap(), "sign in first");
+    }
+
+    /// symbol's view asks symbol to buy a name; symbol opens a transaction,
+    /// adds its action and hands the handle to tokens2 for the payment.
+    struct Purchase {
+        broker: Broker,
+        view: Fake,
+        symbol: Fake,
+        tokens: Fake,
+        handle: u64,
+        /// The view's request as symbol sees it, and symbol's as tokens2 does.
+        at_symbol: u64,
+        at_tokens: u64,
+    }
+
+    fn purchase() -> Purchase {
+        let mut broker = Broker::new("alice", "c");
+        let (view, symbol, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        view.send_next(request("symbol", "buy", 1));
+        broker.add_view("symbol", Box::new(view.clone()));
+        broker.pump();
+        let at_symbol = symbol.last().request;
+        symbol.send_next(host_request("tx_open", 1, vec![], at_symbol));
+        poke(&mut broker, "symbol");
+        let opened = symbol.seen().into_iter().find(|e| e.in_reply_to == Some(1)).expect("tx_open is answered");
+        assert_eq!(opened.method, "ok");
+        let handle: u64 = psio::from_pssz(&opened.body).unwrap();
+        symbol.send_next(host_request("tx_add", 2, psio::to_pssz(&(handle, action("create"))), at_symbol));
+        symbol.send_next(Envelope { on_behalf_of: Some(at_symbol), ..request("tokens2", "pay_into", 3) });
+        poke(&mut broker, "symbol");
+        let at_tokens = tokens.last().request;
+        Purchase { broker, view, symbol, tokens, handle, at_symbol, at_tokens }
+    }
+
+    fn answer_to(module: &Fake, local: u64) -> Envelope {
+        module.seen().into_iter().rev().find(|e| e.in_reply_to == Some(local)).expect("an answer")
+    }
+
+    #[test]
+    fn one_transaction_across_plugins_each_adds_its_own_service_and_the_opener_submits() {
+        let mut p = purchase();
+        // tokens2, serving symbol's request, adds the payment.
+        p.tokens.send_next(host_request("tx_add", 5, psio::to_pssz(&(p.handle, action("credit"))), p.at_tokens));
+        // It cannot submit what it did not open.
+        p.tokens.send_next(host_request("tx_submit", 6, psio::to_pssz(&(p.handle,)), p.at_tokens));
+        assert!(poke(&mut p.broker, "tokens2").is_empty());
+        assert_eq!(answer_to(&p.tokens, 5).method, "ok");
+        let refused = answer_to(&p.tokens, 6);
+        assert_eq!(refused.method, "error");
+        assert!(psio::from_pssz::<String>(&refused.body).unwrap().contains("only the plugin that opened"));
+        // The opener submits: one transaction, each action under the
+        // service of the plugin that added it, and the user is asked.
+        p.symbol.send_next(host_request("tx_submit", 9, psio::to_pssz(&(p.handle,)), p.at_symbol));
+        let calls = poke(&mut p.broker, "symbol");
+        assert_eq!(calls.len(), 1);
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let named: Vec<(&str, &str)> = submit.actions.iter().map(|a| (a.service.as_str(), a.method.as_str())).collect();
+        assert_eq!(named, [("symbol", "create"), ("tokens2", "credit")]);
+        assert!(calls[0].confirm, "another app's actions are in it");
+        assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("symbol", "symbol"));
+        assert_eq!(p.broker.open_transactions(), 0);
+        // The driver's answer reaches the opener.
+        p.broker.host_reply(calls[0].id, "ok", vec![9]);
+        assert_eq!(answer_to(&p.symbol, 9).body, [9]);
+    }
+
+    #[test]
+    fn a_plugin_the_opener_did_not_ask_cannot_add_to_its_transaction() {
+        let mut p = purchase();
+        // A plugin that guessed the handle, serving nothing of the opener's.
+        let (evil, evil_view) = (Fake::default(), Fake::default());
+        p.broker.add_plugin("evil", Box::new(evil.clone()));
+        evil_view.send_next(request("evil", "go", 1));
+        p.broker.add_view("evil", Box::new(evil_view.clone()));
+        p.broker.pump();
+        let serving = evil.last().request;
+        evil.send_next(host_request("tx_add", 4, psio::to_pssz(&(p.handle, action("drain"))), serving));
+        // Nor by claiming to serve a request that is not its own.
+        evil.send_next(host_request("tx_add", 5, psio::to_pssz(&(p.handle, action("drain"))), p.at_tokens));
+        poke(&mut p.broker, "evil");
+        for local in [4, 5] {
+            let answer = answer_to(&evil, local);
+            assert_eq!(answer.method, "error");
+            assert!(psio::from_pssz::<String>(&answer.body).unwrap().contains("not yours to add to"));
+        }
+        // And tokens2 itself, once it has answered symbol, no longer can.
+        p.tokens.send_next(Envelope { in_reply_to: Some(p.at_tokens), method: "ok".into(), ..Envelope::default() });
+        poke(&mut p.broker, "tokens2");
+        p.tokens.send_next(host_request("tx_add", 8, psio::to_pssz(&(p.handle, action("credit"))), p.at_tokens));
+        poke(&mut p.broker, "tokens2");
+        assert_eq!(answer_to(&p.tokens, 8).method, "error");
+        p.symbol.send_next(host_request("tx_submit", 9, psio::to_pssz(&(p.handle,)), p.at_symbol));
+        let calls = poke(&mut p.broker, "symbol");
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        assert_eq!(submit.actions.len(), 1, "only the opener's own action");
+        assert!(!calls[0].confirm, "symbol's own view, symbol's own actions");
+    }
+
+    #[test]
+    fn a_transaction_ends_with_the_request_its_opener_was_serving() {
+        let mut p = purchase();
+        assert_eq!(p.broker.open_transactions(), 1);
+        // symbol answers its view without submitting.
+        p.symbol.send_next(Envelope { in_reply_to: Some(p.at_symbol), method: "ok".into(), ..Envelope::default() });
+        poke(&mut p.broker, "symbol");
+        assert_eq!(p.view.last().in_reply_to, Some(1));
+        assert_eq!(p.broker.open_transactions(), 0);
+        p.symbol.send_next(Envelope { to: "host".into(), method: "tx_submit".into(), request: 9, body: psio::to_pssz(&(p.handle,)), ..Envelope::default() });
+        assert!(poke(&mut p.broker, "symbol").is_empty());
+        assert!(psio::from_pssz::<String>(&answer_to(&p.symbol, 9).body).unwrap().contains("no such transaction"));
+
+        // And with a timeout of that request.
+        let mut p = purchase();
+        p.broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
+        p.broker.pump();
+        assert_eq!(p.broker.open_transactions(), 0);
+    }
+
+    #[test]
+    fn a_reply_and_the_events_after_it_come_out_in_the_order_they_were_sent() {
+        // One ordered channel to a view: what a plugin emits after it
+        // answered a read arrives after that read's reply, and what it
+        // emitted before, before.
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::default();
+        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.listen("tokens2");
+        let id = broker.request_as("tokens2/view", "tokens2", "balances", vec![]);
+        broker.pump();
+        let asked = plugin.last().request;
+        let event = |name: &str| Envelope { to: "view".into(), method: name.into(), ..Envelope::default() };
+        plugin.send_next(event("before"));
+        plugin.send_next(Envelope { in_reply_to: Some(asked), method: "ok".into(), ..Envelope::default() });
+        plugin.send_next(event("after"));
+        poke(&mut broker, "tokens2");
+        let out: Vec<(Option<u64>, String)> = broker.take_outside().into_iter().map(|m| (m.in_reply_to, m.method)).collect();
+        assert_eq!(out, [(None, "before".to_string()), (Some(id), "ok".to_string()), (None, "after".to_string())]);
+        // The same to a view that is a module.
+        let view = Fake::default();
+        view.send_next(request("tokens2", "balances", 5));
+        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.pump();
+        let asked = plugin.last().request;
+        plugin.send_next(event("before"));
+        plugin.send_next(Envelope { in_reply_to: Some(asked), method: "ok".into(), ..Envelope::default() });
+        plugin.send_next(event("after"));
+        poke(&mut broker, "tokens2");
+        let got: Vec<String> = view.seen().into_iter().skip(1).map(|e| e.method).collect();
+        assert_eq!(got, ["before", "ok", "after"]);
     }
 }

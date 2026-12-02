@@ -1,0 +1,21 @@
+[package]
+name = "psibase_broker"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "The broker of client plugins and views: the policy every host shares. Native in clpsi; `supervisor.wasm` in a browser"
+license.workspace = true
+
+[lib]
+# rlib: linked into clpsi. cdylib: `supervisor.wasm`
+# (cargo build --release -p psibase_broker --target wasm32-unknown-unknown).
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# No I/O and nothing that needs an operating system: this builds for
+# wasm32-unknown-unknown with no imports but the host's own.
+anyhow.workspace = true
+psio.workspace = true
+psibase_client_plugin = { path = "../psibase_client_plugin" }
