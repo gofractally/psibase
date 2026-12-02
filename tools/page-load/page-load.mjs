@@ -227,6 +227,24 @@ const PAGES = [
         what: "the apps the user let read profiles (or the empty state), from the client plugin",
     },
     {
+        // The exchange's page. Its first content from the chain is the open
+        // market's price: written by the page that is a view from its client
+        // plugin's `open(market)` (Exchange ui/src/app.js), and by the legacy
+        // page before it from its query service's REST after the legacy
+        // plugin answered who is signed in.
+        id: "exchange",
+        title: "Exchange (the open market)",
+        signedIn: true,
+        app: "exchange",
+        path: () => "/",
+        marker: { selector: "#ticker-price", text: "\\d" },
+        // Who is signed in: the account list of the account dialog has an
+        // account. (The legacy page draws the price from a public read
+        // before its plugin has loaded; this is when it knows the user.)
+        marks: { account: '#account option:not([value=""])' },
+        what: "the open market's price",
+    },
+    {
         id: "tokens2-history",
         title: "Tokens2 history (first page of 25)",
         signedIn: true,
