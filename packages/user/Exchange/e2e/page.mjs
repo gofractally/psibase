@@ -530,6 +530,34 @@ await step("the signed-in flow had no 401, no page error, and the page set no re
     return `0 responses with status 401 while the exchange's page was open; receipts naming their block: ${receipts.withBlock}, receipts for which the host did not say the block: ${receipts.without}`;
 });
 
+// The node's identity gate, off and on again: the test chain's own setting (upload.sh turned it on).
+const gate = (required) =>
+    execFileSync("curl", ["-sS", "--cacert", path.join(os.homedir(), ".psibase-dev-ca/ca.pem"), "--resolve", `x-http.${root}:127.0.0.1`, "-X", "PUT", `https://x-http.${root}/identity_gate`, "-H", "Content-Type: application/json", "-d", JSON.stringify({ required }), "-o", "/dev/null"], { stdio: ["pipe", "pipe", "pipe"] });
+
+await step("WITHOUT the node's gate, a signed-out visitor on a new device: the page loads, says Sign in (top bar and ticket), shows no account's data, and one click goes to the sign-in page", async () => {
+    gate(false);
+    const fresh = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    try {
+        const guest = await fresh.newPage();
+        await guest.goto(home + `?market=${market}`);
+        // Either the node answers a guest what is public (the page shows the market), or it refuses and the page goes to sign in by itself, once.
+        await guest.waitForFunction(() => location.pathname === "/sign-in.html" || document.querySelector("#ticket-content [data-connect]") || document.querySelector("#connection-banner [data-connect]"), null, { timeout: 60000 });
+        if (new URL(guest.url()).pathname === "/sign-in.html") return `the node refused a guest's read: the page went to ${new URL(guest.url()).host}/sign-in.html?app=${new URL(guest.url()).searchParams.get("app")}`;
+        const name = await guest.evaluate(() => document.querySelector("#account-name").textContent);
+        expect(name === "Sign in", `the top bar says "${name}"`);
+        expect((await guest.evaluate(() => document.querySelector("#order-count").textContent)) === "0", "a guest is shown orders");
+        const price = await guest.evaluate(() => document.querySelector("#ticker-price").textContent);
+        await guest.click("#ticket-content [data-connect], #connection-banner [data-connect]");
+        await guest.waitForFunction(() => location.pathname === "/sign-in.html", null, { timeout: 30000 });
+        const at = new URL(guest.url());
+        expect(at.host === `supervisor.${root}` && at.searchParams.get("app") === "exchange", `the click went to ${guest.url()}`);
+        return `shown to a guest: price ${price}, "Sign in"; the click goes to ${at.host}${at.pathname}?app=exchange`;
+    } finally {
+        await fresh.close();
+        gate(true);
+    }
+});
+
 await browser.close();
 console.log(failed ? `${passed} passed, ${failed} FAILED` : `all ${passed} passed`);
 process.exit(failed ? 1 : 0);
