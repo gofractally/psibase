@@ -1,6 +1,9 @@
 import type { Held, Wallet } from "@/lib/schemas";
 
+import { Link } from "react-router-dom";
+
 import { formatAmount, isZero } from "@/lib/decimal";
+import { FIRST_CUSTODIAN_KIND, custodyLink } from "@/lib/request-link";
 import { tokenName } from "@/lib/wallet";
 
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
@@ -85,6 +88,28 @@ export const HeldForYou = ({
                         >
                             Withdraw
                         </Button>
+                    )}
+                    {/* A custodian's own holding, the one without a tag:
+                        the pages that add to it and take part of it. */}
+                    {held.kind >= FIRST_CUSTODIAN_KIND && held.tag === "" && (
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                            <Link
+                                className="underline underline-offset-2"
+                                to={custodyLink("deposit", held)}
+                                data-testid="held-deposit"
+                            >
+                                Deposit more
+                            </Link>
+                            {held.withdrawable && !held.wholeOnly && (
+                                <Link
+                                    className="underline underline-offset-2"
+                                    to={custodyLink("withdraw", held)}
+                                    data-testid="held-withdraw-part"
+                                >
+                                    Withdraw part
+                                </Link>
+                            )}
+                        </div>
                     )}
                 </div>
             ))}

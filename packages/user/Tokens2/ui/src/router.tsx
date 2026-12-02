@@ -1,5 +1,6 @@
 import { createBrowserRouter } from "react-router-dom";
 
+import { DepositPage, WithdrawPage } from "@/pages/custody";
 import { History } from "@/pages/history";
 import { Home } from "@/pages/home";
 import { InvoicePage } from "@/pages/invoice";
@@ -25,6 +26,8 @@ export const router = createBrowserRouter([
             { path: "receive", element: <Receive /> },
             { path: "request", element: <Request /> },
             { path: "invoice", element: <InvoicePage /> },
+            { path: "deposit", element: <DepositPage /> },
+            { path: "withdraw", element: <WithdrawPage /> },
             {
                 path: "permission-request",
                 element: <PermissionRequestPage />,

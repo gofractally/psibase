@@ -232,6 +232,16 @@ mod service {
             Ok(chain.escrow(tokenId, &addr).map(|row| Escrow::new(tokenId, &addr, &row)))
         }
 
+        /// What `account` offers, as a trustee, for a type of escrow in
+        /// a token: the settings (`tokens2_core::setting` bits) an escrow
+        /// of that type opens with when somebody deposits with it, or
+        /// nothing if it takes none of that type. Public, as the
+        /// service's own `getOffer`: an offer is made to everybody. One
+        /// read by key.
+        async fn offer(&self, tokenId: u32, account: AccountNumber, kind: u8) -> Option<u8> {
+            ledger().record(account.value, tokenId).and_then(|record| record.offer(kind))
+        }
+
         /// The transfers that wait for `user` to accept them: by token,
         /// sender, tag. With `tokenId`, that token's only. The user only.
         async fn waitingForMe(

@@ -587,6 +587,21 @@ impl Queries for Tokens2Plugin {
             block: page.block,
         })
     }
+
+    // What a custodian holds for the user is the user's own to know: the
+    // wallet's own pages only.
+    #[psibase_plugin::authorized(High)]
+    fn custody(token_id: u32, custodian: String, kind: u8) -> Result<types::CustodyTerms, Error> {
+        let query = logic::custody_query(&current_user()?, token_id, &custodian, kind)?;
+        let found = logic::custody_from_json(&server::post_graphql_get_json(&query)?)?;
+        Ok(types::CustodyTerms {
+            takes_deposits: found.takes_deposits,
+            withdrawable: found.withdrawable,
+            whole_only: found.whole_only,
+            opened: found.opened,
+            held: found.held,
+        })
+    }
 }
 
 impl Helpers for Tokens2Plugin {

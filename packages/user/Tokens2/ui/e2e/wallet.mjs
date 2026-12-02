@@ -1551,6 +1551,160 @@ if (cli) {
         b.loads = 0;
         return `${custodian} holds ${after} units for ${A}; refused where not offered: "${refused.slice(0, 70)}"`;
     });
+
+    // The wallet's own pages for what a custodian holds for the user:
+    // /deposit and /withdraw. A custodian's app sends its user to them, and
+    // so does the list of what is held. The address names the holding and
+    // may suggest an amount; what the page says about the holding is the
+    // chain's, and nothing moves before the wallet's own button.
+    const HELD = 18;
+    const WHOLE = 19;
+    const KEEP_ZERO = 8;
+    const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
+    const heldForB = (kind) =>
+        Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, B, kind) } }], "tokens2", "getEscrow")?.value ?? -1);
+    const part = (page, name) => main(page).locator(`[data-testid="custody-${name}"]`);
+    const custodyPage = (way, query) => `${APP}/${way}?custodian=${custodian}&token=${token}&${query}`;
+    const button = (page, name) => main(page).getByRole("button", { name });
+    await step("3k.1", "the deposit page refuses, before any button, what cannot be: a holding that is the network's own (fuel), a custodian that has not opened one to deposits, B's own account, and an address that names nobody; the withdraw page offers nothing where nothing is held", b, async (page) => {
+        await page.goto(custodyPage("deposit", "kind=2&amount=1"));
+        await part(page, "problem").getByText("not a custodian's").waitFor({ timeout: 60000 });
+        if (await button(page, /^Deposit/).count()) throw new Error("the deposit page offers to deposit into fuel");
+        await page.goto(custodyPage("deposit", `kind=${HELD}&amount=1`));
+        await part(page, "problem").getByText(`${custodian} has not opened this holding to deposits`).waitFor({ timeout: 60000 });
+        if (await button(page, /^Deposit/).count()) throw new Error("a deposit is offered where the custodian takes none");
+        const file = await snap(b, "deposit-refused");
+        await page.goto(`${APP}/deposit?custodian=${B}&token=${token}&kind=${HELD}`);
+        await part(page, "problem").getByText("your own account").waitFor({ timeout: 60000 });
+        if (await button(page, /^Deposit/).count()) throw new Error("a deposit with oneself is offered");
+        await page.goto(`${APP}/deposit?token=${token}&kind=${HELD}`);
+        await part(page, "problem").getByText("It does not say who holds it.").waitFor({ timeout: 60000 });
+        // And nothing to take back where nothing is held.
+        await page.goto(custodyPage("withdraw", `kind=${HELD}`));
+        await part(page, "problem").getByText(`${custodian} holds no`).waitFor({ timeout: 60000 });
+        if (await button(page, /^Withdraw/).count()) throw new Error("a withdrawal is offered where nothing is held");
+        await snap(b, "withdraw-nothing-held");
+        if (heldForB(HELD) > 0) throw new Error("something was moved by a page that refused");
+        return file;
+    });
+    const back = `https://${custodian}.${root}/market?pair=7`;
+    await step("3k.2", `${custodian} opens a holding to deposits, as an exchange does: the page says, from the chain, who will hold it and that B can take it back in part; the amount the address suggested is B's to change; no text of the address is shown; more than B has cannot be deposited; nothing has moved`, b, async (page) => {
+        asCustodian("setOffer", { token_id: token, kind: HELD, settings: AUTO_DEPOSIT | KEEP_ZERO | PARTIAL });
+        await page.goto(custodyPage("deposit", `kind=${HELD}&amount=2&memo=TEXTFROMTHEADDRESS&return=${encodeURIComponent(back)}`));
+        await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: 60000 });
+        await part(page, "terms").getByText("in part or in full").waitFor({ timeout: T });
+        await part(page, "held").getByText("0.0000").waitFor({ timeout: T });
+        await part(page, "balance").getByText(amount(bal.b)).waitFor({ timeout: T });
+        await part(page, "return").getByText(`${custodian}.${root}`).waitFor({ timeout: T });
+        const field = main(page).locator("#custody-amount");
+        if ((await field.inputValue()) !== "2") throw new Error(`the amount field holds "${await field.inputValue()}", not what the address suggested`);
+        if ((await page.locator("body").innerText()).includes("TEXTFROMTHEADDRESS")) throw new Error("text from the address is on the page");
+        await field.fill("99999999");
+        await part(page, "amount-error").getByText("You have").waitFor({ timeout: T });
+        if (!(await button(page, /^Deposit/).isDisabled())) throw new Error("more than B has can be deposited");
+        await field.fill("2.5");
+        await button(page, /^Deposit 2\.5000/).waitFor({ timeout: T });
+        if (heldForB(HELD) > 0) throw new Error("something moved before B pressed the button");
+        return await snap(b, "deposit");
+    });
+    await step("3k.2b", "what was sent to B and waits to be accepted is not B's to deposit yet: the page says how much waits and leads to where B accepts it; accepted, it is in the balance the page shows when B comes back", b, async (page) => {
+        // The custodian sends B 0.1 and asks that B accept it by hand.
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: own(B), amount: { value: 1000 }, memo: "to accept", data: "", requireAck: true });
+        const note = part(page, "waiting");
+        await note.getByText("0.1000").waitFor({ timeout: T });
+        await part(page, "balance").getByText(amount(bal.b)).waitFor({ timeout: T });
+        const file = await snap(b, "deposit-something-waits");
+        b.loads = 0;
+        await note.getByRole("link").click();
+        const waits = card(page, "Waiting for you");
+        await waits.getByText("0.1000").waitFor({ timeout: T });
+        await waits.getByRole("button", { name: "Accept", exact: true }).click();
+        await toast(page, "Accepted");
+        bal.b += 1000;
+        await balanceIs(page, amount(bal.b));
+        // Back to the deposit page, as the browser's own way back does it.
+        await page.goBack();
+        await part(page, "balance").getByText(amount(bal.b)).waitFor({ timeout: T });
+        await part(page, "waiting").waitFor({ state: "detached", timeout: T });
+        if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        await main(page).locator("#custody-amount").fill("2.5");
+        await button(page, /^Deposit 2\.5000/).waitFor({ timeout: T });
+        return file;
+    });
+    await step("3k.3", "B deposits 2.5: the page then says what the custodian holds, from the chain, and offers the way back to the custodian's own site with what B did; it has left B's balance; the token's screen shows it held, with the ways to add to it and to take part of it", b, async (page) => {
+        await button(page, /^Deposit 2\.5000/).click();
+        await toast(page, "Deposited", 60000);
+        await part(page, "done").getByText("Deposited 2.5000").waitFor({ timeout: T });
+        await part(page, "held").getByText("2.5000").waitFor({ timeout: T });
+        const href = await part(page, "back").getAttribute("href");
+        if (href !== `${back}&status=deposited`) throw new Error("the way back is " + href);
+        if (heldForB(HELD) !== 25000) throw new Error(`the chain says ${heldForB(HELD)} units are held, not 25000`);
+        bal.b -= 25000;
+        const file = await snap(b, "deposit-done");
+        await main(page).getByRole("link", { name: "See it in your wallet" }).click();
+        await balanceIs(page, amount(bal.b), 60000);
+        const row = card(page, "Held for you").locator('[data-testid="held"]');
+        await row.getByText(`2.5000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
+        await row.locator('[data-testid="held-deposit"]').waitFor({ timeout: T });
+        await row.locator('[data-testid="held-withdraw-part"]').waitFor({ timeout: T });
+        b.loads = 0;
+        return file;
+    });
+    await step("3k.4", "Withdraw part, on the token's screen, opens the withdraw page for that holding without loading the wallet again: more than is held cannot be taken; B takes 1 back and the rest stays held; with no address to go back to, the way back is the custodian's own site by its name", b, async (page) => {
+        await card(page, "Held for you").locator('[data-testid="held-withdraw-part"]').click();
+        await part(page, "held").getByText("2.5000").waitFor({ timeout: 60000 });
+        if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+        await snap(b, "withdraw");
+        const field = main(page).locator("#custody-amount");
+        await field.fill("9");
+        await part(page, "amount-error").getByText(`${custodian} holds 2.5000 for you`).waitFor({ timeout: T });
+        if (!(await button(page, /^Withdraw/).isDisabled())) throw new Error("more than is held can be withdrawn");
+        await field.fill("1");
+        await button(page, /^Withdraw 1\.0000/).click();
+        await toast(page, "It is in your balance", 60000);
+        await part(page, "done").getByText("1.0000").waitFor({ timeout: T });
+        await part(page, "held").getByText("1.5000").waitFor({ timeout: T });
+        bal.b += 10000;
+        const href = await part(page, "back").getAttribute("href");
+        const to = href ? new URL(href) : undefined;
+        if (!to || to.host !== `${custodian}.${root}` || to.pathname !== "/" || to.search) throw new Error("the way back is " + href);
+        if (heldForB(HELD) !== 15000) throw new Error(`the chain says ${heldForB(HELD)} units are held, not 15000`);
+        return await snap(b, "withdraw-done");
+    });
+    await step("3k.5", "a holding that leaves only all at once is taken back whole, whatever amount the address suggested, and an address to go elsewhere afterwards is not followed; then the rest of the first holding, by the button on the token's screen: nothing is held any more", b, async (page) => {
+        // Opened by the custodian itself under no offer: B may take it, all or nothing.
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 3000 }, memo: "", data: "", requireAck: false });
+        await page.goto(custodyPage("withdraw", `kind=${WHOLE}&amount=0.1&return=${encodeURIComponent("https://example.com/next")}`));
+        await part(page, "whole").getByText("leaves only all at once").waitFor({ timeout: 60000 });
+        await part(page, "return").getByText("is not followed").waitFor({ timeout: T });
+        const field = main(page).locator("#custody-amount");
+        if (!(await field.isDisabled()) || (await field.inputValue()) !== "0.3000")
+            throw new Error(`the amount is "${await field.inputValue()}" and ${(await field.isDisabled()) ? "fixed" : "can be changed"}`);
+        const file = await snap(b, "withdraw-whole");
+        await button(page, /^Withdraw 0\.3000/).click();
+        await toast(page, "It is in your balance", 60000);
+        bal.b += 3000;
+        const href = await part(page, "back").getAttribute("href");
+        if (!href || new URL(href).host !== `${custodian}.${root}`) throw new Error("the way back is " + href);
+        // Such a holding takes no deposit either: the page says so of it.
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 1000 }, memo: "", data: "", requireAck: false });
+        await page.goto(custodyPage("deposit", `kind=${WHOLE}`));
+        await part(page, "held").getByText("0.1000").waitFor({ timeout: 60000 });
+        await part(page, "problem").getByText("has not opened this holding to deposits").waitFor({ timeout: T });
+        // What is left of both, by the buttons on the token's screen.
+        await page.goto(`${APP}/token/${token}`);
+        await balanceIs(page, amount(bal.b), 60000);
+        const rows = card(page, "Held for you").locator('[data-testid="held"]');
+        await rows.filter({ hasText: "0.1000" }).getByRole("button", { name: "Withdraw", exact: true }).click();
+        bal.b += 1000;
+        await balanceIs(page, amount(bal.b), 60000);
+        await rows.filter({ hasText: "1.5000" }).getByRole("button", { name: "Withdraw", exact: true }).click();
+        bal.b += 15000;
+        await balanceIs(page, amount(bal.b), 60000);
+        await none(page, "Held for you");
+        b.loads = 0;
+        return file;
+    });
 }
 
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {

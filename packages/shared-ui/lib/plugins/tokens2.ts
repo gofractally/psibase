@@ -122,6 +122,24 @@ export type Held = {
     wholeOnly: boolean;
 };
 
+/**
+ * What a custodian would take from the user and holds for them, in its
+ * holding of one type without a tag. The terms are that escrow's own where
+ * there is one, and otherwise those the custodian offers now.
+ */
+export type Custody = {
+    /** A deposit by the user would be taken there. */
+    takesDeposits: boolean;
+    /** The user may take back what is held there themselves. */
+    withdrawable: boolean;
+    /** What is held there leaves only all at once. */
+    wholeOnly: boolean;
+    /** There is an escrow there already (it may hold nothing). */
+    opened: boolean;
+    /** What is held for the user there now. */
+    held: Decimal;
+};
+
 export type Wallet = {
     user: string;
     block: number;
@@ -371,6 +389,17 @@ class Queries extends PluginInterface {
             [tokenId: TID, first: number, after: string],
             ActivityPage
         >("history");
+    }
+
+    /**
+     * Whether `custodian` would take the user's deposit in its holding of
+     * type `kind` (16 and up), on what terms, and what it holds there now.
+     */
+    get custody() {
+        return this._call<
+            [tokenId: TID, custodian: Account, kind: number],
+            Custody
+        >("custody");
     }
 }
 

@@ -70,6 +70,16 @@ const zHeld = z.object({
     wholeOnly: z.boolean(),
 });
 
+/** What a custodian would take from the user and holds for them. */
+export const zCustody = z.object({
+    takesDeposits: z.boolean(),
+    withdrawable: z.boolean(),
+    wholeOnly: z.boolean(),
+    /** There is a holding there already; it may be empty. */
+    opened: z.boolean(),
+    held: z.string(),
+});
+
 export const zWallet = z.object({
     user: z.string(),
     block: z.number().int(),
@@ -132,6 +142,7 @@ export type Balance = z.infer<typeof zBalance>;
 export type TokenState = z.infer<typeof zTokenState>;
 export type PendingTransfer = z.infer<typeof zPendingTransfer>;
 export type Held = z.infer<typeof zHeld>;
+export type Custody = z.infer<typeof zCustody>;
 export type Activity = z.infer<typeof zActivity>;
 export type ActivityPage = z.infer<typeof zActivityPage>;
 
