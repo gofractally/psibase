@@ -956,11 +956,24 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
   the transaction is in a block; finality is a later status), and that is the reply on
   which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read
-  where the legacy `transact` plugin's push is answered: `Supervisor.pushAnswered`). The
-  fallback "the reply's stamp + 1" is tied to that wait: only a reply sent at application
-  comes from inside the transaction's block, with that block's parent as its stamp. A reply
-  that did not come at application is of a later head, so it names no block, and the
-  session then reads from that reply's stamp. A host service this host does not have is refused
+  where the legacy `transact` plugin's push is answered: `Supervisor.pushAnswered`), the
+  node's own word. A reply that names no block gives a receipt that names none: the block
+  is never guessed (not "the reply's stamp + 1", which is true only of a reply sent from
+  inside the transaction's block), and the session then reads from that reply's stamp.
+- **A receipt through the host is of APPLICATION; a legacy page's is of finality.** A
+  transaction a client plugin submits through the browser host returns when it is applied,
+  in the block being produced; the same action sent by a legacy page returns at finality
+  (the legacy `transact` plugin asks for no wait and the node's default is `final`). So a
+  page that shows such a receipt treats it as PROVISIONAL (gofractally/psibase#2357, "A
+  write's block"): block N is still being produced when the reply is sent, and may never be
+  finished or may be replaced; it is confirmed by a read or an event stamped at or above N.
+  What the plugin runtime already does about it: a row a plugin changed by its own write is
+  tagged (N, no id) and is provisional; a read stamped below N is dropped, one at or above
+  N replaces it and supplies the id; and if nothing at or above N has come within the bound
+  (5 s) the row is read again rather than kept on the write's word. What is NOT built: the
+  status stream that would say `final` (or that the block was replaced) for a transaction
+  (#2311, section 9a): today nothing tells a page that a receipt's block became final.
+  A host service this host does not have is refused
   as `no such method: <name>`, the one form a plugin recognises
   (`Error::is_unknown_method`), in the browser host and in the broker's own arm.
 - **Consent step one (on head since 806d30335, 2 December 2026; the plugins' side and the standing-permission steps since dbf0298eb):** the check above in
