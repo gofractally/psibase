@@ -1,0 +1,38 @@
+name: Check PR labels
+
+on:
+  pull_request:
+    types: [opened, reopened, labeled, unlabeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-pr-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check-labels:
+    name: Check PR labels
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require exactly one capitalized label
+        env:
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels) }}
+        run: |
+          capital_labels=$(jq -c '[.[] | .name | select(test("^[A-Z]"))]' <<<"$PR_LABELS")
+          count=$(jq 'length' <<<"$capital_labels")
+
+          if [[ "$count" -eq 1 ]]; then
+            label=$(jq -r '.[0]' <<<"$capital_labels")
+            echo "OK: found category label '$label'"
+            exit 0
+          fi
+
+          if [[ "$count" -eq 0 ]]; then
+            echo "::error::Pull requests must have exactly one label starting with a capital letter (e.g. 'System app', 'Dev Experience', 'Node infra', or 'No-log'). None found."
+          else
+            labels=$(jq -r 'join(", ")' <<<"$capital_labels")
+            echo "::error::Pull requests must have exactly one label starting with a capital letter, but found $count: $labels"
+          fi
+          exit 1
