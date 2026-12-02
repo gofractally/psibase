@@ -291,15 +291,13 @@ describe("Supervisor.hostSubmit", () => {
     });
 
     it("FUEL: a prefix of the pinned shape is signed with the page's own actions, and what is pushed has it first", async () => {
-        // The node's two answers: the resource service's setting (a decimal's text) and the wallet's precision of the billing token.
-        let capacity = "0.1000";
-        const fetched = vi.fn(async (_url: unknown, init?: { body?: unknown }) => ({
+        // The node's answer: the resource service's setting, the capacity in whole units.
+        let capacity = "1000";
+        const fetched = vi.fn(async () => ({
             ok: true,
             json: async () => ({ data: { depsFor: null } }),
             text: async () =>
-                String(init?.body).includes("token(tokenId: 1)")
-                    ? JSON.stringify({ data: { token: { id: 1, precision: 4 } } })
-                    : JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 }, userResources: { bufferCapacity: capacity, autoFillThresholdPercent: 20 } } }),
+                JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 }, userResources: { bufferCapacityUnits: capacity, autoFillThresholdPercent: 20 } } }),
         }));
         vi.stubGlobal("fetch", fetched);
         const { supervisor, pushed, calls } = supervisorWith("alice");
@@ -310,8 +308,8 @@ describe("Supervisor.hostSubmit", () => {
         expect(calls.some((c) => c.plugin === "virtual-server:plugin")).toBe(false);
         // The same actions not marked as fuel are another service's, unasked.
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")]))).rejects.toThrow(/another service/);
-        // More than the user's own setting allows (capacity 0.1000 = 1000 units; 801 passes, a capacity of 800 does not).
-        capacity = "0.0800";
+        // More than the user's own setting allows (a capacity of 1000 units: 801 passes; of 800, it does not).
+        capacity = "800";
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(
             /more than the user's auto-fill setting allows/,
         );
