@@ -139,6 +139,101 @@ namespace psibase::http
       return std::vector(s.begin(), s.end());
    }
 
+   // The block an answer was read at (gofractally/psibase#2357). Every
+   // reply a service sends leaves with these two headers, set here and
+   // nowhere else: a service cannot set or alter them.
+   constexpr std::string_view blockHeader   = "Psibase-Block";
+   constexpr std::string_view blockIdHeader = "Psibase-Block-Id";
+
+   // Whether a Cache-Control value lets a cache answer with this reply
+   // later: `immutable`, `max-age` or `s-maxage`. Directive names are
+   // case-insensitive and are separated by commas; a value follows `=`.
+   bool isStoredReply(std::string_view cacheControl)
+   {
+      while (!cacheControl.empty())
+      {
+         auto end       = cacheControl.find(',');
+         auto directive = cacheControl.substr(0, end);
+         cacheControl =
+             end == std::string_view::npos ? std::string_view{} : cacheControl.substr(end + 1);
+         directive = directive.substr(0, directive.find('='));
+         while (!directive.empty() && (directive.front() == ' ' || directive.front() == '\t'))
+            directive.remove_prefix(1);
+         while (!directive.empty() && (directive.back() == ' ' || directive.back() == '\t'))
+            directive.remove_suffix(1);
+         if (boost::beast::iequals(directive, "immutable") ||
+             boost::beast::iequals(directive, "max-age") ||
+             boost::beast::iequals(directive, "s-maxage"))
+            return true;
+      }
+      return false;
+   }
+
+   // Says which block a service's reply was read at: `head`, the head of
+   // the run that sent it. Whatever the service put under either name is
+   // removed first. A reply that a cache will give out again (see
+   // isStoredReply) and a 304, which stands for one, are not stamped:
+   // the stamp would be read long after the block. Nor is a reply that no
+   // run sent (`head` is null). The two names are added to what a page on
+   // another origin may read, after whatever the service exposed.
+   void stampBlock(auto& res, const BlockStamp* head)
+   {
+      res.erase(blockHeader);
+      res.erase(blockIdHeader);
+      if (!head || res.result() == bhttp::status::not_modified)
+         return;
+      for (auto [iter, end] = res.equal_range(bhttp::field::cache_control); iter != end; ++iter)
+         if (isStoredReply(iter->value()))
+            return;
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string           id;
+      id.reserve(head->blockId.size() * 2);
+      for (unsigned char byte : head->blockId)
+      {
+         id.push_back(digits[byte >> 4]);
+         id.push_back(digits[byte & 0xf]);
+      }
+      res.set(blockHeader, std::to_string(head->blockNum));
+      res.set(blockIdHeader, id);
+
+      std::string expose;
+      bool        both = false;
+      for (auto [iter, end] = res.equal_range(bhttp::field::access_control_expose_headers);
+           iter != end; ++iter)
+      {
+         std::string_view value = iter->value();
+         bool             num = false, hex = false;
+         for (auto rest = value; !rest.empty();)
+         {
+            auto comma = rest.find(',');
+            auto name  = rest.substr(0, comma);
+            rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+            while (!name.empty() && (name.front() == ' ' || name.front() == '\t'))
+               name.remove_prefix(1);
+            while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
+               name.remove_suffix(1);
+            num = num || boost::beast::iequals(name, blockHeader);
+            hex = hex || boost::beast::iequals(name, blockIdHeader);
+         }
+         both = both || (num && hex);
+         if (!value.empty())
+         {
+            if (!expose.empty())
+               expose += ", ";
+            expose += value;
+         }
+      }
+      if (!both)
+      {
+         if (!expose.empty())
+            expose += ", ";
+         expose += blockHeader;
+         expose += ", ";
+         expose += blockIdHeader;
+      }
+      res.set(bhttp::field::access_control_expose_headers, expose);
+   }
+
    struct QueryTimes
    {
       std::chrono::microseconds             packTime;
@@ -408,7 +503,7 @@ namespace psibase::http
       // (HttpFileReply in Rpc.hpp). The headers come from the service; the
       // bytes go from the file to the connection without passing through a
       // service, a piece at a time.
-      void sendFile(std::span<const char> data)
+      void sendFile(std::span<const char> data, const std::optional<BlockStamp>& head)
       {
          if (replySent.exchange(true))
             return;
@@ -422,8 +517,9 @@ namespace psibase::http
             session->post(
                 [self, result = std::move(result)]() mutable
                 {
+                   // The node's own words: no state was read for them
                    self->sendImpl([result = std::move(result)](HttpSocket* self) mutable
-                                  { return self->callback(std::move(result)); });
+                                  { return self->callback(std::move(result), nullptr); });
                 });
          };
          auto code = static_cast<std::uint16_t>(file.reply.status);
@@ -451,6 +547,7 @@ namespace psibase::http
          }
          if (!file.reply.contentType.empty())
             res->set(bhttp::field::content_type, file.reply.contentType);
+         stampBlock(*res, head ? &*head : nullptr);
          res->keep_alive(req.keep_alive());
          res->body() = std::move(*body);
          res->content_length(file.length);
@@ -461,10 +558,24 @@ namespace psibase::http
       }
       void send(Writer& writer, std::span<const char> data, std::uint32_t flags) override
       {
-         if (flags == sendFileFlag)
-            return sendFile(data);
-         if (flags != 0)
+         sendAt(writer, data, flags, nullptr);
+      }
+      // The reply of a service. It is stamped with the head of the run
+      // that is sending it, which is a later run than the one the request
+      // arrived in if the reply was deferred (gofractally/psibase#2357).
+      void sendAt(Writer&               writer,
+                  std::span<const char> data,
+                  std::uint32_t         flags,
+                  const HeadBlock*      headOfRun) override
+      {
+         if (flags != sendFileFlag && flags != 0)
             abortMessage("Invalid flags for HttpSocket: " + std::to_string(flags));
+         // Looked up now, in the run: the reply is written on another thread
+         std::optional<BlockStamp> head;
+         if (headOfRun && !replySent.load())
+            head = (*headOfRun)();
+         if (flags == sendFileFlag)
+            return sendFile(data, head);
          if (replySent.exchange(true))
             return;
          auto result = psio::from_pssz<HttpReply>(data);
@@ -490,10 +601,11 @@ namespace psibase::http
          {
             auto self = this->shared_from_this();
             session->post(
-                [self = std::move(self), result = std::move(result)]() mutable
+                [self = std::move(self), result = std::move(result), head]() mutable
                 {
-                   self->sendImpl([result = std::move(result)](HttpSocket* self) mutable
-                                  { return self->callback(std::move(result)); });
+                   self->sendImpl(
+                       [result = std::move(result), head](HttpSocket* self) mutable
+                       { return self->callback(std::move(result), head ? &*head : nullptr); });
                 });
          }
       }
@@ -567,6 +679,11 @@ namespace psibase::http
                                   h.matches("Sec-WebSocket-Extensions"))
                               {
                                  // Beast sets these headers
+                              }
+                              else if (h.matches(blockHeader) || h.matches(blockIdHeader))
+                              {
+                                 // Only the node says which block an answer
+                                 // was read at, and an upgrade is not one
                               }
                               else if (h.matches("Connection"))
                               {
@@ -1071,7 +1188,7 @@ namespace psibase::http
 
             auto socket = makeHttpSocket(
                 std::move(req), send,
-                [builder](HttpReply&& reply)
+                [builder](HttpReply&& reply, const BlockStamp* head)
                 {
                    bhttp::response<bhttp::vector_body<char>> res{
                        bhttp::int_to_status(static_cast<std::uint16_t>(reply.status)),
@@ -1087,6 +1204,7 @@ namespace psibase::http
                          res.set(h.name, h.value);
                    }
                    res.set(bhttp::field::content_type, reply.contentType);
+                   stampBlock(res, head);
                    builder.fixSiblingCors(res);
                    builder.setKeepAlive(res);
                    res.body() = std::move(reply.body);

@@ -36,6 +36,14 @@ namespace psibase
                               boost::log::attributes::constant(std::string("transaction")));
    }
 
+   std::optional<BlockStamp> BlockContext::headStamp()
+   {
+      auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      if (!status || !status->head)
+         return {};
+      return BlockStamp{status->head->header.blockNum, status->head->blockId};
+   }
+
    static bool singleProducer(const StatusRow& status, AccountNumber producer)
    {
       auto getProducers = [](auto& consensus) -> auto&
