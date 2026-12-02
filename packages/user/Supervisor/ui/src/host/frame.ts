@@ -35,15 +35,13 @@ import {
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { loadGuestSession } from "../guest-session";
-import { liveCodec } from "../live/psio";
-import { accountNumber } from "../sign-in/account-keys";
 import { accountFor } from "../sign-in/device";
 import { chainIdPromise, serviceFromOrigin } from "../utils";
 import { failure } from "./events";
+import { makeDeps } from "./deps";
 import { type Channel, ClientHost, type Payload, type SubmitRequest } from "./host";
+import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, remoteHost } from "./remote";
 import { HOST_IDENTITY_KEY } from "./storage-keys";
-import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
-import { compileResponse } from "./wasm-module";
 
 /** What the legacy supervisor does for the host. */
 export type Legacy = {
@@ -59,7 +57,7 @@ type Page = {
     channel: Channel;
     origin: string;
     window: Window;
-    host: ClientHost | undefined;
+    host: HostLike | undefined;
     closed: boolean;
 };
 
@@ -67,9 +65,7 @@ type Page = {
 export const createClientPluginHost = (legacy: Legacy) => {
     const pages = new Map<string, Page>();
     /** One host per user ("": nobody). */
-    const hosts = new Map<string, ClientHost>();
-    let session = 0;
-    let broker: Promise<WebAssembly.Module> | undefined;
+    const hosts = new Map<string, HostLike>();
 
     // Left by an earlier form of this file: a token is not kept at rest.
     try {
@@ -84,89 +80,101 @@ export const createClientPluginHost = (legacy: Legacy) => {
         return user ? { user, token } : { user: "", token: loadGuestSession()?.token };
     };
 
-    const hostFor = async (identity: Identity, origin: string): Promise<ClientHost> => {
+    /** Has a client plugin's transaction signed by the key store, for the page at `origin`. */
+    const sign = (origin: string, user: string) => async (request: SubmitRequest) => {
+        if (!user) throw new Error(failure("not-signed-in", "sign in to do this"));
+        if (request.confirm)
+            // What crosses apps is confirmed by the user on the
+            // supervisor's own surface, which this host does not have
+            // yet. Unconfirmed is not sent.
+            throw new Error(failure("declined", "this needs your confirmation, which this client cannot ask for yet"));
+        // The broker wrote each action's service as the plugin's own that
+        // added it, and asks for confirmation when a transaction crosses
+        // apps. This is the same rule once more, where the key is reached:
+        // unconfirmed, a page gets its own app's actions signed and no
+        // other's.
+        const app = serviceFromOrigin(origin);
+        const foreign = request.actions.find((a) => a.service !== app);
+        if (!app || foreign)
+            throw new Error(failure("host", `a transaction of ${foreign?.service ?? "another app"} is not signed for a page of ${app ?? "this origin"} unasked`));
+        await legacy.submit(origin, user, request.actions);
+        // The key store does not say the transaction's id.
+        return { id: "" };
+    };
+
+    /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). */
+    const local = async (identity: Identity, origin: string): Promise<HostLike> =>
+        new ClientHost(
+            await makeDeps({
+                user: identity.user,
+                token: identity.token,
+                chain: await chainIdPromise,
+                session: Date.now(),
+                sibling: (app, path) => siblingUrl(null, app, path),
+                submit: sign(origin, identity.user),
+                refused: () => void renew(identity.user),
+                log: (line) => console.debug(`client host: ${line}`),
+            }),
+        );
+
+    /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
+    const shared = async (identity: Identity, origin: string): Promise<HostLike> => {
+        const chain = await chainIdPromise;
+        const worker = new SharedWorker(new URL("./worker.ts", import.meta.url), {
+            type: "module",
+            name: `psibase-client-host:${chain}:${identity.user}`,
+        });
+        // Held for as long as this frame lives: the host learns that it is gone.
+        const lock = `psibase-client-host-frame:${crypto.randomUUID()}`;
+        void navigator.locks.request(lock, () => new Promise<void>(() => undefined));
+        worker.port.start();
+        return remoteHost(
+            {
+                post: (message: ToHost) => worker.port.postMessage(message),
+                onMessage: (handler) => worker.port.addEventListener("message", (e: MessageEvent<FromHost>) => handler(e.data)),
+            },
+            {
+                t: "hello",
+                user: identity.user,
+                token: identity.token,
+                chain,
+                siblingTemplate: siblingUrl(null, APP_PLACEHOLDER, "/"),
+                lock,
+            },
+            sign(origin, identity.user),
+            (reason) => console.error(`client host: the shared host refused this frame: ${reason}`),
+        );
+    };
+
+    const useWorker =
+        typeof SharedWorker !== "undefined" &&
+        !!navigator.locks?.request &&
+        new URLSearchParams(window.location.search).get("host") !== "frame";
+
+    const hostFor = async (identity: Identity, origin: string): Promise<HostLike> => {
         const existing = hosts.get(identity.user);
         if (existing) return existing;
-        const { user, token } = identity;
-        const [chain, codec, module] = await Promise.all([
-            chainIdPromise,
-            liveCodec(),
-            (broker ??= compileResponse(fetch("/supervisor.wasm"))),
-        ]);
+        let host: HostLike;
+        if (useWorker) {
+            try {
+                host = await shared(identity, origin);
+            } catch (e) {
+                console.warn("client host: no shared worker here, the host runs in this frame:", e);
+                host = await local(identity, origin);
+            }
+        } else host = await local(identity, origin);
         // Made while this one waited.
-        const raced = hosts.get(user);
-        if (raced) return raced;
-        let tables;
-        try {
-            tables = createTableStore(user, indexedDbBackend(chain, user));
-        } catch {
-            tables = createTableStore(user, memoryBackend());
+        const raced = hosts.get(identity.user);
+        if (raced) {
+            host.end();
+            return raced;
         }
-        const host = new ClientHost({
-            user,
-            chain,
-            token,
-            session: ++session,
-            broker: module,
-            loadPlugin: async (app) => {
-                // A network that lets nobody in unidentified asks who this is
-                // for an app's files too.
-                const res = await fetch(siblingUrl(null, app, "/client-plugin.wasm"), {
-                    headers: token ? { Authorization: `Bearer ${token}` } : {},
-                });
-                return res.ok ? res : undefined;
-            },
-            query: async (app, contentType, body) => {
-                const res = await fetch(siblingUrl(null, app, "/graphql"), {
-                    method: "POST",
-                    headers: { "Content-Type": contentType, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                    body: body as BodyInit,
-                });
-                if (res.status === 401 || res.status === 403) {
-                    void renew(user, origin);
-                    throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
-                }
-                if (!res.ok)
-                    throw new Error(failure("refused", `the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`));
-                return new Uint8Array(await res.arrayBuffer());
-            },
-            submit: async (request: SubmitRequest) => {
-                if (!user) throw new Error(failure("not-signed-in", "sign in to do this"));
-                if (request.confirm)
-                    // What crosses apps is confirmed by the user on the
-                    // supervisor's own surface, which this host does not
-                    // have yet. Unconfirmed is not sent.
-                    throw new Error(failure("declined", "this needs your confirmation, which this client cannot ask for yet"));
-                // The broker wrote each action's service as the plugin's
-                // own that added it, and asks for confirmation when a
-                // transaction crosses apps. This is the same rule once
-                // more, where the key is reached: unconfirmed, a page gets
-                // its own app's actions signed and no other's.
-                const app = serviceFromOrigin(origin);
-                const foreign = request.actions.find((a) => a.service !== app);
-                if (!app || foreign)
-                    throw new Error(failure("host", `a transaction of ${foreign?.service ?? "another app"} is not signed for a page of ${app ?? "this origin"} unasked`));
-                await legacy.submit(origin, user, request.actions);
-                // The key store does not say the transaction's id.
-                return { id: "" };
-            },
-            socket: {
-                codec,
-                accountNumber,
-                connect: () => new WebSocket(siblingUrl(null, "x-events", "/subscribe").replace(/^http/, "ws")) as any,
-            },
-            tables,
-            now: () => Date.now(),
-            setTimeout: (run, ms) => window.setTimeout(run, ms),
-            clearTimeout: (handle) => window.clearTimeout(handle as number),
-            log: (line) => console.debug(`client host: ${line}`),
-        });
-        hosts.set(user, host);
+        hosts.set(identity.user, host);
         return host;
     };
 
     /** The node refused `user`'s token: the host is over; its pages are entered again. */
-    const renew = async (user: string, origin: string) => {
+    const renew = async (user: string) => {
         const host = hosts.get(user);
         if (!host) return;
         hosts.delete(user);
@@ -176,7 +184,6 @@ export const createClientPluginHost = (legacy: Legacy) => {
             page.host = undefined;
             await enter(page).catch(() => undefined);
         }
-        void origin;
     };
 
     const enter = async (page: Page) => {
