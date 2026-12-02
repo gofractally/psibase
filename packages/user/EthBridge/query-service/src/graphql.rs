@@ -11,9 +11,10 @@
 //! from that account's own stretch of the by-owner index, so "mine" is
 //! never found by reading everybody's.
 //!
-//! Everything here is public: a bridge's deposits, withdrawals and
+//! Everything here is public (a bridge's deposits, withdrawals and
 //! batches are public chain history, as its explorer has always shown
-//! them. Nothing here reads a balance: what an account can spend is the
+//! them) but `heldFor`, which is told to the account it is of and nobody
+//! else. Nothing here reads a balance: what an account can spend is the
 //! token service's to say, to that account.
 //!
 //! 64-bit numbers (ids, amounts in 10-gwei units, slots) are decimal
@@ -339,7 +340,10 @@ fn read_page<R>(slice: &Slice, forward: impl FnOnce(usize) -> Vec<R>, backward: 
     }
 }
 
-pub struct Query;
+pub struct Query {
+    /// The account signed in to this app's own host, if one is.
+    pub user: Option<AccountNumber>,
+}
 
 // Both engines read this one block: async-graphql for a query sent as
 // text (`/graphql`), psio for one sent as pql (`/pql`).
@@ -490,6 +494,20 @@ impl Query {
     async fn batch(&self, nonce: String) -> async_graphql::Result<Option<Batch>> {
         let nonce = id_from_cursor(&nonce).ok_or("not a nonce")?;
         Ok(ethbridge::BatchTable::read().get_index_pk().get(&nonce).map(Batch::new))
+    }
+
+    /// What the bridge holds for `owner` (`ethbridge.<owner>.16`), in
+    /// units: what a withdrawal is taken from, and what the owner may take
+    /// back. For that account only.
+    async fn held_for(&self, owner: String) -> async_graphql::Result<String> {
+        let owner = AccountNumber::from_exact(&owner).map_err(|_| "not an account")?;
+        if self.user != Some(owner) {
+            return Err("permission denied: what the bridge holds for an account is told to that account".into());
+        }
+        if ethbridge::ConfigTable::read().get_index_pk().get(&()).is_none() {
+            return Ok("0".to_string());
+        }
+        Ok(ethbridge::Wrapper::call().heldFor(owner).to_string())
     }
 
     /// The number an account's name stands for: what `vault.deposit`
