@@ -15,8 +15,12 @@
 // Every step asserts what it says and prints PASS or FAIL.
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -188,6 +192,24 @@ await step("a withdrawal with nothing held: not asked for, and the page says the
     const link = await page.evaluate(() => document.querySelector("#wallet-step a")?.href ?? "");
     expect(link.startsWith(`https://tokens2.${root}`), `the link goes to ${link}`);
     return said.slice(0, 140);
+});
+
+await step("a proof: the page says plainly that a browser's host refuses it today, the button asks anyway and shows the host's answer; nothing is fetched", async () => {
+    const note = await text("#proof-note");
+    expect(note.includes("From this page it is refused today") && note.includes("clpsi"), `the note reads ${note.slice(0, 200)}`);
+    // The fixture's deposit proof, as a proof source answers it (the node test published it already: were it sent, the chain would say "already credited").
+    const fixture = JSON.parse(fs.readFileSync(path.join(HERE, "../../../../demo/ethbridge/relay-fixture.json"), "utf8")).proofs.deposit;
+    const steps = { pending: false, steps: [{ fact: fixture.fact, witness: fixture.witness, block: "11".repeat(32), batch: null, child: null }] };
+    requests.length = 0;
+    await page.setInputFiles('#proof-form [name="file"]', { name: "deposit-steps.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(steps)) });
+    await page.click("#proof-form button");
+    await until("#proof-progress", "Not published");
+    const said = await text("#proof-progress");
+    expect(!/already credited/.test(said), `the transaction reached the chain: ${said}`);
+    expect(/evidence|no such|not known|unknown/i.test(said), `the refusal does not say it is the host's: ${said}`);
+    const own = requests.filter((u) => new URL(u).host === `ethbridge.${root}`);
+    expect(own.length === 0, `the page asked its service for ${own.join(" ")}`);
+    return said.slice(0, 200);
 });
 
 await step("LIVE with no reload and no timer: somebody else's cancelled withdrawal changes what is locked, on this page", async () => {

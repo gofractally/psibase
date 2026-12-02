@@ -20,13 +20,12 @@ function remember(){const forms={};for(const id of ['deposit-form','withdraw-for
 function restore(){try{const forms=JSON.parse(sessionStorage.getItem('ethbridge-draft')||'{}');for(const [id,fields] of Object.entries(forms))for(const [name,value] of Object.entries(fields)){const input=$('#'+id)?.elements.namedItem(name);if(input)input.value=value}}catch{}}
 // Signing in, switching account and signing out are VISITS to the network's
 // sign-in page, which comes back here: common-lib's `signInUrls` is the one
-// spelling of those addresses. (INTERIM: a plain link. When the shared
+// spelling of those addresses. (INTERIM: plain links. When the shared
 // account menu has its host-only path, this page uses that menu and says
 // `<meta name="psibase-plugins" content="host-only">`; it never grows a menu
-// of its own. The second spelling below is only for a chain whose common-lib
-// is older than `signInUrls`.)
-function signInUrl(){if(lib.signInUrls)return lib.signInUrls.connect();const host=location.host.split('.').slice(1).join('.');return `${location.protocol}//supervisor.${host}/sign-in.html?`+new URLSearchParams({step:'account',app:location.hostname.split('.')[0],path:location.pathname+location.hash})}
-function signOutUrl(){return lib.signInUrls?lib.signInUrls.logOut():null}
+// of its own.)
+const signInUrl=()=>lib.signInUrls.connect();
+const signOutUrl=()=>lib.signInUrls.logOut();
 function walletUrl(){const host=location.host.split('.').slice(1).join('.');return `${location.protocol}//tokens2.${host}/`}
 async function withBusy(fn){if(busy)return;busy=true;document.querySelectorAll('form button,#batch').forEach(b=>b.disabled=true);try{return await fn()}catch(error){message(error.message||String(error))}finally{busy=false;document.querySelectorAll('form button,#batch').forEach(b=>b.disabled=false)}}
 // ---- the Ethereum wallet extension (see the head of this file)
@@ -47,7 +46,7 @@ async function history(){const result=await lists[page].call(last(25,before));ol
   body.textContent=page==='deposits'?`${row.credited_text} credited to @${row.owner} (held for them by the bridge); proof published by @${row.publisher}`:page==='withdrawals'?`${row.amount_text} to ${row.address}`+(row.batch?` · batch ${row.batch}`:''):`${row.total_text} in ${row.payments.length} payment(s)`;
   article.append(label,body);const add=(text,fn)=>{const b=document.createElement('button');b.textContent=text;b.onclick=()=>withBusy(fn);article.append(b)};
   if(page==='batches'&&!row.finalized){for(let signer=0;signer<3;signer++)if(row.published[signer]&&!row.gathered[signer])add(`Gather signer ${signer+1}`,async()=>{const r=await bridge.call('gather',{batch:row.nonce,signer});message(r.text)});
-   if(row.ready)add('Broadcast signed batch',async()=>{const tx=await ethereum(await bridge.call('batch_call',{nonce:row.nonce}));message('Batch broadcast on Ethereum: '+tx+'. It is finalized here when its proof is published (a relayer does that).')})}
+   if(row.ready)add('Broadcast signed batch',async()=>{const tx=await ethereum(await bridge.call('batch_call',{nonce:row.nonce}));message('Batch broadcast on Ethereum: '+tx+'. It is finalized here when its proof is published (Publish a proof, above: by the terminal client or a relayer; from this page not yet).')})}
   if(page==='withdrawals'&&row.can_cancel)add('Cancel queued withdrawal',async()=>{const r=await bridge.call('cancel',{request:row.id});message(r.text)});
   const details=document.createElement('details'),s=document.createElement('summary'),pre=document.createElement('pre');s.textContent='Inspect record';pre.textContent=JSON.stringify(row,null,2);details.append(s,pre);article.append(details);$('#rows').append(article)}
  if(!result.edges.length)$('#rows').textContent='No records yet.';$('#read-at').textContent=`Read at block ${result.block}`;$('#next').hidden=!older;$('#prev').hidden=!newer.length}
@@ -62,6 +61,8 @@ $('#withdraw-form').onsubmit=event=>{event.preventDefault();withBusy(async()=>{i
  // The amount and the fee are taken from what the bridge holds for the user. Putting MORE in is the wallet's transfer, and one transaction of two apps cannot be approved in a browser yet: so it is two steps here.
  const got=await bridge.attempt('withdraw',{address,amount});if(got.ok){message(got.value.text+'. Follow its signatures and Ethereum settlement below.');page='withdrawals';before=null;newer=[];$('#title').textContent='Withdrawals';return}
  const held=await bridge.attempt('held');$('#wallet-step').hidden=false;$('#wallet-step').textContent='';const text=document.createElement('span'),link=document.createElement('a');text.textContent=`Not asked for: ${got.error.message} The bridge holds ${held.ok?held.value.text:'nothing'} for you. A withdrawal needs the amount and the fee of ${summary?.withdrawal_fee_text}: `;link.href=walletUrl();link.target='_blank';link.rel='noopener';link.textContent='deposit the rest with ethbridge in your wallet';$('#wallet-step').append(text,link,document.createTextNode(', then ask again.'))})};
+// A proof is a file the user chose (a proof source's answer): its text goes to the plugin, which publishes each step with its evidence. Nothing is fetched. A host that cannot carry evidence refuses, and what it says is shown.
+$('#proof-form').onsubmit=event=>{event.preventDefault();withBusy(async()=>{if(!user)throw Error('Sign in first.');const file=event.target.elements.namedItem('file').files[0];if(!file)throw Error('Choose a proof file.');if(file.size>524288)throw Error('A proof file is at most 512 KiB.');$('#proof-progress').textContent='Publishing…';const got=await bridge.attempt('prove',{steps:await file.text()});$('#proof-progress').textContent=got.ok?got.value.map(r=>r.block?`${r.text} · in block ${r.block}`:r.text).join('\n'):`Not published: ${got.error.message}`})};
 $('#claim-form').onsubmit=event=>{event.preventDefault();withBusy(async()=>{const tx=await ethereum(await bridge.call('claim_call',{recipient:String(new FormData(event.target).get('address')).trim()}));message('ETH collection sent: '+tx)})};
 $('#batch').onclick=()=>withBusy(async()=>{const r=await bridge.call('make_batch');message(r.text);page='batches';before=null;newer=[];$('#title').textContent=lists[page].title});
 // ---- the plugin says when something changed: nothing here asks on a timer
