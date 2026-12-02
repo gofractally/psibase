@@ -8,3 +8,7 @@ UniqueKvHandle psibase::proxyKvOpen(DbId db, std::span<const char> prefix, KvMod
 {
    return UniqueKvHandle{kvOpen(db, prefix, mode)};
 }
+
+// The tester opens databases directly: there is nothing to keep.
+void psibase::proxyKvOpenEnter() {}
+void psibase::proxyKvOpenLeave() {}
