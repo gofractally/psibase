@@ -187,6 +187,12 @@ pub fn snapshot_query(user: Option<&str>, watch: &[u32]) -> Result<String> {
     })
 }
 
+/// The user's record for one token, by its key, with the token.
+pub fn holding_query(user: &str, token: u32) -> Result<String> {
+    let user = account(user)?;
+    Ok(format!("query {{ holding(user: \"{user}\", tokenId: {token}) {{ own token {{ {TOKEN_FIELDS} }} }} }}"))
+}
+
 pub fn token_query(id: u32) -> String {
     format!("query {{ token(tokenId: {id}) {{ {TOKEN_FIELDS} }} }}")
 }
@@ -938,6 +944,41 @@ pub fn user_balances(wallet: &WalletData) -> Vec<UserBalanceLine> {
             })
         })
         .collect()
+}
+
+#[derive(Deserialize)]
+struct OneHoldingJson {
+    own: String,
+    token: Option<TokenJson>,
+}
+
+#[derive(Deserialize)]
+struct HoldingData {
+    holding: Option<OneHoldingJson>,
+}
+
+/// What the user can spend of the token an answer to [`holding_query`]
+/// is about: the line [`user_balances`] has for that token. `None`: the
+/// user holds none of it.
+pub fn user_balance_from_json(json: &str) -> Result<Option<UserBalanceLine>> {
+    let data: HoldingData = data(json)?;
+    let Some((holding, token)) = data.holding.and_then(|holding| holding.token.map(|token| (holding.own, token)))
+    else {
+        return Ok(None);
+    };
+    let own = raw_amount(&holding)?;
+    if own == 0 {
+        return Ok(None);
+    }
+    let (id, info) = token.info()?;
+    let details = token_details(id, &info);
+    Ok(Some(UserBalanceLine {
+        token_id: id,
+        balance: decimal::format(own, info.precision),
+        symbol: details.symbol,
+        precision: details.precision,
+        icon_hash: details.icon_hash,
+    }))
 }
 
 pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
