@@ -156,6 +156,9 @@ export class PluginHost implements HostInterface {
         }
     }
 
+    // Where host:db's records are (persistent: localStorage) and how a value is
+    // written (standard base64, `dbSet`) are mirrored by the read-only reader
+    // host/token-reader.ts: change both or neither.
     private getStorage(duration: number): Storage {
         return duration === storageDuration.session
             ? sessionStorage

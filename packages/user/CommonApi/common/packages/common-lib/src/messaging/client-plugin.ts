@@ -27,6 +27,21 @@ export const CLIENT_PLUGIN_REQUEST = "CLIENT_PLUGIN_REQUEST" as const;
 export const CLIENT_PLUGIN_MESSAGE = "CLIENT_PLUGIN_MESSAGE" as const;
 
 /**
+ * The HOST-ONLY FRAME (`/host.html` of the supervisor's origin) to the page
+ * that embeds it, once, when it can take requests: `protocol` is the
+ * version of the messages in this file that it speaks. A page that hears
+ * another number, or nothing, uses the legacy supervisor's frame.
+ */
+export const CLIENT_HOST_READY = "CLIENT_HOST_READY" as const;
+export const CLIENT_HOST_PROTOCOL = 1 as const;
+export const CLIENT_HOST_PAGE = "/host.html" as const;
+
+export const isClientHostReady = (
+    data: any,
+): data is { type: typeof CLIENT_HOST_READY; protocol: number } =>
+    !!data && data.type === CLIENT_HOST_READY && typeof data.protocol === "number";
+
+/**
  * Page to supervisor. `channel` names this page's connection (one per page
  * load); it names no service: the supervisor reads the app from the
  * origin of the window that posted.

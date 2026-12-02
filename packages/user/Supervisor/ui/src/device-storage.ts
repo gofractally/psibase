@@ -9,6 +9,8 @@ export interface DeviceStorage {
 
 const HOST_COOKIE_MAX_AGE = 400 * 24 * 60 * 60;
 
+// The database, its version (1, below) and the store are mirrored by the read-only
+// reader host/token-reader.ts: change both or neither.
 const IDB_NAME = "supervisor";
 const IDB_STORE = "device-storage";
 

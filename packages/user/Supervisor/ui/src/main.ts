@@ -21,7 +21,7 @@ import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { chainMoved } from "./plugin/plugin-host";
 import { Supervisor } from "./supervisor";
-import { isEmbedded } from "./utils";
+import { chainIdPromise, isEmbedded } from "./utils";
 import {
     CallHandler,
     addCallHandler,
@@ -100,10 +100,13 @@ callHandlers.push({
     checkType: isClientPluginRequest,
     dispatch: (msg) =>
         void (clientPluginHost ??= import("./host/frame").then(({ createClientPluginHost }) =>
-            createClientPluginHost({
-                identity: (origin) => (supervisor as Supervisor).hostIdentity(origin),
-                submit: (origin, user, actions) => (supervisor as Supervisor).hostSubmit(origin, user, actions),
-            }),
+            createClientPluginHost(
+                {
+                    identity: (origin) => (supervisor as Supervisor).hostIdentity(origin),
+                    submit: (origin, user, actions) => (supervisor as Supervisor).hostSubmit(origin, user, actions),
+                },
+                chainIdPromise,
+            ),
         )).then((host) => host.handle(msg)),
 });
 async function startup(): Promise<void> {

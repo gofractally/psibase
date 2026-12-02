@@ -19,6 +19,7 @@
 //     live", and the next attempt waits 30 to 60 s;
 //   - the chain switched forks (`EventsReset`), or the node no longer keeps
 //     the blocks since the answer (`EventsGap`): the socket stays.
+import { failure } from "./failure";
 import { BLOCK_EVENT_BIT, type Codec, KIND_UI } from "./codec";
 
 export type SocketState =
@@ -27,8 +28,7 @@ export type SocketState =
     | { status: "stale"; reason: string }
     | { status: "not live"; reason: string };
 
-/** A failure with a kind: `kind: text` (psibase_client_plugin::failure). */
-export const failure = (kind: string, text: string) => `${kind}: ${text}`;
+export { failure } from "./failure";
 
 export interface SocketLike {
     binaryType: string;

@@ -16,7 +16,7 @@
 // A frame's port has no "closed" event: a frame holds a Web Lock for as long
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
-import { failure } from "./events";
+import { failure } from "./failure";
 import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest } from "./host";
 
 export type ToHost =

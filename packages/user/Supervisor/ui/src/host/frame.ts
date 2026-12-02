@@ -36,11 +36,10 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { loadGuestSession } from "../guest-session";
 import { accountFor } from "../sign-in/device";
-import { chainIdPromise, serviceFromOrigin } from "../utils";
-import { failure } from "./events";
-import { makeDeps } from "./deps";
+import { failure } from "./failure";
+import { serviceFromOrigin } from "./origin";
 import workerUrl from "./worker.ts?worker&url";
-import { type Channel, ClientHost, type Payload, type SubmitRequest } from "./host";
+import type { Channel, Payload, SubmitRequest } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
 import { HOST_IDENTITY_KEY } from "./storage-keys";
 
@@ -60,8 +59,12 @@ type Page = {
     closed: boolean;
 };
 
-/** The frame's host of client plugins: `handle` takes each CLIENT_PLUGIN_REQUEST. */
-export const createClientPluginHost = (legacy: Legacy) => {
+/**
+ * The frame's host of client plugins: `handle` takes each CLIENT_PLUGIN_REQUEST.
+ * `chainIdPromise` is the network's chain id, from whoever made this frame
+ * (each entry has its own way to it; this file starts no request of its own).
+ */
+export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<string>) => {
     const pages = new Map<string, Page>();
     /** One host per user ("": nobody). */
     const hosts = new Map<string, HostLike>();
@@ -118,6 +121,9 @@ export const createClientPluginHost = (legacy: Legacy) => {
 
     /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
     const local = async (user: string, origin: string): Promise<HostLike> => {
+        // The host itself (the broker's driver, the socket's codec) is
+        // loaded only here: a frame that relays to the worker does not need it.
+        const [{ makeDeps }, { ClientHost }] = await Promise.all([import("./deps"), import("./host")]);
         const ports = memoryPorts();
         serveHost(
             async (hello, services) =>
