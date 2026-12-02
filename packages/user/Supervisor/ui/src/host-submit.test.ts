@@ -234,7 +234,8 @@ describe("Supervisor.hostSubmit", () => {
             holder.supervisor!.call({ service: "virtual-server", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: ["alice"] } as never);
         });
         holder.supervisor = made.supervisor;
-        await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        // (This test's finish-tx pushes nothing, and took the guard away: the host transaction itself fails, as it must.)
+        await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
         // Asked twice by this test's finish-tx: once under the guard (not delivered), once without (delivered).
         expect(made.calls.filter((c) => c.plugin === "virtual-server:plugin").map((c) => c.method)).toEqual(["auto-fill-gas-tank"]);
     });
@@ -290,11 +291,15 @@ describe("Supervisor.hostSubmit", () => {
     });
 
     it("FUEL: a prefix of the pinned shape is signed with the page's own actions, and what is pushed has it first", async () => {
-        const fetched = vi.fn(async () => ({
+        // The node's two answers: the resource service's setting (a decimal's text) and the wallet's precision of the billing token.
+        let capacity = "0.1000";
+        const fetched = vi.fn(async (_url: unknown, init?: { body?: unknown }) => ({
             ok: true,
             json: async () => ({ data: { depsFor: null } }),
             text: async () =>
-                JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 }, userResources: { bufferCapacity: "0.1000", autoFillThresholdPercent: 20 } } }),
+                String(init?.body).includes("token(tokenId: 1)")
+                    ? JSON.stringify({ data: { token: { id: 1, precision: 4 } } })
+                    : JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 }, userResources: { bufferCapacity: capacity, autoFillThresholdPercent: 20 } } }),
         }));
         vi.stubGlobal("fetch", fetched);
         const { supervisor, pushed, calls } = supervisorWith("alice");
@@ -306,16 +311,94 @@ describe("Supervisor.hostSubmit", () => {
         // The same actions not marked as fuel are another service's, unasked.
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")]))).rejects.toThrow(/another service/);
         // More than the user's own setting allows (capacity 0.1000 = 1000 units; 801 passes, a capacity of 800 does not).
-        fetched.mockImplementation(async () => ({
-            ok: true,
-            json: async () => ({ data: { depsFor: null } }),
-            text: async () =>
-                JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 }, userResources: { bufferCapacity: "0.0800", autoFillThresholdPercent: 20 } } }),
-        }));
+        capacity = "0.0800";
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(
             /more than the user's auto-fill setting allows/,
         );
         expect(pushed).toHaveLength(1);
+    });
+
+    it("EXACTLY ONE PUSH MUST BE SEEN: a legacy plugin that sends nothing, or sends by another path, has not sent the checked transaction", async () => {
+        // finish-tx returns as if all went well, and nothing was pushed.
+        const silent = supervisorWith("alice", -1, () => undefined);
+        await expect(silent.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
+        expect(silent.pushed).toEqual([]);
+        // The transaction is sent to a path the door does not look at.
+        const elsewhere: string[] = [];
+        const other = supervisorWith("alice", -1, (added) => {
+            const body = signedTransaction(added);
+            for (const uri of ["https://transact.psibase.localhost/push_transaction/", "https://transact.psibase.localhost/native/push_boot", "/graphql"]) {
+                other.supervisor.checkOutgoing({ uri, method: "POST", headers: [], body: { tag: "bytes", val: body } });
+                elsewhere.push(uri);
+            }
+        });
+        await expect(other.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
+        expect(elsewhere).toHaveLength(3);
+        // A push that the door refused, and a plugin that swallowed the refusal and answered success.
+        const swallowed = supervisorWith("alice", -1, (added, push) => {
+            try {
+                push([...added, { sender: "alice", service: "tokens2", method: "transfer", data: new Uint8Array([9]) }]);
+            } catch {
+                // as a plugin that ignores the failure of its request would
+            }
+        });
+        await expect(swallowed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
+        expect(swallowed.pushed).toEqual([]);
+        // And the guard is gone after each.
+        for (const made of [silent, other, swallowed]) expect((made.supervisor as unknown as { hostTx: unknown }).hostTx).toBeUndefined();
+    });
+
+    it("the door costs nothing and changes nothing with no host transaction open: the request is not read", () => {
+        const { supervisor } = supervisorWith("alice");
+        // A request whose every property throws when read: a legacy plugin's request passes untouched.
+        const untouchable = new Proxy(
+            {},
+            {
+                get: () => {
+                    throw new Error("the request was read");
+                },
+                has: () => {
+                    throw new Error("the request was inspected");
+                },
+            },
+        );
+        expect(() => supervisor.checkOutgoing(untouchable as never)).not.toThrow();
+        expect(supervisor.checkOutgoing(untouchable as never)).toBeUndefined();
+    });
+
+    it("RACE: two transactions asked for without waiting are two transactions: the second's actions never enter the first's", async () => {
+        // The legacy plugin records the action list it holds at finish-tx, for each finish-tx.
+        const finished: string[][] = [];
+        const { supervisor, pushed, calls } = supervisorWith("alice", -1, (added, push) => {
+            finished.push(added.map((a) => `${a.service}.${a.method}`));
+            push(added);
+        });
+        const first = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a1"), action("tokens2", "a2")]));
+        const second = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b1"), action("tokens2", "b2"), action("tokens2", "b3")]));
+        await Promise.all([first, second]);
+        expect(finished).toEqual([
+            ["tokens2.a1", "tokens2.a2"],
+            ["tokens2.b1", "tokens2.b2", "tokens2.b3"],
+        ]);
+        expect(pushed.map((p) => actionsOf(transactionOfSigned(p)).length)).toEqual([2, 3]);
+        // One after the other, whole: start, its adds, finish; then the next.
+        expect(txCalls(calls)).toEqual([
+            "start-tx", "add-action-to-transaction", "add-action-to-transaction", "finish-tx",
+            "start-tx", "add-action-to-transaction", "add-action-to-transaction", "add-action-to-transaction", "finish-tx",
+        ]);
+        // The same when the first is refused where it is pushed: the second is still its own, whole.
+        finished.length = 0;
+        let turn = 0;
+        const mixed = supervisorWith("alice", -1, (added, push) => {
+            finished.push(added.map((a) => `${a.service}.${a.method}`));
+            push(turn++ === 0 ? [...added, { sender: "alice", service: "tokens2", method: "extra", data: new Uint8Array([9]) }] : added);
+        });
+        const refused = mixed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a1")]));
+        const sent = mixed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b1"), action("tokens2", "b2")]));
+        await expect(refused).rejects.toThrow(/not the one that was checked/);
+        await sent;
+        expect(finished).toEqual([["tokens2.a1"], ["tokens2.b1", "tokens2.b2"]]);
+        expect(mixed.pushed.map((p) => actionsOf(transactionOfSigned(p)).map((a) => a.data.length))).toEqual([[3, 3]]);
     });
 
     it("refuses when the app is entered as another account, or as nobody", async () => {

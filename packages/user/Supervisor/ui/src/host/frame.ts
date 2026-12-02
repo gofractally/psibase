@@ -144,7 +144,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const [{ idbVouches }, { AUTO_FILL_QUERY, FUEL_APP, autoFillOf }] = await Promise.all([import("./vouches"), import("./consent")]);
+        const [{ idbVouches }, { readAutoFill }] = await Promise.all([import("./vouches"), import("./consent")]);
         const page = serviceFromOrigin(origin);
         return {
             enteredAs: async (app) => {
@@ -157,12 +157,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
             autoFill: async (u) => {
                 const { token } = await legacy.identity(origin, user);
-                const answer = await fetch(siblingUrl(null, FUEL_APP, "/graphql"), {
-                    method: "POST",
-                    headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                    body: AUTO_FILL_QUERY(u),
+                return readAutoFill(u, async (service, query) => {
+                    const answer = await fetch(siblingUrl(null, service, "/graphql"), {
+                        method: "POST",
+                        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                        body: query,
+                    });
+                    return answer.ok ? answer.text() : undefined;
                 });
-                return answer.ok ? autoFillOf(await answer.text()) : undefined;
             },
         };
     };
