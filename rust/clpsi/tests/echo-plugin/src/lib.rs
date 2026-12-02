@@ -66,6 +66,11 @@ interface! {
         fn shout(text: String, times: u32);
         /// Tries to reach the vault, which no module may: what came back.
         fn poke_vault() -> String;
+        /// One transaction of this app's service's action `method` with up
+        /// to three text arguments, carrying one piece of evidence (none
+        /// if `verify` is empty): the claim (hex) that `verify` checks
+        /// against `proof`. The transaction's id.
+        fn prove(method: String, arguments: Vec<String>, verify: String, claim: String, proof: String) -> String;
         /// Asks the host for a service it does not have, as a plugin built
         /// for a newer host would: whether the failure is recognised as
         /// "no such method" (`Error::is_unknown_method`), which is what a
@@ -165,6 +170,28 @@ impl ApiHandler for Echo {
             Ok(bytes) => Ok(format!("the vault answered {} bytes", bytes.len())),
             Err(error) => Ok(error.message().to_string()),
         }
+    }
+    async fn prove(&self, method: String, arguments: Vec<String>, verify: String, claim: String, proof: String) -> Result<String> {
+        let data = match arguments.as_slice() {
+            [] => psio::to_pssz(&()),
+            [a] => psio::to_pssz(&(a.clone(),)),
+            [a, b] => psio::to_pssz(&(a.clone(), b.clone())),
+            [a, b, c] => psio::to_pssz(&(a.clone(), b.clone(), c.clone())),
+            _ => return Err("at most three arguments".to_string().into()),
+        };
+        let mut tx = host::transaction();
+        tx.add(method, data);
+        if !verify.is_empty() {
+            let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+            let claim = claim
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?))
+                .collect::<Option<Vec<u8>>>()
+                .ok_or_else(|| pcp::Error::new("the claim is hex"))?;
+            tx.evidence(verify, claim, proof.into_bytes());
+        }
+        Ok(tx.submit().await?.id)
     }
     async fn ask_newer_host(&self) -> Result<(bool, String)> {
         match Remote::to("host").call_raw("a_service_of_a_newer_host", Vec::new()).await {
