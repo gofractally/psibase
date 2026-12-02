@@ -5,6 +5,7 @@
 #![allow(non_snake_case)]
 pub mod candles;
 pub mod custody;
+pub mod ledger;
 pub mod math;
 pub mod pages;
 pub mod snapshot;
@@ -19,6 +20,7 @@ pub mod trades;
 pub mod service {
     use crate::{
         custody::{book_of, funds_of, BOOK_SETTINGS, FUNDS_SETTINGS, KIND_BOOK, KIND_FUNDS},
+        ledger::{give, take, token_intact as token_solvent, PAUSED},
         math::*,
         tables::tables::*,
     };
@@ -31,7 +33,6 @@ pub mod service {
     fn query_service() -> AccountNumber {
         AccountNumber::from_exact("exchange+1").unwrap()
     }
-    const PAUSED: &str = "market escrow changed externally; deposits and withdrawals paused";
     const MAX_LOAN_PRICES: usize = 64;
     pub(crate) fn now() -> u64 {
         psibase::services::transact::Wrapper::call()
@@ -77,82 +78,30 @@ pub mod service {
     // check is PER TOKEN (after origin/exchange-solvent-routing, John
     // Williamson): committing new funds needs the whole book intact;
     // paying out needs only the token paid to be intact, so the side of a
-    // book an issuer did not touch can still be withdrawn.
-    fn cached_escrow(market: u64, token: u32) -> Escrow {
-        EscrowTable::read()
-            .get_index_pk()
-            .get(&(market, token))
-            .unwrap_or(Escrow {
-                market,
-                token,
-                balance: 0,
-            })
-    }
-    fn ledger_escrow(market: u64, token: u32) -> u64 {
-        Tokens::call().getEscrow(token, book_of(market)).value
-    }
-    fn token_solvent(market: u64, token: u32) -> bool {
-        ledger_escrow(market, token) == cached_escrow(market, token).balance
-    }
-    fn require_token(market: u64, token: u32) {
-        assert!(token_solvent(market, token), "{}", PAUSED);
-    }
+    // book an issuer did not touch can still be withdrawn. `take` and
+    // `give` (crate::ledger) add up what the action owes and note which
+    // of the two it needs; the checks and the transfers are made once, at
+    // the action's end (`finish`).
     pub(crate) fn require_book(m: &Market) {
-        require_token(m.id, m.base);
-        require_token(m.id, m.quote);
+        crate::ledger::require_book(m.id);
     }
-    /// Commits `n` of the user's trading balance to a book: one transfer,
-    /// `exchange.<user>.16` to the book's escrow. It fails if the user's
-    /// trading balance holds less.
-    pub(crate) fn take(user: AccountNumber, market: u64, token: u32, n: u64) {
-        if n == 0 {
-            return;
-        }
-        // No new funds into a book either of whose tokens is short. (The
-        // book has no row yet while `create` funds it.)
-        match MarketTable::read().get_index_pk().get(&market) {
-            Some(m) => require_book(&m),
-            None => require_token(market, token),
-        }
-        let mut e = cached_escrow(market, token);
-        e.balance = e.balance.checked_add(n).expect("market escrow overflow");
-        Tokens::call().transfer(
-            token,
-            funds_of(user),
-            book_of(market),
-            n.into(),
-            "exchange commitment".into(),
-            vec![],
-            false,
-        );
-        EscrowTable::read_write().put(&e).unwrap();
-    }
-    /// Pays `n` out of a book into the user's trading balance: one
-    /// transfer, the reverse of `take`. Everything the exchange pays lands
-    /// there, whatever the user's account says about the token.
-    pub(crate) fn give(user: AccountNumber, market: u64, token: u32, n: u64) {
-        if n > 0 {
-            require_token(market, token);
-            let mut e = cached_escrow(market, token);
-            e.balance = e.balance.checked_sub(n).expect("market escrow underflow");
-            Tokens::call().transfer(
-                token,
-                book_of(market),
-                funds_of(user),
-                n.into(),
-                "exchange settlement".into(),
-                vec![],
-                false,
-            );
-            EscrowTable::read_write().put(&e).unwrap();
-        }
+    /// The last thing every action does: the ledger checks and transfers
+    /// it owes.
+    fn finish() {
+        crate::ledger::settle();
     }
     /// The exchange offers its two escrow types for a token: anybody may
-    /// then open a trading balance in it. Changes nothing once made.
+    /// then open a trading balance in it. Done once per token: the
+    /// exchange keeps a row saying so, and a second call reads that row and
+    /// asks the ledger nothing.
     fn offer_token(token: u32) {
+        if OfferedTable::read().get_index_pk().get(&token).is_some() {
+            return;
+        }
         assert!(Tokens::call().getToken(token).is_some(), "unknown token");
         Tokens::call().setOffer(token, KIND_FUNDS, Some(FUNDS_SETTINGS));
         Tokens::call().setOffer(token, KIND_BOOK, Some(BOOK_SETTINGS));
+        OfferedTable::read_write().put(&Offered { token }).unwrap();
     }
     // Margin needs tokens nobody can take back or change: the token is
     // unrecallable (a flag that cannot be cleared) and nobody controls it
@@ -578,10 +527,9 @@ pub mod service {
     #[action]
     fn bookFunds(market: u64, token: u32) -> u64 {
         assert_eq!(get_sender(), query_service(), "for the exchange's query service");
-        ledger_escrow(market, token)
+        Tokens::call().getEscrow(token, book_of(market)).value
     }
-    #[action]
-    fn create(
+    fn do_create(
         base: u32,
         quote: u32,
         base_amount: u64,
@@ -650,8 +598,7 @@ pub mod service {
             .unwrap();
         id
     }
-    #[action]
-    fn trade(
+    fn do_trade(
         market: u64,
         sell_base: bool,
         amount: u64,
@@ -693,8 +640,7 @@ pub mod service {
         save(&m);
         result
     }
-    #[action]
-    fn limit(market: u64, bid: bool, price: u64, amount: u64) -> u64 {
+    fn do_limit(market: u64, bid: bool, price: u64, amount: u64) -> u64 {
         assert!(amount > 0, "positive order");
         crate::math::amount(amount as u128);
         let mut m = self::market(market);
@@ -876,12 +822,10 @@ pub mod service {
         pool_save(&mut pool);
         shares
     }
-    #[action]
-    fn cancel(market: u64, bid: bool, price: u64) -> (u64, u64) {
+    fn do_cancel(market: u64, bid: bool, price: u64) -> (u64, u64) {
         cancel_own(get_sender(), &self::market(market), bid, price)
     }
-    #[action]
-    fn settle(market: u64, bid: bool, price: u64) -> u64 {
+    fn do_settle(market: u64, bid: bool, price: u64) -> u64 {
         let m = self::market(market);
         let key = (get_sender(), market, bid, price);
         let mut pos = MakerTable::read()
@@ -900,8 +844,7 @@ pub mod service {
         give(get_sender(), m.id, if bid { m.base } else { m.quote }, paid);
         paid
     }
-    #[action]
-    fn lend(market: u64, base: bool, amount: u64) -> u64 {
+    fn do_lend(market: u64, base: bool, amount: u64) -> u64 {
         let mut m = self::market(market);
         credit_assets(&m);
         let (f, d, s) = if base {
@@ -943,8 +886,7 @@ pub mod service {
         save(&m);
         n
     }
-    #[action]
-    fn unlend(market: u64, base: bool, shares: u64) -> u64 {
+    fn do_unlend(market: u64, base: bool, shares: u64) -> u64 {
         let mut m = self::market(market);
         let key = (get_sender(), market, base);
         let mut pos = LenderTable::read()
@@ -975,8 +917,7 @@ pub mod service {
         save(&m);
         n
     }
-    #[action]
-    fn borrow(market: u64, long: bool, price: u64, units: u64) -> u64 {
+    fn do_borrow(market: u64, long: bool, price: u64, units: u64) -> u64 {
         let mut m = self::market(market);
         credit_assets(&m);
         assert!(
@@ -1050,8 +991,7 @@ pub mod service {
         give(user, m.id, repay_asset, advance);
         advance
     }
-    #[action]
-    fn repay(market: u64, long: bool, price: u64, units: u64) -> u64 {
+    fn do_repay(market: u64, long: bool, price: u64, units: u64) -> u64 {
         let mut m = self::market(market);
         let key = (get_sender(), market, long, price);
         let t = BorrowerTable::read_write();
@@ -1087,12 +1027,10 @@ pub mod service {
         save(&m);
         c
     }
-    #[action]
-    fn claim(market: u64, long: bool, price: u64) -> u64 {
+    fn do_claim(market: u64, long: bool, price: u64) -> u64 {
         claim_loan(get_sender(), &self::market(market), long, price)
     }
-    #[action]
-    fn liquidate(market: u64, max_events: u32) -> u32 {
+    fn do_liquidate(market: u64, max_events: u32) -> u32 {
         assert!(max_events <= 256, "event budget");
         let mut m = self::market(market);
         require_book(&m);
@@ -1112,8 +1050,7 @@ pub mod service {
         save(&m);
         n
     }
-    #[action]
-    fn addliq(market: u64, shares: u64) -> (u64, u64) {
+    fn do_addliq(market: u64, shares: u64) -> (u64, u64) {
         let mut m = self::market(market);
         assert!(shares > 0, "positive shares");
         let s = add(m.lp_supply, shares);
@@ -1142,8 +1079,7 @@ pub mod service {
         save(&m);
         (dx, dy)
     }
-    #[action]
-    fn remliq(market: u64, shares: u64) -> (u64, u64) {
+    fn do_remliq(market: u64, shares: u64) -> (u64, u64) {
         assert_ne!(
             get_sender(),
             AccountNumber::new(0),
@@ -1188,8 +1124,7 @@ pub mod service {
         give(get_sender(), m.id, m.quote, out_y);
         (out_x, out_y)
     }
-    #[action]
-    fn renew(market: u64) {
+    fn do_renew(market: u64) {
         let mut m = self::market(market);
         assert!(
             m.debt_base == 0 && m.debt_quote == 0,
@@ -1203,8 +1138,7 @@ pub mod service {
         assert_eq!(owner, get_sender(), "snapshot owner authority");
         crate::snapshot::read_exchange(owner)
     }
-    #[action]
-    fn stop(market: u64, sell_base: bool, trigger: u64, amount: u64) -> u64 {
+    fn do_stop(market: u64, sell_base: bool, trigger: u64, amount: u64) -> u64 {
         let m = self::market(market);
         priority(sell_base, trigger);
         crate::math::amount(amount as u128);
@@ -1376,16 +1310,13 @@ pub mod service {
         );
         (refund, output)
     }
-    #[action]
-    fn cancelstop(generation: u64) -> (u64, u64) {
+    fn do_cancelstop(generation: u64) -> (u64, u64) {
         settle_stop(generation, true)
     }
-    #[action]
-    fn claimstop(generation: u64) -> (u64, u64) {
+    fn do_claimstop(generation: u64) -> (u64, u64) {
         settle_stop(generation, false)
     }
-    #[action]
-    fn process(market: u64) -> u32 {
+    fn do_process(market: u64) -> u32 {
         let mut m = self::market(market);
         require_book(&m);
         // Permissionless bounded lifecycle repair also works without stops.
@@ -1423,6 +1354,116 @@ pub mod service {
         };
         save(&m);
         count + repaired
+    }
+    // Every action that can move funds or change what a view shows is its
+    // body (`do_<name>`) and then `finish`.
+    #[action]
+    fn create(base: u32, quote: u32, base_amount: u64, quote_amount: u64, base_lot: u64, quote_tick: u64) -> u64 {
+        let result = do_create(base, quote, base_amount, quote_amount, base_lot, quote_tick);
+        finish();
+        result
+    }
+    #[action]
+    fn trade(market: u64, sell_base: bool, amount: u64, min_output: u64, max_events: u32) -> (u64, u64, u32) {
+        let result = do_trade(market, sell_base, amount, min_output, max_events);
+        finish();
+        result
+    }
+    #[action]
+    fn limit(market: u64, bid: bool, price: u64, amount: u64) -> u64 {
+        let result = do_limit(market, bid, price, amount);
+        finish();
+        result
+    }
+    #[action]
+    fn cancel(market: u64, bid: bool, price: u64) -> (u64, u64) {
+        let result = do_cancel(market, bid, price);
+        finish();
+        result
+    }
+    #[action]
+    fn settle(market: u64, bid: bool, price: u64) -> u64 {
+        let result = do_settle(market, bid, price);
+        finish();
+        result
+    }
+    #[action]
+    fn lend(market: u64, base: bool, amount: u64) -> u64 {
+        let result = do_lend(market, base, amount);
+        finish();
+        result
+    }
+    #[action]
+    fn unlend(market: u64, base: bool, shares: u64) -> u64 {
+        let result = do_unlend(market, base, shares);
+        finish();
+        result
+    }
+    #[action]
+    fn borrow(market: u64, long: bool, price: u64, units: u64) -> u64 {
+        let result = do_borrow(market, long, price, units);
+        finish();
+        result
+    }
+    #[action]
+    fn repay(market: u64, long: bool, price: u64, units: u64) -> u64 {
+        let result = do_repay(market, long, price, units);
+        finish();
+        result
+    }
+    #[action]
+    fn claim(market: u64, long: bool, price: u64) -> u64 {
+        let result = do_claim(market, long, price);
+        finish();
+        result
+    }
+    #[action]
+    fn liquidate(market: u64, max_events: u32) -> u32 {
+        let result = do_liquidate(market, max_events);
+        finish();
+        result
+    }
+    #[action]
+    fn addliq(market: u64, shares: u64) -> (u64, u64) {
+        let result = do_addliq(market, shares);
+        finish();
+        result
+    }
+    #[action]
+    fn remliq(market: u64, shares: u64) -> (u64, u64) {
+        let result = do_remliq(market, shares);
+        finish();
+        result
+    }
+    #[action]
+    fn renew(market: u64) {
+        let result = do_renew(market);
+        finish();
+        result
+    }
+    #[action]
+    fn stop(market: u64, sell_base: bool, trigger: u64, amount: u64) -> u64 {
+        let result = do_stop(market, sell_base, trigger, amount);
+        finish();
+        result
+    }
+    #[action]
+    fn cancelstop(generation: u64) -> (u64, u64) {
+        let result = do_cancelstop(generation);
+        finish();
+        result
+    }
+    #[action]
+    fn claimstop(generation: u64) -> (u64, u64) {
+        let result = do_claimstop(generation);
+        finish();
+        result
+    }
+    #[action]
+    fn process(market: u64) -> u32 {
+        let result = do_process(market);
+        finish();
+        result
     }
     #[event(history, public)]
     fn stoptraded(
