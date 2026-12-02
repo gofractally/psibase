@@ -15,16 +15,20 @@
 //!
 //! Every action of the exchange is a command here (`act`): one
 //! transaction of the exchange's own service, or, for a deposit and a
-//! withdrawal, one the wallet's plugin adds the transfer to.
+//! withdrawal, one the wallet's plugin adds the transfer to. A ticket
+//! (`ticket`) is a command as a person fills it in, amounts and prices as
+//! text: `estimate` says what it would do, `place` sends it.
 
 pub use exchange_client_api as api;
 
 pub mod act;
 pub mod live;
 pub mod logic;
+pub mod own;
 pub mod query;
+pub mod ticket;
 
-use api::{events, ApiHandler, Candle, Funds, Level, Loan, Market, Order, Receipt, Settled, Share, Stop, Summary, Token, Trade, WalletBalance};
+use api::{events, ApiHandler, Candle, Draft, Estimate, Funds, Level, Loan, Market, Order, Receipt, Settled, Share, Stop, Summary, Token, Trade, WalletBalance};
 use psibase_client_plugin::page::{Edge, PageInfo};
 use psibase_client_plugin::{self as pcp, host, kind, stamp, table, Batch, Connection, Error, Notify, Page, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -273,6 +277,8 @@ async fn open_market(id: u64) -> Result<Market> {
         if another {
             s.epoch += 1;
             s.live = false;
+            // Another subscription: events may be missed between the two.
+            own::OWN.with(|o| o.borrow_mut().held = false);
         }
         another.then_some(s.epoch)
     });
@@ -353,6 +359,143 @@ pub(crate) fn own_view() -> Result<String> {
     signed_in()
 }
 
+/// The user's lists as held and kept by events: read first where they
+/// are not. False where they cannot be held (no market is followed, or
+/// the client's reads say no block): the lists are then pages read from
+/// the node.
+async fn held_lists(user: &str) -> Result<bool> {
+    for _ in 0..3 {
+        if !STATE.with(|s| s.borrow().live) {
+            return Ok(false);
+        }
+        let (ready, seen) = own::OWN.with(|o| {
+            let o = o.borrow();
+            (o.held && !o.stale, o.seen)
+        });
+        if ready {
+            return Ok(true);
+        }
+        let (data, block) = read(query::own_all(user, own::HELD_ROWS).map_err(failed)?).await?;
+        let block = number(&block);
+        // An event that came while the read was on its way is not in it
+        // for certain: asked again (at that event's block or later).
+        let taken = own::OWN.with(|o| {
+            let mut o = o.borrow_mut();
+            if o.seen != seen || block == 0 || !STATE.with(|s| s.borrow().live) {
+                o.held = false;
+                return false;
+            }
+            o.take(&data, block);
+            true
+        });
+        if taken {
+            return Ok(true);
+        }
+        if block == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
+/// One of the user's lists from what is held, where it is: a page of its
+/// rows, of one market or of all.
+async fn held_list<T: Clone>(
+    kind: usize,
+    market: u64,
+    page: &Page,
+    rows: impl Fn(&own::Own, &std::collections::BTreeMap<u64, Market>) -> Option<Vec<(String, T)>>,
+    market_of_row: impl Fn(&T) -> u64,
+) -> Result<Option<Connection<T>>> {
+    let user = own_view()?;
+    if !held_lists(&user).await? || !own::OWN.with(|o| o.borrow().whole[kind]) {
+        return Ok(None);
+    }
+    let named = own::OWN.with(|o| o.borrow().markets(kind));
+    let markets = markets_of(named.into_iter()).await?;
+    let (found, block) = own::OWN.with(|o| {
+        let mut o = o.borrow_mut();
+        let found = rows(&o, &markets);
+        if found.is_none() {
+            // A row whose figures are not all held: read again.
+            o.stale = true;
+        }
+        (found, o.as_of)
+    });
+    let Some(found) = found else { return Ok(None) };
+    let found: Vec<(String, T)> = found.into_iter().filter(|(_, row)| market == 0 || market_of_row(row) == market).collect();
+    let page = forward(&found, page, false, |row| row.0.clone())?;
+    Ok(Some(Connection {
+        page_info: page.page_info,
+        edges: page.edges.into_iter().map(|e| Edge { node: e.node.1, cursor: e.cursor }).collect(),
+        block,
+    }))
+}
+
+thread_local! {
+    /// Tokens' details that were read: a token's precision does not change.
+    static TOKENS: RefCell<std::collections::BTreeMap<u32, Token>> = RefCell::new(Default::default());
+}
+
+async fn token_of(id: u32) -> Result<Option<Token>> {
+    if let Some(token) = TOKENS.with(|t| t.borrow().get(&id).cloned()) {
+        return Ok(Some(token));
+    }
+    let (data, _) = read(query::token(id)).await?;
+    let token = data["token"].is_object().then(|| query::token_of(&data["token"]));
+    if let Some(token) = &token {
+        TOKENS.with(|t| t.borrow_mut().insert(id, token.clone()));
+    }
+    Ok(token)
+}
+
+/// What a ticket is read against, gathered: the market, the tokens it
+/// names, the trading balance it would spend from, the user's stops.
+struct Gathered {
+    market: Option<Market>,
+    token: Option<Token>,
+    other: Option<Token>,
+    available: Option<u128>,
+    joins_a_stop: bool,
+}
+
+async fn gather(draft: &Draft) -> Result<Gathered> {
+    let market = if draft.market > 0 { Some(market_of(draft.market).await?) } else { None };
+    let (mut token, mut other) = (None, None);
+    match draft.kind.as_str() {
+        "create_market" => {
+            token = if draft.token > 0 { token_of(draft.token).await? } else { None };
+            other = if draft.other > 0 { token_of(draft.other).await? } else { None };
+        }
+        "deposit" | "withdraw" => token = if draft.token > 0 { token_of(draft.token).await? } else { None },
+        _ => {}
+    }
+    // The balance a ticket spends from, where somebody is signed in: what
+    // is held of it, or one read (it is then kept by events).
+    let spent = ticket::spends(draft, market.as_ref()).cloned().or(if draft.kind == "withdraw" { token.clone() } else { None });
+    let mut available = None;
+    if let (Some(spent), Ok(_)) = (&spent, own_view()) {
+        available = match Table::<Balance>::new().get(&spent.id).await? {
+            Some(held) => Some(held.held as u128),
+            None => act::funds(vec![spent.id]).await.ok().and_then(|found| found.first().map(|f| f.held as u128)),
+        };
+    }
+    let joins_a_stop = match (&market, draft.kind.as_str()) {
+        (Some(m), "stop") => {
+            let trigger = if draft.ticks > 0 { Some(draft.ticks) } else { ticket::price_ticks(&draft.price, m).ok() };
+            trigger.is_some_and(|trigger| own::OWN.with(|o| o.borrow().joins_a_stop(m.id, !draft.side, trigger)))
+        }
+        _ => false,
+    };
+    Ok(Gathered { market, token, other, available, joins_a_stop })
+}
+
+impl Gathered {
+    fn context(&self) -> ticket::Context<'_> {
+        ticket::Context { market: self.market.as_ref(), available: self.available, token: self.token.as_ref(), other: self.other.as_ref(), joins_a_stop: self.joins_a_stop }
+    }
+}
+
 /// One of the user's own lists: a page from the node, each row with its
 /// market's details.
 async fn own_list<T>(list: &str, market: u64, page: &Page, row: impl Fn(&Market, &Value) -> T) -> Result<Connection<T>> {
@@ -422,6 +565,8 @@ impl ApiHandler for Exchange {
         if market == 0 {
             return Err(Error::new("no market is open"));
         }
+        // The user asked: what is theirs is read again too.
+        own::OWN.with(|o| o.borrow_mut().held = false);
         open_market(market).await
     }
 
@@ -508,11 +653,13 @@ impl ApiHandler for Exchange {
     }
 
     async fn token(&self, id: u32) -> Result<Option<Token>> {
-        let (data, _) = read(query::token(id)).await?;
-        Ok(data["token"].is_object().then(|| query::token_of(&data["token"])))
+        token_of(id).await
     }
 
     async fn orders(&self, market: u64, page: Page) -> Result<Connection<Order>> {
+        if let Some(held) = held_list(0, market, &page, |own, markets| own.order_rows(markets), |row| row.market).await? {
+            return Ok(held);
+        }
         own_list("orders", market, &page, |market, node| {
             logic::order(
                 market,
@@ -528,6 +675,9 @@ impl ApiHandler for Exchange {
     }
 
     async fn stops(&self, page: Page) -> Result<Connection<Stop>> {
+        if let Some(held) = held_list(1, 0, &page, |own, markets| Some(own.stop_rows(markets)), |row| row.market).await? {
+            return Ok(held);
+        }
         own_list("stops", 0, &page, |market, node| {
             logic::stop(
                 market,
@@ -544,6 +694,9 @@ impl ApiHandler for Exchange {
     }
 
     async fn loans(&self, market: u64, page: Page) -> Result<Connection<Loan>> {
+        if let Some(held) = held_list(2, market, &page, |own, markets| Some(own.loan_rows(markets)), |row| row.market).await? {
+            return Ok(held);
+        }
         own_list("loans", market, &page, |market, node| {
             logic::loan(
                 market,
@@ -560,10 +713,16 @@ impl ApiHandler for Exchange {
     }
 
     async fn lending(&self, market: u64, page: Page) -> Result<Connection<Share>> {
+        if let Some(held) = held_list(3, market, &page, |own, markets| Some(own.lender_rows(markets)), |row| row.market).await? {
+            return Ok(held);
+        }
         own_list("lenders", market, &page, |market, node| logic::lending(market, node["base"] == true, query::num(&node["shares"]) as u64)).await
     }
 
     async fn liquidity(&self, market: u64, page: Page) -> Result<Connection<Share>> {
+        if let Some(held) = held_list(4, market, &page, |own, markets| Some(own.liquidity_rows(markets)), |row| row.market).await? {
+            return Ok(held);
+        }
         own_list("liquidity", market, &page, |market, node| logic::liquidity(market, query::num(&node["shares"]) as u64)).await
     }
 
@@ -632,6 +791,19 @@ impl ApiHandler for Exchange {
     }
     async fn process(&self, market: u64) -> Result<Receipt> {
         act::one("process", psio::to_pssz(&(market,))).await
+    }
+    async fn estimate(&self, draft: Draft) -> Result<Estimate> {
+        let gathered = gather(&draft).await?;
+        Ok(ticket::estimate(&draft, &gathered.context()))
+    }
+    async fn place(&self, draft: Draft) -> Result<Receipt> {
+        own_view()?;
+        let gathered = gather(&draft).await?;
+        match ticket::plan(&draft, &gathered.context()).map_err(Error::new)?.send {
+            ticket::Send::Action(method, args) => act::one(method, args).await,
+            ticket::Send::Deposit { token, units } => act::deposit(token, units, String::new()).await,
+            ticket::Send::Withdraw { token, units } => act::withdraw(token, units, String::new()).await,
+        }
     }
     async fn settle_all(&self, cursor: String) -> Result<Settled> {
         act::settle_all(cursor).await
