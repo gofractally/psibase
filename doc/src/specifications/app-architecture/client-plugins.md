@@ -811,6 +811,15 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
   first transaction (the host-only frame, under "The hosts"). A page that uses both asks for
   the legacy supervisor (`getSupervisor()`) BEFORE `clientPlugin()`: then they share one
   frame. The other order works and pays for two frames.
+  What that removes is more than a load: a legacy plugin's call is a SYNCHRONOUS request on
+  the page's own thread (the supervisor's frame shares it; `src/plugin/plugin-host.ts`,
+  `sendRequestNow`), so whatever delays that one request freezes the tab, and nothing in the
+  page can time it out. A test that routes requests is one such thing: a route on a browser
+  context pauses every request of it until the test's process lets it go, and a legacy
+  page navigated on meanwhile did not move for 30 s and more. So
+  `packages/user/Supervisor/ui/e2e/client-host.mjs` routes nothing; a script that opens a
+  legacy page should not either. A client plugin's requests are made by the host, off the
+  page's thread, and are never synchronous.
 - **The page's own chrome (its account menu) needs no legacy plugin either.** Beside
   `clientPlugin()`'s calls: `session()` answers `{ user, accounts }`, who this app is entered
   as and the accounts connected to it, read FRESH at each call by the supervisor's frame from
