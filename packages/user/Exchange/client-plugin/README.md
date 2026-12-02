@@ -109,6 +109,7 @@ subscription is answered). Nothing polls.
 | What | Method | Terminal screen: key (each also a region to point at) | Tested |
 |---|---|---|---|
 | the markets | `markets(page)` | Markets; `m` more | X1, X4 |
+| the list and the market to show, in one read (what the web page asks first) | `enter(market, page)` | — (the page) | native test, page.mjs |
 | one market: relay, lot, step, mode, spread | `open`, `market`, `refresh` | Markets `Enter` / a row; `/` by number; `r` | X1, X2, X4 |
 | a book's side, with running totals | `book(market, bid, page)` | Book; `m` more depth | X1, X4 |
 | executions; bars | `trades`, `candles` | Book, beside the book; Chart `[` `]` `-` `+` `<` `>` | X1, X4 |

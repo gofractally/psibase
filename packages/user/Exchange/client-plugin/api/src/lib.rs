@@ -235,6 +235,16 @@ pub struct Share {
     pub worth: String,
 }
 
+/// What a view asks first, answered by one read: the first page of the
+/// markets and one market opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Entered {
+    pub markets: Connection<Market>,
+    /// The market that is now open (as `open` answers it); none where
+    /// there is no such market.
+    pub opened: Option<Market>,
+}
+
 /// Who, where, and as of when.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Summary {
@@ -376,6 +386,14 @@ interface! {
         /// at ONE block; the plugin then holds that book (and only that
         /// one). Fails where there is no such market.
         fn open(market: u64) -> Market;
+        /// `markets(page)` and `open(market)` in ONE read, at one block:
+        /// what a view asks when it starts, so that its first price does
+        /// not wait for two answers one after the other. `market` 0: the
+        /// first market there is (markets are numbered from 1 as they are
+        /// made and listed by number, so that is market 1). Where there is
+        /// no such market the list is answered and nothing is opened.
+        /// `page` is of the list's start (`first`, no `after`).
+        fn enter(market: u64, page: Page) -> Entered;
         /// A market's details: what the plugin holds of it, or a read.
         fn market(id: u64) -> Market;
         /// `open`, again, for the market that is held: the user asked.

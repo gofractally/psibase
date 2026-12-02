@@ -50,6 +50,17 @@ pub fn open(market: u64, rows: u32) -> String {
     )
 }
 
+/// The first rows of the list of markets, and `open`'s fields for one
+/// market: one query, one block.
+pub fn enter(market: u64, rows: u32, first: u32) -> String {
+    let reach = Reach { first: rows, after: None };
+    format!(
+        r#"query{{markets(first:{first}){{edges{{cursor node{{{MARKET}}}}} {PAGE_INFO}}} market(id:{market}){{{MARKET}}} {} {}}}"#,
+        book_field("bids", market, true, &reach).unwrap_or_default(),
+        book_field("asks", market, false, &reach).unwrap_or_default()
+    )
+}
+
 pub fn book(market: u64, bid: bool, reach: &Reach) -> Result<String, String> {
     Ok(format!("query{{{}}}", book_field("book", market, bid, reach)?))
 }
