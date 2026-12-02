@@ -561,3 +561,112 @@ fn one_tokens_balance_is_asked_for_by_its_key_and_reads_as_its_line_in_the_list(
     assert_eq!(user_balance_from_json(&answer("alice", 999)).unwrap(), None);
     assert!(user_balance_from_json(r#"{"errors":[{"message":"permission denied"}]}"#).is_err());
 }
+
+/// What the service answers [`list_page_query`] for the transfers that
+/// wait for `me`: `limit` of them after the key `after`, read at `block`.
+fn waiting_page_json(l: &MemLedger, me: u64, after: (u32, u64, u128), limit: usize, block: u32) -> String {
+    use serde_json::json;
+    use tokens2_core::ledger::{LedgerRead, Slice};
+    let rows = l.waiting_for(me, &Slice::after(after, limit));
+    let edges: Vec<serde_json::Value> = rows
+        .rows
+        .iter()
+        .map(|((t, from, tag), row)| {
+            let token = tokens2_core::view::read_token(l, *t).unwrap();
+            json!({ "node": {
+                "tokenId": t, "trustee": account_name(*from), "beneficiary": account_name(me),
+                "kind": kind::PENDING, "tag": tag_text(*tag), "amount": row.amount.to_string(),
+                "settings": row.settings, "memo": row.memo, "data": to_hex(&row.data),
+                "token": {
+                    "id": t, "precision": token.precision, "flags": token.flags, "nft": token.nft,
+                    "issued": token.issued.to_string(), "burned": token.burned.to_string(),
+                    "maxIssued": token.max_issued.to_string(),
+                    "iconHash": token.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(token.symbol),
+                },
+            }})
+        })
+        .collect();
+    json!({ "data": { "waitingForMe": { "edges": edges, "pageInfo": { "hasNextPage": rows.more } }, "headBlock": block } }).to_string()
+}
+
+#[test]
+fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
+    let (mut l, t) = world();
+    let carol = n("carol");
+    // Five transfers wait for carol. A view of pages of two holds the
+    // first two, by key, and knows it holds the list through the second.
+    for amount in 1..=5 {
+        send(&mut l, "alice", Addr::own(carol), t, amount, "waits");
+    }
+    l.take_events();
+    let waiting = |l: &MemLedger| -> Vec<Addr> {
+        l.state.rows.keys().filter(|key| key.1.is_pending() && key.1.beneficiary == carol).map(|key| key.1).collect()
+    };
+    let all = waiting(&l);
+    assert_eq!(all.len(), 5);
+    let mut view = snapshot_first(&l, carol, 1, &BTreeSet::new(), 2);
+    assert_eq!(view.escrows.len(), 2);
+    // The cursor is the key as the service writes it: token, sender, tag.
+    let through = view.reach.waiting_for_me.unwrap();
+    assert_eq!(held_through(&view, List::WaitingForMe), Some(format!("{t}/alice/{}", tag_text(through.2))));
+    // The lists it holds whole do not go on. (Her records: one, whole.)
+    assert_eq!(held_through(&view, List::HeldForMe), None);
+    assert_eq!(held_through(&view, List::WaitingFromMe), None);
+    assert_eq!(held_through(&view, List::Holdings), None);
+    assert_eq!(held_through(&snapshot(&l, carol, 1, &BTreeSet::new()), List::WaitingForMe), None);
+
+    // She takes the first of the two the view holds. The view, kept
+    // current, holds one; it still holds the list through the same key.
+    // (The service's first page of two, asked again now, is the second
+    // and the THIRD: going on after that page would skip the third, which
+    // the view never held.)
+    let first = *view.escrows.keys().next().unwrap();
+    l.push(carol, &Action::Transfer {
+        token: t,
+        from: first.1,
+        to: Addr::own(carol),
+        amount: l.state.rows[&first].amount,
+        memo: String::new(),
+        data: Vec::new(),
+        require_ack: false,
+    })
+    .unwrap();
+    let events: Vec<Event> =
+        l.take_events().into_iter().filter(|(audience, _)| audience.includes(Some(carol))).map(|(_, e)| e).collect();
+    assert!(view.apply_block(2, &events));
+    assert_eq!(view.escrows.len(), 1);
+    assert_eq!(view.reach.waiting_for_me, Some(through));
+
+    // On from what the view holds, two at a time, to the end.
+    let mut seen: BTreeSet<Addr> = view.escrows.keys().map(|key| key.1).collect();
+    let mut after = view.reach.waiting_for_me;
+    let mut cursor = held_through(&view, List::WaitingForMe);
+    let mut pages = 0;
+    while let (Some(key), Some(text)) = (after, cursor.clone()) {
+        let query = list_page_query("carol", List::WaitingForMe, 2, &text).unwrap();
+        assert!(query.contains(&format!(r#"waitingForMe(user: "carol", first: 2, after: "{text}")"#)), "{query}");
+        assert!(query.contains("headBlock") && query.contains("token {"), "{query}");
+        let (page, block) = list_page_from_json(&waiting_page_json(&l, carol, key, 2, 9), carol).unwrap();
+        assert_eq!(block, 9);
+        assert!(!page.escrows.is_empty());
+        for key in page.escrows.keys() {
+            assert!(seen.insert(key.1), "a transfer came twice");
+        }
+        // Each row has its token, and the page says nothing of her figures.
+        assert!(page.tokens.contains_key(&t) && page.holdings.is_empty());
+        after = page.reach.waiting_for_me;
+        cursor = held_through(&page, List::WaitingForMe);
+        pages += 1;
+    }
+    assert_eq!(pages, 2);
+    // Every transfer that still waits was shown, once.
+    assert_eq!(seen, waiting(&l).into_iter().collect::<BTreeSet<Addr>>());
+    assert_eq!(seen.len(), 4);
+
+    // What is not a cursor is not put in a query; and an answer that
+    // names no block is not a page.
+    for bad in ["", "7/alice/\" } evil", "7/Alice/", &"7".repeat(81)] {
+        assert!(list_page_query("carol", List::WaitingForMe, 2, bad).is_err(), "{bad}");
+    }
+    assert!(list_page_from_json(r#"{"data":{"waitingForMe":{"edges":[],"pageInfo":{"hasNextPage":false}}}}"#, carol).is_err());
+}

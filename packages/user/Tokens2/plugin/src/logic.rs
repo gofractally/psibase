@@ -139,12 +139,52 @@ const TOKEN_FIELDS: &str = "id precision flags nft issued burned maxIssued iconH
 
 const ESCROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount settings memo data";
 
-/// One of an account's four lists: its first rows, each with its token's
-/// details, and whether there are more.
-fn list(name: &str, user: &AccountNumber, fields: &str) -> String {
+const HOLDING_FIELDS: &str = "tokenId own heldForOthers heldForMe state claimable { trustee kind amount settings }";
+
+/// One of the four lists of an account that a view is started from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    /// The account's records, by token: its figures for each token, and
+    /// the escrows kept in the record.
+    Holdings,
+    /// The escrows with rows of their own that are held for the account.
+    HeldForMe,
+    /// The transfers that wait for the account.
+    WaitingForMe,
+    /// The transfers the account sent that wait.
+    WaitingFromMe,
+}
+
+impl List {
+    pub const ALL: [List; 4] = [List::Holdings, List::HeldForMe, List::WaitingForMe, List::WaitingFromMe];
+
+    /// The service's root field for the list.
+    pub fn field(self) -> &'static str {
+        match self {
+            List::Holdings => "holdings",
+            List::HeldForMe => "heldForMe",
+            List::WaitingForMe => "waitingForMe",
+            List::WaitingFromMe => "waitingFromMe",
+        }
+    }
+
+    fn fields(self) -> &'static str {
+        match self {
+            List::Holdings => HOLDING_FIELDS,
+            _ => ESCROW_FIELDS,
+        }
+    }
+}
+
+/// A page of one list: `first` rows from its start, or after a cursor,
+/// each with its token's details, and whether there are more.
+fn list(list: List, user: &AccountNumber, first: u32, after: Option<&str>) -> String {
+    let after = after.map(|cursor| format!(", after: \"{cursor}\"")).unwrap_or_default();
     format!(
-        "{name}(user: \"{user}\", first: {PAGE}) {{ edges {{ node {{ {fields} token {{ {TOKEN_FIELDS} }} }} }} \
-         pageInfo {{ hasNextPage }} }}"
+        "{}(user: \"{user}\", first: {first}{after}) {{ edges {{ node {{ {} token {{ {TOKEN_FIELDS} }} }} }} \
+         pageInfo {{ hasNextPage }} }}",
+        list.field(),
+        list.fields()
     )
 }
 
@@ -173,18 +213,54 @@ pub fn snapshot_query(user: Option<&str>, watch: &[u32]) -> Result<String> {
     Ok(match user {
         Some(user) => {
             let user = account(user)?;
-            let holdings = list(
-                "holdings",
-                &user,
-                "tokenId own heldForOthers heldForMe state claimable { trustee kind amount settings }",
-            );
-            let held = list("heldForMe", &user, ESCROW_FIELDS);
-            let to_me = list("waitingForMe", &user, ESCROW_FIELDS);
-            let from_me = list("waitingFromMe", &user, ESCROW_FIELDS);
-            format!("query {{ {holdings} {held} {to_me} {from_me} {watched} }}")
+            let lists: Vec<String> = List::ALL.iter().map(|which| list(*which, &user, PAGE as u32, None)).collect();
+            format!("query {{ {} {watched} }}", lists.join(" "))
         }
         None => format!("query {{ {watched} }}"),
     })
+}
+
+/// Where a list goes on past what `view` holds of it: the cursor of the
+/// last key the view holds, as the service writes cursors (a row's key),
+/// to ask for the rows after. `None`: the view holds the list whole.
+///
+/// This is where to continue from, and not where the service's first page
+/// ends when asked again: a view holds the page it was started with and
+/// every row since that is not past that page's last key, so rows that
+/// have come or gone inside it move the end of the service's first page
+/// and not the end of what the view holds.
+pub fn held_through(view: &View, which: List) -> Option<String> {
+    let name = |account: u64| AccountNumber::new(account).to_string();
+    match which {
+        List::Holdings => view.reach.holdings.map(|token| token.to_string()),
+        List::HeldForMe => view
+            .reach
+            .held
+            .map(|(token, trustee, kind, tag)| format!("{token}/{}/{kind}/{}", name(trustee), tag_text(tag))),
+        List::WaitingForMe => {
+            view.reach.waiting_for_me.map(|(token, sender, tag)| format!("{token}/{}/{}", name(sender), tag_text(tag)))
+        }
+        List::WaitingFromMe => view
+            .reach
+            .waiting_from_me
+            .map(|(token, receiver, tag)| format!("{token}/{}/{}", name(receiver), tag_text(tag))),
+    }
+}
+
+/// A page of one of the user's lists past what a view holds: `first` rows
+/// after `after`, a cursor [`held_through`] gave (of the view, or of the
+/// page before). With it, the block the page is read at. Read the answer
+/// with [`list_page_from_json`].
+pub fn list_page_query(user: &str, which: List, first: u32, after: &str) -> Result<String> {
+    let user = account(user)?;
+    // A cursor is a row's key as the service writes it: digits, the
+    // letters of account names and of hex, '-' and '/'. Anything else is
+    // not put in a query.
+    let plain = |b: u8| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-' || b == b'/';
+    if after.is_empty() || after.len() > 80 || !after.bytes().all(plain) {
+        return Err(ErrorType::BadCursor(after.to_string()));
+    }
+    Ok(format!("query {{ {} headBlock }}", list(which, &user, page_size(first), Some(after))))
 }
 
 /// The user's record for one token, by its key, with the token.
@@ -426,7 +502,11 @@ struct SnapshotData {
     held_for_me: Option<ListJson<EscrowJson>>,
     waiting_for_me: Option<ListJson<EscrowJson>>,
     waiting_from_me: Option<ListJson<EscrowJson>>,
+    /// The watched tokens; a page of one list asks for none.
+    #[serde(default)]
     tokens: Vec<Option<TokenJson>>,
+    /// The block the answer was read at, where the query asked for it.
+    head_block: Option<u32>,
 }
 
 /// The view an answer to [`snapshot_query`] describes. `me` is the
@@ -438,7 +518,26 @@ struct SnapshotData {
 /// Each list is held as far as its page went: through its last row if
 /// the answer says there are more, whole otherwise (`View::reach`).
 pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Result<View> {
+    view_of(data(json)?, me, block, watch)
+}
+
+/// The answer to [`list_page_query`]: the page as a view that holds that
+/// one list's rows and nothing else, and the block it was read at. The
+/// view's `reach` for the list says whether there are more rows after the
+/// page, and [`held_through`] of this view is the cursor to ask for them
+/// with. (Of the lists that were not asked for it holds nothing; their
+/// `reach` means nothing here.)
+///
+/// Such a page is read at a block and is not kept current: an event is
+/// not applied to it. Whoever shows it reads it again when the wallet's
+/// `moves` changes.
+pub fn list_page_from_json(json: &str, me: u64) -> Result<(View, u32)> {
     let snapshot: SnapshotData = data(json)?;
+    let block = snapshot.head_block.ok_or_else(|| query_error("the answer names no block"))?;
+    Ok((view_of(snapshot, me, block, &[])?, block))
+}
+
+fn view_of(snapshot: SnapshotData, me: u64, block: u32, watch: &[u32]) -> Result<View> {
     let mut view = View {
         me,
         block,
