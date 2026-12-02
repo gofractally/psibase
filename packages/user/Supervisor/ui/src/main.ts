@@ -10,7 +10,6 @@ import {
     isGetJsonRequest,
     isPreLoadPluginsRequest,
 } from "@psibase/common-lib/messaging";
-import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { AppInterface } from "./app-interface";
 import { camelToKebab } from "./case";
@@ -19,6 +18,7 @@ import { createDeviceStorage } from "./device-storage";
 import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
+import { ofThisNetwork } from "./host/origin";
 import { chainMoved } from "./plugin/plugin-host";
 import { Supervisor } from "./supervisor";
 import { chainIdPromise, isEmbedded } from "./utils";
@@ -39,11 +39,10 @@ const shouldHandleMessage = (message: MessageEvent) => {
     const fromTop = message.source == window.top;
     const fromParent = message.source == window.parent;
 
-    const rootHostname = new URL(siblingUrl()).hostname;
-    const messageHostname = new URL(message.origin).hostname;
-    const isSameRootHostname =
-        messageHostname === rootHostname ||
-        messageHostname.endsWith("." + rootHostname);
+    // This network's root or one of its apps, in this frame's own scheme
+    // and port (host/origin.ts): an http page of an app's host is not that
+    // app on an https network.
+    const isSameRootHostname = ofThisNetwork(message.origin);
 
     const shouldRespond =
         (fromTop || isEmbedded) && fromParent && isSameRootHostname;
