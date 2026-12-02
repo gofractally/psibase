@@ -37,9 +37,10 @@
 //     never makes a synchronous request.
 import { Broker, type HostCall, type Outcome } from "./broker";
 import { type ConsentStores, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
-import { type EventSocket, type EventSocketDeps, type SocketState, createEventSocket, failure } from "./events";
+import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
+import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
@@ -135,6 +136,8 @@ export type HostDeps = {
     tables: TableStore;
     /** The host's record of standing permissions it saw the user give. */
     vouches: VouchStore;
+    /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
+    subscribed: SubscribedStore;
     /**
      * Who the key store has `app` entered as, as far as this context can
      * know; undefined: it cannot (a worker: only a document reads the key
@@ -214,6 +217,8 @@ export class ClientHost {
     private timer: unknown;
     private timerAt = 0;
     private ended = false;
+    /** The apps whose plugin has subscribed to its service in this host. */
+    private subscribers = new Set<string>();
     /** Subscriptions that came to nothing, by app: how many, and when last. */
     private failedSubs = new Map<string, { count: number; at: number }>();
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
@@ -341,13 +346,25 @@ export class ClientHost {
             started = (async () => {
                 // What a plugin needs before it can answer is asked for AT ONCE, not one after the
                 // other: its file, the broker (deps.ts), and the connection its subscription will
-                // travel on (a signed-in user's: a guest is told of blocks only, when a plugin asks).
-                if (this.deps.user) this.events().prepare();
+                // travel on. That last one only for a signed-in user (a guest is told of blocks
+                // only, when a plugin asks) and only for an app whose plugin subscribed the last
+                // time it ran here: no connection is opened for a plugin that will not use it.
+                const habit = this.deps.user ? this.deps.subscribed.get(app).catch(() => false) : Promise.resolve(false);
+                void habit.then((subscribed) => {
+                    if (subscribed && !this.ended) this.events().prepare();
+                });
                 const [source] = await Promise.all([this.deps.loadPlugin(app), this.start()]);
                 if (!source) return false;
                 const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
                 const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
                 this.process(this.broker!.addPlugin(app, running, this.deps.now()));
+                // A plugin that subscribed last time and has not by now no longer does: forgotten.
+                void habit.then((subscribed) => {
+                    if (subscribed)
+                        this.deps.setTimeout(() => {
+                            if (!this.ended && !this.subscribers.has(app)) void this.deps.subscribed.set(app, false);
+                        }, PREPARED_MS);
+                });
                 return true;
             })();
             this.plugins.set(app, started);
@@ -711,6 +728,11 @@ export class ClientHost {
         if (request.content_type !== GRAPHQL)
             return this.fail(call.id, failure("host", `the event socket does not carry ${request.content_type} yet`));
         const query = new TextDecoder().decode(fromHex(request.body));
+        // Remembered for the next time this app's plugin is started (see `plugin`).
+        if (this.deps.user && !this.subscribers.has(call.app)) {
+            this.subscribers.add(call.app);
+            void this.deps.subscribed.set(call.app, true);
+        }
         const send = () => {
             if (this.ended) return;
             this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false });

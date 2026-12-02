@@ -8,6 +8,7 @@ import { socketCodec } from "./codec";
 import { failure } from "./events";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
+import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbVouches, memoryVouches } from "./vouches";
 import { compileResponse } from "./wasm-module";
 
@@ -103,6 +104,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         tables,
         // (No IndexedDB: nothing is vouched in this context, and nothing under a standing permission is signed.)
         vouches: typeof indexedDB !== "undefined" ? idbVouches(indexedDB) : memoryVouches(),
+        subscribed: typeof indexedDB !== "undefined" ? idbSubscribed(indexedDB, chain) : memorySubscribed(),
         now: () => Date.now(),
         setTimeout: (run, ms) => setTimeout(run, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
