@@ -3,7 +3,7 @@
 // what it signs, and every refusal.
 import { describe, expect, it } from "vitest";
 
-import { type AutoFill, type Claims, type ConsentStores, checkHostTransaction, checkSubmit, denied, sameActions } from "./consent";
+import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, checkHostTransaction, checkSubmit, denied, readAutoFill, sameActions, unitsOf } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { NO_ARGUMENTS, type Transfer, accountNumber, actionsOf, packTransaction, packTransfer } from "./transaction";
@@ -29,7 +29,7 @@ const fuel = (change: Partial<Transfer> = {}): Act[] => [act("tokens2", "transfe
 
 const AUTO: AutoFill = { token: 1, capacity: 1000n, thresholdPercent: 20 };
 /** The stores of a browser where alice is entered at every app named, with these vouches. */
-const world = async (options: { entered?: Record<string, string | undefined>; vouches?: [string, string, string][]; autoFill?: AutoFill | undefined | "throws" } = {}) => {
+const world = async (options: { entered?: Record<string, string | undefined>; vouches?: [string, string, string][]; autoFill?: AutoFillRead | "throws" } = {}) => {
     const vouches = memoryVouches();
     for (const [user, service, app] of options.vouches ?? []) await vouches.put(CHAIN, user, service, app);
     const asked: string[] = [];
@@ -39,25 +39,21 @@ const world = async (options: { entered?: Record<string, string | undefined>; vo
         autoFill: async () => {
             asked.push("autoFill");
             if (options.autoFill === "throws") throw new Error("the node did not answer");
-            return "autoFill" in options ? (options.autoFill as AutoFill | undefined) : AUTO;
+            return (options.autoFill as AutoFillRead | undefined) ?? { ok: true, setting: AUTO };
         },
     };
     return { stores, asked, vouches };
 };
-const claims = (actions: Act[], change: Partial<Claims> = {}): Claims => {
-    const count = change.fuel ?? 0;
-    return {
-        chain: CHAIN,
-        user: "alice",
-        page: "shop",
-        opener: "shop",
-        under: undefined,
-        fuel: 0,
-        confirm: false,
-        fuelObtained: Number.isInteger(count) && count > 0 ? actions.slice(0, count) : [],
-        ...change,
-    };
-};
+const claims = (_actions: Act[], change: Partial<Claims> = {}): Claims => ({
+    chain: CHAIN,
+    user: "alice",
+    page: "shop",
+    opener: "shop",
+    under: undefined,
+    fuel: 0,
+    confirm: false,
+    ...change,
+});
 const packed = (actions: Act[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
 const check = async (actions: Act[], change: Partial<Claims> = {}, options: Parameters<typeof world>[0] = {}) => {
     const { stores } = await world(options);
@@ -189,25 +185,23 @@ describe("FUEL: the one case where another service's action is signed unasked", 
         await checkHostTransaction(packed([act("shop")]), claims([act("shop")]), stores);
         expect(asked).not.toContain("autoFill");
     });
-    it("refused: not BYTE-EQUAL to what the host obtained from the fuel app's plugin", async () => {
-        const rx = /not what the host obtained from the fuel app's plugin/;
-        const actions = [...fuel(), act("shop")];
-        // Obtained nothing, one, or others; or the same with one byte of the arguments changed.
-        expect(await check(actions, { fuel: 2, fuelObtained: [] })).toMatch(rx);
-        expect(await check(actions, { fuel: 2, fuelObtained: fuel().slice(0, 1) })).toMatch(rx);
-        expect(await check(actions, { fuel: 2, fuelObtained: fuel({ amount: 800n }) })).toMatch(rx);
-        expect(await check(actions, { fuel: 2, fuelObtained: fuel({ memo: "Refilling resource buffeR" }) })).toMatch(rx);
-        expect(await check(actions, { fuel: 2, fuelObtained: [fuel()[1], fuel()[0]] })).toMatch(rx);
-        expect(await check(actions, { fuel: 2, fuelObtained: [fuel()[0], act("vserver", "refresh", NO_ARGUMENTS)] })).toMatch(rx);
-        // Obtained something, and the transaction is said to have no prefix.
-        expect(await check(actions, { fuel: 0, fuelObtained: fuel() })).toMatch(rx);
+    it("THE SHAPE IS THE ONLY PROTECTION: the claims carry no copy of the prefix to compare it with", async () => {
+        // (A copy handed over with the request it is compared with would compare the prefix with itself.)
+        expect(Object.keys(claims([])).sort()).toEqual(["chain", "confirm", "fuel", "opener", "page", "under", "user"]);
+        // The two actions unmarked are another service's, unasked; marked, they are what the shape says or nothing.
+        expect(await check([...fuel(), act("shop")], { fuel: 0 })).toMatch(/another service/);
+    });
+    it("the memo is EXACTLY the refill plugin's text: no text a page could choose, not even none", async () => {
+        expect(FUEL_MEMO).toBe("Refilling resource buffer");
+        for (const memo of ["", "Refilling resource buffeR", "Refilling resource buffer ", "pay bob", "x".repeat(80)])
+            expect(await check([...fuel({ memo }), act("shop")], { fuel: 2 }), memo).toMatch(/memo is not a refill's/);
     });
     it("refused: the mark is not a prefix of this transaction (all of it, more than it, negative, not a number)", async () => {
         const rx = /not a prefix of this transaction/;
         expect(await check(fuel(), { fuel: 2 })).toMatch(rx);
         for (const count of [3, 9, -1, 1.5, NaN]) expect(await check([...fuel(), act("shop")], { fuel: count })).toMatch(rx);
     });
-    it("refused: not the pinned shape, though byte-equal to what was obtained", async () => {
+    it("refused: not the pinned shape", async () => {
         const shaped = (prefix: Act[], rest: Act[] = [act("shop")], options: Parameters<typeof world>[0] = {}) =>
             check([...prefix, ...rest], { fuel: prefix.length }, options);
         // The pairs and their order.
@@ -230,8 +224,11 @@ describe("FUEL: the one case where another service's action is signed unasked", 
         expect(await shaped(fuel({ amount: 1001n }))).toMatch(/more than the user's auto-fill setting allows/);
         expect(await shaped(fuel({ amount: 2n ** 64n - 1n }))).toMatch(/more than the user's auto-fill setting allows/);
         expect(await shaped(fuel({ amount: 0n }))).toMatch(/more than the user's auto-fill setting allows/);
-        expect(await shaped(fuel(), undefined, { autoFill: { ...AUTO, thresholdPercent: 0 } })).toMatch(/has not turned auto-fill on/);
-        expect(await shaped(fuel(), undefined, { autoFill: undefined })).toMatch(/could not be read, or the network does not bill/);
+        expect(await shaped(fuel(), undefined, { autoFill: { ok: true, setting: { ...AUTO, thresholdPercent: 0 } } })).toMatch(/has not turned auto-fill on/);
+        // Why there is no setting is said as it is: a network that could not be asked is not auto-fill turned off.
+        const unasked = await shaped(fuel(), undefined, { autoFill: { ok: false, why: "the network could not be asked for the user's auto-fill setting" } });
+        expect(unasked).toMatch(/^fuel: the network could not be asked/);
+        expect(unasked).not.toMatch(/turned auto-fill on/);
         expect(await shaped(fuel(), undefined, { autoFill: "throws" })).toMatch(/unexpected/);
         expect(await shaped(fuel({ token: 2 }))).toMatch(/not of the billing token/);
         // Nothing a refill does not carry.
@@ -289,5 +286,83 @@ describe("the check as each place that hands a transaction on makes it (`checkSu
         // The fuel prefix is what leads the list the broker handed out.
         const fuelled = { ...tx, actions: [...fuel(), act("shop")], fuel: 2 };
         expect((await checkSubmit(fuelled, "shop", "alice", CHAIN, stores)).actions).toHaveLength(3);
+    });
+});
+
+describe("the auto-fill setting is read as an INTEGER of the smallest unit (`readAutoFill`, `unitsOf`)", () => {
+    const answers = (resources: unknown, token: unknown = { data: { token: { id: 1, precision: 4 } } }) => {
+        const asked: string[] = [];
+        const ask = async (service: string, query: string) => {
+            asked.push(`${service} ${query}`);
+            const answer = service === "vserver" ? resources : token;
+            if (answer === "throws") throw new Error("no answer");
+            return answer === "none" ? undefined : JSON.stringify(answer);
+        };
+        return { ask, asked };
+    };
+    const resources = (bufferCapacity: unknown, autoFillThresholdPercent: unknown = 20, config: unknown = { enabled: true, token: 1 }) => ({
+        data: { getBillingConfig: config, userResources: { bufferCapacity, autoFillThresholdPercent } },
+    });
+
+    it("scales the service's decimal text by the token's precision, read explicitly, and exactly", () => {
+        expect(unitsOf("122.0000", 4)).toBe(1220000n);
+        expect(unitsOf("0.0001", 4)).toBe(1n);
+        expect(unitsOf("7", 0)).toBe(7n);
+        expect(unitsOf("18446744073709551615", 0)).toBe(2n ** 64n - 1n);
+        // Digits after the point that are not exactly the precision: refused, never scaled by guess.
+        for (const [text, precision] of [["122.000", 4], ["122.00000", 4], ["122", 4], ["122.0", 0], ["122.", 4], [".5000", 4]] as const)
+            expect(unitsOf(text, precision), text).toBeUndefined();
+        // Not a plain decimal; not text; no precision; more than an amount holds.
+        for (const text of ["1e3", "-1.0000", "+1.0000", "1,000.0000", " 1.0000", "01.0000", "1.0000 ", "", "NaN"]) expect(unitsOf(text, 4), text).toBeUndefined();
+        expect(unitsOf(122, 0)).toBeUndefined();
+        expect(unitsOf({ value: 1220000 }, 4)).toBeUndefined();
+        expect(unitsOf("1.0000", undefined)).toBeUndefined();
+        expect(unitsOf("1.0000", 4.5)).toBeUndefined();
+        expect(unitsOf("18446744073709551616", 0)).toBeUndefined();
+    });
+    it("asks the resource service for the setting and the wallet for the billing token's precision", async () => {
+        const { ask, asked } = answers(resources("122.0000"));
+        expect(await readAutoFill("alice", ask)).toEqual({ ok: true, setting: { token: 1, capacity: 1220000n, thresholdPercent: 20 } });
+        expect(asked).toHaveLength(2);
+        expect(asked[0]).toMatch(/^vserver query \{ getBillingConfig \{ enabled token \} userResources\(account: "alice"\)/);
+        expect(asked[1]).toBe("tokens2 query { token(tokenId: 1) { id precision } }");
+        expect(await readAutoFill("alice", answers(resources("0.50", 0), { data: { token: { id: 1, precision: 2 } } }).ask)).toEqual({
+            ok: true,
+            setting: { token: 1, capacity: 50n, thresholdPercent: 0 },
+        });
+    });
+    it("refuses a capacity whose text does not have the token's precision, and says so", async () => {
+        for (const text of ["122.000", "122", 1220000, null]) {
+            const read = await readAutoFill("alice", answers(resources(text)).ask);
+            expect(!read.ok && read.why, String(text)).toMatch(/not written with the billing token's precision/);
+        }
+    });
+    it("says the network could not be asked when it could not: never that auto-fill is off", async () => {
+        const unasked = /the network could not be asked/;
+        const cases: [string, unknown, unknown?][] = [
+            ["no answer", "none"],
+            ["throws", "throws"],
+            ["errors", { errors: [{ message: "unauthorized" }], data: null }],
+            ["no row", { data: { getBillingConfig: { enabled: true, token: 1 }, userResources: null } }],
+            ["no threshold", resources("122.0000", null)],
+            ["a threshold that is none", resources("122.0000", 101)],
+            ["no token", resources("122.0000", 20, { enabled: true, token: null })],
+            ["the wallet does not answer", resources("122.0000"), "none"],
+            ["the wallet throws", resources("122.0000"), "throws"],
+            ["the wallet answers another token", resources("122.0000"), { data: { token: { id: 2, precision: 4 } } }],
+            ["the wallet knows no such token", resources("122.0000"), { data: { token: null } }],
+        ];
+        for (const [name, vserver, ...wallet] of cases) {
+            const read = await (wallet.length ? readAutoFill("alice", answers(vserver, wallet[0]).ask) : readAutoFill("alice", answers(vserver).ask));
+            expect(!read.ok && read.why, name).toMatch(unasked);
+        }
+        const read = await readAutoFill("Not An Account", answers(resources("122.0000")).ask);
+        expect(!read.ok && read.why).toMatch(unasked);
+    });
+    it("says a network that does not bill does not bill", async () => {
+        for (const config of [{ enabled: false, token: 1 }, null]) {
+            const read = await readAutoFill("alice", answers(resources("122.0000", 20, config)).ask);
+            expect(!read.ok && read.why).toMatch(/does not bill/);
+        }
     });
 });
