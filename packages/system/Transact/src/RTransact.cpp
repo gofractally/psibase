@@ -1,5 +1,6 @@
 #include <services/local/XAdmin.hpp>
 #include <services/local/XRun.hpp>
+#include <services/local/XTimer.hpp>
 #include <services/local/XTransact.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/HttpServer.hpp>
@@ -8,6 +9,7 @@
 #include <services/system/Transact.hpp>
 #include <services/system/VirtualServer.hpp>
 
+#include <charconv>
 #include <functional>
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
@@ -30,7 +32,7 @@ namespace
                        std::optional<std::uint64_t>       speculative);
 
    void cancelSpeculative(const std::optional<std::uint64_t>& id);
-   void forwardTransaction(psio::pssz_view<SignedTransaction> trx);
+   void forwardTransaction(psio::pssz_view<SignedTransaction> trx, BlockNum after);
    void forwardStoredTransaction(const Checksum256& id);
 
    // Flushes the transaction queue and schedules all the
@@ -692,9 +694,13 @@ namespace
       }
    }
 
+   // The query of push_transaction
    struct WaitFor
    {
       std::string wait_for;
+      // The block the transaction is to be tried at or after: the block of
+      // the sender's last applied transaction (gofractally/psibase#2368)
+      std::string after;
 
       static constexpr uint8_t final_flag   = 1;
       static constexpr uint8_t applied_flag = 2;
@@ -720,7 +726,7 @@ namespace
          return client.waitFor == WaitFor::final_flag;
       }
    };
-   PSIO_REFLECT(WaitFor, wait_for)
+   PSIO_REFLECT(WaitFor, wait_for, after)
 
    void cancelVerify(PendingVerifyTable& pendingVerifies, const UnverifiedTransactionRecord& tx)
    {
@@ -758,6 +764,128 @@ namespace
             errorTxId = id;
          if (std::ranges::any_of(client->clients, WaitFor::isFinal))
             putFailed(id, expiration, trace);
+      }
+   }
+
+   // A transaction pushed with `after=N` is held while the head is below
+   // block N (HeldTransactionRecord). What bounds it:
+   // how far above the head N may be,
+   constexpr BlockNum maxHeldAhead = 3;
+   // how long it is held before it is given up,
+   constexpr auto heldFor = std::chrono::seconds(3);
+   // and how many, and how many bytes, a node holds at once, whoever sent
+   // them. A transaction is at most maxPushedTransactionSize.
+   constexpr std::uint32_t maxHeld      = 64;
+   constexpr std::uint64_t maxHeldBytes = 8 * 1024 * 1024;
+
+   BlockNum headBlockNum()
+   {
+      auto status = getOptionalStatus();
+      return status && status->head ? status->head->header.blockNum : 0;
+   }
+
+   auto monotonicNow()
+   {
+      return std::chrono::time_point_cast<MicroSeconds>(std::chrono::steady_clock::now());
+   }
+
+   // What is said, in words, to whoever waits for a transaction that was
+   // not tried.
+   void sendText(const ClaimedSockets& clients, HttpStatus status, std::string_view text)
+   {
+      const auto& [jsonClients, binClients] = clients;
+      for (const auto* sockets : {&jsonClients, &binClients})
+         for (auto socket : *sockets)
+            to<HttpServer>().sendReply(socket, HttpReply{.status      = status,
+                                                         .contentType = "text/plain",
+                                                         .body = std::vector(text.begin(), text.end()),
+                                                         .headers = allowCors()});
+   }
+
+   std::string notTriedTooFar(BlockNum after, BlockNum head)
+   {
+      return std::format(
+          "Not tried: the transaction asked to be tried at or after block {}, which is more than "
+          "{} blocks above this node's head, block {}.",
+          after, maxHeldAhead, head);
+   }
+
+   std::string notTriedGivenUp(BlockNum after, BlockNum head)
+   {
+      return std::format(
+          "Not tried: the transaction asked to be tried at or after block {}, and this node's "
+          "head, block {}, did not reach it in {} seconds.",
+          after, head, heldFor.count());
+   }
+
+   std::string notTriedFull()
+   {
+      return std::format(
+          "Not tried: this node already holds as much as it holds for a later block ({} "
+          "transactions or {} bytes).",
+          maxHeld, maxHeldBytes);
+   }
+
+   // Must be run in a subjective transaction. Forgets a held transaction
+   // and returns what was known of it.
+   std::optional<HeldTransactionRecord> dropHeld(const Checksum256& id)
+   {
+      auto held = RTransact{}.open<HeldTransactionTable>();
+      auto row  = held.get(id);
+      if (row)
+      {
+         held.remove(*row);
+         RTransact{}.open<HeldDataTable>().erase(id);
+         auto totalsTable = RTransact{}.open<HeldTotalsTable>();
+         auto totals      = totalsTable.get({}).value_or(HeldTotalsRecord{});
+         totals.count -= std::min<std::uint32_t>(totals.count, 1);
+         totals.bytes -= std::min<std::uint64_t>(totals.bytes, row->size);
+         totalsTable.put(totals);
+      }
+      return row;
+   }
+
+   // Run at the end of every block. While anything is held, the held
+   // transactions are looked at (onHeld) in runs of their own: this one is
+   // the block's, and the block is not the head of any other run until
+   // some time after this one has ended. A run that starts before that
+   // still reads the block before; so they are looked at now and again a
+   // few times, further and further apart. (onHeld cannot ask for the next
+   // look itself: x-timer runs it, and cannot be called from what it runs.)
+   void wakeHeld()
+   {
+      // One read, no section: nothing is held most of the time
+      if (auto totals = RTransact{}.open<HeldTotalsTable>().get({}); !totals || totals->count == 0)
+         return;
+      const auto now = monotonicNow();
+      PSIBASE_SUBJECTIVE_TX
+      {
+         for (auto ms : {0, 3, 10, 30, 100})
+            to<XTimer>().runAt(now + std::chrono::milliseconds(ms), MethodNumber{"onHeld"});
+      }
+   }
+
+   // A client that asks to be told when a transaction is applied, and asks
+   // after it was applied (it pushed the same transaction again), is not in
+   // TraceClientTable when onTrx answers. If the block was still being
+   // executed when it asked, it is answered here, when that block is the
+   // head: the reply is read at the block the transaction is in, and names
+   // no block as the one it is in (gofractally/psibase#2368).
+   void replyAppliedLate(BlockNum head)
+   {
+      auto clients = RTransact{}.open<TraceClientTable>();
+      auto success = RTransact::WriteOnly{}.open<TxSuccessTable>();
+      std::vector<Checksum256> late;
+      for (const auto& tx : success.getIndex<1>().subindex<Checksum256>(head))
+      {
+         // a lookup: no section
+         if (auto row = clients.get(tx.id); row && std::ranges::any_of(row->clients, WaitFor::isApplied))
+            late.push_back(tx.id);
+      }
+      for (const auto& id : late)
+      {
+         if (auto tx = success.getView(id))
+            sendReply(id, (*tx)->trace(), WaitFor::isApplied);
       }
    }
 
@@ -841,6 +969,9 @@ void RTransact::onBlock()
    check(stat && stat->head, "Head block should be set before calling onBlock");
 
    checkReverify(stat->head->blockId);
+
+   replyAppliedLate(stat->head->header.blockNum);
+   wakeHeld();
 
    if (!isResMonitoring())
    {
@@ -1195,23 +1326,50 @@ namespace
       }
    }
 
+   // Must be run in a subjective transaction
+   void addClient(const Checksum256&                 id,
+                  psio::pssz_view<SignedTransaction> trx,
+                  const TraceClientInfo&             client)
+   {
+      auto clients = RTransact{}.open<TraceClientTable>();
+      auto row     = clients.get(id).value_or(
+          TraceClientRow{.id = id, .expiration = trx.transaction()->tapos().expiration()});
+      row.clients.push_back(client);
+      clients.put(row);
+      to<HttpServer>().deferReply(client.socket);
+   }
+
    bool pushTransaction(const Checksum256&                 id,
                         psio::pssz_view<SignedTransaction> trx,
                         bool                               speculate,
+                        BlockNum                           after,
                         std::optional<TraceClientInfo>     client = std::nullopt)
    {
+      // A client that waits to be told the transaction is applied, when it
+      // already is, in a block that is the head or below it (the record of
+      // it is in the state this run reads): it is told now, from the
+      // record, and the transaction is not looked at again. The reply is
+      // read at the head, which has the transaction, and names no block as
+      // the one it is in (gofractally/psibase#2368). Otherwise the client
+      // would wait until the block is final, where every waiter is answered.
+      std::optional<psio::shared_pssz<TxSuccessRecord>> applied;
+      if (client && WaitFor::isApplied(*client))
+         applied = WriteOnly{RTransact::service, KvMode::read}.open<TxSuccessTable>().getView(id);
+      if (applied)
+      {
+         PSIBASE_SUBJECTIVE_TX
+         {
+            addClient(id, trx, *client);
+         }
+         sendReply(id, (*applied)->trace(), WaitFor::isApplied);
+         return false;
+      }
+
       bool result = true;
       PSIBASE_SUBJECTIVE_TX
       {
          if (client)
-         {
-            auto clients = RTransact{}.open<TraceClientTable>();
-            auto row     = clients.get(id).value_or(
-                TraceClientRow{.id = id, .expiration = trx.transaction()->tapos().expiration()});
-            row.clients.push_back(*client);
-            clients.put(row);
-            to<HttpServer>().deferReply(client->socket);
-         }
+            addClient(id, trx, *client);
          auto pending = Subjective{}.open<PendingTransactionTable>();
          if (pending.get(id))
          {
@@ -1226,7 +1384,7 @@ namespace
          }
          auto speculative = speculate ? std::optional{scheduleSpeculative(id, trx)} : std::nullopt;
          scheduleVerify(id, trx, false, speculative);
-         Subjective{}.open<TransactionDataTable>().put(TransactionDataView{id, trx});
+         Subjective{}.open<TransactionDataTable>().put(TransactionDataView{id, trx, after});
          auto statsTable = Subjective{}.open<TxStatsTable>();
          auto stats      = statsTable.get({}).value_or(TxStatsRecord{});
          ++stats.unprocessed;
@@ -1235,7 +1393,72 @@ namespace
       }
       if (result && !speculate && trx.transaction()->claims().size() == 0)
       {
-         forwardTransaction(trx);
+         forwardTransaction(trx, after);
+      }
+      return result;
+   }
+
+   enum class Hold
+   {
+      no,      // not held: it is to be tried now
+      held,    // held, or already held and this client waits with the others
+      tooFar,  // `after` is too far above the head
+      full,    // the node holds as much as it holds
+   };
+
+   // Holds a transaction that asked to be tried at or after a block above
+   // this node's head, untried, until the head is there (onHeld) or its
+   // time is up. `client` is whoever waits for it, if anyone does.
+   Hold holdTransaction(const Checksum256&                    id,
+                        psio::pssz_view<SignedTransaction>    trx,
+                        BlockNum                              after,
+                        BlockNum                              head,
+                        const std::optional<TraceClientInfo>& client)
+   {
+      auto held = RTransact{}.open<HeldTransactionTable>();
+      // Nearly every push: one lookup, no section
+      if (after <= head && !held.get(id))
+         return Hold::no;
+      const auto size     = psio::bytes(trx).size();
+      const auto deadline = monotonicNow() + heldFor;
+      Hold       result   = Hold::held;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         result = Hold::held;
+         // A transaction that is held already is not held twice, and is
+         // not tried on the side either: this client waits with the others.
+         if (!held.get(id))
+         {
+            if (after <= head)
+            {
+               result = Hold::no;
+               continue;
+            }
+            if (after - head > maxHeldAhead)
+            {
+               result = Hold::tooFar;
+               continue;
+            }
+            auto totalsTable = RTransact{}.open<HeldTotalsTable>();
+            auto totals      = totalsTable.get({}).value_or(HeldTotalsRecord{});
+            if (totals.count >= maxHeld || totals.bytes + size > maxHeldBytes)
+            {
+               result = Hold::full;
+               continue;
+            }
+            ++totals.count;
+            totals.bytes += size;
+            totalsTable.put(totals);
+            held.put({.id         = id,
+                      .after      = after,
+                      .deadline   = deadline,
+                      .expiration = trx.transaction()->tapos().expiration(),
+                      .size       = static_cast<std::uint32_t>(size)});
+            RTransact{}.open<HeldDataTable>().put(HeldDataView{id, trx});
+            to<XTimer>().runAt(deadline, MethodNumber{"onHeld"});
+         }
+         if (client)
+            addClient(id, trx, *client);
       }
       return result;
    }
@@ -1243,10 +1466,10 @@ namespace
    // Hands a transaction to the other producers. The action that does it
    // (recv) is written from the transaction's bytes into the call of
    // sendProds: one buffer beside the transaction.
-   void forwardTransaction(psio::pssz_view<SignedTransaction> trx)
+   void forwardTransaction(psio::pssz_view<SignedTransaction> trx, BlockNum after)
    {
       LazyActionBuilder<RTransact> rtransact{HttpServer::service, RTransact::service};
-      to<HttpServer>().sendProds(rtransact.recv(trx));
+      to<HttpServer>().sendProds(rtransact.recv(trx, after));
    }
    // The row is read as it is stored and is what the call is packed from.
    void forwardStoredTransaction(const Checksum256& id)
@@ -1254,7 +1477,7 @@ namespace
       auto table = RTransact{}.open<TransactionDataTable>();
       auto data  = table.getView(id);  // a lookup: no section
       if (data)
-         forwardTransaction((*data)->trx());
+         forwardTransaction((*data)->trx(), (*data)->after());
    }
 
    constexpr auto ws = " \t";  // (SP / HTAB)
@@ -1483,13 +1706,120 @@ void RTransact::requeue()
    }
 }
 
-void RTransact::recv(psio::pssz_view<SignedTransaction> trx)
+void RTransact::recv(psio::pssz_view<SignedTransaction> trx, BlockNum after)
 {
    check(getSender() == HttpServer::service, "Wrong sender");
    auto packed      = trx.transaction().bytes();
    auto id          = psibase::sha256(packed.data(), packed.size());
+   // A producer whose head is below the block holds it as the node it was
+   // pushed to did, within the same bounds. Nobody waits for it here: one
+   // that is not held, or is given up, is dropped and nothing is said.
+   if (holdTransaction(id, trx, after, headBlockNum(), std::nullopt) != Hold::no)
+      return;
    bool enforceAuth = validateTransaction(id, trx);
-   pushTransaction(id, trx, enforceAuth);
+   pushTransaction(id, trx, enforceAuth, after);
+}
+
+// Looks at the held transactions. Run by x-timer when a block has ended
+// (wakeHeld) and when a held transaction's time is up; it does not matter
+// which, or how often.
+void RTransact::onHeld(std::uint64_t)
+{
+   check(getSender() == XTimer::service, "Wrong sender");
+   const auto head = headBlockNum();
+   const auto now  = monotonicNow();
+   auto       held = open<HeldTransactionTable>();
+   struct GivenUp
+   {
+      BlockNum       after;
+      ClaimedSockets clients;
+   };
+   std::vector<GivenUp> givenUp;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      givenUp.clear();
+      std::vector<HeldTransactionRecord> rows;
+      for (auto row : held.getIndex<0>())
+         rows.push_back(std::move(row));
+      for (auto& row : rows)
+      {
+         if (row.run)
+            continue;  // being tried
+         if (row.after <= head)
+         {
+            // The head is there. It is tried in a run of its own: a
+            // transaction that fails its first check aborts the run it is
+            // checked in, and that must be nobody else's.
+            transactor<RTransact> rtransact{RTransact::service, RTransact::service};
+            row.run = to<XRun>().post(RunMode::rpc, rtransact.release(row.id), MicroSeconds::max(),
+                                      MethodNumber{"onRelease"});
+            held.put(row);
+         }
+         else if (row.deadline <= now)
+         {
+            dropHeld(row.id);
+            givenUp.push_back({row.after, claimClientReply(row.id, noFilter)});
+         }
+      }
+   }
+   for (const auto& item : givenUp)
+      sendText(item.clients, HttpStatus::conflict, notTriedGivenUp(item.after, head));
+}
+
+void RTransact::release(const Checksum256& id)
+{
+   check(getSender() == RTransact::service, "Wrong sender");
+   auto data = open<HeldDataTable>().getView(id);  // a lookup: no section
+   if (!data)
+      return;
+   auto trx         = (*data)->trx();
+   bool enforceAuth = validateTransaction(id, trx);
+   BlockNum after   = 0;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      after = 0;
+      if (auto row = dropHeld(id))
+         after = row->after;
+   }
+   // Whoever waits for it is in TraceClientTable already
+   pushTransaction(id, trx, enforceAuth, after);
+}
+
+void RTransact::onRelease(std::uint64_t id, psio::pssz_view<TransactionTrace> trace)
+{
+   check(getSender() == AccountNumber{}, "Wrong sender");
+   auto                       held = open<HeldTransactionTable>();
+   std::optional<Checksum256> errorTxId;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      errorTxId.reset();
+      to<XRun>().finish(id);
+      // A transaction that is still held when its run has ended was
+      // refused before it was queued (its first check): that is told as
+      // the failure of a trial is.
+      std::optional<HeldTransactionRecord> failed;
+      for (auto row : held.getIndex<0>())
+      {
+         if (row.run == id)
+         {
+            failed = std::move(row);
+            break;
+         }
+      }
+      if (failed)
+      {
+         dropHeld(failed->id);
+         if (auto client = open<TraceClientTable>().get(failed->id))
+         {
+            if (std::ranges::any_of(client->clients, WaitFor::isApplied))
+               errorTxId = failed->id;
+            if (std::ranges::any_of(client->clients, WaitFor::isFinal))
+               putFailed(failed->id, failed->expiration, trace);
+         }
+      }
+   }
+   if (errorTxId)
+      sendReply(*errorTxId, trace, WaitFor::isApplied);
 }
 
 std::string RTransact::login(std::string rootHost)
@@ -1807,7 +2137,26 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          };
       }
 
-      auto query = request.query<WaitFor>();
+      auto textReply = [&](HttpStatus status, std::string_view message)
+      {
+         return HttpReply{
+             .status      = status,
+             .contentType = "text/plain",
+             .body{message.begin(), message.end()},
+             .headers = allowCorsSubdomains(request),
+         };
+      };
+      auto          query    = request.query<WaitFor>();
+      const uint8_t waitFlag = query.flag();
+      BlockNum      after    = 0;
+      if (!query.after.empty())
+      {
+         auto end = query.after.data() + query.after.size();
+         auto res = std::from_chars(query.after.data(), end, after);
+         if (res.ec != std::errc{} || res.ptr != end)
+            return textReply(HttpStatus::badRequest,
+                             "The after parameter of push_transaction is a block number.");
+      }
       // The body comes from a client: it is validated once, here, and
       // then read through the view. Nothing below unpacks it.
       auto trx         = psio::validated_view<SignedTransaction>(psio::pssz{}, body).value();
@@ -1833,10 +2182,25 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          };
       }
       auto id          = psibase::sha256(packed.data(), packed.size());
-      bool enforceAuth = validateTransaction(id, trx);
       bool json        = acceptJson(request.headers);
-      auto client      = TraceClientInfo{*socket, json, query.flag()};
-      pushTransaction(id, trx, enforceAuth, std::move(client));
+      auto client      = TraceClientInfo{*socket, json, waitFlag};
+      // A transaction that asked to be tried at or after a block this node
+      // has not reached is held until it has, and nothing here looks at it
+      // before that (gofractally/psibase#2368).
+      const auto head = headBlockNum();
+      switch (holdTransaction(id, trx, after, head, client))
+      {
+         case Hold::held:
+            return {};
+         case Hold::tooFar:
+            return textReply(HttpStatus::conflict, notTriedTooFar(after, head));
+         case Hold::full:
+            return textReply(HttpStatus::serviceUnavailable, notTriedFull());
+         case Hold::no:
+            break;
+      }
+      bool enforceAuth = validateTransaction(id, trx);
+      pushTransaction(id, trx, enforceAuth, after, std::move(client));
       return {};
    }
 
