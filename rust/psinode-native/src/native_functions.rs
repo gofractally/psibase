@@ -318,9 +318,10 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
 /// `verifyWriteSession`: a write to `nativeSession`. `Ok(false)`: the write
 /// was consumed and must not be stored.
 ///
-/// Sockets, the usage meter and the host configuration's validator are not
-/// part of this port yet (plan T18, T22, T28): a `SocketRow` can only be
-/// rewritten unchanged, and a `SocketIdentityRow` is checked and dropped.
+/// A `SocketRow` can be rewritten unchanged, or from `WebSocketInfo` to
+/// `P2PSocketInfo` with the same endpoint, which hands the socket to the
+/// peer manager (`socketEnableP2P`). The usage meter is not part of this
+/// port yet (plan T28): a `SocketIdentityRow` is checked and dropped.
 fn verify_write_session(tc: &TransactionContext, key: &[u8], value: &[u8]) -> Result<bool> {
     let db = &tc.block_context.db;
     check(key.len() >= 2, "Unrecognized key in nativeSession")?;
@@ -339,11 +340,20 @@ fn verify_write_session(tc: &TransactionContext, key: &[u8], value: &[u8]) -> Re
         if old.fd != row.fd {
             return Err(Error::msg("SocketRow has incorrect key"));
         }
-        if let (psibase::SocketInfo::WebSocketInfo(_), psibase::SocketInfo::P2PSocketInfo(_)) =
+        if let (psibase::SocketInfo::WebSocketInfo(old_info), psibase::SocketInfo::P2PSocketInfo(new_info)) =
             (&old.info, &row.info)
         {
-            // socketEnableP2P hands the socket to the peer manager.
-            return Err(Error::msg("Socket cannot enable P2P: 52"));
+            if old_info.endpoint == new_info.endpoint && old_info.tls == new_info.tls {
+                // The socket is handed to the peer manager.
+                let Some(sockets) = tc.block_context.system_context.sockets() else {
+                    return Err(Error::msg("P2P not supported"));
+                };
+                let err = db.socket_enable_p2p(row.fd, &sockets)?;
+                if err != 0 {
+                    return Err(Error::msg(format!("Socket cannot enable P2P: {err}")));
+                }
+                return Ok(true);
+            }
         }
         if psio::to_pssz(&old.info) != psio::to_pssz(&row.info) {
             return Err(Error::msg("Invalid update to SocketRow"));
@@ -1228,8 +1238,26 @@ impl Host for NativeFunctions {
             valid::<Args>(memory.slice(args)?),
             "Malformed arguments to socketOpen",
         )?;
-        // No connector (the socketOpen callback): plan T18, T19.
-        Ok(-WASI_ERRNO_NOSYS)
+        let bc = &tc.block_context;
+        let callbacks = bc.system_context.shared_database.get_callbacks();
+        let Some(socket_open) = callbacks.as_ref().and_then(|c| c.socket_open.as_ref()) else {
+            return Ok(-WASI_ERRNO_NOSYS);
+        };
+        let (Some(sockets), Some(writer)) = (bc.system_context.sockets(), &bc.writer) else {
+            return Ok(-WASI_ERRNO_NOSYS);
+        };
+        // The connector may keep the request: the bytes do not stay
+        // borrowed from the caller's memory.
+        let args = memory.slice(args)?.to_vec();
+        let mut result = -1;
+        socket_open(&args, &mut |socket| {
+            check(result == -1, "socket already added")?;
+            sockets.add(writer, socket, Some(&tc.owned_sockets), None)?;
+            result = socket.base().id.get();
+            Ok(())
+        })?;
+        check(result != -1, "socketOpen failed to add a socket")?;
+        Ok(result)
     }
 
     fn socket_send(

@@ -313,7 +313,7 @@ is tested (see "Results", 4).
 | `kvRemove` | 1042-1076 | Notifies and refunds only if the key exists; no key length check. |
 | `kvGet`, `kvGreaterEqual`, `kvLessThan`, `kvMax` | 1078-1142 | `matchKeySize` is checked before the handle. The found key is returned without the handle's prefix. |
 | `checkoutSubjective`, `commitSubjective`, `abortSubjective` | 1152-1164 | The database layer's sections. Not gated by mode: a chain service in a transaction can open one (and cannot open a node-local database in it). |
-| `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | 1166-1216, 1258-1278 | The three precondition checks each, with the C++ texts. Then: `socketOpen` validates its arguments and returns `-52` (no connector); `socketSubscribe` returns `-52` without validating the subscription; `socketSend` and `socketSetFlags` fail with "this node has no sockets". A chain service never gets past the `isLocal` check. |
+| `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | 1166-1216, 1258-1278 | The three precondition checks each, with the C++ texts. Then: `socketOpen` validates its arguments and gives them to the `socket_open` callback of the database (the HTTP side's connector), which makes a socket that is added to the socket set under the calling context's close lock; without a callback or a socket set it returns `-52`. `socketSubscribe` returns `-52` without validating the subscription; `socketSend` and `socketSetFlags` fail with "this node has no sockets" in a node that has none. A chain service never gets past the `isLocal` check. |
 | `readFile` | 1280-1313 | Checks, then clears the result (no mounts). |
 | `emitEvent` | 1218-1229 | Order: aborting, kind, mode, size (2,591 bytes), then the block's counter. |
 | `fileAppend` ... `fileRead` | 1334-1372 | `filesOf`'s checks, then "This node has no file store". |
@@ -848,7 +848,11 @@ listed in `../psinode-http/NOTES.md`, "Where a query runs".
 
 * `Psibase-In-Block` (`reporting_in_block`): set where the C++ sets it,
   never produced (no node here applies a block while a client waits).
-* `enable_p2p`: always "not supported" (T20).
+* `Sockets::enable_p2p` and the `socketOpen` callback (T20) are run by
+  `psinode-http`'s `tests/p2p.rs` and live (`../psinode/NOTES.md`, "Peers
+  through services (T20)"); the path where the rewrite of the row happens
+  *outside* a section (the hand-over at once instead of at publication) is
+  ported from reading: x-peers always rewrites inside one.
 * The run queue against the C++ beyond what HTTP reaches: `verify` runs
   with the proof timeout, the timer through `x-timer`.
 * A commit that fails because a socket change cannot be applied

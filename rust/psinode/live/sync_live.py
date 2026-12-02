@@ -180,6 +180,135 @@ def read_dump(path):
     return rows
 
 
+def free_port():
+    """A free loopback port (a high one: the system picks it)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def open_stream(where, timeout=10):
+    """A connection to a unix socket (a path) or to (host, port)."""
+    if isinstance(where, str):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    else:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    s.connect(where)
+    return s
+
+
+def http_request(where, method, target, host='x-peers.psibase.localhost', body=None, content_type=None, timeout=15):
+    """One request on a connection of its own. Returns (status, headers,
+    body): the status line's number, the header fields in lower case, the
+    body's bytes."""
+    s = open_stream(where, timeout)
+    try:
+        head = '%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n' % (method, target, host)
+        if content_type is not None:
+            head += 'Content-Type: %s\r\n' % content_type
+        if body is not None:
+            head += 'Content-Length: %d\r\n' % len(body)
+        s.sendall(head.encode() + b'\r\n' + (body or b''))
+        data = b''
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        s.close()
+    head, _, rest = data.partition(b'\r\n\r\n')
+    lines = head.decode('latin-1').split('\r\n')
+    status = int(lines[0].split(' ')[1]) if lines and len(lines[0].split(' ')) > 1 else 0
+    headers = {}
+    for line in lines[1:]:
+        name, _, value = line.partition(':')
+        headers[name.strip().lower()] = value.strip()
+    return status, headers, rest
+
+
+def ws_upgrade(where, host='x-peers.psibase.localhost', target='/p2p', timeout=10):
+    """Opens a WebSocket by hand. Returns (socket, status, what was read
+    after the reply's head)."""
+    import base64
+    s = open_stream(where, timeout)
+    key = base64.b64encode(os.urandom(16)).decode()
+    s.sendall(('GET %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+               'Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % (target, host, key)).encode())
+    data = b''
+    while b'\r\n\r\n' not in data:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    head, _, rest = data.partition(b'\r\n\r\n')
+    parts = head.split(b' ')
+    return s, (int(parts[1]) if len(parts) > 1 else 0), rest
+
+
+def ws_frame(payload, opcode=2, mask=None):
+    """A masked frame, as a client sends it. (`mask=bytes(4)` leaves a big
+    payload as it is.)"""
+    mask = os.urandom(4) if mask is None else mask
+    n = len(payload)
+    head = bytes([0x80 | opcode])
+    if n < 126:
+        head += bytes([0x80 | n])
+    elif n < 65536:
+        head += bytes([0x80 | 126]) + n.to_bytes(2, 'big')
+    else:
+        head += bytes([0x80 | 127]) + n.to_bytes(8, 'big')
+    if mask == bytes(4):
+        return head + mask + payload
+    return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+
+def ws_read_until_closed(s, timeout, answer_close=True):
+    """Reads frames until the peer closes the connection or `timeout`
+    passes. A close frame is answered with one, as a WebSocket client
+    does (a C++ node waits for that answer before it closes the
+    connection). Returns (close frame seen, connection closed, seconds)."""
+    started = time.time()
+    data = b''
+    close_frame = False
+    s.settimeout(0.5)
+    while time.time() - started < timeout:
+        try:
+            chunk = s.recv(65536)
+        except socket.timeout:
+            continue
+        except OSError:
+            return close_frame, True, time.time() - started
+        if not chunk:
+            return close_frame, True, time.time() - started
+        data += chunk
+        # Frames of a server are not masked.
+        while len(data) >= 2:
+            opcode, n, head = data[0] & 0x0f, data[1] & 0x7f, 2
+            if n == 126:
+                if len(data) < 4:
+                    break
+                n, head = int.from_bytes(data[2:4], 'big'), 4
+            elif n == 127:
+                if len(data) < 10:
+                    break
+                n, head = int.from_bytes(data[2:10], 'big'), 10
+            if len(data) < head + n:
+                break
+            payload, data = data[head:head + n], data[head + n:]
+            if opcode == 8 and not close_frame:
+                close_frame = True
+                if answer_close:
+                    try:
+                        s.sendall(ws_frame(payload[:2], opcode=8))
+                    except OSError:
+                        pass
+    return close_frame, False, time.time() - started
+
+
 # The config file a Rust node is given: the one the C++ test harness writes
 # for a C++ node (programs/psinode/tests/psinode.py, `_default_config`), with
 # the logger the C++ nodes of this script have (LOG_FORMAT, the capture's
@@ -206,7 +335,7 @@ class RustNode:
     `--peer <url>` for each peer, which the C++ takes too (x-admin reads
     it). Only the last line of options is psinode-rs's own."""
 
-    def __init__(self, live, scenario, name, peers, extra=None, sync=None, env=None, hosts=()):
+    def __init__(self, live, scenario, name, peers, extra=None, sync=None, env=None, hosts=(), p2p=True):
         self.live = live
         self.name = name
         self.dir = os.path.join(live.work, scenario, name)
@@ -218,6 +347,7 @@ class RustNode:
         self.extra = list(extra or [])
         self.sync = sync
         self.hosts = list(hosts)
+        self.p2p = p2p
         self.env = dict(env or {})
         self.child = None
         self.starts = 0
@@ -230,7 +360,7 @@ class RustNode:
         argv = [self.live.psinode_rs, self.dir, '-l', self.socketpath]
         for host in self.hosts:
             argv += ['--host', host]
-        argv += ['--host', 'psibase.localhost', '--p2p']
+        argv += ['--host', 'psibase.localhost'] + (['--p2p'] if self.p2p else [])
         for peer in self.peers:
             argv += ['--peer', peer]
         argv += ['--status-interval', '1', '--reconnect-seconds', '2', '--artifacts', self.live.rs_artifacts]
@@ -267,6 +397,29 @@ class RustNode:
     def head(self):
         s = self.status()
         return s['head']['blockNum'] if s else None
+
+    def request(self, method, target, service='x-peers', **kw):
+        """(status, headers, body) of a request to one of the node's services."""
+        return http_request(self.socketpath, method, target, host='%s.psibase.localhost' % service, **kw)
+
+    def peer_list(self):
+        """`GET /peers` on x-peers: the node's peer connections."""
+        status, _, body = self.request('GET', '/peers')
+        if status != 200:
+            raise Exception('GET /peers: %s %r' % (status, body[:200]))
+        return json.loads(body)
+
+    def sockets(self):
+        return unix_get(self.socketpath, '/native/admin/rs/sockets')
+
+    def p2p_log(self):
+        """(connects, disconnects) the peer manager logged: [(time, line)]."""
+        connects, disconnects = [], []
+        for line in self.log_text().splitlines():
+            m = re.match(r'\[(\S+)\] \[info\] \[p2p\] \[peer (\d+)\][^:]*: (Connected|Disconnected)', line)
+            if m:
+                (connects if m.group(3) == 'Connected' else disconnects).append((parse_time(m.group(1)), line))
+        return connects, disconnects
 
     def wait_head(self, num, timeout=300):
         deadline = time.time() + timeout
@@ -1890,13 +2043,25 @@ class Live(cc.Capture):
         self.step('setSnapTime 1',
                   lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
         self.workload(a)
-        b = self.cpp_node(cluster)
-        self.step('C++ node b connects to a', lambda: b.connect(a), required=True)
+        # Both followers are started the same way: `--peer <the producer>`,
+        # which x-admin gives to x-peers, which dials (T20). So x-admin's
+        # /config and x-peers' /peers are compared too.
+        b = self.cpp_node(cluster, extra_args=['--peer', a.socketpath])
         rs = RustNode(self, scenario, 'rs', [a.socketpath], hosts=[b.hostname]).start()
         target = self.head(a)['blockNum']
         self.wait_head(b, target, timeout=300)
         rs.wait_head(target, timeout=600)
         self.say('http: both followers are at block %d; the producer goes on' % target)
+
+        def normalized(resp, raw, opts, own_socket):
+            n = http_diff.normalized(resp, opts.get('volatile'), own_socket if opts.get('own', False) else None, opts.get('trace', False))
+            if b'GET /peers ' in raw and n.get('body'):
+                # The one number in x-peers' list that is not the same for
+                # two nodes with the same peer: the peer's own socket
+                # number for the connection.
+                n['body'] = re.sub(rb'"peerSocket":\d+', b'"peerSocket":N', bytes.fromhex(n['body'])).hex()
+                n['headers'] = [h for h in n['headers'] if h[0] != 'content-length']
+            return n
 
         def block_of(resp):
             for name, value in resp.get('headers', []):
@@ -1922,9 +2087,7 @@ class Live(cc.Capture):
                 attempts += 1
                 cpp = http_diff.exchange(b.socketpath, raw, 30)
                 rust = http_diff.exchange(rs.socketpath, raw, 30)
-                own = opts.get('own', False)
-                equal = (http_diff.normalized(cpp, opts.get('volatile'), b.socketpath if own else None, opts.get('trace', False)) ==
-                         http_diff.normalized(rust, opts.get('volatile'), rs.socketpath if own else None, opts.get('trace', False)))
+                equal = normalized(cpp, raw, opts, b.socketpath) == normalized(rust, raw, opts, rs.socketpath)
                 hc, hr = block_of(cpp), block_of(rust)
                 # Different heads: not a comparison. Equal heads or no head
                 # named: the answers must be equal; one more look if not,
@@ -1952,13 +2115,13 @@ class Live(cc.Capture):
                   % (len(results), len(named), len(retried)))
         known = [r for r in different if 'pssz' in bytes.fromhex(r['rust'].get('body', '')).decode('latin1').lower()
                  or 'pssz' in bytes.fromhex(r['cpp'].get('body', '')).decode('latin1').lower()]
-        # `GET /peers` on x-peers: the C++ node lists its connection to the
-        # producer; the Rust node's connection is its native connector's,
-        # which x-peers does not know (plan T20).
+        # `GET /peers` on x-peers: both list their connection to the
+        # producer (before T20 the Rust node's list was empty: its
+        # connection was its native connector's).
         peers = [r for r in different if r not in known and b'GET /peers ' in bytes.fromhex(r['request'])]
-        other = [r for r in different if r not in known and r not in peers]
-        self.check(not other, '%d of %d requests answered alike by the C++ follower and the Rust node while both followed the producer; %d differ in a PSSZ error text, %d are x-peers\' list of peers (the Rust node\'s is empty), %d differ otherwise'
-                   % (len(results) - len(different), len(results), len(known), len(peers), len(other)))
+        other = [r for r in different if r not in known]
+        self.check(not other, '%d of %d requests answered alike by the C++ follower and the Rust node while both followed the producer; %d differ in a PSSZ error text, %d differ otherwise (%d of them x-peers\' list of peers, compared without the peer\'s socket number)'
+                   % (len(results) - len(different), len(results), len(known), len(other), len(peers)))
         self.report['http'].update({'pssz_wording': len(known), 'peers_list': len(peers), 'other': len(other)})
         for r in different[:12]:
             self.note('DIFFERENT%s: %s (attempts %d, blocks %s / %s)\n      C++:  %s\n      Rust: %s' % (
@@ -2245,6 +2408,638 @@ class Live(cc.Capture):
                     shutil.copyfile(path, os.path.join(logs, '%s-%s' % (rs.name, os.path.basename(path))))
         with open(os.path.join(self.out, scenario, 'report.json'), 'w') as f:
             json.dump({'checks': self.checks, 'report': self.report, 'steps': self.steps}, f, indent=1, sort_keys=True)
+
+    # ---- phase: peers ------------------------------------------------------
+
+    def cpp_peers(self, node):
+        with node.get('/peers', service='x-peers') as reply:
+            reply.raise_for_status()
+            return reply.json()
+
+    def cpp_p2p_log(self, node):
+        """(connects, disconnects) a C++ node's peer manager logged: [(time, line)]."""
+        # (The C++ says "Connected" at info; a connection's end is whatever
+        # the stream said, and "closing websocket" at debug, once.)
+        connects, disconnects = [], []
+        for line in self.cpp_log(node).splitlines():
+            m = re.match(r'\[(\S+)\] \[(?:info|debug)\] \[p2p\] \[peer (\d+)\][^:]*: (Connected|closing websocket)$', line)
+            if m:
+                (connects if m.group(3) == 'Connected' else disconnects).append((parse_time(m.group(1)), line))
+        return connects, disconnects
+
+    def peer_pair(self, dialer, acceptor, url):
+        """The two ends of one connection as x-peers lists them: the
+        dialer's entry for `url` and the acceptor's entry for it. Returns
+        ((dialer entry, acceptor entry), what is wrong) with the numbers
+        that differ from node to node taken out and checked against each
+        other instead."""
+        def peers_of(node):
+            return node.peer_list() if isinstance(node, RustNode) else self.cpp_peers(node)
+
+        def hosts_of(node):
+            # --host <name> (C++ nodes), then --host psibase.localhost
+            return (list(node.hosts) if isinstance(node, RustNode) else [node.hostname]) + ['psibase.localhost']
+        mine = [e for e in peers_of(dialer) if url in e['urls']]
+        if len(mine) != 1:
+            return None, 'the dialer lists %d connections for %s' % (len(mine), url)
+        d = mine[0]
+        theirs = [e for e in peers_of(acceptor) if not e['outgoing'] and e['socket'] == d['peerSocket'] and e['peerSocket'] == d['socket']]
+        if len(theirs) != 1:
+            return None, 'the acceptor lists %d incoming connections with socket %s whose peer socket is %s' % (len(theirs), d['peerSocket'], d['socket'])
+        t = theirs[0]
+        wrong = []
+        if not d['nodeId'] or not t['nodeId'] or d['nodeId'] == t['nodeId']:
+            wrong.append('node ids %s / %s' % (d['nodeId'], t['nodeId']))
+
+        def norm(entry, own, other):
+            hosts = entry['hosts']
+            if hosts == hosts_of(other):
+                hosts = 'the hosts of the other node'
+            elif hosts == hosts_of(own):
+                hosts = 'the hosts of this node'
+            return {'urls': ['URL' if u == url else u for u in entry['urls']], 'hosts': hosts,
+                    'secure': entry['secure'], 'local': entry['local'], 'outgoing': entry['outgoing'],
+                    'fields': sorted(entry.keys())}
+        return (norm(d, dialer, acceptor), norm(t, acceptor, dialer)), '; '.join(wrong)
+
+    def peers_phase(self):
+        """Peers through the services (plan T20): the Rust node's peer
+        connections are x-peers', as a C++ node's are.
+
+        1. serve: a Rust node follows the C++ producer (it was started with
+           `--peer`, so x-peers dialled); C++ nodes started with `--peer
+           <the Rust node>` dial it over its unix socket and over TCP and
+           get the chain from it; `GET /peers` on both ends of every
+           connection, against a C++ pair of the same kind.
+        2. connect: `POST /connect` and `/disconnect` on a Rust node and on
+           a C++ node, the same requests, answers compared.
+        3. reconnect: the peer of a Rust node and of a C++ node goes away
+           and comes back; when each dials again.
+        4. duplicates: two Rust nodes and a C++ node all started with each
+           other as peers; connections made and ended over 60 s.
+        5. snapshot: a C++ node with an empty database dials a Rust node
+           whose block log starts at a snapshot.
+        6. robust: clients that upgrade on /p2p and send garbage, nothing,
+           or a flood."""
+        scenario = 'peers'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        cluster = self.cluster(scenario)
+        parts = set(self.args.peers_parts.split(','))
+        rust_nodes = []
+        port_a = free_port()
+        a = self.cpp_node(cluster, 'a', listen=['127.0.0.1:%d' % port_a])
+        self.say('peers: booting the C++ producer')
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        key1 = self.new_key(a)
+        self.step('producer a gets a key (cft)',
+                  lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
+        self.step('setSnapTime 1',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
+        counter = [0]
+
+        def activity(until_block=None, seconds=None):
+            """An account every second or so."""
+            t_end = time.time() + (10 ** 6 if seconds is None else seconds)
+            while time.time() < t_end:
+                h = self.head(a)
+                if until_block is not None and h is not None and h['blockNum'] >= until_block:
+                    break
+                try:
+                    self.push_account(a, counter[0], 'prs')
+                except Exception as e:
+                    self.note('push: %s' % str(e)[:120])
+                counter[0] += 1
+                time.sleep(0.8)
+        self.say('peers: activity up to block %d' % self.args.peers_blocks)
+        activity(until_block=self.args.peers_blocks)
+        failed_steps = [s for s in self.steps if not s['ok']]
+        self.check(not failed_steps, 'the workload on the C++ chain ran (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
+        snap = None
+        if 'snapshot' in parts:
+            a.shutdown()
+            snap = os.path.join(out, 'a.snapshot')
+            self.step('create-snapshot a', lambda: self.create_snapshot(a, a.dir, snap), required=True)
+            a.start()
+            activity(seconds=5)
+
+        def wait_cpp(node, num, timeout=300):
+            try:
+                return self.wait_head(node, num, timeout=timeout)
+            except Exception as e:
+                return None
+
+        def wait_rs(rs, num, timeout=300):
+            try:
+                return rs.wait_head(num, timeout=timeout)
+            except Exception as e:
+                self.note('%s: %s' % (rs.name, str(e)[:200]))
+                return None
+
+        serve_nodes = []
+        if 'serve' in parts:
+            # ---- 1. serve ----
+            self.say('peers: a Rust node follows the producer; C++ nodes dial the Rust node')
+            port_rs = free_port()
+            rs1 = RustNode(self, scenario, 'rs1', [a.socketpath], extra=['-l', '127.0.0.1:%d' % port_rs], hosts=['rs1']).start()
+            rust_nodes.append(rs1)
+            # The references: C++ nodes that dial the C++ producer.
+            b = self.cpp_node(cluster, 'b', extra_args=['--peer', a.socketpath])
+            bt = self.cpp_node(cluster, 'bt', extra_args=['--peer', 'psibase.localhost:%d' % port_a])
+            target = self.head(a)['blockNum']
+            s = wait_rs(rs1, target)
+            self.check(s is not None, 'serve: rs1, started with --peer <the C++ producer\'s socket>, connected through x-peers and synced to block %s' % (s and s['head']['blockNum']))
+            # C++ nodes whose only peer is the Rust node.
+            c1 = self.cpp_node(cluster, 'c1', extra_args=['--peer', rs1.socketpath])
+            c2 = self.cpp_node(cluster, 'c2', extra_args=['--peer', 'psibase.localhost:%d' % port_rs])
+            # A Rust node that dials the C++ producer over TCP.
+            rs4 = RustNode(self, scenario, 'rs4', ['psibase.localhost:%d' % port_a], hosts=['rs4']).start()
+            rust_nodes.append(rs4)
+            t0 = time.time()
+            activity(seconds=10)
+            target = self.head(a)['blockNum']
+            for cn, how in ((c1, 'its unix socket'), (c2, 'loopback TCP port %d' % port_rs)):
+                h = wait_cpp(cn, target)
+                self.check(h is not None, 'serve: C++ node %s, started with --peer <rs1> (%s), dialled the Rust node and got the chain from it: block %s of %d in %.0f s'
+                           % (cn.hostname, how, h and h['blockNum'], target, time.time() - t0))
+            s = wait_rs(rs4, target)
+            self.check(s is not None, 'serve: rs4, started with --peer psibase.localhost:%d (the C++ producer over TCP), synced to block %s' % (port_a, s and s['head']['blockNum']))
+            for cn in (b, bt):
+                wait_cpp(cn, target)
+            # x-peers' lists, both ends of each connection.
+            reference = {}
+            for kind, dialer, acceptor, url in (('unix', b, a, a.socketpath), ('tcp', bt, a, 'http://psibase.localhost:%d' % port_a)):
+                pair, wrong = self.peer_pair(dialer, acceptor, url)
+                reference[kind] = pair
+                self.check(pair is not None and not wrong, 'serve: reference: a C++ node dialling a C++ node over %s: GET /peers on both ends: %s%s'
+                           % (kind, json.dumps(pair), (' (' + wrong + ')') if wrong else ''))
+            for kind, dialer, acceptor, url, what in (
+                    ('unix', c1, rs1, rs1.socketpath, 'C++ c1 dials Rust rs1'),
+                    ('tcp', c2, rs1, 'http://psibase.localhost:%d' % port_rs, 'C++ c2 dials Rust rs1'),
+                    ('unix', rs1, a, a.socketpath, 'Rust rs1 dials C++ a'),
+                    ('tcp', rs4, a, 'http://psibase.localhost:%d' % port_a, 'Rust rs4 dials C++ a')):
+                try:
+                    pair, wrong = self.peer_pair(dialer, acceptor, url)
+                except Exception as e:
+                    pair, wrong = None, str(e)[:200]
+                self.check(pair is not None and not wrong and pair == reference[kind],
+                           'serve: %s over %s: GET /peers on both ends lists the other with the fields and values of the C++ pair%s'
+                           % (what, kind, '' if pair == reference[kind] and not wrong else ': %s %s' % (json.dumps(pair), wrong)))
+            self.report['peers_lists'] = {'rs1': rs1.peer_list(), 'a': self.cpp_peers(a), 'c1': self.cpp_peers(c1), 'c2': self.cpp_peers(c2)}
+            serve_nodes = [c1, c2, b, bt]
+
+        cpp_followers = list(serve_nodes)
+        # When the script itself gave the nodes something to complain about
+        # (bad requests, clients that hang up or misbehave): what a node
+        # logged above info in these windows is counted, not held against it.
+        provoked = []
+
+        def unprovoked(lines):
+            def at(line):
+                return parse_time(line[1:].split(']')[0]) or 0
+            return [line for line in lines if not any(t0 <= at(line) <= t1 for t0, t1 in provoked)]
+
+        if 'connect' in parts:
+            # ---- 2. connect, disconnect, p2p off ----
+            self.say('peers: POST /connect and /disconnect on a Rust node and on a C++ node')
+            rs2 = RustNode(self, scenario, 'rs2', [], hosts=['rs2']).start()
+            rust_nodes.append(rs2)
+            d = self.cpp_node(cluster, 'd')
+            rs2.wait_head(0, timeout=60)
+            t_provoked = time.time() - 1
+            missing = os.path.join(self.work, scenario, 'nobody', 'socket')
+            js = 'application/json'
+
+            def run(where):
+                """The same requests to x-peers of either node. [(what, status, content type, body)]"""
+                results = []
+
+                def ask(what, method, target, body=None, content_type=None, wait=None):
+                    status, headers, data = http_request(where, method, target, body=body, content_type=content_type)
+                    text = data.decode('utf-8', 'replace')
+                    results.append([what, status, headers.get('content-type', ''), text])
+                    return status, text
+
+                def peers_when(pred, timeout=20):
+                    deadline = time.time() + timeout
+                    while True:
+                        status, _, data = http_request(where, 'GET', '/peers')
+                        entries = json.loads(data) if status == 200 else None
+                        if (entries is not None and pred(entries)) or time.time() > deadline:
+                            return entries
+                        time.sleep(0.25)
+                ask('peers, none', 'GET', '/peers')
+                ask('connect, text/plain', 'POST', '/connect', body=json.dumps({'url': a.socketpath}).encode(), content_type='text/plain')
+                ask('connect, GET', 'GET', '/connect', content_type=js)
+                ask('connect, nobody there', 'POST', '/connect', body=json.dumps({'url': missing}).encode(), content_type=js)
+                ask('connect, not JSON', 'POST', '/connect', body=b'{"url":', content_type=js)
+                status, text = ask('connect, unix socket', 'POST', '/connect', body=json.dumps({'url': a.socketpath}).encode(), content_type=js)
+                first = json.loads(text)['id'] if status == 200 else None
+                entries = peers_when(lambda e: len(e) == 1 and e[0]['nodeId'] != 0 and e[0]['hosts'])
+                results.append(['peers, one', 200, '', json.dumps([{k: v for k, v in e.items() if k not in ('socket', 'peerSocket', 'nodeId')} for e in entries or []], sort_keys=True)])
+                ask('disconnect, no such id', 'POST', '/disconnect', body=b'{"id":99999}', content_type=js)
+                ask('disconnect, text/plain', 'POST', '/disconnect', body=b'{"id":99999}', content_type='text/plain')
+                ask('disconnect', 'POST', '/disconnect', body=json.dumps({'id': first}).encode(), content_type=js)
+                entries = peers_when(lambda e: len(e) == 0)
+                results.append(['peers, none after the disconnect', 200, '', json.dumps(entries)])
+                ask('disconnect, again', 'POST', '/disconnect', body=json.dumps({'id': first}).encode(), content_type=js)
+                status, text = ask('connect, tcp', 'POST', '/connect', body=json.dumps({'url': 'http://psibase.localhost:%d/' % port_a}).encode(), content_type=js)
+                entries = peers_when(lambda e: len(e) == 1 and e[0]['nodeId'] != 0)
+                results.append(['peers, one (tcp)', 200, '', json.dumps([{k: v for k, v in e.items() if k not in ('socket', 'peerSocket', 'nodeId')} for e in entries or []], sort_keys=True)])
+                ask('urls', 'GET', '/urls')
+                # Ids differ from node to node (they are socket numbers);
+                # a URL's retry time is a clock reading.
+                for r in results:
+                    r[3] = re.sub(r'"id":\d+', '"id":N', r[3])
+                    r[3] = re.sub(r'"retryTime":"?[-0-9.:TZ]+"?', '"retryTime":T', r[3])
+                    r[3] = re.sub(r'\[::1\]:%d|127\.0\.0\.1:%d' % (port_a, port_a), 'LOOPBACK:PORT', r[3])
+                return results
+            try:
+                got_cpp = run(d.socketpath)
+                got_rs = run(rs2.socketpath)
+            except Exception as e:
+                got_cpp, got_rs = [], []
+                self.check(False, 'connect: the requests: %r' % (e,))
+            same = [x for x, y in zip(got_cpp, got_rs) if x == y]
+            self.check(got_cpp and len(same) == len(got_cpp) == len(got_rs),
+                       'connect: %d of %d requests to x-peers (/connect, /disconnect, /peers, /urls: good and bad) answered alike by the Rust node and the C++ node (status, content type, body)'
+                       % (len(same), len(got_cpp)))
+            for x, y in zip(got_cpp, got_rs):
+                if x != y:
+                    self.note('differs: %s\n      C++:  %s\n      Rust: %s' % (x[0], x[1:], y[1:]))
+                else:
+                    self.note('%s: %s %s' % (x[0], x[1], x[3][:150].replace('\n', ' ')))
+            self.report['connect'] = {'cpp': got_cpp, 'rust': got_rs}
+            # The effect: both follow the producer through the connection
+            # the last request made.
+            target = self.head(a)['blockNum']
+            hd = wait_cpp(d, target)
+            s2 = wait_rs(rs2, target)
+            self.check(hd is not None and s2 is not None, 'connect: after POST /connect both follow the producer (C++ d at %s, rs2 at %s; the producer was at %d)'
+                       % (hd and hd['blockNum'], s2 and s2['head']['blockNum'], target))
+            cpp_followers.append(d)
+            # --p2p off: /p2p answers a peer that is no named user with 401.
+            rsn = RustNode(self, scenario, 'rsn', [], hosts=['rsn'], p2p=False).start()
+            rust_nodes.append(rsn)
+            dn = self.cpp_node(cluster, 'dn', p2p=False)
+            rsn.wait_head(0, timeout=60)
+            answers = {}
+            for name, where in (('C++ with --p2p', d.socketpath), ('Rust with --p2p', rs2.socketpath),
+                                ('C++ without', dn.socketpath), ('Rust without', rsn.socketpath)):
+                try:
+                    plain = http_request(where, 'GET', '/p2p')
+                    sock, status, _ = ws_upgrade(where)
+                    sock.close()
+                    answers[name] = [status, plain[0], plain[2].decode('utf-8', 'replace')]
+                except Exception as e:
+                    answers[name] = repr(e)
+            self.check(answers['C++ with --p2p'] == answers['Rust with --p2p'] and answers['C++ without'] == answers['Rust without']
+                       and answers['Rust with --p2p'][0] == 101 and answers['Rust without'][0] == 401,
+                       'connect: /p2p with and without --p2p: upgrade answered %s / %s by the Rust node as by the C++ node; without an upgrade: %s'
+                       % (answers['Rust with --p2p'][0] if isinstance(answers['Rust with --p2p'], list) else answers['Rust with --p2p'],
+                          answers['Rust without'][0] if isinstance(answers['Rust without'], list) else answers['Rust without'], answers))
+            self.report['p2p_option'] = answers
+            # A peer that connects to a node without --p2p.
+            ok = {}
+            for name, where in (('C++', d.socketpath), ('Rust', rs2.socketpath)):
+                status, _, body = http_request(where, 'POST', '/connect', body=json.dumps({'url': dn.socketpath}).encode(), content_type=js)
+                status2, _, body2 = http_request(where, 'POST', '/connect', body=json.dumps({'url': rsn.socketpath}).encode(), content_type=js)
+                ok[name] = [status, body.decode('utf-8', 'replace'), status2, body2.decode('utf-8', 'replace')]
+            self.check(ok['C++'] == ok['Rust'], 'connect: POST /connect to a C++ node and to a Rust node that run without --p2p is answered alike by both: %s' % ok['Rust'])
+            for n in (dn,):
+                n.shutdown()
+            rsn.stop()
+            rust_nodes.remove(rsn)
+            provoked.append((t_provoked, time.time() + 1))
+
+        if 'reconnect' in parts:
+            # ---- 3. the peer goes away ----
+            self.say('peers: a peer goes away and comes back (about 100 s)')
+            x = self.cpp_node(cluster, 'x', extra_args=['--peer', a.socketpath])
+            wait_cpp(x, self.head(a)['blockNum'])
+            rsr = RustNode(self, scenario, 'rsr', [x.socketpath], hosts=['rsr']).start()
+            rust_nodes.append(rsr)
+            cr = self.cpp_node(cluster, 'cr', extra_args=['--peer', x.socketpath])
+            t_start = time.time()
+            wait_rs(rsr, self.head(a)['blockNum'])
+            wait_cpp(cr, self.head(a)['blockNum'])
+            activity(seconds=max(0.0, 10 - (time.time() - t_start)))
+            # x goes away 10 s or so after the two started: before the 30 s
+            # after which x-peers dials again at once.
+            x.shutdown()
+            t_down = time.time()
+            activity(seconds=30)
+            x.start()
+            t_up = time.time()
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                if len(rsr.p2p_log()[0]) >= 2 and len(self.cpp_p2p_log(cr)[0]) >= 2:
+                    break
+                activity(seconds=1)
+
+            def attempts(text):
+                return [parse_time(m.group(1)) for m in re.finditer(r'^\[(\S+)\] \[warning\][^\n]*x-peers\.psibase\.localhost/p2p', text, re.M)]
+            timeline = {}
+            for name, connects, tries in (('rsr', rsr.p2p_log()[0], attempts(rsr.log_text())),
+                                          ('cr', self.cpp_p2p_log(cr)[0], attempts(self.cpp_log(cr)))):
+                t0 = connects[0][0] if connects else None
+                timeline[name] = {'failed_attempts': [round(t - t0, 1) for t in tries] if t0 else None,
+                                  'connects': [round(t - t0, 1) for t, _ in connects] if t0 else None}
+            self.report['reconnect'] = {'timeline': timeline, 'down_after': round(t_down - t_start, 1), 'up_after': round(t_up - t_start, 1)}
+            r, c = timeline['rsr'], timeline['cr']
+            alike = (r['connects'] is not None and c['connects'] is not None and len(r['connects']) == len(c['connects']) == 2
+                     and len(r['failed_attempts']) == len(c['failed_attempts'])
+                     and all(abs(x1 - y1) <= 4 for x1, y1 in zip(r['connects'] + r['failed_attempts'], c['connects'] + c['failed_attempts'])))
+            self.check(alike, 'reconnect: the peer of a Rust node and of a C++ node went away %.0f s after they started and came back %.0f s later; seconds after each node\'s first connection: Rust failed attempts %s, connected again %s; C++ failed attempts %s, connected again %s'
+                       % (t_down - t_start, t_up - t_down, r['failed_attempts'], r['connects'] and r['connects'][1:], c['failed_attempts'], c['connects'] and c['connects'][1:]))
+            target = self.head(a)['blockNum']
+            s = wait_rs(rsr, target, timeout=60)
+            h = wait_cpp(cr, target, timeout=60)
+            self.check(s is not None and h is not None, 'reconnect: both follow again (rsr at %s, C++ cr at %s, the producer at %d)' % (s and s['head']['blockNum'], h and h['blockNum'], target))
+            cpp_followers += [x, cr]
+        else:
+            rsr = None
+
+        if 'duplicates' in parts:
+            # ---- 4. everybody dials everybody ----
+            self.say('peers: two Rust nodes and a C++ node all started with each other as peers; and three C++ nodes the same way (75 s)')
+            dirs = os.path.join(self.work, scenario)
+            names = {'mixed': ['rsa', 'rsb', 'cd'], 'cpp': ['ce', 'cf', 'cg']}
+            trio = {}
+            for group, members in names.items():
+                socks = {n: os.path.join(dirs, n, 'socket') for n in members}
+                for i, n in enumerate(members):
+                    others = [socks[m] for m in members if m != n]
+                    # The first of each group also follows the producer.
+                    peers = others + ([a.socketpath] if i == 0 else [])
+                    if n.startswith('rs'):
+                        node = RustNode(self, scenario, n, peers, hosts=[n]).start()
+                        rust_nodes.append(node)
+                    else:
+                        node = self.cpp_node(cluster, n, extra_args=sum((['--peer', q] for q in peers), []))
+                        cpp_followers.append(node)
+                    trio[n] = node
+            activity(seconds=75)
+            counts = {}
+            for group, members in names.items():
+                for n in members:
+                    node = trio[n]
+                    if isinstance(node, RustNode):
+                        connects, disconnects = node.p2p_log()
+                        entries = node.peer_list()
+                    else:
+                        connects, disconnects = self.cpp_p2p_log(node)
+                        entries = self.cpp_peers(node)
+                    late = [t for t, _ in connects + disconnects if t - connects[0][0] > 45] if connects else []
+                    counts[n] = {'connects': len(connects), 'disconnects': len(disconnects), 'after_45s': len(late),
+                                 'connections': len(entries), 'outgoing': len([e for e in entries if e['outgoing']]),
+                                 'urls': sorted(len(e['urls']) for e in entries)}
+            self.report['duplicates'] = counts
+            for group, members in names.items():
+                total = sum(counts[n]['connections'] for n in members)
+                # Three pairs, one connection each, seen from both ends; and
+                # the first node's connection to the producer.
+                self.check(total == 7 and all(counts[n]['after_45s'] == 0 for n in members),
+                           'duplicates: %s: after 75 s each pair has one connection (%s connection ends in all, 7 expected with the one to the producer) and none was made or ended after the first 45 s: %s'
+                           % ('two Rust nodes and a C++ node' if group == 'mixed' else 'three C++ nodes (reference)',
+                              total, {n: counts[n] for n in members}))
+            mixed = sorted((counts[n]['connects'], counts[n]['disconnects']) for n in names['mixed'])
+            ref = sorted((counts[n]['connects'], counts[n]['disconnects']) for n in names['cpp'])
+            self.check(sum(c for c, _ in mixed) == sum(c for c, _ in ref) and sum(d for _, d in mixed) == sum(d for _, d in ref),
+                       'duplicates: connections made and ended in the mixed trio as in the C++ trio: (made, ended) per node %s; C++ %s' % (mixed, ref))
+            # They started from genesis a few hundred blocks behind; a debug
+            # build gains two or three blocks a second on the chain.
+            target = self.head(a)['blockNum']
+            behind = []
+            for n in names['mixed'] + names['cpp']:
+                node = trio[n]
+                got = wait_rs(node, target, timeout=300) if isinstance(node, RustNode) else wait_cpp(node, target, timeout=300)
+                if got is None:
+                    behind.append(n)
+            self.check(not behind, 'duplicates: all six follow the producer through the connections that are left (block %d)%s'
+                       % (target, '' if not behind else '; not there: %s' % behind))
+
+        if 'snapshot' in parts:
+            # ---- 5. a snapshot for a C++ node that dials in ----
+            self.say('peers: a C++ node with an empty database dials a Rust node whose block log starts at a snapshot')
+            rss = RustNode(self, scenario, 'rss', [a.socketpath], hosts=['rss'])
+            rust_nodes.append(rss)
+            code, lines = self.rs_load(rss.dir, snap)
+            self.check(code == 0, 'snapshot: a Rust database loaded from the producer\'s snapshot file (%s)' % ' / '.join(lines)[-120:])
+            rss.start()
+            wait_rs(rss, self.head(a)['blockNum'])
+            far = self.cpp_node(cluster, 'far', extra_args=['--peer', rss.socketpath])
+            deadline = time.time() + 180
+            got = None
+            while time.time() < deadline and got is None:
+                got = self.head(far)
+                activity(seconds=1)
+            text = self.cpp_log(far)
+            said = 'Receiving snapshot from peer' in text
+            s = rss.status()
+            self.check(got is not None and said and s is not None and s['snapshot']['sent'] >= 1,
+                       'snapshot: C++ node far (empty, started with --peer <rss>) dialled the Rust node and received a snapshot from it (%s) and has a head: %s; rss sent %s headers, %s parts, %s rows'
+                       % ('it logged "Receiving snapshot from peer"' if said else 'no "Receiving snapshot from peer" in its log',
+                          got and got['blockNum'], s and s['snapshot']['headersSent'], s and s['snapshot']['partsSent'], s and s['snapshot']['rowsSent']))
+            activity(seconds=10)
+            target = self.head(a)['blockNum']
+            h = wait_cpp(far, target, timeout=120)
+            self.check(h is not None, 'snapshot: far then follows the producer through the Rust node (block %s of %d)' % (h and h['blockNum'], target))
+            cpp_followers.append(far)
+
+        if 'robust' in parts and 'serve' in parts:
+            # ---- 6. clients that misbehave on /p2p ----
+            self.say('peers: clients that upgrade on /p2p and send garbage, nothing, or a flood')
+            t_robust = time.time()
+            base = rs1.sockets()
+
+            def connections(entries):
+                return sorted((e['socket'], e['peerSocket'], e['nodeId'], e['outgoing']) for e in entries)
+            before_rs, before_b = connections(rs1.peer_list()), connections(self.cpp_peers(b))
+            zero = bytes(4)
+            cases = [
+                ('a block message that does not decode', [ws_frame(b'\x22' + os.urandom(40))]),
+                ('an InitMessage of a version nobody speaks', [ws_frame(b'\x01\x07\x00\x00\x00')]),
+                ('an empty message', [ws_frame(b'')]),
+                ('a message of a type x-peers does not know', [ws_frame(b'\xf0' + os.urandom(40))]),
+                ('a text message', [ws_frame(b'hello', opcode=1)]),
+                ('bytes that are no WebSocket frame', [b'\xff' * 64]),
+                ('nothing', []),
+                ('a flood: 20,000 messages of a peer type nobody handles', [ws_frame(b'\x3f' + b'x' * 100) * 20000]),
+                ('a flood: 20,000 messages of an x-peers type nobody handles', [ws_frame(b'\xf0' + b'x' * 100) * 20000]),
+                ('a flood: 48 messages of 1 MiB', [ws_frame(b'\x3f' + bytes(1 << 20), mask=zero)] * 48),
+                ('a message over the 16 MiB limit', [ws_frame(b'\x3f' + bytes(17 << 20), mask=zero)]),
+            ]
+
+            def misbehave(where, frames):
+                """(the upgrade's status; whether the node closed the
+                connection within 6 s of the last byte, with a close frame
+                (which the client answers) or without; whether all was
+                taken)"""
+                sock, status, _ = ws_upgrade(where, timeout=30)
+                sent_all = True
+                try:
+                    for frame in frames:
+                        sock.sendall(frame)
+                except OSError:
+                    sent_all = False
+                close_frame, closed, _ = ws_read_until_closed(sock, 6)
+                sock.close()
+                return [status, ('closed by the node' if close_frame else 'dropped by the node') if closed else
+                        ('close frame, then left open' if close_frame else 'left open'),
+                        'all sent' if sent_all else 'the node stopped reading']
+            # Where the Rust node does not do what the C++ node does, and why.
+            known = {
+                'a flood: 20,000 messages of an x-peers type nobody handles':
+                    'x-peers fails on the first and asks for no more; the C++ node then never reads the socket again and keeps it until it stops, the Rust node closes it when the second message arrives',
+            }
+            results = []
+            for what, frames in cases:
+                try:
+                    got = {'Rust (unix)': misbehave(rs1.socketpath, frames), 'C++': misbehave(b.socketpath, frames)}
+                    if frames and len(frames[0]) < 4096:
+                        got['Rust (tcp)'] = misbehave(('127.0.0.1', port_rs), frames)
+                except Exception as e:
+                    got = {'error': repr(e)}
+                results.append((what, got))
+                alike = 'error' not in got and all(v[:2] == got['C++'][:2] for v in got.values())
+                if what in known and 'error' not in got:
+                    self.check(got['C++'][1] == 'left open' and got['Rust (unix)'][1] == 'closed by the node',
+                               'robust: a client that upgrades on /p2p and sends %s: a known difference (%s): C++ %s, Rust %s'
+                               % (what, known[what], got['C++'], got['Rust (unix)']))
+                    continue
+                self.check(alike, 'robust: a client that upgrades on /p2p and sends %s: the Rust node does what the C++ node does: %s%s'
+                           % (what, got.get('C++', got), '' if alike else '; Rust: %s' % got))
+            self.report['robust'] = {'cases': results, 'baseline': base}
+            # Nothing is left behind, and the peers did not notice.
+            deadline = time.time() + 30
+            now = rs1.sockets()
+            while now != base and time.time() < deadline:
+                time.sleep(0.5)
+                now = rs1.sockets()
+            self.check(now == base, 'robust: the Rust node\'s socket set is back at its baseline after %d misbehaving clients: %s (before: %s)'
+                       % (sum(len(g) for _, g in results), now, base))
+            after_rs, after_b = connections(rs1.peer_list()), connections(self.cpp_peers(b))
+            self.check(after_rs == before_rs, 'robust: the Rust node\'s peer connections are the %d it had before (C++ b: %s)'
+                       % (len(before_rs), 'the same' if after_b == before_b else 'it lists %d more: the sockets it keeps' % (len(after_b) - len(before_b))))
+            h0 = self.head(c1)
+            activity(seconds=6)
+            h1 = self.head(c1)
+            ha = self.head(a)
+            self.check(h0 and h1 and ha and h1['blockNum'] > h0['blockNum'] and ha['blockNum'] - h1['blockNum'] <= 2,
+                       'robust: C++ node c1 still follows the producer through the Rust node (block %s, the producer %s)' % (h1 and h1['blockNum'], ha and ha['blockNum']))
+            provoked.append((t_robust - 1, time.time() + 1))
+            self.report['robust']['after'] = now
+
+        # ---- the end: one block for everybody ----
+        activity(seconds=5)
+        self.step('setSnapTime off',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1000000}))
+        settle = self.head(a)['blockNum'] + 6
+        wait_cpp(a, settle, timeout=60)
+        # Everybody is at the head, at the same moment, before the producer
+        # stops: a node that is still syncing takes the producer's close
+        # frame only after the blocks before it, and the producer waits for
+        # its answer. (A Rust node that serves peers while it syncs gains
+        # about half a block a second on the chain in a debug build.)
+        deadline = time.time() + 600
+        behind = None
+        while time.time() < deadline:
+            ha = self.head(a)
+            behind = []
+            for cn in cpp_followers:
+                h = self.head(cn)
+                if ha is None or h is None or h['blockNum'] < ha['blockNum'] - 2:
+                    behind.append((cn.hostname, h and h['blockNum']))
+            for rs in rust_nodes:
+                h = rs.head()
+                if ha is None or h is None or h < ha['blockNum'] - 2:
+                    behind.append((rs.name, h))
+            if not behind:
+                break
+            time.sleep(1)
+        self.check(not behind, 'every node is within two blocks of the producer before it stops%s' % ('' if not behind else ': behind: %s (the producer: %s)' % (behind, self.head(a) and self.head(a)['blockNum'])))
+        complaints = {n.hostname: unprovoked(self.cpp_complaints(n)) for n in [a] + cpp_followers}
+        a.shutdown()
+        time.sleep(1.0)
+        ids_a = self.cpp_ids(a)
+        final_a = max(ids_a)
+        for rs in rust_nodes:
+            wait_rs(rs, final_a, timeout=60)
+        heads = {}
+        for cn in cpp_followers:
+            self.stable_head(lambda: self.head(cn), seconds=3, timeout=30)
+            heads[cn.hostname] = self.head(cn)
+        # The Rust nodes stop first. A C++ node that is told to shut down
+        # while a peer of its `--peer` list is up dials it again from its
+        # close handler, and then waits for that new connection to end:
+        # it does not exit (the harness kills it after 10 s, which leaves
+        # its database for the next start to recover). Seen with three C++
+        # nodes that peer with each other; nothing of the Rust node's.
+        final = {}
+        for rs in rust_nodes:
+            final[rs.name] = rs.status()
+            code = rs.stop(signal.SIGTERM)
+            self.check(code == 0, '%s stopped on SIGTERM with status %s' % (rs.name, code))
+        for cn in cpp_followers:
+            cn.shutdown()
+        hung = [cn.hostname for cn in cpp_followers if not re.search(r'\]: Shutdown\s*$', self.cpp_log(cn)[-400:])]
+        if hung:
+            self.note('C++ nodes that did not exit within 10 s of POST /shutdown and were killed: %s' % hung)
+        self.report['cpp_shutdown_hung'] = hung
+        reference_only = ('ce', 'cf', 'cg')
+        dump_a = os.path.join(out, 'a.statedump')
+        self.cpp_statedump(a.dir, dump_a)
+        for cn in cpp_followers:
+            if cn.hostname in hung and cn.hostname in reference_only:
+                continue
+            ids = self.cpp_ids(cn)
+            common = sorted(set(ids) & set(ids_a))
+            differ = [n for n in common if ids[n] != ids_a[n]]
+            h = heads[cn.hostname]
+            self.check(h is not None and h['blockNum'] == final_a and not differ,
+                       'C++ node %s ended on block %s (the producer: %d); %d block ids equal to the producer\'s'
+                       % (cn.hostname, h and h['blockNum'], final_a, len(common)))
+            try:
+                path = os.path.join(out, cn.hostname + '.statedump')
+                self.cpp_statedump(cn.dir, path)
+                ok, rows, text = self.compare_dumps('the state of C++ node %s against the C++ producer' % cn.hostname, dump_a, path)
+                self.check(ok, text)
+            except Exception as e:
+                self.check(False, 'state of %s: %s' % (cn.hostname, str(e)[:300]))
+            lines = complaints[cn.hostname]
+            p2p = [line for line in lines if '[p2p]' in line or '[peer ' in line or '[consensus]' in line]
+            self.check(not p2p, 'C++ node %s logged nothing above info about a peer or consensus (%d lines above info in all)' % (cn.hostname, len(lines)))
+            for line in p2p[:6]:
+                self.note('%s: %s' % (cn.hostname, line[:260]))
+        for rs in rust_nodes:
+            s = final[rs.name]
+            self.check(s is not None and s['head']['blockNum'] == final_a and s['head']['id'].upper() == ids_a[final_a],
+                       '%s ended on the last block of the C++ producer (%d)' % (rs.name, final_a))
+            try:
+                path = os.path.join(out, rs.name + '.statedump')
+                rs.dump(path)
+                ok, rows, text = self.compare_dumps('the state of %s against the C++ producer' % rs.name, dump_a, path)
+                self.check(ok, text)
+            except Exception as e:
+                self.check(False, 'state of %s: %s' % (rs.name, str(e)[:300]))
+            # A dial that failed is a warning in both nodes (the C++ one's
+            # is on the http channel): the producer was stopped first, and
+            # x-peers dials a peer that went away at once.
+            dials = [line for line in rs.complaints() if 'x-peers.psibase.localhost/p2p' in line]
+            lines = [line for line in rs.complaints() if line not in dials]
+            said = [line for line in lines if line not in unprovoked(lines)]
+            lines = unprovoked(lines)
+            if said:
+                self.note('%s about what the script provoked: %d lines above info, e.g. %s' % (rs.name, len(said), [x[:200] for x in said[:4]]))
+            self.check(not lines, '%s logged nothing above info but %d failed dials of a peer that was down (%d other lines)' % (rs.name, len(dials), len(lines)))
+            for line in lines[:6]:
+                self.note('%s: %s' % (rs.name, line[:260]))
+        lines = [line for line in complaints['a'] if '[p2p]' in line or '[peer ' in line or '[consensus]' in line]
+        self.check(not lines, 'the C++ producer logged nothing above info about a peer or consensus (%d lines)' % len(lines))
+        self.save(scenario, cluster, rust_nodes)
 
     # ---- phase: through ----------------------------------------------------
 
@@ -3724,7 +4519,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
     parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster',
-                                                           'produce', 'produce-dev', 'produce-cft', 'produce-bft'])
+                                                           'peers', 'produce', 'produce-dev', 'produce-cft', 'produce-bft'])
     parser.add_argument('--psinode-rs', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(RUST, 'psinode-vm', 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -3749,6 +4544,8 @@ def main():
     parser.add_argument('--seed', type=int, help='kill: the seed of the random moments (default: the time)')
     parser.add_argument('--snapshot-blocks', type=int, default=220, help='snapshot: the height at which the snapshot file is made')
     parser.add_argument('--snapshot-follow', type=int, default=70, help='snapshot: seconds of following after the snapshots are loaded')
+    parser.add_argument('--peers-parts', default='serve,connect,reconnect,duplicates,snapshot,robust', help='peers: which parts to run')
+    parser.add_argument('--peers-blocks', type=int, default=60, help='peers: blocks before the nodes start')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
     parser.add_argument('--bft-sets', default='cft0,bft1,bft2,bft3,cft9',
@@ -3776,6 +4573,7 @@ def main():
         {'single': live.single, 'bad': live.bad, 'cluster': live.cluster_phase, 'through': live.through,
          'kill': live.kill_phase, 'http': live.http_phase,
          'snapshot': live.snapshot_phase, 'snapshot-cluster': live.snapshot_cluster_phase,
+         'peers': live.peers_phase,
          'produce': live.produce_phase, 'produce-dev': live.produce_dev_phase,
          'produce-cft': live.produce_cft_phase,
          'produce-bft': live.produce_bft_phase}[args.phase]()

@@ -20,8 +20,9 @@
 //! database from `<prefix>/share/psibase/packages`, as the C++ node
 //! installs them (`initialize_database`).
 //!
-//! The Rust node's own status report is two targets the C++ does not have,
-//! `/native/admin/rs/status` and `/native/admin/rs/state-checksum`
+//! The Rust node's own status report is three targets the C++ does not have,
+//! `/native/admin/rs/status`, `/native/admin/rs/state-checksum` and
+//! `/native/admin/rs/sockets`
 //! (`HttpConfig::extra_get`: looked at after every C++ target, and under
 //! `/native/`, which no service route can take).
 
@@ -42,6 +43,9 @@ use tokio::sync::mpsc;
 /// The Rust node's status targets.
 pub const STATUS_TARGET: &str = "/native/admin/rs/status";
 pub const STATE_CHECKSUM_TARGET: &str = "/native/admin/rs/state-checksum";
+/// How many sockets the node has (the socket set, WebSockets, outgoing
+/// requests): what a test looks at to see that nothing leaks.
+pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
 
 struct LoopExecutor {
     jobs: mpsc::UnboundedSender<Job>,
@@ -62,6 +66,12 @@ pub struct Http {
     server: Option<Server>,
     /// The status report as the loop last wrote it, for the status target.
     status: Rc<RefCell<String>>,
+    /// What the peer connections of the services tell the peer manager
+    /// (`crate::peer_manager`): the `socketP2P` callback fills it.
+    pub p2p_events: crate::peer_manager::Events,
+    /// The loan of the chain's node that the native endpoints (`push_boot`)
+    /// reach it through: whoever runs a job lends the node around it.
+    pub loan: crate::producer::NodeLoan,
 }
 
 fn log(level: Level, message: &str) {
@@ -89,13 +99,23 @@ impl Http {
         options: &Options,
         startup: &Startup,
         settings: &Settings,
+        hooks: &crate::producer::HttpHooks,
     ) -> Result<Http, String> {
         let packages = settings.packages.clone().ok_or("no package directory")?;
         let status = Rc::new(RefCell::new(String::from("{}")));
         let mut http = HttpConfig::new(options.http_timeout.0, system.shared_database.is_slow())
             .with_native_defaults();
         // T23: push_boot and the key endpoints of a node that produces.
-        crate::producer::install_native_endpoints(&mut http);
+        crate::producer::install_native_endpoints(&mut http, hooks);
+        // C++ `node.chain().onChangeNextTransaction(...)`: r-transact has
+        // transactions for the producer. With `socket_p2p` below this is
+        // the node's part of the database callbacks; `psinode-http` adds
+        // its own (the run queue, the host configuration, shutdown,
+        // `socketOpen`) and installs the set, once (`HttpNode::new`).
+        http.next_transaction = Some({
+            let flag = hooks.transactions_available.clone();
+            Box::new(move || flag.set(true))
+        });
         http.extra_get.push((STATUS_TARGET, {
             let status = status.clone();
             Box::new(move |_| status.borrow().clone().into_bytes())
@@ -114,15 +134,22 @@ impl Http {
                 .into_bytes()
             })
         }));
-        // The document the services read, without the peers: x-admin
-        // gives the peers it finds there to x-peers, which would open the
-        // connections with `socketOpen` (not ported; the node's own
-        // connector has them, `settings.peers`).
-        let mut document = startup.config.clone();
-        document.service = psinode_options::options::AdminOptions::without_peers(&document.service);
+        http.extra_get.push((SOCKETS_TARGET, {
+            Box::new(move |node: &HttpNode| {
+                let (sockets, websockets, clients) = node.socket_counts();
+                format!("{{\"sockets\":{sockets},\"webSockets\":{websockets},\"clients\":{clients}}}").into_bytes()
+            })
+        }));
+        // C++ `node.chain().onSocketP2P(...)` (`main.cpp:2358`): a
+        // WebSocket x-peers made a peer connection goes to the peer
+        // manager.
+        let p2p_events = crate::peer_manager::Events::new();
+        http.socket_p2p = Some(p2p_events.socket_p2p());
+        // The document the services read, as the C++ node writes it: with
+        // the peers, which x-admin gives to x-peers, which dials them.
         let host_config = psibase::HostConfigRow {
             hostVersion: psinode_options::config::host_version(),
-            config: document.to_json_text(),
+            config: startup.config.to_json_text(),
         };
         let node = psinode_http::prepare(
             system,
@@ -142,6 +169,8 @@ impl Http {
             jobs,
             server: None,
             status,
+            p2p_events,
+            loan: hooks.loan.clone(),
         })
     }
 
@@ -160,8 +189,10 @@ impl Http {
         self.jobs.recv().await
     }
 
-    pub fn run(&self, job: Job) {
-        job(&self.node);
+    /// Runs a job of the I/O side with the chain's node lent to the native
+    /// endpoints (`producer::NodeLoan`).
+    pub fn run(&self, chain: &mut crate::node::Node, job: Job) {
+        self.loan.lend(chain, || job(&self.node));
     }
 
     /// See `psinode_http::node::Node::turn`.
@@ -178,22 +209,41 @@ impl Http {
         self.node.shutdown.borrow().is_some()
     }
 
+    /// The node is stopping: from here on a service cannot open a
+    /// connection (x-peers dials a peer again when its connection closes;
+    /// the connections are about to be closed). Before the peers are
+    /// disconnected.
+    pub fn closing(&self) {
+        self.node.closing.set(true);
+    }
+
     /// No new connections; requests that are being answered get the jobs
-    /// the loop still runs for `limit`; then the connections are closed and
-    /// the sockets of the services end.
-    pub async fn stop(&mut self, limit: std::time::Duration) {
+    /// the loop still runs for `limit`, and WebSockets (the peers') the
+    /// time to finish their close handshake; then the connections are
+    /// closed and the sockets of the services end.
+    pub async fn stop(&mut self, chain: &mut crate::node::Node, limit: std::time::Duration) {
+        self.closing();
         if let Some(server) = &self.server {
             server.close_listeners();
         }
         // A request that is being answered may still need jobs (its
-        // reply, its close): run them until none comes for a moment.
+        // reply, its close): run them until none comes for a moment and
+        // every connection has ended.
         let deadline = tokio::time::Instant::now() + limit;
         loop {
             self.node.turn();
             let quiet = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
             match tokio::time::timeout_at(quiet.min(deadline), self.jobs.recv()).await {
-                Ok(Some(job)) => job(&self.node),
-                _ => break,
+                Ok(Some(job)) => self.run(chain, job),
+                _ => {
+                    let open = self
+                        .server
+                        .as_ref()
+                        .map_or(0, |server| server.stats.open.load(std::sync::atomic::Ordering::Relaxed));
+                    if open == 0 || tokio::time::Instant::now() >= deadline {
+                        break;
+                    }
+                }
             }
         }
         if let Some(mut server) = self.server.take() {
