@@ -122,6 +122,23 @@ await step(`${A}: an account made in the browser with a passkey`, async () => {
     await page.waitForTimeout(1500);
 });
 
+const frameList = (p = page) => p.evaluate(() => [...document.querySelectorAll("iframe")].map((f) => `${f.id} ${new URL(f.src).pathname}`));
+// The legacy supervisor's own bundle (its startup, its plugin loader).
+const legacyBundleRequests = () => requests.filter((u) => /\/assets\/(main|supervisor|legacy-start)-/.test(u));
+
+await step("a page that only uses clientPlugin() gets the HOST-ONLY frame: live as the user with none of the legacy supervisor loaded (the token is read directly from the key store's record)", async () => {
+    requests.length = 0;
+    await harness("tokens2");
+    const state = await page.evaluate(() => window.live());
+    expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
+    const frames = await frameList();
+    expect(frames.length === 1 && frames[0] === "iframe-client-host /host.html", `the frames are ${JSON.stringify(frames)}`);
+    expect(legacyBundleRequests().length === 0, `the legacy supervisor was loaded: ${legacyBundleRequests().join(" ")}`);
+    expect(legacyPluginRequests().length === 0, `legacy plugin files were fetched: ${legacyPluginRequests().slice(0, 3).join(" ")}`);
+    expect(!log.some((l) => /read the legacy way/.test(l)), `the direct reader had no answer: ${log.find((l) => /read the legacy way/.test(l))}`);
+    return `${requests.length} requests by the page and its frame, 0 of the legacy supervisor's`;
+});
+
 await step("a page of tokens2 reaches its client plugin: the state is live, as the user", async () => {
     await harness("tokens2");
     const state = await page.evaluate(() => window.live());
@@ -171,6 +188,18 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
     expect(psi?.amount === "98.5000", `PSI is ${psi?.amount}`);
+});
+
+await step("that first transaction, and only it, loaded the legacy path into the host-only frame (the key store signs)", async () => {
+    expect(legacyBundleRequests().some((u) => /legacy-start-/.test(u)), "the legacy supervisor was not loaded, yet a transaction was signed");
+    const files = requests.filter((u) => new URL(u).host.startsWith("supervisor.") || /\.wasm/.test(u)).length;
+    const before = requests.length;
+    // One the chain refuses: it is signed and sent all the same, and nothing changes.
+    const second = await page.evaluate(() => window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false }));
+    expect(!second.ok, "a send of more than the balance was applied");
+    const after = requests.slice(before).filter((u) => /\/assets\/|\.wasm/.test(u));
+    expect(after.length === 0, `a later transaction fetched files again: ${after.slice(0, 3).join(" ")}`);
+    return `${files} supervisor and plugin files so far; the next transaction fetched none`;
 });
 
 await step("a send the chain refuses rejects with the reason, and nothing changes", async () => {
@@ -292,6 +321,40 @@ await step("an app with no client plugin: the state says so and a call is `unava
         return a.ok ? "ok" : `${a.error.source}/${a.error.code}`;
     });
     expect(r === "host/unavailable", `the call gave ${r}`);
+});
+
+await step("a supervisor with no host-only frame (host.html is not there): the page uses the legacy frame and is answered", async () => {
+    const url = `https://supervisor.${root}/host.html`;
+    await context.route(url, (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "not found" }));
+    try {
+        await harness("tokens2");
+        const state = await page.evaluate(() => window.live());
+        expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
+        const frames = await frameList();
+        expect(frames.length === 1 && frames[0] === "iframe-supervisor /", `the frames are ${JSON.stringify(frames)}`);
+        const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
+        expect(got.edges.length > 0, "no balances");
+    } finally {
+        await context.unroute(url);
+    }
+});
+
+await step("a host-only frame that speaks other messages: the same, at once", async () => {
+    const url = `https://supervisor.${root}/host.html`;
+    await context.route(url, (route) =>
+        route.fulfill({ status: 200, contentType: "text/html", body: '<!doctype html><script>parent.postMessage({ type: "CLIENT_HOST_READY", protocol: 99 }, "*")</script>' }),
+    );
+    try {
+        const began = Date.now();
+        await harness("tokens2");
+        const state = await page.evaluate(() => window.live());
+        expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
+        const frames = await frameList();
+        expect(frames.length === 1 && frames[0] === "iframe-supervisor /", `the frames are ${JSON.stringify(frames)}`);
+        return `live in ${Date.now() - began} ms`;
+    } finally {
+        await context.unroute(url);
+    }
 });
 
 await step("the wallet's own page (the legacy path) still shows the balance", async () => {

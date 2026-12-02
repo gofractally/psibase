@@ -5,6 +5,10 @@
 //!
 //! Storage keys are HMAC-SHA256 of the plaintext host:db key, encoded as
 //! lowercase hex (64 characters).
+//!
+//! A SECOND READER of this format exists: packages/user/Supervisor/ui/src/host/token-reader.ts
+//! (read-only, WebCrypto). The info strings, the absent salt and the name's
+//! encoding are mirrored there as named constants; change both or neither.
 
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};

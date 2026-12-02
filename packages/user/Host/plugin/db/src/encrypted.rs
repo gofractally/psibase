@@ -40,6 +40,9 @@ impl EncryptedStore {
         hmac_storage_key(&self.keys.hmac_key, plaintext_key)
     }
 
+    // A stored value is nonce || ciphertext || tag under the AES key, with the stored
+    // key's hex text as associated data. Mirrored (reading only) by
+    // packages/user/Supervisor/ui/src/host/token-reader.ts: change both or neither.
     pub(crate) fn get(&self, duration: u8, plaintext_key: &str) -> Option<Vec<u8>> {
         let storage_key = self.storage_key(plaintext_key);
         let stored = HostDb::get(duration, &storage_key)?;

@@ -27,6 +27,9 @@ const DB: Database = Database {
     duration: StorageDuration::Persistent,
 };
 
+// The bucket's name, its key (the app) and its value (`psio::to_pssz` of the token's
+// String: its UTF-8 bytes) are mirrored by the read-only reader in
+// packages/user/Supervisor/ui/src/host/token-reader.ts: change both or neither.
 fn bucket_id(user: &str) -> String {
     format!("query_tokens-{}", user)
 }
