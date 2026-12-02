@@ -232,10 +232,158 @@ transpiling in a browser. The typed interface is the psio schema.
   survives a navigation. Shared workers are recent on Chrome for Android (2026), and whether
   one worker is shared across a network's app subdomains must be tested per browser.
 - **Signing in to `clpsi` with an account made by passkey in a browser** is a hand-off as
-  `gh auth login` does: the terminal shows a code and opens the sign-in page; the page seals
-  the account's active key to a one-time key and delivers it to a port on `127.0.0.1` (which
-  is what stops a remote attacker who sends a victim the link and the code). Not built; a key
-  file can be imported meanwhile.
+  `gh auth login` does: the terminal shows a link and a code; the sign-in page seals the
+  account's active key to a one-time key and delivers it to a port on `127.0.0.1`. The next
+  section is its specification. The terminal's half is built; the page is not.
+
+## Signing in to the terminal client through the browser
+
+Accounts are made on the web with passkeys; a terminal gets the account's active key from the
+browser where the account is. This section is the contract between `clpsi` (built:
+`rust/clpsi/src/handoff.rs`, `signin.rs`) and the supervisor's page `cli-login.html` (to be
+built by the sign-in pages' owners). The screen is the host's own: no app's view draws it.
+
+**What the terminal does.** It makes a one-time P-256 key pair and a 16-byte nonce, listens on
+`127.0.0.1` (never `localhost`, never `::1`, never another address) on a port from 1024 to
+65535, and shows:
+
+```
+https://supervisor.<root>/cli-login.html#v=1&k=<K>&p=<port>&n=<N>
+```
+
+- `k`: the one-time public key, the uncompressed SEC1 point (65 bytes, `04 || X || Y`),
+  base64url without padding. `n`: the nonce, base64url without padding. `p`: the port, decimal.
+- Everything is in the FRAGMENT: it reaches no server and no log. `cli-login.html` is a real
+  file, not a route (a site answers an unknown route with its index page).
+- It tries to open the link with the system's opener (`open`, `xdg-open`); `--no-browser`
+  only shows it. BEFORE the link the screen says: *if your browser cannot reach this terminal,
+  the page will offer a text to paste; paste it HERE, in this terminal, and nowhere else: not
+  in a chat, not in a form, not to a person.* Then: *Your browser will sign this terminal in.
+  If it asks for a code, type: XXXX-XXXX*, and a countdown (5 minutes). Esc cancels.
+
+**The code** is a checksum of what the link carries, always shown:
+
+```
+code = the first 40 bits of SHA-256( "psibase cli-login v1" || K (65 bytes) || N (16 bytes) || port (2 bytes, big-endian) )
+       as 8 characters of the alphabet 23456789ABCDEFGHJKLMNPQRSTUVWXYZ (5 bits each, most
+       significant first), shown in two groups of four: XXXX-XXXX
+```
+
+The alphabet has no `0`, `1`, `I` or `O`; the page takes it in either case, with or without
+the hyphen. The terminal never needs the code back.
+
+**What the page does.** Nothing the user reads comes from the address: the fragment supplies
+only the key, the port and the nonce.
+
+1. The user TYPES the account's name. The page checks that this browser holds a passkey for
+   it, says which network this is and, plainly, *a program on this computer will be able to
+   act as `<account>` until you replace the key*, and has the user approve with the passkey.
+   (Two kinds of account cannot be handed off, and the page says so: one signed in to this
+   browser from an imported key file, and one whose passkey does not hold its owner key.)
+2. It derives the account's active key (secp256k1 for a passkey account) and seals the record
+   below to `K`.
+3. It delivers by a form POST in a NEW TAB (a top-level navigation: the one thing every
+   browser lets through from an https page to loopback) to exactly
+   `http://127.0.0.1:<port>/cli-login`, port a number from 1024 to 65535, the address built by
+   the page itself: `Content-Type: application/x-www-form-urlencoded`, fields `b` (the sealed
+   record, base64url without padding) and `n` (the nonce as it was in the link). Never a GET:
+   a query string stays in the browser's history. No code is needed for this.
+4. The original page stays and says *look at your terminal; if it is not signed in, enter the
+   code it shows*. Only there, after the user typed the code and it matched the checksum of
+   the page's own fragment (a typo, or a link whose key, nonce or port was altered: "bad
+   code"), does the page show **the text to paste** (the same `b`), with the warning: *this
+   text lets whoever has it act as `<account>` until its key is replaced; paste it only into
+   the terminal that showed you the code; anybody who asks you to send it to them is trying
+   to take the account.* It is never shown up front.
+
+**The record** is JSON, UTF-8, these members:
+
+```json
+{"v":1,"chain":"<the network's chain id, hex>","account":"alice","keyType":"secp256k1","privateKey":"<WIF, or a PKCS #8 PEM document>","expires":<seconds since 1970>}
+```
+
+`expires` should be a few minutes ahead. **The sealing** is HPKE (RFC 9180) in base mode with
+DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM (`kem_id` 0x0010, `kdf_id` 0x0001,
+`aead_id` 0x0002), all of it in WebCrypto: `info = "psibase cli-login v1" || N` (the 16
+bytes), no associated data, one message. What is sent is `enc || ciphertext || tag`: the
+page's ephemeral public key (65 bytes, uncompressed), then the AES-GCM output with its 16-byte
+tag. A record sealed for another sign-in (another nonce) or another terminal does not open.
+
+**What the terminal's listener answers.** `POST /cli-login` with the form, and nothing else:
+any other method or path (a GET, a favicon) gets 404 and does not count. No CORS headers, no
+preflight: nothing fetches it. Every answer is a small complete HTML page with no script and no
+outside resource, `Cache-Control: no-store`:
+
+- a POST whose `n` is not this sign-in's nonce: 403, "This did not sign the terminal in. Look
+  at the terminal…"; the terminal goes on waiting;
+- the first POST with the right nonce is THE delivery. The terminal opens it, checks the
+  version, the expiry, that `chain` is the network it is connected to, puts the key in its
+  vault (under a passphrase of the terminal's own, asked before the link is shown) and asks
+  the node for a sign-in signed with it, which is the check that the key is that account's.
+  Then the tab is answered: "The terminal is signed in as `<account>` on `<network>`. You can
+  close this tab." (both from the record it unsealed, never from the request), or the same
+  "did not sign the terminal in" page; the terminal says why in words (expired; another
+  network; not that account's key; not made for this sign-in);
+- after that delivery nobody listens: a second POST is refused by the system.
+
+**The paste** is a fallback, never offered up front: the waiting screen offers it after a
+short while (20 s) or when the wait ran out or the terminal could not listen, on a screen of
+its own that names the code and says what the text is (*this account's signing key, sealed
+for this terminal; paste it only here; anybody who asks you to send it to them is trying to
+take the account*). It is the same record with the same checks. Whichever comes first, the
+POST or the paste, is the one; the other then reaches nobody.
+
+**Afterwards.** The one-time key is gone with the screen. Taking the terminal's access back is
+replacing the account's active key in the browser; the terminal then says "this account's key
+was replaced; sign in again".
+
+**Test vector** (`rust/clpsi/tests/cli-login-vector.txt`; made by the Python stand-in, and
+clpsi's Rust must produce the same bytes: a test holds it to that):
+
+```
+recipient (one-time) private key  1111111111111111111111111111111111111111111111111111111111111111
+k    BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q
+n    AAECAwQFBgcICQoLDA0ODw          (nonce 000102030405060708090a0b0c0d0e0f)
+port 49152
+code TGW9-U6SL
+info 7073696261736520636c692d6c6f67696e207631000102030405060708090a0b0c0d0e0f
+ephemeral private key             2222222222222222222222222222222222222222222222222222222222222222
+plaintext {"v":1,"chain":"c0ffee","account":"alice","keyType":"secp256k1","privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000}
+b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoUOFl94VW
+     Q9jXgP69o6-cHgXvQMs8VXkgtv6lBWqJpXdZgBO90u8ihuPGUJf9KpZ2h0eC2Xqso-HQ2szxomiHPF33wJZp1o8Xe8FwxL8u
+     goso3lQyyu2MEq74V7T_wwFtRlA2Z-cSDTyL9-RuY6PMNT5D0RvK4k-yEJHaRaU8LHwB2rnk2R7U-6He4Wq3t9JxeP_axbZI
+     IfN8455I_-TtIEGYXJ4xB6xH9h      (one line; the ephemeral key is random in use)
+```
+
+**Tools for the page's tests.**
+
+- `rust/clpsi/tests/cli_login_page.py`: the page's part with Python's standard library only
+  (P-256, HKDF, AES-GCM, the code, the POST): a reference to compare JavaScript against, and
+  the stand-in `wallet_test.py` uses.
+- `CLPSI_TEST_SIGN_IN=1 clpsi sign-in --test-key <file> --port <n> [--nonce <N>] [--chain <id>]
+  [--root <host>] --json`: the REAL listener and unsealing with a GIVEN one-time key (a PKCS #8
+  PEM file or 64 hex digits) and port. It prints one JSON line with the link and the code,
+  then one with the record that arrived (`chain`, `account`, `keyType`, `publicKey` of the
+  private key, `expires`) or why it was refused; it answers the tab as the real one does. It
+  touches no vault and no node, and refuses to run without the environment variable.
+
+**What this does and does not defend against.**
+
+- *Somebody remote sends a user the link and the code.* The delivery goes to the USER's own
+  `127.0.0.1`, where the attacker does not listen: he gets nothing. That is what the loopback
+  is for.
+- *The code* catches a typo and a link whose key, nonce or port was altered on the way, and
+  makes the user pair this tab with this terminal on purpose. It is NOT a secret: anyone who
+  has the link can compute it.
+- *The paste.* Somebody who starts a sign-in himself and talks a user into typing his code
+  and sending him the text has the account's key. Nothing cryptographic stops that; the
+  wording on both sides is the defence, which is why the text is shown only after the
+  loopback failed, only after the account's name and the code were typed, and with the
+  warning; and why the terminal says where a text goes before it shows any link.
+- *A program already running as the user on the same machine* can read the terminal's files
+  and memory, or listen first: it is not stopped, here or by any sign-in.
+- *A record replayed or meant for elsewhere:* the nonce is in the sealing's `info`, the chain
+  id and the expiry are in the record, and the node decides whether the key is the account's.
 
 ## While legacy plugins exist
 
@@ -296,9 +444,16 @@ tests):
   back to it, Enter on a card opens the app; the head block ticks with nobody signed in. The
   host's sign-in screen (`rust/clpsi/src/signin.rs`): an account whose key is in the vault
   (the passphrase asked by the host), or an account name and a key file; a key that is not
-  the account's, or an account that does not exist, is said in words. NOT built: signing in
-  through the browser (the first entry of the screen, which says so) and creating an account
-  from the terminal (the landing page says so). Where a chain's `www` has no client plugin
+  the account's, or an account that does not exist, is said in words. Signing in through the browser, the terminal's
+  half (the first entry of that screen; "Signing in to the terminal client through the
+  browser" above is its specification): the one-time key, the link and the checksum code,
+  the listener on 127.0.0.1 for the page's form POST, the paste as a fallback only, the
+  checks, the key into the vault, "this account's key was replaced; sign in again" when the
+  node no longer takes the terminal's key; with a stand-in for the page
+  (`rust/clpsi/tests/cli_login_page.py`) and a test mode of the real listener for the page's
+  own tests (`clpsi sign-in --test-key`). NOT built: the page itself
+  (`supervisor`'s `cli-login.html`, its owners'), and creating an account from the terminal:
+  accounts are made in the browser with a passkey, and the landing page says so. Where a chain's `www` has no client plugin
   and terminal view yet, clpsi shows its own list of apps as before.
 - A caller's wait while a presentation is open: held, as said under "Asking the user".
 - A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited

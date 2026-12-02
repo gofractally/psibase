@@ -1174,7 +1174,7 @@ def c9_landing(alice, bob):
         env = alice.env
         alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
         try:
-            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:not_built_yet Down Enter '
+            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:nothing_the_browser_knows Esc Down Enter '
                     'until:The_passphrase_of_the_key dump text:wrong Enter until:Try_again text:%s Enter' % PASSPHRASE.replace(' ', '_'))
             result = alice.clpsi('open', '--headless', '--size', '110x30', '--keys', keys, ok=False)
         finally:
@@ -1239,6 +1239,13 @@ def c9_landing(alice, bob):
     finally:
         alice.dev = dev
         alice.clpsi('login', 'alice')
+
+
+def c10_browser_sign_in(alice):
+    """Signing in through the browser: sign_in_phase.py, with cli_login_page.py as the page."""
+    sys.path.insert(0, HERE)
+    import sign_in_phase
+    sign_in_phase.c10_browser_sign_in(sys.modules[__name__], alice)
 
 
 def served(alice):
@@ -1310,6 +1317,9 @@ def main():
         if phase == 'c9':
             c9_landing(alice, bob)
             return
+        if phase == 'c10':
+            c10_browser_sign_in(alice)
+            return
         if phase == 'c8':
             c8_module_changed(alice)
             return
@@ -1355,6 +1365,7 @@ def main():
         c7_refused(alice)
         c8_module_changed(alice)
         c9_landing(alice, bob)
+        c10_browser_sign_in(alice)
         served(alice)
         if '--tcp' in sys.argv:
             tcp('carol')
