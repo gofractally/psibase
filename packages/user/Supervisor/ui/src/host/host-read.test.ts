@@ -161,7 +161,7 @@ describe("the session's floor: nothing is read below the block of its own last a
             expect(method === "query" ? got.value : got.value.body, method).toBe(toHex(text("after")));
         }
     });
-    it("a receipt that names no block but says where to read from (the reply did not come at application): no block in the receipt, and reads are not below that block", async () => {
+    it("a receipt that names no block but says where to read from (the node named none: the reply's stamp): no block in the receipt, and reads are not below that block", async () => {
         const h = made([{ body: text("before"), block: 59, id: ID }, { body: text("after"), block: 60, id: ID }], { id: "", block: 0, floor: 60 });
         expect((await h.answerTo(send(h))).value).toEqual({ id: "", block: null });
         const got = await h.answerTo(h.call("read", { request }));

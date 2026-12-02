@@ -564,30 +564,24 @@ export class Supervisor implements AppInterface {
     // The client plugin's transaction being signed, if one is: what the check
     // allowed, and how many transactions have left for it (one may).
     // `seen`: pushes that reached the door; `passed`: those let through.
-    // `applied`: the push was sent asking for the reply at APPLICATION (`wait_for=applied`).
     // `block`: the block the node said the pushed transaction is in (0: it did not say).
     // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
-    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number; applied: boolean; block: number; floor: number } | undefined;
+    private hostTx: { same(packedSigned: Uint8Array): boolean; seen: number; passed: number; block: number; floor: number } | undefined;
 
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
     // signed, the block its push was applied in, which the plugin that
     // submitted is told (`Applied.block`) and below which the host then
-    // reads nothing. THREE CASES, and which one it is depends on what the
-    // push asked the node to wait for (`checkOutgoing` asks for
-    // application):
+    // reads nothing. The block is the NODE'S OWN WORD or it is not said:
     //   - `Psibase-In-Block` is there: that block. (The node names it on
     //     the reply it sends from inside the applied transaction's
-    //     callback, which is the reply to `wait_for=applied`.)
-    //   - it is absent and the push asked for application: an older node;
-    //     the reply's `Psibase-Block` + 1 (that reply is sent from inside
-    //     the block the transaction executes in; its stamp is that block's
-    //     parent). The rule of rust/clpsi/src/node.rs.
-    //   - it is absent and the push did NOT ask for application (it cannot
-    //     happen for a host transaction; if it does): the reply came later,
-    //     at a head at or after the block of the transaction, so "+ 1"
-    //     would be wrong. NO block is named, and the floor is the reply's
-    //     stamp: the write is in the state as of that block.
+    //     callback, which is the reply to `wait_for=applied`, which
+    //     `checkOutgoing` asks for.)
+    //   - it is absent: NO block is named (a block is never guessed: not
+    //     "the reply's stamp + 1", which holds only for a reply sent from
+    //     inside the transaction's block and is wrong for any other), and
+    //     the session's floor is the reply's stamp: the write is in the
+    //     state as of that block.
     // Like `checkOutgoing`, with no host
     // transaction open this is one comparison and a return, and must stay
     // so: it is on the path of every legacy plugin's request.
@@ -603,16 +597,14 @@ export class Supervisor implements AppInterface {
             };
             const inBlock = header("psibase-in-block");
             const stamp = header("psibase-block");
-            guard.block = inBlock || (guard.applied && stamp ? stamp + 1 : 0);
-            guard.floor = guard.block || stamp;
+            guard.block = inBlock;
+            guard.floor = inBlock || stamp;
             // (Said once per transaction, for whoever looks: which of the node's words it was.)
             const source = inBlock
                 ? "Psibase-In-Block"
-                : !stamp
-                  ? "no header of the reply was readable"
-                  : guard.applied
-                    ? "the reply's Psibase-Block + 1: this node names no block on the reply at application"
-                    : "none: the push did not wait for application; the session reads from the reply's Psibase-Block";
+                : stamp
+                  ? "none: the node named no block; the session reads from the reply's Psibase-Block"
+                  : "no header of the reply was readable";
             console.debug(`client host: the pushed transaction's block is ${guard.block || "not said"} (${source})`);
         } catch {
             // What cannot be read is not said: the transaction's outcome does not depend on it.
@@ -686,7 +678,6 @@ export class Supervisor implements AppInterface {
             throw new Error(`host: a client plugin's transaction waits for application, and the push asks to wait for \`${asked}\``);
         address.searchParams.set("wait_for", "applied");
         req.uri = address.toString();
-        guard.applied = true;
         guard.passed++;
     }
 
@@ -791,7 +782,6 @@ export class Supervisor implements AppInterface {
                     const guard = (this.hostTx = {
                         seen: 0,
                         passed: 0,
-                        applied: false,
                         block: 0,
                         floor: 0,
                         same: (signed) => {

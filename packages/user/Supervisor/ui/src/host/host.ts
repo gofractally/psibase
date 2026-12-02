@@ -68,18 +68,17 @@ export type Channel = { app: string; send(payload: Payload): void };
 export type Stamped = { body: Uint8Array; block: number; id?: string };
 /**
  * What became of a transaction that was applied: its id (the key store does
- * not say it: "") and the block it is IN (0: the node did not say):
- * `Psibase-In-Block` of the push's reply, else that reply's stamp + 1 (the
- * reply is sent from inside the block the transaction executes in, whose
- * parent is the head the reply is stamped with): as rust/clpsi/src/node.rs.
+ * not say it: "") and the block it is IN, which is the node's own word
+ * (`Psibase-In-Block` of the push's reply, which waits for application) or
+ * is not said (0): a block is never guessed.
  */
 export type Submitted = {
     id: string;
     block?: number;
     /**
      * The block the session reads from afterwards: `block`, or, where the
-     * node named none (a reply that did not come at application), the
-     * reply's stamp: the write is in the state as of that block.
+     * node named none, the reply's stamp: the write is in the state as of
+     * that block.
      */
     floor?: number;
 };

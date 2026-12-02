@@ -82,7 +82,6 @@ const supervisorWith = (user: string | null, failAt = -1, finish?: (added: Added
         pushed.push(body);
         node.sentTo.push(request.uri);
         node.sentBody = request.body.val;
-        node.beforeAnswer?.(supervisor);
         // The node's answer, as plugin/plugin-host.ts hands it on.
         supervisor.pushAnswered(request, { status: node.status, headers: node.headers, body: null });
     };
@@ -133,7 +132,6 @@ const node = {
     /** The addresses the requests left for, as the door left them. */
     sentTo: [] as string[],
     sentBody: undefined as unknown,
-    beforeAnswer: undefined as ((supervisor: InstanceType<typeof Supervisor>) => void) | undefined,
 };
 
 const action = (service: string, method = "transfer") => ({ service, method, data: new Uint8Array([1, 2, 3]) });
@@ -173,7 +171,6 @@ describe("Supervisor.hostSubmit", () => {
         node.headers = [];
         node.uri = PUSH;
         node.sentTo = [];
-        node.beforeAnswer = undefined;
         vi.clearAllMocks();
         vouches.rows.clear();
         sealed.users = {};
@@ -464,15 +461,12 @@ describe("Supervisor.hostSubmit", () => {
         expect(legacy.uri).toBe(PUSH);
     });
 
-    it("THE BLOCK the transaction is in: `Psibase-In-Block` of the push's answer; absent on a reply at application (an older node), that answer's stamp + 1; else nothing", async () => {
+    it("THE BLOCK the transaction is in is the node's own word, `Psibase-In-Block` of the push's answer, or it is not said: it is never guessed from the reply's stamp", async () => {
         const sent = async () => supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
         node.headers = [{ key: "Psibase-In-Block", value: "61" }, { key: "psibase-block", value: "55" }];
         expect(await sent()).toEqual({ block: 61, floor: 61 });
-        // A node that names no block on the reply at application: that reply is sent from inside the block whose parent it is stamped with.
-        node.headers = [{ key: "psibase-block", value: "60" }, { key: "Psibase-Block-Id", value: "ab".repeat(32) }];
-        expect(await sent()).toEqual({ block: 61, floor: 61 });
-        node.headers = [];
-        expect(await sent()).toEqual({ block: 0, floor: 0 });
+        node.headers = [{ key: "psibase-in-block", value: "58" }, { key: "psibase-block", value: "60" }];
+        expect(await sent()).toEqual({ block: 58, floor: 58 });
         // What is not a block's number is not one.
         for (const value of ["", "abc", "-1", "1.5", "0", "99999999999"]) {
             node.headers = [{ key: "psibase-in-block", value }];
@@ -484,14 +478,11 @@ describe("Supervisor.hostSubmit", () => {
         expect(() => supervisor.pushAnswered(untouchable as never, untouchable as never)).not.toThrow();
     });
 
-    it("A REPLY THAT DID NOT COME AT APPLICATION names no block: stamp + 1 would be wrong there (the reply is of a later head); the session reads from the reply's stamp", async () => {
-        // It cannot happen for a host transaction (the push always asks for application); if it does:
-        node.beforeAnswer = (supervisor) => ((supervisor as unknown as { hostTx: { applied: boolean } }).hostTx.applied = false);
-        node.headers = [{ key: "psibase-block", value: "60" }];
+    it("A REPLY THAT NAMES NO BLOCK: the receipt names none (not the reply's stamp + 1), and the session reads from the reply's stamp; no header at all, from nowhere", async () => {
+        node.headers = [{ key: "psibase-block", value: "60" }, { key: "Psibase-Block-Id", value: "ab".repeat(32) }];
         expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).toEqual({ block: 0, floor: 60 });
-        // Where the node does name the block, it is the block, whatever was waited for.
-        node.headers = [{ key: "psibase-in-block", value: "58" }, { key: "psibase-block", value: "60" }];
-        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).toEqual({ block: 58, floor: 58 });
+        node.headers = [];
+        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).toEqual({ block: 0, floor: 0 });
     });
 
     it("refuses when the app is entered as another account, or as nobody", async () => {
