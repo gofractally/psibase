@@ -5,6 +5,7 @@ import {
     QualifiedFunctionCallArgs,
     buildMessageSupervisorInitialized,
     buildMessageSupervisorStartupFailed,
+    SUPERVISOR_PING,
     isFunctionCallRequest,
     isGetJsonRequest,
     isPreLoadPluginsRequest,
@@ -93,19 +94,33 @@ registerOwnEvents(
 registerLiveApps(callHandlers, (origin, app, run) =>
     supervisor.asPage(origin, app, run),
 );
+// How startup went, for a page that asks afterwards (SUPERVISOR_PING): a
+// page may start this frame from its HTML, before the shared library is
+// there to hear the one announcement below.
+let started: "pending" | "ready" | { failed: string } = "pending";
+const announce = () => {
+    if (started === "pending") return;
+    window.parent.postMessage(
+        started === "ready"
+            ? buildMessageSupervisorInitialized()
+            : buildMessageSupervisorStartupFailed(started.failed),
+        "*",
+    );
+};
+window.addEventListener("message", (message) => {
+    if (message.source === window.parent && message.data?.type === SUPERVISOR_PING) announce();
+});
+
 async function startup(): Promise<void> {
     try {
         await loadClientKey(createDeviceStorage());
         registerCallHandlers(callHandlers, (msg) => shouldHandleMessage(msg));
-        window.parent.postMessage(buildMessageSupervisorInitialized(), "*");
+        started = "ready";
     } catch (err) {
         console.error("Supervisor startup failed:", err);
-        const message = err instanceof Error ? err.message : String(err);
-        window.parent.postMessage(
-            buildMessageSupervisorStartupFailed(message),
-            "*",
-        );
+        started = { failed: err instanceof Error ? err.message : String(err) };
     }
+    announce();
 }
 
 void startup();

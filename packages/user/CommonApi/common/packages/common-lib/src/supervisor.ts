@@ -30,6 +30,7 @@ import {
     LIVE_APPS_NOT_GRANTED,
     buildLiveAppsRequest,
     isLiveAppsMessage,
+    SUPERVISOR_PING,
 } from "./messaging";
 import { assertTruthy } from "./utils";
 import { handlePluginUserPrompt } from "./prompts";
@@ -73,6 +74,14 @@ const setupSupervisorIFrame = (src: string) => {
     }
 };
 
+const sameOrigin = (a: string, b: string) => {
+    try {
+        return new URL(a).origin === new URL(b).origin;
+    } catch {
+        return false;
+    }
+};
+
 const my = new URL(window.location.href);
 const myOrigin = `${my.protocol}//${my.hostname}${my.port ? ":" + my.port : ""}`;
 
@@ -112,6 +121,25 @@ export class Supervisor {
             return;
         }
         this.iframeCreated = true;
+        // A page may have started the frame itself, in its HTML, so that it
+        // loads beside the page's scripts. It is taken over as it is. It
+        // may have said it was ready before anything here listened, so it
+        // is asked (and asked again when it loads, if it had not yet).
+        const existing = document.getElementById(SupervisorIFrameId);
+        if (existing instanceof HTMLIFrameElement && sameOrigin(existing.src, this.supervisorSrc)) {
+            const ask = () => {
+                try {
+                    existing.contentWindow?.postMessage({ type: SUPERVISOR_PING }, this.supervisorSrc);
+                } catch {
+                    // Not loaded yet: it says when it is.
+                }
+            };
+            existing.addEventListener("load", ask);
+            ask();
+            return;
+        }
+        // One that is something else's is not used.
+        existing?.remove();
         setupSupervisorIFrame(this.supervisorSrc);
     }
 

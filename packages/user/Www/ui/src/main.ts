@@ -139,10 +139,10 @@ const connect = () => void home().then((page) => page.connect());
 
 // What the script in index.html showed is a guess from the last visit. The
 // home page's own drawing is started on that guess, so it is not held up
-// by the question. The supervisor is not: its frame sends a visitor to
-// sign in, so it is made only once the node has said someone is signed in
-// (the answer was asked for before this file was, and is here by now or
-// nearly). The answer corrects the view either way.
+// by the question. The supervisor's frame is started on the guess too
+// (index.html), but nothing is asked of it until the node has said
+// someone is signed in: asked without a session it sends the visitor to
+// sign in. The answer corrects the view either way.
 const guessedHome = document.documentElement.dataset.view === "home";
 if (guessedHome) void home();
 
@@ -166,6 +166,8 @@ void signedInAs().then((account) => {
         // started, has drawn itself and listens; a fresh load of the
         // landing page has none of it.
         show("landing");
+        // The supervisor's frame was started on the guess (index.html).
+        document.getElementById("iframe-supervisor")?.remove();
         if (homePage) location.reload();
         else enterIfSignedIn();
     }

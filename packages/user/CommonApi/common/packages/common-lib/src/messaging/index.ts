@@ -45,6 +45,7 @@ export {
 export {
     isSupervisorInitialized,
     buildMessageSupervisorInitialized,
+    SUPERVISOR_PING,
 } from "./supervisor-initialized";
 
 export {

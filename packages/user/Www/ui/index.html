@@ -33,10 +33,9 @@
             reason. It asks the node whose session this is (a page cannot
             read its session cookie), for main.ts to hear: the answer is on
             its way while the scripts are. And where the last view was the
-            home page it has the browser open a connection to the
-            supervisor's host, which the home page will frame once the node
-            has said someone is signed in: nothing is asked of that host
-            here, and no frame is made.
+            home page it starts the supervisor's frame, which the home page
+            uses once the node has said someone is signed in; main.ts
+            removes it if nobody is.
         -->
         <script>
             (function () {
@@ -54,11 +53,16 @@
                     if (theme === "light" || theme === "dark") root.dataset.theme = theme;
                     if (localStorage.getItem("www.view") !== "home") return;
                     root.dataset.view = "home";
-                    var ahead = document.createElement("link");
-                    ahead.rel = "preconnect";
-                    ahead.href =
+                    // The supervisor's frame, which the home page uses: started
+                    // now, so that it loads beside this page's scripts. The
+                    // shared library takes it over when the home page first
+                    // calls it. Nothing is asked of it here.
+                    var frame = document.createElement("iframe");
+                    frame.id = "iframe-supervisor";
+                    frame.style.display = "none";
+                    frame.src =
                         location.protocol + "//supervisor." + location.host.slice(location.host.indexOf(".") + 1);
-                    document.head.appendChild(ahead);
+                    root.appendChild(frame);
                 } catch (e) {
                     // No storage: the landing page, until the node says otherwise.
                 }
