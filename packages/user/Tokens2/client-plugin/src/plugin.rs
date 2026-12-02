@@ -49,8 +49,16 @@ async fn beyond(lists: &[List], mut at: At, size: usize) -> Result<(logic::Walle
             None => at = At { list: at.list + 1, cursor: String::new() },
         }
     };
-    let answer = host::query(logic::list_page_query(&user, list, size as u32, &at.cursor)?).await?;
-    let (page, block) = logic::list_page_from_json(&answer, me)?;
+    // Read with the block the answer is of: the reply's own stamp (not the
+    // field the service writes into its answer, which is used only where
+    // the client gives no stamp).
+    let query = logic::list_page_query(&user, list, size as u32, &at.cursor)?;
+    let (answer, stamp) = match host::read(query.clone()).await {
+        Ok(read) => (String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?, read.block),
+        Err(_) => (host::query(query).await?, None),
+    };
+    let (page, written) = logic::list_page_from_json(&answer, me)?;
+    let block = stamp.map_or(written, |stamp| stamp.number);
     let (more, next) = match logic::held_through(&page, list) {
         Some(cursor) => (true, At { list: at.list, cursor }),
         // This list is at its end: more only if a later one goes on.
@@ -647,27 +655,27 @@ impl ApiHandler for Tokens2 {
         let after = page.after.clone().unwrap_or_default();
         let query = logic::history_query(&user, token, size as u32, &after)?;
         // The history is the node's index, read by a query of its own
-        // (HTTP), and that may be answered from a head a moment behind the
+        // (HTTP), which may be answered from a head a moment behind the
         // one the event socket has already brought the tables to. A page
         // older than the tables would show a wallet whose balance has moved
-        // beside a history that has not: it is asked again until it is as
-        // new. Each answer names the block it was read at; between two
-        // tries there is a short pause, so that a node that is behind is
-        // not asked in a spin.
+        // beside a history that has not. So it is read FOR the block the
+        // tables are at (`host::read_at`: the client asks again while the
+        // node answers below it; no timer here), and the block the page is
+        // of is the reply's own stamp, not a field the service writes into
+        // its answer by hand.
         let wanted = state::block();
-        let mut tries = 0;
-        let (data, tokens) = loop {
-            let answer = host::query(query.clone()).await?;
-            let raw = logic::history_from_json(&answer)?;
-            let tokens = tokens_of(raw.token_ids().into_iter()).await?;
-            let precisions: BTreeMap<u32, u8> = tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
-            let data = raw.page(&user, &precisions)?;
-            tries += 1;
-            if data.block >= wanted || tries >= 20 {
-                break (data, tokens);
-            }
-            host::sleep(100).await?;
+        let (answer, stamp) = match host::read_at(query.clone(), wanted).await {
+            Ok(read) => (String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?, read.block),
+            // (A client without that service: the plain read.)
+            Err(_) => (host::query(query).await?, None),
         };
+        let raw = logic::history_from_json(&answer)?;
+        let tokens = tokens_of(raw.token_ids().into_iter()).await?;
+        let precisions: BTreeMap<u32, u8> = tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
+        let mut data = raw.page(&user, &precisions)?;
+        if let Some(stamp) = stamp {
+            data.block = stamp.number;
+        }
         let edges: Vec<psibase_client_plugin::Edge<api::Activity>> = data
             .items
             .into_iter()

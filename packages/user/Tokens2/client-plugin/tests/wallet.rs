@@ -269,6 +269,15 @@ fn started_with_more(list_with_more: &str) -> u64 {
     subscription
 }
 
+/// An answer as the client gives it to `host.read`: the bytes, and the
+/// block the node's reply was stamped with (here: the number the answer
+/// itself names as `headBlock`, so that the tests say one number).
+fn stamped(body: Vec<u8>) -> psibase_client_plugin::stamp::Stamped {
+    let text = String::from_utf8(body.clone()).unwrap();
+    let number = text.split("\"headBlock\":").nth(1).and_then(|rest| rest.trim_matches(|c: char| !c.is_ascii_digit()).split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()));
+    psibase_client_plugin::stamp::Stamped { body, block: number.map(|number| psibase_client_plugin::stamp::Stamp { number, id: "ab".repeat(32) }) }
+}
+
 fn query_of(envelope: &Envelope) -> String {
     String::from_utf8(psio::from_pssz::<args::query>(&envelope.body).unwrap().request.body).unwrap()
 }
@@ -291,16 +300,16 @@ fn a_list_goes_on_at_the_node_after_what_the_view_holds() {
     // (token 1): where that is needs no asking.
     let next = Page::after(10, page.page_info.end_cursor.clone());
     broker::request(plugin, VIEW, 901, "balances", psio::to_pssz(&(next,)));
-    let asked = one(sent(), "query");
+    let asked = one(sent(), "read");
     let text = query_of(&asked);
     assert!(text.contains(r#"holdings(user: "alice", first: 10, after: "1")"#) && text.contains("headBlock"), "{text}");
     let rows = format!(
         r#"{{"data":{{"holdings":{{"edges":[{{"node":{{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],{CAT}}}}}],
         "pageInfo":{{"hasNextPage":false}}}},"headBlock":77}}}}"#
     );
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&stamped(rows.into_bytes())));
     let out = sent();
-    assert!(out.iter().all(|e| e.method != "query"));
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read"));
     let reply = out.into_iter().find(|e| e.in_reply_to == Some(901)).expect("the page");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let page: Connection<api::BalanceLine> = psio::from_pssz(&reply.body).unwrap();
@@ -315,7 +324,7 @@ fn a_list_goes_on_at_the_node_after_what_the_view_holds() {
     assert!(back.unwrap_err().contains("forward"));
     let bad: Result<Connection<api::BalanceLine>, String> = call("balances", psio::to_pssz(&(Page::after(10, "n:0:1\") { x }"),)));
     assert!(bad.is_err());
-    assert!(sent().iter().all(|e| e.method != "query"));
+    assert!(sent().iter().all(|e| e.method != "query" && e.method != "read"));
 }
 
 #[test]
@@ -330,15 +339,15 @@ fn a_node_page_with_no_row_of_the_kind_is_answered_empty_and_not_followed_in_the
     assert!(table.edges.is_empty() && table.page_info.has_next_page);
     assert_eq!(table.page_info.end_cursor, "n:0:");
     broker::request(plugin, VIEW, 911, "held_for_me", psio::to_pssz(&(Page::after(10, "n:0:"),)));
-    let asked = one(sent(), "query");
+    let asked = one(sent(), "read");
     assert!(query_of(&asked).contains(r#"holdings(user: "alice", first: 10, after: "1")"#), "{}", query_of(&asked));
     let rows = format!(
         r#"{{"data":{{"holdings":{{"edges":[{{"node":{{"tokenId":7,"own":"250","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],{CAT}}}}}],
         "pageInfo":{{"hasNextPage":true}}}},"headBlock":78}}}}"#
     );
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&stamped(rows.into_bytes())));
     let out = sent();
-    assert!(out.iter().all(|e| e.method != "query"), "the call does not read on by itself");
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read"), "the call does not read on by itself");
     let reply = out.into_iter().find(|e| e.in_reply_to == Some(911)).expect("the page");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let page: Connection<api::Held> = psio::from_pssz(&reply.body).unwrap();
@@ -377,11 +386,11 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     // last key it EVER held of the list (the second), with that key as the
     // cursor and nothing asked to learn it.
     broker::request(plugin, VIEW, 920, "waiting", psio::to_pssz(&(Page::after(10, "n:0:"),)));
-    let asked = one(sent(), "query");
+    let asked = one(sent(), "read");
     let text = query_of(&asked);
     assert!(text.contains(&format!(r#"waitingForMe(user: "alice", first: 10, after: "1/bob/{second}")"#)), "{text}");
     let rows = format!(r#"{{"data":{{"waitingForMe":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"headBlock":9}}}}"#, waits(third, "30"));
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&stamped(rows.into_bytes())));
     let reply = sent().into_iter().find(|e| e.in_reply_to == Some(920)).expect("the page");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let page: Connection<api::PendingTransfer> = psio::from_pssz(&reply.body).unwrap();
