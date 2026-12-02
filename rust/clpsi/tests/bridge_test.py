@@ -20,11 +20,20 @@ headless terminal) and what does not is said in each phase:
       vault, the chain, the fees, the three signers; as of a block
   E2  the deposit is DESCRIBED for the user's own Ethereum wallet: to, value,
       data (the signed-in account's number), a command line; nothing is sent
-  E3  LIVE: a deposit proved on the chain (by the relayer, with a proof: a
-      client plugin cannot attach evidence yet) reaches a session that was
-      already open BY THE BRIDGE'S EVENTS, with a notice in words; it is in
-      the user's deposits, by owner; the credit is HELD FOR THE USER BY THE
-      BRIDGE (`ethbridge.<user>.16` at tokens2), not in their balance
+  E3  PROOFS THROUGH THE BRIDGE'S OWN PLUGIN (`prove`: the bridge's action
+      with its evidence, `host.submit_with`): refused first, each before or
+      by the chain and with nothing changed: a proof that sets the bridge
+      up (the operator's), a witness over the chain's bound, a witness that
+      does not prove its fact (the chain's verify service refuses it).
+      Then the fixture's deposit proof is published by carol, a third
+      account (anybody may: she earns the bounty), with `clpsi call`: the
+      client says what the transaction carried and which verify services
+      the chain lets the bridge's plugin name; a second time is the
+      service's refusal.
+      LIVE: that deposit reaches a session that was already open BY THE
+      BRIDGE'S EVENTS, with a notice in words; it is in the user's
+      deposits, by owner; the credit is HELD FOR THE USER BY THE BRIDGE
+      (`ethbridge.<user>.16` at tokens2), not in their balance
   E4  withdraw THROUGH THE PLUGIN: taken from what the bridge holds (one
       action of this service, nobody asked); and, when that is not enough,
       ONE transaction across two apps: the wallet's plugin deposits exactly
@@ -33,10 +42,13 @@ headless terminal) and what does not is said in each phase:
   E5  a batch made, the providers' signatures gathered, THROUGH THE PLUGIN;
       the call that executes it is the fixture's calldata, byte for byte;
       the call that collects an allocation
-  E6  the batch finalized by its proof (the relayer): the open session
-      learns it by the bridge's events, with no read; what no event of the
-      bridge's says (Ethereum's finality, a provider's signature) is read
-      on `refresh`
+  E6  the batch finalized by its proof, published FROM THE TERMINAL VIEW
+      (Relay, p, a file's path): a proof source's answer of two steps, the
+      finality update and then the receipt, each a transaction with its
+      evidence, the second sent when the first was applied; the open
+      session learns it by the bridge's events, with no read; what no
+      event of the bridge's says (Ethereum's finality, a provider's
+      signature) is read on `refresh`
   E7  the terminal view: six screens, keys and the pointer, a call shown,
       a withdrawal typed, a batch opened
 
@@ -150,8 +162,10 @@ def act(sender, service, method, data):
 
 def submit(actions, proofs, signer='publisher', ok=True):
     """A transaction with Ethereum evidence: each proof's claim and witness
-    travel with it. This is the relayer's work (`EthBridge/relayer`): a
-    client plugin cannot attach evidence to a transaction yet."""
+    travel with it. This is the relayer (`EthBridge/relayer`), used here
+    for what an operator does once (the relay's anchor, the bridge's
+    `init`) and for E0; the proofs a user publishes go through the
+    bridge's own plugin (`prove`)."""
     path = WORK + '/bundle.json'
     json.dump({'actions': actions, 'witnesses': [p['witness'] for p in proofs]}, open(path, 'w'))
     result = subprocess.run([RELAYER, 'submit', HTTP_API, path, keypair(signer)[0]], capture_output=True, text=True, timeout=300)
@@ -413,9 +427,75 @@ def e2_deposit_request(alice):
     return recipient
 
 
-def e3_deposit(alice, bob, network, updated):
-    """The fixture's deposit, finalized and proved by the relayer, while a
-    session of the plugin is open: its owner's, and somebody else's."""
+# The accounts of the EthBridge package, all the bridge's owner's (`ethbridge+1` is its query service).
+VERIFIERS = {'ethbridge', 'ethbridge+1', 'ethrelay', 'verify-eth'}
+
+
+def prove(user, steps):
+    """`prove` of the bridge's own plugin, by `clpsi call`: the finished process."""
+    path = WORK + '/steps-%d.json' % int(time.time() * 1000)
+    json.dump({'steps': json.dumps(steps, separators=(',', ':'))}, open(path, 'w'))
+    # (The argument is a file's worth of JSON: within what a command line holds.)
+    return user.clpsi('call', 'ethbridge', 'prove', open(path).read(), ok=False)
+
+
+def e3_proofs(carol, network, updated):
+    """Proofs through the bridge's own plugin: what is refused, then the
+    fixture's deposit, published by somebody who is not its owner."""
+    print('E3  proofs through the bridge\'s own plugin')
+    deposit = {'fact': FIXTURE['proofs']['deposit']['fact'], 'witness': FIXTURE['proofs']['deposit']['witness'],
+               'block': EVM['deposit']['block']['hash'], 'batch': None, 'child': None}
+    before = json.loads(get('/snapshot'))['config']
+    # Refused by the plugin, before anything is signed.
+    setup_proof = {'fact': FIXTURE['proofs']['account']['fact'], 'witness': FIXTURE['proofs']['account']['witness']}
+    refused = prove(carol, setup_proof)
+    check(refused.returncode != 0 and "its operator's" in refused.stderr, 'E3 a proof that sets the bridge up is not a client\'s to publish: ' + refused.stderr.strip()[-90:])
+    fat = json.loads(json.dumps(deposit))
+    fat['witness']['witness']['nodes'].append('00' * 100000)
+    refused = prove(carol, fat)
+    check(refused.returncode != 0 and 'a witness is at most 196608 bytes' in refused.stderr,
+          'E3 a witness over the chain\'s bound is refused by the plugin (the host\'s bound, 1 MiB, is never reached): ' + refused.stderr.strip()[-70:])
+    refused = prove(carol, dict(deposit, block=None))
+    check(refused.returncode != 0 and 'names the Ethereum block' in refused.stderr, 'E3 a receipt\'s proof without its block is refused in words')
+    # Refused by the CHAIN: the claim is the fact's, the witness proves another receipt.
+    wrong = dict(deposit, witness=FIXTURE['proofs']['completed']['witness'])
+    refused = prove(carol, wrong)
+    check(refused.returncode != 0 and 'clpsi: chain:' in refused.stderr,
+          'E3 a witness that does not prove its fact is the chain\'s refusal (verify-eth): ' + refused.stderr[refused.stderr.find('clpsi: chain:'):].strip()[:150])
+    check(json.loads(get('/snapshot'))['config'] == before, 'E3 nothing of that reached the bridge')
+    # What the chain lets the bridge's plugin name, as the client read it.
+    said = [line for line in w.log_of(carol).splitlines() if 'evidence may name the verify services' in line]
+    named = set(said[-1].split('verify services ')[-1].replace(',', ' ').split()) if said else set()
+    check(named == VERIFIERS, 'E3 the verify services the chain says are ethbridge\'s, exactly: %s (the plugin names verify-eth)' % ', '.join(sorted(named)))
+    # The deposit: the finality update first if the relay does not have the block yet, as a proof source answers.
+    steps = [deposit]
+    if not updated:
+        finalized = int(json.loads(get('/snapshot'))['relay']['finalized_slot'])
+        until('the next beacon slot', lambda: slot_now(network) > finalized, 30)
+        update = beacon(EVM['deposit']['block'], slot_now(network), network)
+        steps.insert(0, {'fact': update['fact'], 'witness': update['witness']})
+    done = prove(carol, {'pending': False, 'steps': steps, 'already_credited': 0})
+    receipts = json.loads(done.stdout) if done.returncode == 0 else []
+    check(done.returncode == 0 and len(receipts) == len(steps) and receipts[-1]['text'].startswith('Deposit proof published') and receipts[-1]['block'] > 0,
+          'E3 the deposit\'s proof published THROUGH THE BRIDGE\'S OWN PLUGIN by carol: %s' % (done.stderr.strip()[-300:] if done.returncode else receipts[-1]['text'] + ', block %d' % receipts[-1]['block']))
+    size = len(json.dumps(FIXTURE['proofs']['deposit']['witness'], separators=(',', ':')).encode())
+    carried = [line for line in done.stderr.splitlines() if 'carries evidence' in line]
+    check(carried and 'for verify-eth' in carried[-1], 'E3 clpsi says what the transaction carried: %s (the fixture\'s witness is %d bytes)' % (carried[-1].strip() if carried else 'nothing', size))
+    global APPLIED
+    APPLIED = receipts[-1]['block']
+    # (Not at once: a node trial-runs a transaction on its last head, which can be the
+    # block before the one the deposit is in, and what such a transaction is then
+    # reported as is the client's and the node's matter, not this test's.)
+    until('the bridge\'s query has the deposit', lambda: json.loads(get('/snapshot'))['config'] != before, 30)
+    time.sleep(2)
+    again = prove(carol, deposit)
+    check(again.returncode != 0 and 'already credited' in again.stderr, 'E3 the same deposit a second time is the service\'s refusal: ' + again.stderr.strip()[-70:])
+
+
+def e3_deposit(alice, bob, carol, network, updated):
+    """The fixture's deposit, finalized, and proved through the bridge's own
+    plugin by a third account, while a session of the plugin is open: its
+    owner's, and somebody else's."""
     other = bob.session('ethbridge')
     check(other.call('summary')['sync'] == 'live', 'E3 bob, who has nothing to do with it, has a live session too')
     other.drain()
@@ -423,13 +503,7 @@ def e3_deposit(alice, bob, network, updated):
     before = session.call('summary')
     check(before['sync'] == 'live' and before['reserve_text'] == '0.00000000 ETH', 'E3 a signed-in session is live, as of block %d' % before['block'])
     session.drain()
-    if not updated:
-        finalized = int(json.loads(get('/snapshot'))['relay']['finalized_slot'])
-        until('the next beacon slot', lambda: slot_now(network) > finalized, 30)
-        update = beacon(EVM['deposit']['block'], slot_now(network), network)
-        submit([act('publisher', 'ethrelay', 'update', {'fact_json': json.dumps(update['fact'])})], [update])
-    submit([act('publisher', 'ethbridge', 'deposit', {'block': EVM['deposit']['block']['hash'], 'fact_json': json.dumps(FIXTURE['proofs']['deposit']['fact'])})],
-           [FIXTURE['proofs']['deposit']])
+    e3_proofs(carol, network, updated)
     told = session.wait('notice')
     check('was credited' in told['text'] and '0.00999000 ETH' in told['text'] and 'holds' in told['text'],
           'E3 LIVE: the open session is told by the bridge\'s event, in words: %s' % told['text'])
@@ -451,7 +525,7 @@ def e3_deposit(alice, bob, network, updated):
     mine = session.call('deposits', {'mine': True, 'page': {'last': 10}})
     check(len(mine['edges']) == 1 and mine['block'] > 0, 'E3 the user\'s deposits, by owner, read at block %d' % mine['block'])
     d = mine['edges'][0]['node']
-    check(d['owner'] == 'alice' and d['amount_text'] == '0.01000000 ETH' and d['credited_text'] == '0.00999000 ETH' and d['publisher'] == 'publisher'
+    check(d['owner'] == 'alice' and d['amount_text'] == '0.01000000 ETH' and d['credited_text'] == '0.00999000 ETH' and d['publisher'] == 'carol'
           and d['bounty_text'] == '0.00000500 ETH', 'E3 deposit %s: %s, %s credited, %s to its publisher %s' % (d['id'], d['amount_text'], d['credited_text'], d['bounty_text'], d['publisher']))
     check(session.call('deposit', {'id': d['id']}) == d, 'E3 one deposit by its id is the same row')
     everybody = session.call('deposits', {'mine': False, 'page': {'first': 1}})
@@ -548,17 +622,31 @@ def e5_batch(alice):
     session.close()
 
 
-def e6_complete(alice, network, request):
+def e6_complete(alice, carol, network, request):
     session = alice.session('ethbridge')
     before = session.call('summary')
     session.drain()
     finalized = int(session.call('summary')['finalized_slot'])
     until('the next beacon slot', lambda: slot_now(network) > finalized, 30)
     update = beacon(EVM['completed']['block'], slot_now(network), network)
-    submit([act('publisher', 'ethrelay', 'update', {'fact_json': json.dumps(update['fact'])})], [update])
-    submit([act('publisher', 'ethbridge', 'complete', {'batch': 0, 'block': EVM['completed']['block']['hash'],
-                                                         'fact_json': json.dumps(FIXTURE['proofs']['completed']['fact'])})],
-           [FIXTURE['proofs']['completed']])
+    # What a proof source answers for the transaction that executed the batch:
+    # the finality that covers its block, then its receipt. In a file, which
+    # carol names on the terminal view's Relay screen.
+    path = WORK + '/completed-steps.json'
+    json.dump({'pending': False, 'txid': '0x' + '00' * 32, 'steps': [
+        {'fact': update['fact'], 'witness': update['witness'], 'block': None, 'batch': None, 'child': None},
+        {'fact': FIXTURE['proofs']['completed']['fact'], 'witness': FIXTURE['proofs']['completed']['witness'],
+         'block': EVM['completed']['block']['hash'], 'batch': 0, 'child': None}]}, open(path, 'w'))
+    screen = carol.headless('until:Custody 6 until:Publish_a_proof dump p text:%s Enter until:proofs_published dump' % path, app='ethbridge')
+    w.show('E6 a proof published from the terminal view', screen)
+    check('p   Publish a proof' in screen and '2 proofs published; the last: Batch 0\'s execution on Ethereum published' in screen,
+          'E6 the TERMINAL VIEW publishes a proof source\'s answer from a file: two steps, the finality update (%d bytes of witness) and the receipt'
+          % len(json.dumps(update['witness'], separators=(',', ':'))))
+    refused = carol.headless('until:Custody 6 until:Publish_a_proof p text:%s Enter until:of_2: dump' % path, app='ethbridge')
+    flat = ' '.join(refused.split())
+    said = flat[flat.rfind('step '):][:230] if 'of 2:' in flat else ''
+    check(said and ('nothing was published' in flat or 'before it were published' in flat),
+          'E6 the same file again: the chain refuses, and the view says at which step and what was published: %s' % (said or refused[-300:]))
     # The open session learns it by the bridge's events: no read.
     def settled():
         session.wait('state_changed')
@@ -568,7 +656,7 @@ def e6_complete(alice, network, request):
     check(now['sync'] == 'live' and now['active_batch'] == '' and now['reserve_text'] == '0.00200000 ETH' and now['block'] > before['block'],
           'E6 LIVE: no batch outstanding, %s left in the vault, block %d: by events, with no read' % (now['reserve_text'], now['block']))
     check(now['finalized_slot'] == before['finalized_slot'],
-          'E6 NOT in any event of the bridge\'s: Ethereum\'s finality (ethrelay\'s): the session still says slot %s' % now['finalized_slot'])
+          'E6 NOT in any event of the bridge\'s: Ethereum\'s finality (ethrelay\'s): alice\'s session still says slot %s' % now['finalized_slot'])
     after = session.call('refresh')
     check(int(after['finalized_slot']) > int(before['finalized_slot']), 'E6 refresh reads it: slot %s' % after['finalized_slot'])
     batch = session.call('batch', {'nonce': '0'})
@@ -622,17 +710,18 @@ def main():
         init, proof, error, updated = e0_watchdog(network)
         if '--watchdog-only' in sys.argv:
             return
-        alice, bob = Alice('alice'), Alice('bob')
+        alice, bob, carol = Alice('alice'), Alice('bob'), Alice('carol')
         alice.create()
         bob.create()
+        carol.create()
         e1_summary(alice, initialized=False)
         setup(network, init, proof, applied=error is None)
         e1_summary(alice, initialized=True)
         e2_deposit_request(alice)
-        e3_deposit(alice, bob, network, updated)
+        e3_deposit(alice, bob, carol, network, updated)
         request = e4_withdrawals(alice)
         e5_batch(alice)
-        e6_complete(alice, network, request)
+        e6_complete(alice, carol, network, request)
         e7_terminal(alice)
         print('\n%d checks passed' % w.checks)
     finally:
