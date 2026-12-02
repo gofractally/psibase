@@ -21,6 +21,7 @@
 // unpacked here by a reader of its own, not the host's): see "FUEL" below.
 // Those steps set the account's auto-fill setting and put it back; on a
 // network that does not bill they print one SKIP line and assert nothing.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
@@ -748,6 +749,215 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(now.threshold_percent === before.threshold_percent && now.capacity === before.capacity, `the setting is ${JSON.stringify(now)}`);
                 return `refilled below ${now.threshold_percent}% of ${now.capacity_text}`;
             });
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // A STANDING PERMISSION: another app's page pays through the wallet
+    // without the user being asked each time. The check where it is signed
+    // (STANDING): the wallet's plugin submitted under a permission
+    // (`under`), the HOST recorded the grant when the user gave it on the
+    // wallet's OWN page (its vouch), and both apps are entered as the user.
+    //
+    // No app on a chain takes such payments through a client plugin yet,
+    // so the shop is clpsi's test plugin (rust/clpsi/tests/echo-plugin: its
+    // `shop_*` methods call the wallet's `pay`), served as the
+    // `/client-plugin.wasm` of a throwaway app account this script makes as
+    // tools/tokens2-demo/store.sh makes one. It needs the node's own client
+    // and that plugin built:
+    //   cargo build --release --target wasm32-unknown-unknown \
+    //       --manifest-path rust/clpsi/tests/echo-plugin/Cargo.toml --target-dir <dir>
+    //   PSIBASE=<psibase> CHAIN_DIR=<the chain's directory> \
+    //   SHOP_PLUGIN=<dir>/wasm32-unknown-unknown/release/echo_plugin.wasm node client-host.mjs <port>
+    // Without them these steps print one SKIP line and assert nothing.
+    const SHOP = "echo";
+    const cli = process.env.PSIBASE;
+    const socket = process.env.CHAIN_DIR && path.join(process.env.CHAIN_DIR, "socket");
+    const shopPlugin = process.env.SHOP_PLUGIN;
+    if (!cli || !socket || !shopPlugin || !fs.existsSync(cli) || !fs.existsSync(socket) || !fs.existsSync(shopPlugin)) {
+        console.log("SKIP STANDING: the steps of a payment under a standing permission were not run: they need PSIBASE, CHAIN_DIR and SHOP_PLUGIN (see the script)");
+    } else {
+        const P = (args, input) => execFileSync(cli, [...args, "-a", "http://psibase.localhost/", "--proxy", `unix:${socket}`], { input, stdio: ["pipe", "pipe", "pipe"] }).toString();
+        const SHOP_N = accountNumber(SHOP);
+        const chain = (await (await context.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
+        // The host's record of standing permissions, read (and one record removed) in a page of the supervisor's origin.
+        const sup = await context.newPage();
+        await sup.goto(`https://supervisor.${root}/__clear-host-state.html`);
+        await sup.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
+        /** Enters the account at an app in this browser (the first tab has the passkey), coming back to `to`. */
+        const enter = async (app, to) => {
+            await page.bringToFront();
+            await page.goto(`${SIGN_IN_PAGE}?step=account&app=${app}&path=${encodeURIComponent(to)}`);
+            await page.click(`button:has-text("Continue as ${A}")`, { timeout: 60000 });
+            await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === to, { timeout: 60000 });
+        };
+        let walletLoggedOut = false;
+        const vouches = (remove) =>
+            sup.evaluate(
+                (remove) =>
+                    new Promise((resolve, reject) => {
+                        const open = indexedDB.open("psibase-client-host-vouches", 1);
+                        open.onupgradeneeded = () => open.result.createObjectStore("vouches");
+                        open.onerror = () => reject(open.error);
+                        open.onsuccess = () => {
+                            const db = open.result;
+                            const tx = db.transaction("vouches", "readwrite");
+                            const store = tx.objectStore("vouches");
+                            if (remove) store.delete(remove);
+                            const all = store.getAllKeys();
+                            tx.oncomplete = () => (db.close(), resolve(all.result.map((k) => k.slice(1).join(" "))));
+                            tx.onerror = () => (db.close(), reject(tx.error));
+                        };
+                    }),
+                remove,
+            );
+        const RECORD = `${A} tokens2 ${SHOP}`;
+        const walletTab = await context.newPage();
+        const shopTab = await context.newPage();
+        watch(walletTab);
+        watch(shopTab);
+        const grant = () => walletTab.evaluate((shop) => window.plugin.call("allow", { app: shop, token: 1, each: "1.0000", total: "4.0000", days: 1 }), SHOP);
+        const charge = (memo) => pushedBy(() => shopTab.evaluate((memo) => window.plugin.call("shop_charge", { token: 1, amount: "0.5000", memo }), memo));
+        const said = (result) => String(result.error).replace(/^.*ClientPluginError: /s, "").split("\n")[0];
+        /** The payment in a pushed transaction: the wallet's transfer from the user's own balance to the shop's. */
+        const payment = (sent) => {
+            const rest = sent[0].actions.filter((a) => !isRefill(a) && !isRefresh(a));
+            if (rest.length !== 1 || rest[0].service !== TOKENS2 || rest[0].method !== METHOD.transfer || rest[0].sender !== ME) return undefined;
+            const t = transferArgs(rest[0].data);
+            return t.from.trustee === ME && t.from.beneficiary === ME && t.from.kind === 0 && t.to.trustee === SHOP_N && t.to.beneficiary === SHOP_N && t.to.kind === 0 ? t : undefined;
+        };
+        try {
+            await step(`STANDING: a shop is put on the chain: the app account ${SHOP}, funded as a sign-up is, with clpsi's test plugin as its /client-plugin.wasm`, async () => {
+                try {
+                    P(["create", "-i", SHOP]);
+                } catch {
+                    // (It exists: this chain was used before.)
+                }
+                try {
+                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "welcome", data: { account: SHOP } }]));
+                } catch (e) {
+                    throw new Error(`${SHOP} could not be funded (was the chain booted by demo-chain.sh?): ${String(e.stderr ?? e).slice(0, 300)}`);
+                }
+                // Its page's files are paid from its own fuel: more of it, from the treasury (as tools/tokens2-demo/fuel.sh).
+                const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
+                const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
+                const fuel = { trustee: "vserver", beneficiary: SHOP, kind: 2, tag: "" };
+                P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
+                P(["upload", "-S", SHOP, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
+                const served = await context.request.get(`https://${SHOP}.${root}/client-plugin.wasm`);
+                // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)
+                expect(served.status() === 200 || served.status() === 401, `/client-plugin.wasm of ${SHOP} answers ${served.status()}`);
+            });
+
+            await step(`STANDING: ${A} is entered at the shop too, and the wallet's own page and the shop's page are open (one host: the wallet's plugin is loaded because its page is open)`, async () => {
+                await enter(SHOP, HARNESS_PATH);
+                await harness("tokens2", walletTab);
+                await harness(SHOP, shopTab);
+                const [wallet, shop] = [await walletTab.evaluate(() => window.live()), await shopTab.evaluate(() => window.live())];
+                expect(wallet.status === "live" && wallet.user === A, `the wallet's page is ${JSON.stringify(wallet)}`);
+                expect(shop.status === "live" && shop.user === A && shop.service === SHOP, `the shop's page is ${JSON.stringify(shop)}`);
+                expect(wallet.session === shop.session, `two hosts: sessions ${wallet.session} and ${shop.session}`);
+                expect(!(await vouches()).includes(RECORD), "the host already holds a record of this permission");
+            });
+
+            await step("STANDING: with no permission given the shop's payment is refused, and nothing is pushed", async () => {
+                const { result, sent } = await charge("before any permission");
+                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
+                return said(result);
+            });
+
+            await step("STANDING: the user gives the shop a standing permission ON THE WALLET'S OWN PAGE: the host records it (its vouch), and nothing is signed for that", async () => {
+                const from = pushes.length;
+                await grant();
+                const rows = await vouches();
+                expect(rows.includes(RECORD), `the host's records are ${JSON.stringify(rows)}`);
+                expect(pushes.length === from, "giving a permission pushed a transaction");
+                return `the host's record: [${RECORD}]`;
+            });
+
+            await step("STANDING: a payment by the shop's page under that permission is signed, unasked, and applies: the pushed transaction is the wallet's transfer from the user to the shop", async () => {
+                const before = (await walletTab.evaluate(() => window.plugin.call("balances", window.page1))).edges.find((e) => e.node.token.id === 1)?.node.amount;
+                const { result, sent } = await charge("under a standing permission");
+                expect(result.ok, `the payment failed: ${said(result)}`);
+                expect(sent.length === 1 && applied(sent[0]), `pushed ${sent.length}: ${JSON.stringify(sent.map((p) => [p.status, p.error]))}`);
+                const paid = payment(sent);
+                expect(paid && paid.amount === 5000n && paid.memo === "under a standing permission", `the pushed transaction is ${words(sent)}`);
+                await walletTab.waitForFunction(async (before) => (await window.plugin.call("balances", window.page1)).edges.find((e) => e.node.token.id === 1)?.node.amount !== before, before, { timeout: 20000 });
+                return `pushed ${words(sent)}`;
+            });
+
+            await step("STANDING: the HOST's record is what counts: with it removed (the wallet's plugin still holds the permission) the payment is refused where it is signed, and nothing is pushed", async () => {
+                const rows = await vouches([chain, A, "tokens2", SHOP]);
+                expect(!rows.includes(RECORD), "the record could not be removed");
+                const { result, sent } = await charge("with no record of the host");
+                expect(!result.ok && /holds no standing permission the host saw/.test(result.error), `the payment ${result.ok ? "was applied" : `failed with: ${said(result)}`}`);
+                expect(sent.length === 0, `a transaction was pushed: ${words(sent)}`);
+                // Given again on the wallet's page: recorded again.
+                await grant();
+                expect((await vouches()).includes(RECORD), "giving it again did not record it");
+                return said(result);
+            });
+
+            await step("STANDING: with the WALLET logged out in this browser (one app's log-out; the shop stays entered) the payment is refused: a kept grant needs its app's session", async () => {
+                await page.bringToFront();
+                await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=tokens2&path=${encodeURIComponent("/")}`);
+                walletLoggedOut = true;
+                await walletTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
+                expect((await vouches()).includes(RECORD), "logging one app out removed the host's record");
+                const { result, sent } = await charge("the wallet is logged out");
+                expect(!result.ok, "the payment was applied");
+                expect(sent.length === 0, `a transaction was pushed: ${words(sent)}`);
+                const why = said(result);
+                // Entered again, as before.
+                await enter("tokens2", HARNESS_PATH);
+                walletLoggedOut = false;
+                await walletTab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
+                expect(/not-signed-in|not entered as/.test(result.error), `it was refused, but with: ${why}`);
+                return why;
+            });
+
+            await step("STANDING: entered again, the payment passes again; after the user takes the permission back on the wallet's page the host's record is gone and the payment is refused", async () => {
+                const again = await charge("entered again");
+                expect(again.result.ok && again.sent.length === 1 && payment(again.sent) && applied(again.sent[0]), `the payment ${again.result.ok ? "pushed " + words(again.sent) : "failed: " + said(again.result)}`);
+                await walletTab.evaluate((shop) => window.plugin.call("revoke", { app: shop, token: 1 }), SHOP);
+                const rows = await vouches();
+                expect(!rows.includes(RECORD), `after revocation the host's records are ${JSON.stringify(rows)}`);
+                const { result, sent } = await charge("after revocation");
+                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
+                return said(result);
+            });
+
+            await step("STANDING: nothing a page of the ASKING app does produces a record: the shop asks for a permission from its own page, and the host records nothing", async () => {
+                // The shop's plugin asks the wallet's for a permission (the answer waits for the user, on the wallet's page).
+                // (Not awaited to its end: it is held while the user decides.)
+                const asked = await shopTab.evaluate(
+                    () =>
+                        new Promise((resolve) => {
+                            window.plugin.attempt("shop_ask", { token: 1, each: "1.0000", total: "4.0000", days: 1 }).then(resolve);
+                            setTimeout(() => resolve({ ok: false, error: { source: "the script", code: "still held after 4 s, waiting for the user" } }), 4000);
+                        }),
+                );
+                const rows = await vouches();
+                expect(!rows.some((r) => r.endsWith(` ${SHOP}`)), `the host's records are ${JSON.stringify(rows)}`);
+                const { result, sent } = await charge("asked for, not given");
+                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
+                return `shop_ask answered ${asked.ok ? JSON.stringify(asked.value) : `${asked.error.source}/${asked.error.code}`}; the host's records: ${JSON.stringify(rows)}`;
+            });
+
+            await step("STANDING: clearHostState() removes the record of a permission the user really gave, and the payment is refused afterwards", async () => {
+                await grant();
+                expect((await vouches()).includes(RECORD), "the permission was not recorded");
+                await sup.evaluate(() => window.clearHostState());
+                const rows = await vouches();
+                expect(rows.length === 0, `after clearHostState() the host's records are ${JSON.stringify(rows)}`);
+                const { result, sent } = await charge("after clearHostState");
+                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
+                return said(result);
+            });
+        } finally {
+            // (A step failed while the wallet was logged out: the steps after these need it entered.)
+            if (walletLoggedOut) await enter("tokens2", HARNESS_PATH).catch((e) => console.log(`     the wallet could not be entered again: ${String(e.message).slice(0, 200)}`));
+            await Promise.all([sup, walletTab, shopTab].map((p) => p.close().catch(() => undefined)));
         }
     }
 }
