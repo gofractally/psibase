@@ -1609,6 +1609,7 @@ T21 provers ─ T23 production [M3] ─┬─ T24 CFT ─┐
 T27 ui events, T28 usage/metrics, T29 files: after T19, independent of each other
 T30 psitest [M6]: after T11 and T18
 T31 mixed-network CI: grows with every milestone
+T32 multi-threaded queries and WebSockets: after T19 and T20
 ```
 
 Parallel groups: {T00, T01, T03, T04} can start on day one with no inputs from
@@ -2133,6 +2134,101 @@ restarts and partitions for hours, with `setSnapTime` on so that any state
 divergence stops a node (2.10). Acceptance: the job exists and a deliberately
 injected divergence (a test build of the Rust node that adds one to a
 `kvNotify` length) is detected within the soak's first checkpoint interval.
+
+**T32. Multi-threaded queries and WebSockets.** *(needs T19, T20; owner's
+requirement of 2026-12-02: "a robust high performance multi-threaded query and
+websocket system; scalability is key and using patterns that avoid as much
+dynamic memory allocation as possible, as few locks as possible, and avoiding
+false sharing"; "we are moving in the direction of QUIC")*
+
+Today every request executes on the node thread between two events of the
+chain, and one I/O thread moves the bytes (`rust/psinode/NOTES.md`,
+"Threads"). The C++ gives each of `service-threads` a `SystemContext` and
+shares the rest behind mutexes (`headMutex`, `subjectiveMutex`, the socket
+table's). T32 does not port those mutexes; it is where the Rust node stops
+following the C++ structure. What a service observes stays the same.
+
+- **Shape: a thread per core that shares nothing on the request path.** Each
+  of `service-threads` threads owns, for its lifetime: a current-thread
+  runtime; its connections, from accept to close (one listener per thread with
+  `SO_REUSEPORT` on Linux; elsewhere one acceptor that hands descriptors
+  round-robin); a psitri `ReadSession`; a `SystemContext` with its wasm
+  instances; its buffers. A connection never changes thread, so its state
+  needs no lock and no atomic, and the context types stay as they are (`Rc`,
+  `Cell`: plan R11, a context never migrates).
+- **The head, without a lock.** The node thread publishes each new head (and
+  the subjective revision) as an immutable revision behind one atomic pointer
+  with a version counter; a service thread compares the counter with the one
+  it last saw (a load of a line nobody writes between blocks) and takes a
+  reference only when it changed: one reference-count update per thread per
+  block, none per request. A revision is freed by the node thread after the
+  last thread has moved on (each thread's "seen" version in its own
+  cache-line-padded slot: an epoch scheme, no `Arc` count bounced between
+  cores per request).
+- **To and from the node thread: one bounded single-producer ring per
+  direction per service thread.** Transactions to push, subjective writes that
+  must be ordered with the chain, `socketOpen`, P2P hand-over go in;
+  replies, WebSocket messages a service sends, and closes come out. No shared
+  multi-producer queue, no mutex; a full ring is back-pressure (HTTP 503 or a
+  paused read), never an allocation. Wake-ups are one `eventfd`/pipe write
+  when the consumer is asleep, found by a flag in the consumer's own line.
+- **WebSockets** belong to the thread that accepted them. A message from a
+  service that runs on the node thread is one immutable reference-counted
+  buffer put in the owning thread's ring; a broadcast is the same buffer in
+  several rings, not a copy per socket. `socket-lag-budget` and
+  `max-websockets` are enforced by the owning thread from its own counters;
+  the global count is the sum of per-thread padded cells read by whoever
+  needs it. Socket numbers: each thread allocates from its own block of ids,
+  so the socket table needs no lock; **check first that services see nothing
+  of the allocation order** (the C++ takes the lowest free id).
+- **Allocation.** Per connection: one task and one read buffer, both from the
+  thread's slab and returned to it. Per request, in steady state: none. The
+  head is parsed in place (`httparse` does); the request the service reads is
+  encoded into a thread-owned buffer that is reset, not freed; the wasm
+  instance comes from the thread's pool (wasmtime's pooling allocator); the
+  reply is written from the service's bytes with a vectored write. The
+  acceptance below measures this with a counting allocator, so that it stays
+  true.
+- **False sharing.** Everything a thread writes on the request path is in its
+  own allocation aligned to 128 bytes (the line size the M-series prefetcher
+  works in; two x86-64 lines): ring head and tail in separate lines, counters
+  and metrics per thread and summed on read, no shared statistics, no shared
+  free list.
+- **A query has a time limit.** Today a query that does not return stops the
+  node (the C++ loses a thread). Each thread's store carries an epoch deadline
+  from `http-timeout`; the reply is the service-timeout error of 1.8.
+  *This changes what a client can observe compared with the C++ node, which
+  has no such limit: record it in the review notes.*
+- **QUIC.** Above the bytes there is one interface: a *session* (a peer, with
+  its address and, later, its certificate) gives *streams* (ordered bytes in
+  each direction, closed independently). HTTP/1.1 is a session with one
+  stream at a time; a WebSocket is a session whose stream carries messages.
+  With quinn a session is a QUIC connection and every request or socket is a
+  stream of it (HTTP/3 through `h3`; services' sockets and, after the node
+  protocol moves, peers as streams and datagrams), with no head-of-line
+  blocking between them. Request translation, the socket table and the rings
+  are written against session and stream only, so adding QUIC adds a
+  transport and nothing above it. A QUIC connection is pinned to a thread by
+  the connection id the server chooses (the thread's number in its first
+  bits), so a migrating client still reaches the thread that has its state.
+- Not in T32: TLS for TCP (rustls, T19's remainder), the QUIC transport
+  itself, moving the node protocol to QUIC.
+- Acceptance: (1) every HTTP differential of T19 and the live `http` and
+  `peers` phases pass unchanged with `service-threads` 1, 4 and 16;
+  (2) a test with a counting global allocator: 10,000 keep-alive `GET`s of a
+  service query after warm-up allocate nothing on the service thread, and a
+  WebSocket echo of 10,000 messages likewise; (3) no `Mutex`/`RwLock` is
+  taken on the request path: the thread-shared types used there are listed in
+  the notes, and a debug build counts lock acquisitions per request and the
+  test requires zero; (4) load: closed-loop clients against the Rust and the
+  C++ node on the same chain, on arm64 macOS and x86-64 Linux: requests per
+  second at 1, 2, 4, 8 threads (the scaling curve, not only the peak), p50 and
+  p99, 10,000 idle WebSockets plus a broadcast to all of them, and all of it
+  again while the node applies blocks: block time must not move with query
+  load, and the p99 of queries must not move with block application beyond
+  the cost of taking a new head; (5) a query that never returns is cut off
+  at `http-timeout` and the thread serves the next request; (6) SIGTERM
+  closes every thread's connections within the shutdown limit.
 
 ---
 
