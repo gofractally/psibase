@@ -160,6 +160,15 @@ link u8, dir u8, micros u64, size u32, payload`. Snapshot files are the C++
 format (`src/snapshot_file.rs`). A state dump is the same row format without
 a footer.
 
+**Added by the execution task** (T09 to T13; `../psinode-native/NOTES.md`):
+the `single` scenario now also records, in `traces.jsonl`, every transaction
+the harness pushes with the node's answer (the trace, or the status and
+text); pushes transactions that fail (a missing service, an auth failure,
+aborts in called services, bad signatures, code over a limit); and deploys
+the native-function conformance service of `../psinode-replay/conformance`
+and runs its 114 cases. `--no-conformance` leaves the last two out. The
+stored fixtures below are of a capture made before this.
+
 ## What the fixtures contain
 
 `fixtures/` is a **reduction** of one full capture (made 2026-12-02 with

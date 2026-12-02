@@ -1,0 +1,22 @@
+[package]
+name = "native-conformance"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A service that calls each native function as a script in its action data says, and returns what it saw: run under the C++ psinode and under the Rust node, the two must return the same"
+license = "MIT"
+
+# A workspace of its own: it is built for wasm32-unknown-unknown, without std
+# and without the SDK, so that every import is a native function called with
+# exactly the arguments the script gives. The built module is stored beside
+# this file (native-conformance.wasm); build.sh rebuilds it.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+strip = true

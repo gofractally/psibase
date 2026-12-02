@@ -80,6 +80,15 @@ has its own `target/`; and the node crates that will depend on this one
 the node gets a workspace separate from the service tooling (my
 recommendation) or `rust/Cargo.lock` takes the upgrades.
 
+**Later (the execution task): this crate's workspace is the node workspace.**
+`psinode-native` and the new `psinode-replay` are members
+(`[workspace] members` in `Cargo.toml`), and `Cargo.lock` holds their
+dependency tree as well: 117 packages became 481, none of the 117 removed or
+at another version or source. `rust/Cargo.toml` lost the member
+`psinode-native`. `../psinode-native/NOTES.md`, "Workspaces", has the exact
+changes and the reasons. Commands for this crate are unchanged
+(`cargo test -p psinode-vm`); without `-p`, cargo now builds all three.
+
 **`rust-version = "1.97"`**, the fork's own, against the workspace's 1.64.
 Stable; nothing nightly is needed.
 

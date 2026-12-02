@@ -1,0 +1,572 @@
+# psinode-native: executing blocks (notes)
+
+Tasks T09 to T13 of `doc/rust-node-port-plan.md`: the native functions, the
+transaction, action and execution contexts, the block context on the
+validation path, auth state and signature verification, and the offline
+replay tool (milestone M0). The database layer of this crate (T08, `db.rs`,
+`db_mode.rs`) is described in `../psinode-storage/NOTES.md`.
+
+"Verified" below means compared with what the C++ `psinode` 0.29.0 of
+`/Users/dlarimer/psibase-tokens2-build` produced (run in place, never
+written to). Everything ran on arm64 macOS, rustc 1.100.0.
+
+## Result in one paragraph
+
+Four chains produced by C++ nodes (three captures of the `single` scenario,
+one of `cluster`) were executed here from an empty store, block by block, as
+`ForkDb::execute_block` executes a received block. All 383 blocks were
+accepted with the block ids of the C++; the `KvMerkle` roots of `service`
+and `native` equal the checksum the C++ producers signed at all 291 blocks
+that have one; `service`, `native`, `blockLog`, `blockProof` and
+`prevAuthServices` equal the C++ node's rows at every state that was dumped
+(8,200 rows); 326 block signatures and 6 transaction proofs were verified by
+running the chain's verify services; and the trace of every transaction the
+traced capture pushed and the node ran (83 applied, 90 that failed) equals
+the C++ node's, the 114 cases of the native-function conformance service
+among them. One answer of the C++ node differs in text, and comes from a
+service the replay does not run ("Results", 2). No divergence in state is
+open. `writeOnly` differs, and has to: see "What differs".
+
+## What exists
+
+| Where | What | Ports |
+|---|---|---|
+| `src/native_functions.rs` | `NativeFunctions` (what a wasm store holds) and `psinode_vm::Host` for it: the 37 host functions, the constrained-write checks, `kvNotify`, `getDelta` | `NativeFunctions.{hpp,cpp}` |
+| `src/bucket_set.rs` | `Bucket`, `BucketSet`, `KvMode`, `KvResource*`, call flags | `BucketSet.{hpp,cpp}`, part of common `db.hpp` |
+| `src/execution_context.rs` | `ExecutionContext`: `getCode`, the compiled module, lazy instantiation, `run`, the entry points, `onTransferControl`, the sudo rule | `ExecutionContext.hpp`, `ExecutionContextWasmtime.cpp:515-906` |
+| `src/action_context.rs` | `ActionContext` | `ActionContext.hpp` |
+| `src/transaction_context.rs` | `TransactionContext`: every `exec*`, the genesis action, run-mode calls and subjective data, `getExecutionContext`, the abort state, `admitCode` | `TransactionContext.{hpp,cpp}` |
+| `src/block_context.rs` | `BlockContext`: both `start`s, `callStartBlock`, `exec`, `pushTransaction`, `replayTransaction`, `execAllInBlock`, `verifyProof`, `callOnBlock`, `callOnTransaction`, `callPreverify`, `getVerifyContextId`, `updateAuthServices`, `writeRevision`, block size, event counters | `BlockContext.{hpp,cpp}` |
+| `src/system_context.rs` | `SystemContext` | `SystemContext.hpp` |
+| `src/vm_engine.rs` | `set_code`, `WasmCache` over `psinode_vm::ModuleCache`, the process's engines | `VmEngine.cpp:138-166`, the cache half of `ExecutionContextWasmtime.cpp` |
+| `src/prover.rs`, `src/verify_prover.rs` | `Prover`, `FixedProver`, `VerifyProver` | `Prover.hpp`, `VerifyProver.{hpp,cpp}` |
+| `src/header_validation.rs` | `writeCode`, `updateCode`, `copyCodeByHash`, `updateCodeByHash`, `copyServices`, `updateServices` | common `headerValidation.hpp` |
+| `src/fork_db.rs` | `ProducerSet`, `BlockAuthState`, `BlockHeaderState`, `validate_block_signature`, `validate_transaction_signatures`, `execute_block`, `build_state_checksum` | `ForkDb.hpp:26-537`, `:1156-1252` |
+| `src/error.rs` | `Error { Timeout, Deferred, Other }` | the exception types the C++ tells apart |
+| `src/db.rs` | added: `OwnedSession`, `Database::start_read_owned` / `start_write_owned` | (see "Changes to earlier work") |
+| `tests/native_functions.rs`, `tests/data/conformance-cases.json` | 114 native-function cases against recorded C++ answers, 23 cases for the modes a chain service cannot reach | |
+| `../psinode-replay/` | the replay library and the `psinode-replay` binary; `tests/replay.rs` | plan T13 |
+| `../psinode-replay/conformance/` | the conformance service (Rust, `no_std`, 5.7 KB of wasm), its build script, the fixture extractor | plan W2 |
+| `../psinode-difftest/capture/capture_chain.py` | extended: records the node's answer to every pushed transaction; failing transactions; the conformance cases | |
+
+## Workspaces (what changed in the layout, and why)
+
+`psinode-native` needs the node's wasmtime (`psinode-vm`) and `rust/Cargo.lock`
+cannot hold it (`../psinode-vm/NOTES.md`, 3). So there are now two
+workspaces:
+
+* **the node workspace, whose root is `rust/psinode-vm/Cargo.toml`.**
+  Members: `psinode-vm` (the root package), `psinode-native`,
+  `psinode-replay`. I made the engine crate's workspace the node workspace
+  instead of adding a manifest above it so that the engine's lock file stays
+  where it is, the engine crate's own test of its pinned revision keeps
+  reading it, and the commands in its notes still work. Commands for these
+  crates run from `rust/psinode-vm` (`cargo test -p psinode-native`).
+* **`rust/`**, unchanged apart from losing one member. `psinode-admission`,
+  `psinode-storage`, `psinode-net`, `psinode-difftest` and `psibase` stay
+  members of `rust/` and are used by the node workspace as path
+  dependencies (cargo resolves their `workspace = true` keys against
+  `rust/Cargo.toml`). They were not moved because other branches work on
+  `rust/` members that depend on them (`psinode-prover` dev-depends on
+  `psinode-difftest`), and a crate can be a member of one workspace only.
+
+Exactly what changed:
+
+* `rust/Cargo.toml`: `psinode-native` removed from `members`; `exclude =
+  ["psinode-vm", "psinode-native", "psinode-replay"]` added.
+* `rust/Cargo.lock`: the `psinode-native` entry removed (10 lines). Nothing
+  else.
+* `rust/psinode-vm/Cargo.toml`: `[workspace] members = [".",
+  "../psinode-native", "../psinode-replay"]`, and the `[patch.crates-io]` of
+  `psibase-rust-workspace-hack` (which `rust/Cargo.toml` has; a patch only
+  applies from the root in use). No dependency, feature or profile of the
+  engine changed.
+* `rust/psinode-vm/Cargo.lock`: 117 packages before, 481 after. **None of
+  the 117 was removed or changed version or source.** 19 of them have a
+  dependency line rewritten from `name` to `name version` because a second
+  version of that dependency is now in the file (wasmtime, cranelift,
+  regalloc2 and wasmparser are among these; their dependency sets are
+  unchanged). 5 gained dependencies through features other crates enable:
+  `cc` (`jobserver`, `libc`), `digest` (`const-oid`, `subtle`), `futures`
+  (`futures-executor`), `futures-util` (`futures-macro`), `generic-array`
+  (`zeroize`); none takes part in compiling a service. The 364 added are
+  `rust/psibase`'s tree and the node crates. They were resolved offline from
+  the local registry, so 197 of them are at a newer version than
+  `rust/Cargo.lock` has (`serde_json` 1.0.154 against 1.0.137, `tokio`,
+  `reqwest`, ...) and 28 are not in `rust/Cargo.lock` at all. None of these
+  is on an objective path except through `psio` (a path dependency, the
+  same source in both) and `sha2` (unchanged, 0.10.9). If the two lock
+  files should agree on the shared tree, that is a decision for whoever
+  unifies the workspaces.
+* `rust/psinode-native/Cargo.toml`: its own `version` and so on (it no
+  longer inherits from `rust/`), `workspace = "../psinode-vm"`,
+  dependencies `psinode-vm` and `psinode-admission`, dev-dependencies `wat
+  =1.263.0` (assembles the small services tests write as text; the version
+  the engine resolves to) and `serde_json` (reads the recorded C++ answers).
+  Both were already in the lock file. `rust-version` is 1.97, the engine's.
+* New crate `rust/psinode-replay` (see "Deviations").
+* The profile of the node workspace is the engine crate's: dependencies are
+  optimized in `dev` too, so psitri, `psibase` and wasmtime are optimized
+  and the three member crates are not. A replay of 207 blocks takes 29 s in
+  a `dev` build.
+
+No new third-party dependency was added anywhere.
+
+## Transaction flow
+
+`BlockContext::exec` → `TransactionContext::exec_transaction`
+(`TransactionContext.cpp:219-258`):
+
+1. `ConfigRow` and the `WasmConfigRow` of table 5 are read (defaults if
+   absent); the number of running services is set from it; the stack budget
+   of the transaction is `max_stack_bytes`.
+2. Block 2's first transaction is the genesis action: exactly one action,
+   its data a strictly valid `GenesisActionData`; for each service: account
+   not zero and new, `CodeRow{codeNum, flags}`, verify services recorded,
+   the code admitted (`vmType == 0`), `set_code`.
+3. Every other transaction: `Action{sender: 0, service: transact, method: 0,
+   rawData: pssz(ProcessTransactionArgs)}` entered through the
+   `processTransaction` export of `transact`.
+4. `transact` calls each action through the native `call`; each service is
+   instantiated at its first use in the transaction (`ExecutionContext::run`:
+   instantiate, the module's start function, the `start` export, then the
+   entry point), and re-entered in the same instance afterwards.
+5. The `WasmConfigRow` is read again.
+
+**Nested calls and re-entrancy.** A callee's instance is another store. A
+service that is called while one of its calls is suspended in a host
+function (`A → B → A`) cannot be entered through its instance, which the
+engine has borrowed: the host function that calls out leaves a pointer to
+its own `HostContext` in the execution context (`native_functions::nested`),
+and `ExecutionContext::run` re-enters through it. This is the one `unsafe`
+block of the crate; it relies on calls being strictly nested on one thread.
+
+**The stack rule** (`call`, `kvNotify`): the caller's remaining budget is
+read from its store (`HostContext::stack_remaining`), must be at least 4,096
+("stack overflow"), and the callee starts with the remainder minus 4,096;
+`TransactionContext::remaining_stack` carries it and is restored on return.
+
+**Speculative write sessions.** `exec` with `enable_undo` opens a nested
+session that is kept by `commit` or abandoned when the transaction fails.
+A block that is applied runs every transaction without undo: a failure
+fails the block.
+
+**Traces.** With `SystemContext::trace` (the default) every action trace
+holds its action, return value, console output, inner traces and time; a
+failed action's trace has its `error`, and the transaction's trace has the
+error of the failure that ended it. Traces are built by value: an action's
+trace is owned by its `ActionContext` while it runs and is appended to the
+caller's inner traces when the call returns (the C++ appends it before the
+call and passes a reference; the order is the same because nothing else is
+appended to the caller's trace meanwhile).
+
+**The abort protocol** is ported as written (`service_abort`, `abort_error`,
+`aborting`, `first_abort`, `fail_if_aborting`), including `return_aborts`,
+which no node sets. With it off, an abort unwinds to the top.
+
+**Run-mode calls** (`call` with flags 1 or 2): a producer runs the callee in
+the alternate context map, subjective, and records its return value; a node
+that applies a block does not run an `rpc` callee, runs a `callback` callee
+and ignores its failure, and takes the return value from the block's
+`subjectiveData` in both cases ("missing subjective data" if none is left).
+`exec` requires every recorded entry to have been read ("transaction has
+unread subjective data"). Every one of the 514 + 177 + 96 replayed
+transactions passed that check; the chains hold 167 run-mode calls in the
+traced capture alone (`transact` asks `cpu-limit` in `rpc` mode).
+
+## Block flow (validation path)
+
+`fork_db::execute_block(prev, block)`:
+
+1. `BlockHeaderState::next(prev, header)`: the producer schedule and, if
+   the header has `newConsensus`, the next auth state (`BlockAuthState::next`:
+   `authCode` must be present exactly when services or the proof wasm
+   configuration change).
+2. `validate_block_signature`: the producer's claim from `prev`
+   ("Invalid producer for block" if none); a claim without a service is not
+   checked; otherwise the claim's verify service runs in `verify` mode in a
+   read-only block context on `prev`'s auth revision, with
+   `sha256(00 ce a8 'B' ‖ blockId)`.
+3. `BlockContext::start_block`: status row (previous, number, time, the
+   promotion of a pending consensus, `commitNum`), block size rule.
+4. `validate_transaction_signatures`: a read-only block context on the state
+   at the start of the block, started at the block's time; each proof runs
+   its claim's verify service unless a verify token matches (there are none
+   without node-local services).
+5. `exec_all_in_block`.
+6. `write_revision` with a `FixedProver` holding the received signature:
+   `update_auth_services`, `newConsensus`, the single-producer commit rule,
+   `ConsensusChangeRow` (node-local), `prevAuthServices`, `consensusState`,
+   `trxMerkleRoot`, `eventMerkleRoot`, the status row, `blockLog`,
+   `blockProof`, `call_on_block`, then the revision under the block id.
+7. The id this node computed must be the id of the header as received
+   ("blockId does not match").
+
+What is written to which database is in the table at the top of
+`block_context.rs`.
+
+## Native functions
+
+All in `src/native_functions.rs`; C++ lines are of `NativeFunctions.cpp`.
+"Abort" is a service abort (text prefixed `service 'X' aborted with message:
+`); everything else is a plain failure. The order of checks is the C++'s and
+is tested (see "Results", 4).
+
+| Function | C++ | Notes |
+|---|---|---|
+| `getResult` | 664-670 | Copies only if `offset < len` and the destination is not empty. |
+| `getKey` | 672-677 | |
+| `writeConsole` | 679-692 | Only with tracing; appends to the last console trace of the action or starts one. |
+| `abortMessage` | 694-709 | Sets `service_abort`, `abort_error`, `first_abort`. The text in the error is UTF-8 with replacement (see "Deviations"). |
+| `clockTimeGet` | 711-735 | Refused unless subjective. Clocks 2 and 3 are the time since the transaction context was made (no watchdog). |
+| `getRandom` | 737-742 | Refused unless subjective; `/dev/urandom`. |
+| `setMaxCpuTime` | 744-754 | Privilege check, clears the result. **Sets nothing**: only a producer limits CPU time and there is no watchdog yet. |
+| `getCurrentAction` | 756-759 | |
+| `call` | 761-860 | Order: stack, strict `Action`, flags (1, 2: only in a transaction; other non-zero: abort), sender (sudo needs privilege), aborting. The inner trace is in the tree whether or not the call failed. |
+| `setRetval` | 862-866 | Clears the result. |
+| `kvOpen` | 868-932 | Order: prefix length, mode (abort), privilege (abort), then per database (`db_mode::check_open`). |
+| `kvOpenAt` | 934-945 | Order: handle, key length, permissions, then `open` ("Invalid mode" for 0). |
+| `kvClose` | 947-950 | |
+| `exportHandles` | 952-965 | Strict `vector<u32>`; at most 64; each must be open (a failure half way leaves the list half filled, as in C++). |
+| `importHandles` | 967-972 | |
+| `kvPut` | 974-1040 | Order: aborting, clear, handle, writable (abort), key length, value length, `getDbWrite`, then the delta, the old value, the constrained checks and admission for `native`, `kvNotify`, the write. |
+| `kvRemove` | 1042-1076 | Notifies and refunds only if the key exists; no key length check. |
+| `kvGet`, `kvGreaterEqual`, `kvLessThan`, `kvMax` | 1078-1142 | `matchKeySize` is checked before the handle. The found key is returned without the handle's prefix. |
+| `checkoutSubjective`, `commitSubjective`, `abortSubjective` | 1152-1164 | The database layer's sections. Not gated by mode: a chain service in a transaction can open one (and cannot open a node-local database in it). |
+| `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | 1166-1216, 1258-1278 | The three precondition checks each, with the C++ texts. Then: `socketOpen` validates its arguments and returns `-52` (no connector); `socketSubscribe` returns `-52` without validating the subscription; `socketSend` and `socketSetFlags` fail with "this node has no sockets". A chain service never gets past the `isLocal` check. |
+| `readFile` | 1280-1313 | Checks, then clears the result (no mounts). |
+| `emitEvent` | 1218-1229 | Order: aborting, kind, mode, size (2,591 bytes), then the block's counter. |
+| `fileAppend` ... `fileRead` | 1334-1372 | `filesOf`'s checks, then "This node has no file store". |
+| `eventsRegion`, `eventsWait` | 1244-1256 | `indexerOf`'s checks, then "Events are indexed on the indexer's thread only". |
+| `kvGetTransactionUsage` | 1146-1150 | A method of the host object, in neither import list, as in C++. |
+
+`kvNotify` (`notify_kv_mut`, 616-661): every charged write calls
+`transact::kvNotify(service, db, keyLen, oldLen, newLen)` under the stack
+rule of `call`, with the writer's flags as caller flags, the imported and
+exported handle lists saved and restored around it, and its trace among the
+writer's inner traces.
+
+The constrained writes (102-572): `native` accepts tables 1, 2, 3, 5, 6, 7,
+8, 12 only ("Unrecognized key in nativeConstrained", also for a key shorter
+than two bytes); each row is checked strictly and against its key;
+`CodeByHashRow` hashes its code and admits it under the transaction's VM
+options; a wasm configuration row is checked against the ceilings
+(`psinode_admission::VmOptions::check_ceilings`). `nativeSubjective` and
+`nativeSession` writes are ported as far as they do not need sockets, the
+usage meter or the host-configuration validator: a `SocketRow` can only be
+rewritten unchanged (the WebSocket-to-P2P hand-over fails), a
+`SocketIdentityRow` is checked and dropped.
+
+## Limits and accounting
+
+| Limit | Where |
+|---|---|
+| `maxKeySize`, `maxValueSize` | `TransactionContext::config`, read when the context starts an entry; `kvPut`, `kvOpen`, `kvOpenAt` |
+| `maxBlockSize` | `BlockContext::start`, `check_block_size` |
+| `maxUiEvents`, `maxHistoryEvents` | `BlockContext::start`, `emit_event`; counted whether or not events are kept; rolled back when a transaction context ends failed |
+| `numExecutionMemories` | `SystemContext::execution_memories`, a counter; `get_execution_context` |
+| `VMOptions` | admission of stored code, instance limits, `max_stack_bytes`; `max_stack_bytes × 16 ≤ 256 MiB` when a context is made |
+| 64 handles, 4,096 bytes for a call | constants |
+| CPU time | none: only a producer applies one |
+| Storage deltas | `kv_resource_deltas`, through `get_delta`, with the C++ defect (below) |
+
+## Results, by acceptance item
+
+Commands, from `rust/psinode-vm`:
+
+```sh
+# everything that needs no capture (about 10 s after the first build)
+perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-native -p psinode-replay
+perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode-native -p psinode-replay -- -D warnings
+
+# with the captures (70 s)
+PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
+PSINODE_REPLAY_CAPTURE=/tmp/psinode-rs-exec-cap2/out/single \
+  perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-replay --test replay -- --nocapture --test-threads 1
+
+# the tool
+cargo build --offline -p psinode-replay
+F=/tmp/psinode-rs-fixtures-full/single
+perl -e 'alarm 900; exec @ARGV' target/debug/psinode-replay $F/a.snapshot $F/tap-a.p2pcap $F/a.statedump
+F=/tmp/psinode-rs-exec-cap2/out/single
+perl -e 'alarm 900; exec @ARGV' target/debug/psinode-replay --expect-traces $F/traces.jsonl \
+    $F/a.snapshot $F/tap-a.p2pcap $F/a.db0.statedump $F/a.db1.statedump $F/a.db2.statedump \
+    $F/a.db3.statedump $F/a.db4.statedump $F/a.db5.statedump
+```
+
+The capture with traces (about five minutes; then the dumps of every
+database, which need the kept node directory):
+
+```sh
+# from the repository root; p2p-tap, ws-relay and state-dump.wasm built as
+# ../psinode-difftest/NOTES.md says (I used the copies another worktree of
+# this commit had built: --tools, --state-dump)
+C=/tmp/psinode-rs-exec-cap2
+perl -e 'alarm 880; exec @ARGV' python3 rust/psinode-difftest/capture/capture_chain.py \
+    --build /Users/dlarimer/psibase-tokens2-build --out $C/out --work $C/work --keep \
+    --scenario single --time-limit 820 --follow-seconds 15 --transfers 6
+for d in 0 1 2 3 4 5; do perl -e 'alarm 100; exec @ARGV' /Users/dlarimer/psibase-tokens2-build/psitest \
+    <state-dump.wasm> $C/work/single/a $C/out/single/a.db$d.statedump $d; done
+# the fixture of the offline test
+python3 rust/psinode-replay/conformance/extract_cases.py $C/out/single \
+    > rust/psinode-native/tests/data/conformance-cases.json
+```
+
+**1. Replay of `single`: equal.** Three captures of the scenario:
+
+| Capture | Blocks | Transactions | Signed checksums equal | Rows equal at the dumped states |
+|---|---|---|---|---|
+| `/tmp/psinode-rs-fixtures-full/single` (the capture of T00) | 207 of 207 | 514 | 192 of 192 | 1,969: `service` 951, `native` 612 (two states: the snapshot's block 204 and the dump's block 208), `blockLog` 203, `blockProof` 203 |
+| `/tmp/psinode-rs-storage-cap1/out/single` | 59 of 59 | 160 | 39 of 39 | 2,494: `service` 1,960 and `native` 306 (two states each: blocks 56 and 60), `blockLog` 114, `blockProof` 114, `prevAuthServices` 0 |
+| `/tmp/psinode-rs-exec-cap2/out/single` (with failing transactions and the conformance service) | 57 of 57 | 177 | 42 of 42 | 2,527: `service` 1,991 and `native` 316 (two states each: blocks 54 and 58), `blockLog` 110, `blockProof` 110, `prevAuthServices` 0 |
+
+The signed checksums come from the `StateChecksumMessage`s of the peer
+recording, so a state root is compared after nearly every block (all but
+the boot blocks and the last few): a divergence would be located to a
+block. Block ids: `execute_block` requires the id computed here (from the
+header this node completes: `consensusState`, `trxMerkleRoot`,
+`newConsensus`, `commitNum`) to be the received one, for every block.
+`blockLog` rows are the blocks as this node re-encodes them, `authCode`
+included, byte for byte the C++ rows.
+
+**2. Traces: equal for every transaction the node ran; one refusal differs
+in text.** In the traced capture the harness pushed 175 transactions (the
+`psibase` command line pushes others, which are in blocks but whose answers
+the capture does not see):
+
+| Kind | Compared | Equal |
+|---|---|---|
+| applied (in a block): the trace of the block's execution here against the trace the C++ producer returned | 83 | 83 |
+| failed, answered with a trace | 90 | 90 |
+| refused with a text only | 2 | 1 |
+
+5,574 action traces were compared in full (action with arguments, return
+value, console, error, inner traces in order; not the time). 167 inner
+traces of run-mode calls were compared by return value alone, which is the
+C++'s own difference between a producer and a node that applies the block
+(`../psinode-replay/src/traces.rs`).
+
+How the C++ traces were obtained: `capture_chain.py` records the answer of
+`POST /push_transaction?wait_for=applied` for every transaction it pushes
+(`traces.jsonl`). A transaction that fails is not in a block; the node's
+answer is the trace of its speculative run (`transact::execTrx` posted by
+`r-transact`, run by `BlockContext::callRun`), which the replay reproduces
+on the state of the head the C++ node had (`psinode-replay`'s
+`speculative_run`: a producing block context, `transaction` mode, an empty
+abandoned section). The failures: an action on a missing service; an
+insufficient balance and an existing account (aborts in a service called by
+`transact`); an abort in a service called by a service called by `transact`;
+a bad signature (`service 'verify-k1' aborted with message: signature
+invalid`, the verify run); code over `max_pages` (admission's text:
+`native WASM exceeds max_pages: 640 is more than 512`); the events limit of
+a block; the stack budget (`stack overflow`); traps (`wasm trap: wasm
+`unreachable` instruction executed`, a memory fault with its address);
+spans and pointers outside memory; and the 83 failing conformance cases.
+The two refusals with a text (status 500, no trace): an auth failure
+(`service 'transact' aborted with message: Authorization for davidcapa ->
+tokens::credit failed`), which is also the error of this node's run, so it
+is equal; and
+
+> **the one difference**: after block 22, transaction `ff3dd69f5bad900f`
+> (`tokens::nosuchmethod` by `alice`, one claim, no proof). C++ answered
+> `service 'transact+1' aborted with message: proofs and claims must have
+> same size`; the error here is `proofs and claims must have same size`.
+
+Analysis: `transact+1` is `r-transact`, the chain service that handles
+`POST /push_transaction`. It checks the sizes in its HTTP handler
+(`RTransact.cpp:62`) and aborts there; the transaction never reaches the node's execution. A replay
+does not run HTTP handlers (plan T19), so what it reports is the node's own
+check of the same condition (`ForkDb.hpp:1178`, `TransactionContext.cpp:346`:
+the same words, without a service's prefix). Nothing was changed to make the
+texts meet; `psinode-replay --expect-traces` exits 1 on this capture because
+of it, and `single_chain_with_traces` allows a difference only among
+refusals and prints it.
+
+**3. Replay of `cluster`: equal.** 60 of 60 blocks (CFT with three
+producers, BFT with four, a producer stopped and restarted, back to CFT, an
+election), 96 transactions, 18 of 18 signed checksums, 1,210 rows
+(`service` 854, `native` 248 in two states (blocks 55 and 61), `blockLog`
+54, `blockProof` 54). 47 block signatures verified here (the 13 before the
+producers have keys are unsigned). Mutations of a signed block of the
+three-producer phase, each rejected by the check meant to reject it (15 in
+all): six flipped signature bits, no signature, the signature of the block
+before, four header changes (each changes the signed id), a producer not in
+the schedule ("Invalid producer for block"), the two other producers of the
+schedule (their claim is found; the signature is not of their key), a
+transaction removed ("blockId does not match"). And on `single`: three
+flipped bits of a transaction's proof, and the proof removed. The unmutated
+block is accepted in the same test.
+
+**4. Native-function conformance: equal.** The service
+(`../psinode-replay/conformance/src/lib.rs`) runs a script of native calls
+given in its action's data and returns what each call returned and left in
+the result and key buffers. The capture deploys it on the C++ chain
+(`setcode`), runs 63 cases unprivileged, makes it privileged, and runs 51
+more: 114 cases, 83 of which end in an error. Under Rust they run twice:
+inside the replay of that chain (item 2: all traces equal), and offline in
+`tests/native_functions.rs` against the recorded answers, on a chain of two
+services made in the test: 111 of 114 equal in error text, return value and
+console; 3 are named as depending on the surrounding chain (the size of the
+status row; two run-mode calls that the C++ answered from a block) and are
+only required to end the same way. Covered: every chain host function,
+normal, at a boundary and invalid (handles: none, closed, 64, 65, reuse
+order, export and import; keys at and over the limit; modes; every database
+number; the `native` tables; `matchKeySize`; empty and out-of-memory spans;
+nested and re-entrant calls four deep; sudo; run modes; sections; events;
+the stack budget; traps). Not coverable on a chain: the local host
+functions (a chain service that imports one is refused), and what lies
+behind `isLocal`. `modes_and_local_checks` (23 cases, Rust only, from the
+C++ source) covers the mode rules of `kvOpen` and the first check of the
+socket and file functions.
+
+**5. `cargo test`, `cargo clippy`.** Offline: `psinode-native` 24 tests (4
+unit, 13 + 1 + 1 + 3 of the database layer as before, 2 new), `psinode-replay`
+1 (the 4 that need captures print SKIPPED), `psinode-vm` 37 as before. With
+the captures: all 5 of `psinode-replay`. Clippy with `-D warnings` is clean
+for the two crates.
+
+## What differs, and is not a divergence
+
+**`writeOnly`** (not in the state root; plan 2.12 lets it differ). At the
+head of the traced capture the C++ node has 1,458 rows and this node 18; 2
+are equal. Only in C++: 1,453 rows of `events` and of its index, written by
+the node's history indexer (plan T27), and 3 rows of `r-transact`, written
+by its `onBlock` / `onTrx` notification callbacks. Here those callbacks run
+too (they are chain services named in the `native` notify rows) and fail
+with `unknown service account: x-db`: they need a node-local service, and a
+replay has none. Only here: 16 rows that the chain's `events` service wrote
+in its own `onBlock` callback, which on the C++ node finds the indexer
+instead. All of it is subjective execution (`callback` mode), which cannot
+write `service` or `native`. Set `PSINODE_RS_LOG_CALLBACKS` to see each
+callback failure.
+
+## Deviations from the plan, and judgment calls
+
+1. **The replay tool is the crate `rust/psinode-replay`**, not
+   `psinode-difftest` as the plan says: it depends on wasmtime, and
+   `psinode-difftest` has to stay in `rust/` for the crates that read
+   fixtures there.
+2. **`header_validation` is in this crate**, not `rust/psibase`: it is
+   written against the node's `Database`.
+3. **Compile policy: compile where the module is needed.** A code row that
+   is written is admitted (the objective part) and not compiled; the module
+   is compiled at the first execution. The C++ compiles in the background
+   when a block is applied and at the write when it produces. `WasmCache`'s
+   scheduling (speculative bound, deferral, compile threads) is production
+   policy (T23) and is not ported. An artifact store on disk is optional
+   (`psinode-replay --artifacts`).
+4. **No watchdog.** No time limit is applied anywhere, `BillingPause` does
+   not exist, `clockTimeGet` 2/3 is wall time since the context was made,
+   and `setMaxCpuTime` sets nothing even on a producing context. Correct
+   for applying blocks; a gap for production (T18, T23).
+5. **`callOnBlock`, `callOnTransaction` and `callPreverify` are ported in
+   full**, not left as no-ops: they run whatever the rows name, in
+   `callback` mode, errors ignored. See "What differs".
+6. **Traces and events for tools**: `BlockContext::transaction_traces`
+   (what `exec_all_in_block` made, the failing one included) and
+   `BlockContext::events` with `SystemContext::keep_events` are not in the
+   C++, which logs traces and hands events to a ring.
+7. **Errors are text.** `Error::Other(String)`: an abort message that is
+   not UTF-8 is carried with replacement characters, so the `error` of such
+   a trace would differ from the C++'s bytes. `Timeout` and `Deferred` are
+   variants and every place the C++ catches treats them as the C++ does,
+   but nothing raises them yet; a cancelled storage call is an `Other`.
+8. **A service called while it is being initialized** (its start function
+   or `start` export calls out, and the callee calls back) is refused with
+   an error. The C++ would construct a second instance over the running
+   one.
+9. **Rows are read with the checked decoder** where the C++ uses an
+   unchecked view (`execTransaction`'s transaction, the tapos flags in
+   `exec`, old code rows in the remove checks): a row that does not decode
+   is an error or is skipped instead of being read as garbage.
+10. **`TransactionContext` and `BlockContext` are `Rc` with cells**; a
+    context's failure is told to it (`set_failed`) where the C++ destructor
+    looks at `std::uncaught_exceptions()`.
+11. **The psitri dependency** is still the path dependency
+    `psinode-storage` declares.
+12. **Capture**: `capture_chain.py` gained `traces.jsonl`, the failing
+    transactions, the conformance cases and `--no-conformance`. The stored
+    fixtures of `psinode-difftest` were not regenerated.
+
+## Changes to earlier work
+
+* `src/db.rs`: `OwnedSession` and two constructors added (a session that
+  holds an `Rc<Database>`, for an owner that keeps database and session in
+  one object). Nothing existing changed; the database tests pass as before.
+* `rust/psinode-vm/Cargo.toml` and `Cargo.lock`: see "Workspaces". The
+  engine configuration, `psinode-admission`, `psinode-storage` and psitri
+  are untouched. **No defect was found in any of them.**
+
+## Threads
+
+Everything here is single-threaded: `Rc`, `Cell`, `RefCell`, and the raw
+pointer to the suspended host context. That follows the storage layer
+(psitri's handles are not `Send`). What a move to threads touches: the
+context types become `Arc` with a lock per context or stay thread-confined
+(the C++ rule is that a `TransactionContext` never migrates, plan R11,
+which is what the `Rc` types already enforce at compile time); the engines
+(`vm_engine::runtimes`) are already process-wide and `Sync`; `WasmCache` is
+internally locked. Nothing in the design shares a context between threads,
+so a node can run one execution thread now and one context per thread
+later without restructuring.
+
+## In the C++ (reproduced as it is, not fixed)
+
+1. **`getDelta`** (`NativeFunctions.cpp:606-614`) returns the entry at the
+   lower bound without checking its key: a `(service, db)` that sorts before
+   an existing entry is charged to that entry. Not consensus (the deltas
+   reach wasm only through `kvGetTransactionUsage`). Known to the plan.
+2. **`BlockHeaderState`'s header constructor takes the auth state of the
+   current producers as the base of a `newConsensus`** (`ForkDb.hpp:583-584`),
+   where `initAuthState` (`:404-407`) takes the pending set's if there is
+   one. `updateAuthServices` computes `authCode` against the pending
+   services. If a second change of verify services lands while the first
+   is not yet irreversible, the first path would look for code the header
+   does not carry ("Missing required code") and reject a block its own
+   producer made. From reading; not run (the captures have no such
+   overlap).
+3. **"database access disabled during proof verification" cannot be
+   reached**: in verify mode a service keeps only `isVerify`, so `kvOpen`
+   aborts at its privilege check first (`ExecutionContextWasmtime.cpp:568-574`,
+   `NativeFunctions.cpp:892-903`). Harmless; the plan's 2.6 lists the
+   unreachable text.
+4. **A service re-entered during its own initialization** overwrites its
+   instance (deviation 8).
+5. **A transaction with a bad proof and a failing action is answered with
+   the action's failure**: the speculative run does not verify proofs; the
+   verification is a separate posted run. Not wrong, but the answer to "is
+   my signature good" depends on what else the transaction does.
+6. The plan's R10 item on `BlockContext::start` reading `status->head`
+   without a check stands; here it is a match on both.
+
+## Not verified
+
+* **x86-64, Linux.** arm64 macOS only.
+* **`prevAuthServices` while two consensus configurations are in force.**
+  Every dumped state has it empty (as this node has). What it holds during
+  joint consensus is never compared; an error there would surface as a
+  failed block signature only on a node started in that window.
+* **BFT irreversibility proofs** (`auxConsensusData`) and every other
+  consensus rule: `execute_block` does not look at them (T14, T25). "Every
+  block signature verified" is the producer's signature of the block.
+* **A verify-service upgrade or a change of the proof wasm configuration
+  after genesis** (`authCode` in a later header). The captured chains carry
+  `authCode` in block 2 and where producers get keys; `blockLog` rows with
+  it are equal. The plan's W3 upgrade case was not captured.
+* **Limits not reached by any capture**: `maxValueSize`, `maxBlockSize`
+  with more than one transaction over it, `numExecutionMemories`, the
+  4,096-byte rule of `call` at its edge, a changed `ConfigRow` or
+  `WasmConfigRow` (W5).
+* **A `callback` callee that fails on a node applying the block** (the
+  swallow in `exec_called_action_with_flags`): the captured case of it
+  failed on the producer and is in no block.
+* **`return_aborts`**: ported from the source, never run.
+* **Node-local services and everything behind `isLocal`**: subjective
+  databases through host functions, sockets, files, the indexer.
+* **R1 keys and hardware keys**: the chains sign with `verify-k1`.
+* **A fork, a block that fails and is retried, a store reopened between
+  blocks**: the replay is one chain in one process.
+* **The reduced fixtures stored in `psinode-difftest`** cannot be replayed
+  (they lack the genesis block); the milestone tests need a full capture.
+* That the reference build is the commit the plan names (as in
+  `../psinode-difftest/NOTES.md`).

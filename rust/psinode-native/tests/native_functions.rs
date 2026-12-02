@@ -1,0 +1,378 @@
+//! The native functions, table-driven and differential (plan T09): every
+//! case is a script of native calls run by the conformance service
+//! (`rust/psinode-replay/conformance`), and what it must return, or the
+//! error it must end with, is **what the C++ `psinode` answered** for the
+//! same script (`tests/data/conformance-cases.json`, extracted from a
+//! capture by `conformance/extract_cases.py`; `NOTES.md` says how to remake
+//! it).
+//!
+//! The C++ node ran each script inside a transaction of a real chain. Here
+//! there is no chain: a genesis block with a `transact` that does nothing
+//! (it has to exist: every charged write calls its `kvNotify`) and the
+//! conformance service, and each script is a root action in `transaction`
+//! mode on a producing block context, which is how the C++ node first runs
+//! a transaction it is given. A case whose answer depends on the chain
+//! around it is named in `CHAIN_DEPENDENT` with the reason and is only
+//! required to run to the same kind of end.
+
+mod common;
+use common::Scratch;
+use psibase::{
+    AccountNumber, Action, Claim, CodeRow, GenesisActionData, GenesisService, MethodNumber,
+    SignedTransaction, Transaction, TransactionTrace,
+};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
+use psinode_native::db_mode::DbMode;
+use psinode_native::prover::FixedProver;
+use psinode_native::system_context::SystemContext;
+use psinode_native::transaction_context::TransactionContext;
+use psinode_native::vm_engine::WasmCache;
+use psinode_storage::{DatabaseConfig, OpenMode};
+use std::rc::Rc;
+
+const CONFORMANCE_WASM: &[u8] =
+    include_bytes!("../../psinode-replay/conformance/native-conformance.wasm");
+const CASES: &str = include_str!("data/conformance-cases.json");
+
+/// A `transact` that accepts every call and does nothing.
+const TRANSACT_WAT: &str = r#"
+(module
+  (memory 1)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)))
+"#;
+
+/// Cases whose answer depends on the chain the C++ node ran them in.
+const CHAIN_DEPENDENT: &[(&str, &str)] = &[
+    (
+        "native: read",
+        "returns the sizes of the chain's status and configuration rows",
+    ),
+    (
+        "call: run mode rpc",
+        "a block was applied: the callee's result came from the block; here the callee runs",
+    ),
+    (
+        "call: run mode callback",
+        "as above",
+    ),
+];
+
+struct Chain {
+    _scratch: Scratch,
+    system_context: Rc<SystemContext>,
+    writer: WriterPtr,
+    revision: ConstRevisionPtr,
+}
+
+fn conf() -> AccountNumber {
+    "conformcap".parse().unwrap()
+}
+
+impl Chain {
+    fn new(name: &str) -> Chain {
+        let scratch = Scratch::new(name);
+        let shared = SharedDatabase::open(
+            &scratch.join("node"),
+            &DatabaseConfig::with_sizes(1 << 27),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
+        let system_context = Rc::new(SystemContext::new(
+            shared.clone(),
+            WasmCache::new(16, None).unwrap(),
+        ));
+        let writer = shared.create_writer();
+        let revision = shared.get_head();
+        let mut chain = Chain {
+            _scratch: scratch,
+            system_context,
+            writer,
+            revision,
+        };
+        chain.genesis();
+        chain
+    }
+
+    fn block(&self) -> Rc<BlockContext> {
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        bc
+    }
+
+    fn finish(&mut self, bc: Rc<BlockContext>) {
+        let (revision, _) = bc
+            .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+            .unwrap();
+        self.revision = revision;
+    }
+
+    fn genesis(&mut self) {
+        let transact = wat::parse_str(TRANSACT_WAT).unwrap();
+        let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService {
+            service: name,
+            flags,
+            vmType: 0,
+            vmVersion: 1,
+            code: code.to_vec(),
+        };
+        let data = GenesisActionData {
+            memo: String::new(),
+            services: vec![
+                service(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, &transact),
+                service(conf(), 0, CONFORMANCE_WASM),
+            ],
+        };
+        let transaction = Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                rawData: psio::to_pssz(&data),
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        };
+        let trx = SignedTransaction {
+            transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+            proofs: Vec::new(),
+            subjectiveData: None,
+        };
+        let bc = self.block();
+        let (trace, result) = bc.push_transaction(trx, false, true);
+        result.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
+        self.finish(bc);
+    }
+
+    /// Gives or takes the conformance service's privilege, as `setcode`
+    /// does on a chain: by rewriting its code row.
+    fn set_privileged(&mut self, privileged: bool) {
+        let bc = self.block();
+        let mut row: CodeRow = bc
+            .db
+            .kv_get(CodeRow::DB, &psibase::code_key(conf()))
+            .unwrap()
+            .unwrap();
+        // (isVerify as well, so that the service can run in verify mode.)
+        row.flags = if privileged {
+            CodeRow::IS_PRIVILEGED | CodeRow::IS_VERIFY
+        } else {
+            0
+        };
+        bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
+        self.finish(bc);
+    }
+
+    /// Runs one action as a C++ node runs a posted speculative run
+    /// (`BlockContext::callRun`), keeps what it wrote if it succeeded, and
+    /// makes a block of it.
+    fn run(&mut self, data: Vec<u8>) -> TransactionTrace {
+        let bc = self.block();
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction::default()),
+            DbMode::transaction(),
+        );
+        let session = bc.db.start_write(self.writer.clone()).unwrap();
+        let result = tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::from("run"),
+                rawData: data,
+            },
+        );
+        let mut trace = tc.take_trace();
+        match result {
+            Ok(()) => session.commit().unwrap(),
+            Err(e) => {
+                tc.set_failed();
+                trace.error = Some(e.what().into());
+                drop(session);
+            }
+        }
+        drop(tc);
+        self.finish(bc);
+        trace
+    }
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+fn console(trace: &TransactionTrace) -> String {
+    let mut out = String::new();
+    for inner in &trace.action_traces[0].inner_traces {
+        if let psibase::InnerTraceEnum::ConsoleTrace(c) = &inner.inner {
+            out.push_str(&String::from_utf8_lossy(&c.console.0));
+        }
+    }
+    out
+}
+
+/// Every case the C++ node answered, in the order it was asked: the error
+/// (which check fires first, with its text) and the return value (what each
+/// call returned and put in the result and key buffers) are the C++ node's.
+#[test]
+fn every_case_ends_as_in_the_cpp_node() {
+    let cases: serde_json::Value = serde_json::from_str(CASES).unwrap();
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 100, "{} cases", cases.len());
+    let mut chain = Chain::new("conformance");
+    let mut privileged = false;
+    let (mut equal, mut errors, mut dependent) = (0, 0, 0);
+    let mut failures = Vec::new();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        if case["privileged"].as_bool().unwrap() != privileged {
+            privileged = !privileged;
+            chain.set_privileged(privileged);
+        }
+        let trace = chain.run(unhex(case["data"].as_str().unwrap()));
+        let cpp_error = case["error"].as_str().map(str::to_string);
+        let here_error = trace.error_text();
+        let here_retval = hex(&trace.action_traces[0].raw_retval);
+        let cpp_retval = case["retval"].as_str().unwrap().to_uppercase();
+        if let Some((_, _why)) = CHAIN_DEPENDENT.iter().find(|(n, _)| *n == name) {
+            dependent += 1;
+            if cpp_error.is_some() != here_error.is_some() {
+                failures.push(format!(
+                    "{name}: C++ ended with {cpp_error:?}, here with {here_error:?}"
+                ));
+            }
+            continue;
+        }
+        if cpp_error != here_error {
+            failures.push(format!(
+                "{name}: error: C++ {cpp_error:?} / here {here_error:?}"
+            ));
+            continue;
+        }
+        if cpp_error.is_some() {
+            errors += 1;
+        }
+        // The return value of an action that failed is what it had set
+        // before it failed.
+        if cpp_retval != here_retval {
+            failures.push(format!(
+                "{name}: return value: C++ {cpp_retval} / here {here_retval}"
+            ));
+            continue;
+        }
+        if case["console"].as_str().unwrap() != console(&trace) {
+            failures.push(format!(
+                "{name}: console: C++ {:?} / here {:?}",
+                case["console"],
+                console(&trace)
+            ));
+            continue;
+        }
+        equal += 1;
+    }
+    println!(
+        "{} cases: {equal} equal to the C++ node's answer ({errors} of them errors), {dependent} chain-dependent",
+        cases.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(equal + dependent, cases.len());
+}
+
+/// What the C++ answers do not cover, because a chain service cannot reach
+/// it: the checks behind `isLocal`, and the modes other than `transaction`.
+#[test]
+fn modes_and_local_checks() {
+    let mut chain = Chain::new("modes");
+    chain.set_privileged(true);
+    let script = |ops: &[(u32, Vec<Arg>)]| {
+        let mut data = b"PSICONF\x01".to_vec();
+        for (op, args) in ops {
+            data.extend_from_slice(&op.to_le_bytes());
+            for arg in args {
+                match arg {
+                    Arg::U32(v) => data.extend_from_slice(&v.to_le_bytes()),
+                    Arg::Bytes(b) => {
+                        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+                        data.extend_from_slice(b);
+                    }
+                }
+            }
+        }
+        data
+    };
+    enum Arg {
+        U32(u32),
+        Bytes(Vec<u8>),
+    }
+    use Arg::*;
+    let run_in = |chain: &Chain, mode: DbMode, data: Vec<u8>| -> Option<String> {
+        let bc = chain.block();
+        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::from("run"),
+                rawData: data,
+            },
+        )
+        .err()
+        .map(|e| e.what())
+    };
+    let open = |db: u32, mode: u32| script(&[(11, vec![U32(db), Bytes(vec![]), U32(mode)])]);
+    // (mode, script, the error or None), from plan 2.6 and
+    // NativeFunctions.cpp:868-932.
+    let table: Vec<(&str, DbMode, Vec<u8>, Option<&str>)> = vec![
+        // A verify service keeps no flag but isVerify in verify mode, so it
+        // is never privileged there: the check "database access disabled
+        // during proof verification" behind the privilege check cannot be
+        // reached (NOTES.md).
+        ("verify: native", DbMode::verify(), open(2, 1), Some("service 'conformcap' aborted with message: service may not open databases")),
+        ("verify: service", DbMode::verify(), open(0, 1), Some("service 'conformcap' aborted with message: service may not open databases")),
+        ("verify: clockTimeGet", DbMode::verify(), script(&[(5, vec![U32(0)])]), Some("clockGetTime cannot be called in a deterministic context")),
+        ("verify: emitEvent", DbMode::verify(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), Some("events can only be emitted by a transaction")),
+        ("rpc: read service", DbMode::rpc(), open(0, 1), None),
+        ("rpc: write service", DbMode::rpc(), open(0, 2), Some("database cannot be written in subjective context")),
+        ("callback: write native", DbMode::callback(), open(2, 3), Some("database cannot be written in subjective context")),
+        ("speculative: write service", DbMode::speculative(), open(0, 3), None),
+        ("rpc: read writeOnly", DbMode::rpc(), open(1, 1), None),
+        ("rpc: write writeOnly", DbMode::rpc(), open(1, 2), Some("database cannot be written in async context")),
+        ("callback: write writeOnly", DbMode::callback(), open(1, 3), None),
+        ("rpc: read blockLog", DbMode::rpc(), open(3, 1), None),
+        ("rpc: subjective, not local", DbMode::rpc(), open(64, 1), Some("service may not open this db")),
+        ("callback: nativeSession, not local", DbMode::callback(), open(67, 3), Some("service may not open this db")),
+        ("rpc: blockProof", DbMode::rpc(), open(4, 1), Some("service may not read this db, or must use another intrinsic")),
+        ("rpc: clockTimeGet", DbMode::rpc(), script(&[(5, vec![U32(0)]), (5, vec![U32(1)]), (5, vec![U32(2)]), (5, vec![U32(9)])]), None),
+        ("rpc: getRandom", DbMode::rpc(), script(&[(6, vec![U32(16)])]), None),
+        ("rpc: socketOpen, not local", DbMode::rpc(), script(&[(25, vec![Bytes(vec![])])]), Some("Service is not allowed to open sockets")),
+        ("rpc: socketSend, not local", DbMode::rpc(), script(&[(26, vec![U32(3), Bytes(vec![1]), U32(0)])]), Some("Service is not allowed to write to socket")),
+        ("rpc: readFile, not local", DbMode::rpc(), script(&[(28, vec![Bytes(b"/x".to_vec())])]), Some("Service is not allowed to read files")),
+        ("rpc: emitEvent", DbMode::rpc(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), Some("events can only be emitted by a transaction")),
+        ("speculative: emitEvent", DbMode::speculative(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), None),
+        ("rpc: run mode call", DbMode::rpc(), script(&[(9, vec![Bytes(psio::to_pssz(&Action { sender: conf(), service: conf(), ..Default::default() })), U32(1), U32(0)])]), Some("Can only change run mode in a transaction")),
+    ];
+    let mut failures = Vec::new();
+    for (name, mode, data, expected) in &table {
+        let error = run_in(&chain, *mode, data.clone());
+        if error.as_deref() != *expected {
+            failures.push(format!("{name}: expected {expected:?}, got {error:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("{} cases", table.len());
+}

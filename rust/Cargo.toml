@@ -16,7 +16,9 @@ members = [
     "psibase_service",
     "psinode-admission",
     "psinode-difftest",
-    "psinode-native",
+    # psinode-native is a member of the node workspace (rust/psinode-vm):
+    # it depends on the node's wasmtime, which this workspace's lock file
+    # cannot hold (rust/psinode-native/NOTES.md, "Workspaces").
     "psinode-net",
     "psinode-storage",
     "reserved-names",
@@ -32,6 +34,9 @@ members = [
     "test_psibase_macros",
     "test_subjective",
 ]
+
+# Members of the node workspace, whose root is psinode-vm/Cargo.toml.
+exclude = ["psinode-vm", "psinode-native", "psinode-replay"]
 
 default-members = [
     "burst-transfer",

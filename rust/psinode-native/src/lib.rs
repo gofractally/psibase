@@ -1,9 +1,43 @@
 //! The native side of psinode: the Rust port of `libraries/psibase/native`.
 //!
-//! So far: [`db`], the database layer (`db.hpp`, `usePsitri.cpp`), and
-//! [`db_mode`], the per-database rules of the native functions that open and
-//! write databases. The storage adapter under it is the crate
-//! `psinode-storage`.
+//! One module for each C++ file, with the C++ names:
+//!
+//! | Module | C++ |
+//! |---|---|
+//! | [`db`] | `db.hpp`, `usePsitri.cpp`: the database layer |
+//! | [`db_mode`] | `DbMode` and the per-database rules of `kvOpen` and `kvPut` |
+//! | [`bucket_set`] | `BucketSet.{hpp,cpp}`: a service's database handles |
+//! | [`native_functions`] | `NativeFunctions.{hpp,cpp}`: the host functions |
+//! | [`execution_context`] | `ExecutionContext.hpp`, `ExecutionContextWasmtime.cpp`: one service in one transaction |
+//! | [`action_context`] | `ActionContext.hpp` |
+//! | [`transaction_context`] | `TransactionContext.{hpp,cpp}` |
+//! | [`block_context`] | `BlockContext.{hpp,cpp}` |
+//! | [`system_context`] | `SystemContext.{hpp,cpp}` |
+//! | [`vm_engine`] | `VmEngine.{hpp,cpp}`: `setCode`, the module cache |
+//! | [`prover`], [`verify_prover`] | `Prover.hpp`, `VerifyProver.{hpp,cpp}` |
+//! | [`header_validation`] | common `headerValidation.hpp` |
+//! | [`fork_db`] | the validation side of `ForkDb.hpp`: header state, signatures, `execute_block` |
+//! | [`error`] | the exception types the C++ tells apart |
+//!
+//! The storage adapter under [`db`] is the crate `psinode-storage`; the wasm
+//! engine under [`execution_context`] is `psinode-vm`. `NOTES.md` has the
+//! transaction and block flow, every native function with its C++ source,
+//! and what is not ported.
 
+pub mod action_context;
+pub mod block_context;
+pub mod bucket_set;
 pub mod db;
 pub mod db_mode;
+pub mod error;
+pub mod execution_context;
+pub mod fork_db;
+pub mod header_validation;
+pub mod native_functions;
+pub mod prover;
+pub mod system_context;
+pub mod transaction_context;
+pub mod verify_prover;
+pub mod vm_engine;
+
+pub use error::{Error, Result};
