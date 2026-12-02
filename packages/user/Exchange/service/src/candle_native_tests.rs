@@ -63,60 +63,37 @@ fn native_candles_hour_day_events_and_five_current_rows_survive_many_days(
     for _ in 0..4 {
         chain.start_block();
     }
-    for interval in [3600, 86400] {
-        let response = chain.get(
-            crate::SERVICE,
-            &format!("/candles?market={}&interval={interval}&limit=20", f.market),
-        )?;
-        assert_eq!(
-            response.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&response.body)
+    // Bars are a connection read from the newest: the open bar, then the
+    // completed ones; none is made up for a time without trades.
+    let trader_account = account!("trader");
+    let bars = |arguments: &str| -> Value {
+        let reply = asked(
+            &chain,
+            Some(trader_account),
+            &format!("{{candles({arguments}){{edges{{cursor node{{time open high low close volume trades complete}}}} pageInfo{{hasNextPage endCursor}}}}}}"),
         );
-        let page: Value = serde_json::from_slice(&response.body)?;
-        let rows = page["candles"].as_array().unwrap();
+        assert!(!was_refused(&reply), "{reply}");
+        reply["data"]["candles"].clone()
+    };
+    let time = |edge: &Value| digits(&edge["node"]["time"]).parse::<u64>().unwrap();
+    for interval in [3600, 86400] {
+        let page = bars(&format!("market:{}, interval:{interval}, first:20", f.market));
+        let rows = page["edges"].as_array().unwrap();
         assert_eq!(
             rows.len(),
             7,
             "must emit only actual execution buckets, not empty time bars"
         );
-        assert_eq!(rows.iter().filter(|c| c["complete"] == true).count(), 6);
-        assert!(rows
-            .windows(2)
-            .all(|w| w[0]["time"].as_u64() > w[1]["time"].as_u64()));
-        assert!(rows
-            .iter()
-            .filter(|c| c["complete"] == true)
-            .all(|c| c["event_id"].is_string()));
-        let first: Value = serde_json::from_slice(
-            &chain
-                .get(
-                    crate::SERVICE,
-                    &format!("/candles?market={}&interval={interval}&limit=2", f.market),
-                )?
-                .body
-                ,
-        )?;
-        let cursor = first["next_before"].as_str().unwrap();
-        let second: Value = serde_json::from_slice(
-            &chain
-                .get(
-                    crate::SERVICE,
-                    &format!(
-                        "/candles?market={}&interval={interval}&limit=2&before={cursor}",
-                        f.market
-                    ),
-                )?
-                .body
-                ,
-        )?;
-        assert!(second["candles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|c| c["complete"] == true));
-        assert!(second["candles"][0]["time"].as_u64() < first["candles"][1]["time"].as_u64());
+        assert_eq!(rows.iter().filter(|c| c["node"]["complete"] == true).count(), 6);
+        assert!(rows.windows(2).all(|w| time(&w[0]) > time(&w[1])));
+        let first = bars(&format!("market:{}, interval:{interval}, first:2", f.market));
+        assert_eq!(first["pageInfo"]["hasNextPage"], true);
+        let cursor = first["pageInfo"]["endCursor"].as_str().unwrap();
+        let second = bars(&format!("market:{}, interval:{interval}, first:2, after:\"{cursor}\"", f.market));
+        let older = second["edges"].as_array().unwrap();
+        assert!(!older.is_empty());
+        assert!(older.iter().all(|c| c["node"]["complete"] == true));
+        assert!(time(&older[0]) < time(&first["edges"][1]));
     }
     audit(&chain);
     Ok(())

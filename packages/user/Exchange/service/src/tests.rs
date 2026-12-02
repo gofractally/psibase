@@ -517,7 +517,6 @@ fn native_custody_revoke_and_actor_isolation(chain: Chain) -> Result<(), Error> 
         Wrapper::push_from(&chain, alice).cancel(f.market, true, 90)
     );
     rejects!(chain, Wrapper::push_from(&chain, alice).remliq(f.market, 1));
-    rejects!(chain, Wrapper::push_from(&chain, alice).snapshot(bob));
     Wrapper::push_from(&chain, bob)
         .cancel(f.market, true, 90)
         .get()?;
@@ -697,7 +696,7 @@ fn mutable_token_admin_blocks_margin(chain: Chain) -> Result<(), Error> {
 }
 
 #[psibase::test_case(packages("Exchange"))]
-fn proceeds_land_in_the_trading_balance_and_snapshot_is_read_only(
+fn proceeds_land_in_the_trading_balance(
     chain: Chain,
 ) -> Result<(), Error> {
     let f = setup(&chain, true)?;
@@ -726,13 +725,6 @@ fn proceeds_land_in_the_trading_balance_and_snapshot_is_read_only(
     // the ledger, or the query service on the exchange's own host).
     rejects!(chain, Wrapper::push_from(&chain, user).heldFor(user, f.quote));
     rejects!(chain, Wrapper::push_from(&chain, user).bookFunds(f.market, f.quote));
-    let before = state(&chain);
-    let snapshot = Wrapper::push_from(&chain, user).snapshot(user).get()?;
-    let value: Value = serde_json::from_str(&snapshot).unwrap();
-    assert_eq!(value["owner"], "alice");
-    assert!(value["balances"].as_array().unwrap().is_empty());
-    assert!(value["tokens"].as_array().unwrap().is_empty());
-    assert_eq!(state(&chain), before);
     // The proceeds are the user's to withdraw with their own transfer (an
     // account's own act lands in its balance whatever it says of deposits).
     withdraw(&chain, user, f.quote, result.1)?;
@@ -810,188 +802,146 @@ fn exactly_funded_marketable_limits_rest_without_second_debit(chain: Chain) -> R
     Ok(())
 }
 
+/// A GraphQL query of the exchange's query service, as `who` (their token).
+fn asked(chain: &Chain, who: Option<AccountNumber>, query: &str) -> Value {
+    let token = who.map(|who| chain.login(who, crate::SERVICE).expect("a token"));
+    chain
+        .graphql_auth(crate::SERVICE, query, token.as_deref().unwrap_or(""))
+        .expect("a GraphQL reply")
+}
+fn was_refused(reply: &Value) -> bool {
+    reply["errors"].as_array().is_some_and(|e| !e.is_empty())
+}
+/// A number the query service wrote as a number or as digits.
+fn digits(value: &Value) -> String {
+    value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
+}
+
 #[psibase::test_case(packages("Exchange"))]
-fn private_http_snapshot_rejects_unauthenticated_queries(chain: Chain) -> Result<(), Error> {
-    setup(&chain, true)?;
-    let request = HttpRequest {
-        method: "GET".into(),
-        target: "/snapshot?owner=bob".into(),
-        ..Default::default()
-    };
+fn the_only_read_surface_is_graphql_and_an_accounts_lists_are_its_own(chain: Chain) -> Result<(), Error> {
+    let f = setup(&chain, true)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    // The REST paths the page used before it became a view of the client
+    // plugin are gone: none of them answers.
+    for path in [
+        "/snapshot?owner=alice",
+        "/api/state?account=alice",
+        "/markets",
+        "/api/markets",
+        &format!("/market?market={}", f.market),
+        &format!("/book?market={}&bid=true", f.market),
+        "/positions?kind=orders",
+        "/stops",
+        "/funding",
+        "/asset?token=1",
+        &format!("/trades?market={}&limit=1", f.market),
+        &format!("/candles?market={}&interval=5&limit=1", f.market),
+        "/tokens?after=0&limit=1",
+    ] {
+        let status = chain.get(crate::SERVICE, path)?.status;
+        assert_ne!(status, 200, "{path} still answers");
+    }
+    // Nobody may call the query service's handler but the node.
     rejects!(
         chain,
-        exchange_pkg::r_exchange::Wrapper::push_from(&chain, account!("alice")).serveSys(
-            request,
+        exchange_pkg::r_exchange::Wrapper::push_from(&chain, alice).serveSys(
+            HttpRequest { method: "GET".into(), target: "/graphql".into(), ..Default::default() },
             None,
-            Some(account!("bob"))
+            Some(bob)
         )
     );
-    assert_eq!(
-        chain.get(crate::SERVICE, "/snapshot?owner=alice")?.status,
-        403
-    );
-    let public = chain.get(crate::SERVICE, "/markets")?;
-    assert_eq!(public.status, 200);
-    let body: Value = serde_json::from_slice(&public.body).unwrap();
-    assert!(body.get("balances").is_none() && body.get("positions").is_none());
-    let catalog = chain.get(crate::SERVICE, "/tokens?after=0&limit=1")?;
-    assert_eq!(catalog.status, 200);
-    let body: Value = serde_json::from_slice(&catalog.body).unwrap();
-    assert_eq!(body["tokens"].as_array().unwrap().len(), 1);
+    Wrapper::push_from(&chain, bob).limit(f.market, true, 90, 90_000).get()?;
+    Wrapper::push_from(&chain, bob).stop(f.market, true, 80, 1_000).get()?;
+    // What is public answers a signed-in account; what is an account's own
+    // answers that account, and neither another account nor nobody.
+    let public = asked(&chain, Some(alice), "{markets(first:10){edges{node{id}}}}");
+    assert!(!was_refused(&public), "{public}");
+    for list in ["orders", "stops", "loans", "lenders", "liquidity", "claims"] {
+        let query = format!("{{{list}(user:\"bob\", first:10){{edges{{cursor}}}}}}");
+        let own = asked(&chain, Some(bob), &query);
+        assert!(!was_refused(&own), "{list}: {own}");
+        assert!(was_refused(&asked(&chain, Some(alice), &query)), "{list} answered another account");
+        assert!(was_refused(&asked(&chain, None, &query)), "{list} answered nobody");
+    }
+    let own = asked(&chain, Some(bob), "{orders(user:\"bob\", first:10){edges{node{market bid price}}} stops(user:\"bob\", first:10){edges{node{market sellBase trigger status}}}}");
+    assert_eq!(own["data"]["orders"]["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(digits(&own["data"]["orders"]["edges"][0]["node"]["price"]), "90");
+    assert_eq!(own["data"]["stops"]["edges"][0]["node"]["status"], "armed");
+    audit(&chain);
     Ok(())
 }
 
 #[psibase::test_case(packages("Exchange"))]
-fn recent_trade_feed_is_native_paginated_and_excludes_rejected_actions(
+fn the_trade_feed_is_a_connection_of_what_executed_and_excludes_rejected_actions(
     chain: Chain,
 ) -> Result<(), Error> {
     let f = setup(&chain, true)?;
-    let trader = Wrapper::push_from(&chain, account!("trader"));
+    let trader_account = account!("trader");
+    let trader = Wrapper::push_from(&chain, trader_account);
     let first = trader.trade(f.market, true, 1000, 0, 16).get()?;
     let second = trader.trade(f.market, false, 20000, 0, 16).get()?;
     for _ in 0..4 {
         chain.start_block();
     }
-    let read = |path: &str| -> Result<Value, Error> {
-        let response = chain.get(crate::SERVICE, path)?;
-        assert_eq!(
-            response.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&response.body)
+    let read = |arguments: &str| -> Value {
+        let reply = asked(
+            &chain,
+            Some(trader_account),
+            &format!("{{trades({arguments}){{edges{{cursor node{{eventId sellBase baseAmount quoteAmount time kind}}}} pageInfo{{hasNextPage endCursor}}}}}}"),
         );
-        Ok(serde_json::from_slice(&response.body)?)
+        assert!(!was_refused(&reply), "{reply}");
+        reply["data"]["trades"].clone()
     };
-    let newest = read(&format!("/trades?market={}&limit=1", f.market))?;
-    assert_eq!(newest["source"], "native-history");
-    assert_eq!(newest["trades"].as_array().unwrap().len(), 1);
-    let trade = &newest["trades"][0];
-    assert_eq!(trade["side"], "buy");
-    assert_eq!(trade["base_amount"], second.1.to_string());
-    assert_eq!(trade["quote_amount"], second.0.to_string());
-    assert!(trade["time"].as_str().unwrap().ends_with('Z'));
-    let cursor = newest["next_before"]
-        .as_str()
-        .expect("older real trade exists");
-    let older = read(&format!(
-        "/api/trades?market={}&limit=1&before={}",
-        f.market, cursor
-    ))?;
-    assert_eq!(older["trades"][0]["side"], "sell");
-    assert_eq!(older["trades"][0]["base_amount"], first.0.to_string());
-    assert_eq!(older["trades"][0]["quote_amount"], first.1.to_string());
-    assert_ne!(older["trades"][0]["event_id"], trade["event_id"]);
-    let oldest_id = older["trades"][0]["event_id"].as_str().unwrap();
-    let newest_id = trade["event_id"].as_str().unwrap();
-    let delta = read(&format!(
-        "/api/trades?market={}&limit=10&after={oldest_id}",
-        f.market
-    ))?;
-    assert_eq!(delta["trades"].as_array().unwrap().len(), 1);
-    assert_eq!(delta["trades"][0]["event_id"], newest_id);
-    assert!(delta["next_before"].is_null());
-    for range in [
-        format!("after={newest_id}"),
-        format!("after={oldest_id}&before={newest_id}"),
-        format!("after={newest_id}&before={oldest_id}"),
-        "after=18446744073709551615".into(),
-    ] {
-        let empty = read(&format!("/trades?market={}&limit=10&{range}", f.market))?;
-        assert!(empty["trades"].as_array().unwrap().is_empty());
-    }
+    // The newest first: the purchase, then the sale before it.
+    let newest = read(&format!("market:{}, first:1", f.market));
+    assert_eq!(newest["edges"].as_array().unwrap().len(), 1);
+    let trade = &newest["edges"][0]["node"];
+    assert_eq!(trade["sellBase"], false);
+    assert_eq!(digits(&trade["baseAmount"]), second.1.to_string());
+    assert_eq!(digits(&trade["quoteAmount"]), second.0.to_string());
+    assert!(!trade["time"].as_str().unwrap_or("").is_empty());
+    assert_eq!(newest["pageInfo"]["hasNextPage"], true, "an older trade exists");
+    let cursor = newest["pageInfo"]["endCursor"].as_str().unwrap();
+    let older = read(&format!("market:{}, first:1, after:\"{cursor}\"", f.market));
+    let before = &older["edges"][0]["node"];
+    assert_eq!(before["sellBase"], true);
+    assert_eq!(digits(&before["baseAmount"]), first.0.to_string());
+    assert_eq!(digits(&before["quoteAmount"]), first.1.to_string());
+    assert_ne!(before["eventId"], trade["eventId"]);
+    assert_eq!(older["pageInfo"]["hasNextPage"], false);
+    // A refused trade is not in the feed.
     rejects!(chain, trader.trade(f.market, true, 1000, 1_000_000_000, 16));
-    let after = read(&format!("/trades?market={}&limit=1", f.market))?;
-    assert_eq!(after["trades"][0]["event_id"], trade["event_id"]);
-    let delta = read(&format!("/trades?market={}&after={newest_id}", f.market))?;
-    assert!(delta["trades"].as_array().unwrap().is_empty());
-    let empty = read("/trades?market=18446744073709551615&limit=10")?;
-    assert!(empty["trades"].as_array().unwrap().is_empty());
-    assert_eq!(
-        chain
-            .get(crate::SERVICE, "/trades?market=1&limit=101")?
-            .status,
-        400
-    );
-    assert_eq!(
-        chain
-            .get(crate::SERVICE, "/api/state?account=alice")?
-            .status,
-        403
-    );
-    for invalid in ["-1", "18446744073709551616", "1%20OR%201", ""] {
-        assert_eq!(
-            chain
-                .get(crate::SERVICE, &format!("/trades?market=1&after={invalid}"))?
-                .status,
-            400
-        );
-    }
-    // Public price levels carry depth only. A private snapshot can reference
-    // a lending cohort only when this authenticated owner has a position in it.
-    Wrapper::push_from(&chain, account!("alice"))
-        .limit(f.market, true, 90, 90_000)
-        .get()?;
-    Wrapper::push_from(&chain, account!("bob"))
-        .limit(f.market, false, 110, 1000)
-        .get()?;
-    Wrapper::push_from(&chain, account!("lender"))
-        .lend(f.market, false, 100_000_000)
-        .get()?;
-    Wrapper::push_from(&chain, account!("alice"))
-        .borrow(f.market, true, 80, 100)
-        .get()?;
-    Wrapper::push_from(&chain, account!("bob"))
-        .borrow(f.market, true, 80, 200)
-        .get()?;
-    let public = read("/api/markets")?;
-    assert!(public["levels"].as_array().unwrap().is_empty());
-    let depth = read(&format!("/book?market={}&bid=true", f.market))?;
-    let fields = ["market", "bid", "price", "outgoing", "active"];
-    assert!(!depth["levels"].as_array().unwrap().is_empty());
-    for level in depth["levels"].as_array().unwrap() {
-        let level = level.as_object().unwrap();
-        assert_eq!(level.len(), fields.len());
-        assert!(fields.iter().all(|field| level.contains_key(*field)));
-    }
-    for field in [
-        "positions",
-        "loans",
-        "loan_positions",
-        "balances",
-        "lenders",
-        "relay_shares",
-    ] {
-        assert!(public.get(field).is_none());
-    }
-    for owner in [account!("alice"), account!("bob"), account!("trader")] {
-        let own: Value =
-            serde_json::from_str(&Wrapper::push_from(&chain, owner).snapshot(owner).get()?)?;
-        let loan_positions = own["loan_positions"].as_array().unwrap();
-        assert!(loan_positions
-            .iter()
-            .all(|p| p["owner"] == owner.to_string()));
-        assert!(own["loans"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|loan| loan_positions
-                .iter()
-                .any(|p| p["generation"] == loan["generation"])));
-        assert!(own["positions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|p| p["owner"] == owner.to_string()));
-        if owner == account!("trader") {
-            assert!(own["loans"].as_array().unwrap().is_empty());
-        } else {
-            assert_eq!(loan_positions.len(), 1);
-            assert_eq!(own["loans"].as_array().unwrap().len(), 1);
-            let expected_units = if owner == account!("alice") { 100 } else { 200 };
-            assert_eq!(own["loans"][0]["scope"], "own-position");
-            assert_eq!(own["loans"][0]["units"], expected_units);
-            assert_eq!(own["loans"][0]["original_units"], expected_units);
-            assert_eq!(own["loans"][0]["claimable_surplus"], 0);
+    let after = read(&format!("market:{}, first:1", f.market));
+    assert_eq!(after["edges"][0]["node"]["eventId"], trade["eventId"]);
+    assert!(read("market:4000000000, first:10")["edges"].as_array().unwrap().is_empty());
+    // A page is at most a hundred rows.
+    let greedy = asked(&chain, Some(trader_account), &format!("{{trades(market:{}, first:101){{edges{{cursor}}}}}}", f.market));
+    assert!(was_refused(&greedy) || greedy["data"]["trades"]["edges"].as_array().unwrap().len() <= 100, "{greedy}");
+    // Public price levels carry depth only; a loan is answered to the
+    // account whose it is, with that account's units.
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    Wrapper::push_from(&chain, alice).limit(f.market, true, 90, 90_000).get()?;
+    Wrapper::push_from(&chain, bob).limit(f.market, false, 110, 1000).get()?;
+    Wrapper::push_from(&chain, account!("lender")).lend(f.market, false, 100_000_000).get()?;
+    Wrapper::push_from(&chain, alice).borrow(f.market, true, 80, 100).get()?;
+    Wrapper::push_from(&chain, bob).borrow(f.market, true, 80, 200).get()?;
+    let depth = asked(&chain, Some(trader_account), &format!("{{book(market:{}, bid:true, first:10){{edges{{node{{price outgoing active}}}}}}}}", f.market));
+    assert!(!was_refused(&depth), "{depth}");
+    assert!(!depth["data"]["book"]["edges"].as_array().unwrap().is_empty());
+    // A level has no owner to ask for.
+    assert!(was_refused(&asked(&chain, Some(trader_account), &format!("{{book(market:{}, bid:true, first:10){{edges{{node{{owner}}}}}}}}", f.market))));
+    for (owner, units) in [(alice, Some(100)), (bob, Some(200)), (trader_account, None)] {
+        let own = asked(&chain, Some(owner), &format!("{{loans(user:\"{owner}\", first:10){{edges{{node{{market long units active claimableSurplus}}}}}}}}"));
+        assert!(!was_refused(&own), "{own}");
+        let rows = own["data"]["loans"]["edges"].as_array().unwrap();
+        match units {
+            None => assert!(rows.is_empty()),
+            Some(units) => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(digits(&rows[0]["node"]["units"]), units.to_string());
+                assert_eq!(rows[0]["node"]["active"], true);
+                assert_eq!(digits(&rows[0]["node"]["claimableSurplus"]), "0");
+            }
         }
     }
     audit(&chain);
@@ -1332,18 +1282,8 @@ mod graphql_tests;
 #[path = "stop_security_tests.rs"]
 mod stop_security_tests;
 
-#[path = "stop_api_tests.rs"]
-mod stop_api_tests;
-
 #[path = "review_reproduction_tests.rs"]
 mod review_reproduction_tests;
 
-#[path = "native_wallet_cors_tests.rs"]
-mod native_wallet_cors_tests;
-
 #[path = "candle_native_tests.rs"]
 mod candle_native_tests;
-
-#[cfg(test)]
-#[path = "pagination_native_tests.rs"]
-mod pagination_native_tests;
