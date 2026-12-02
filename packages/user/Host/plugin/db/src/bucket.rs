@@ -155,6 +155,8 @@ impl GuestBucket for Bucket {
         };
         let chain_id = get_chain_id();
 
+        // The layout of a record's plaintext name (this and `get_key`) is mirrored by
+        // `recordName` in packages/user/Supervisor/ui/src/host/token-reader.ts: change both or neither.
         let bucket_id = format!("{}:{}:{}:{}", chain_id, mode, service_account, identifier);
         Self { bucket_id, db }
     }

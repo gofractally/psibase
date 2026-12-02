@@ -1,0 +1,13 @@
+{
+  "comment": "Written by the REAL legacy path (host:accounts login and host:auth, through host:db) in Chromium on a throwaway local chain, 2 December 2026, and captured from the supervisor origin's storage. The token was retired at the node (POST /logout) before this was committed (the node answered 401 to it afterwards): it opens nothing.",
+  "chain": "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E",
+  "app": "tokens2",
+  "user": "capfhruf",
+  "clientKey": "1tZml1oGpVUWOY0n7VVSBi8TNMvhHQCj3gdQQGRStyE",
+  "local": {
+    "596ff4ec954dcf7ee7bb9ae174b0460af238efa02a10df16f4d5eb125eff58c3": "qMAFeLd0MS+IP9dp3/zB4odFJyuX/zr1YIhFkYCC4rKW2Y/E",
+    "ebf7b1c2756d359c1bedf542dd2730e22f254ca3037dc765e25c72daa4900ce7": "i4dHH/z36PkCN5pgN9E/TnaY91hiV0yI2Af2zaPAEvHPoOejMUa5n27dbbuM34fwX/QJrLJuZvqHG6Ixn6VDOdbiN8rZwJPS3hJ8R1OIQR1lGB3K0CCFoaLK7R4mrRxQBFs/KOuQPAjnSqwH9VCEx0G+usQsvD4hWoqTV1I2I17FjM6ym8TZXs+CJcLqIEOahaZOg+47OAm69/9a87cOEK05YgpE6y6PFQUrYzmZqPAOa6Zj4BD1jKAYsxOh3HuCCpyxLDMatUGxLTPP2ZzLbcASJcek67RymmB7oSmSadVdZWMhKifKN6HWuQkTaqH48A8LRi9tQsaN"
+  },
+  "tokenSha256": "30f630b367eb0eb9f81a5b2ce6083d26aa91db21a7b45c8ac14c5edff6d0dba7",
+  "tokenLength": 221
+}

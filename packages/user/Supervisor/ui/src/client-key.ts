@@ -1,5 +1,8 @@
 import { DeviceStorage } from "./device-storage";
 
+// The item's name, its encoding (32 bytes, base64url without padding) and the lock
+// are mirrored by the read-only reader host/token-reader.ts, which takes the lock
+// in SHARED mode: change both or neither.
 const CLIENT_KEY_NAME = "HOSTDB-KEY";
 const CLIENT_KEY_LOCK = "hostdb-client-key";
 

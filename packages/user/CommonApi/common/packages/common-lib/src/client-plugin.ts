@@ -107,12 +107,16 @@
 //   number are text, an absent optional is `null`.
 
 import {
+    CLIENT_HOST_PAGE,
+    CLIENT_HOST_PROTOCOL,
     CLIENT_PLUGIN_REQUEST,
     type ClientPluginErrorCode,
     type ClientPluginState,
+    isClientHostReady,
     isClientPluginMessage,
 } from "./messaging/client-plugin";
-import { getSupervisor } from "./supervisor";
+import { siblingUrl } from "./rpc";
+import { getSupervisor, supervisorInUse } from "./supervisor";
 
 export type {
     ClientPluginErrorCode,
@@ -204,9 +208,13 @@ type Waiting = {
 };
 
 const SUPERVISOR_FRAME = "iframe-supervisor";
+const HOST_FRAME = "iframe-client-host";
+/** How long a host-only frame that has loaded may stay silent before the legacy frame is used. */
+const HOST_FRAME_QUIET_MS = 2000;
+/** How long the host-only frame is waited for at all. */
+const HOST_FRAME_WAIT_MS = 15000;
 
 const connect = (): ClientPlugin => {
-    const supervisor = getSupervisor();
     const channel =
         window.crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);
     let state: ClientPluginState = {
@@ -287,15 +295,83 @@ const connect = (): ClientPlugin => {
 
     // The supervisor's frame, once it has said it is ready. (An empty
     // preload is the cheapest public way to wait for that.)
-    const opened: Promise<void> = supervisor.preLoadPlugins([]).then(() => {
-        const frame = (
-            document.getElementById(SUPERVISOR_FRAME) as HTMLIFrameElement | null
-        )?.contentWindow;
-        if (!frame) throw new Error("the supervisor's frame is gone");
-        const origin = new URL(
-            (document.getElementById(SUPERVISOR_FRAME) as HTMLIFrameElement).src,
-        ).origin;
-        target = { frame, origin };
+    const legacyFrame = (): Promise<{ frame: Window; origin: string }> =>
+        getSupervisor()
+            .preLoadPlugins([])
+            .then(() => {
+                const element = document.getElementById(
+                    SUPERVISOR_FRAME,
+                ) as HTMLIFrameElement | null;
+                const frame = element?.contentWindow;
+                if (!element || !frame)
+                    throw new Error("the supervisor's frame is gone");
+                return { frame, origin: new URL(element.src).origin };
+            });
+
+    // THE FRAME. A page that uses only `clientPlugin()` gets the HOST-ONLY
+    // frame (`/host.html` of the supervisor's origin): the host of client
+    // plugins without the legacy supervisor's startup. A page that also
+    // uses the legacy supervisor (it asked for it before this ran, or its
+    // frame is in the document) shares that frame, as before. If the
+    // host-only frame does not say it is ready, or says it speaks other
+    // messages (an older or newer supervisor), it is removed and the legacy
+    // frame is used: a page never fails for it.
+    // (A page that asks for the legacy supervisor only AFTER this ran gets
+    // both frames. It works; it pays for both. Ask for the supervisor
+    // first.)
+    const hostOnlyFrame = (): Promise<
+        { frame: Window; origin: string } | undefined
+    > =>
+        new Promise((resolve) => {
+            const origin = new URL(siblingUrl(undefined, "supervisor")).origin;
+            const element = document.createElement("iframe");
+            element.id = HOST_FRAME;
+            element.src = origin + CLIENT_HOST_PAGE;
+            element.style.display = "none";
+            let done = false;
+            const timers: ReturnType<typeof setTimeout>[] = [];
+            const finish = (ready: boolean) => {
+                if (done) return;
+                done = true;
+                window.removeEventListener("message", heard);
+                timers.forEach(clearTimeout);
+                const frame = element.contentWindow;
+                if (ready && frame) resolve({ frame, origin });
+                else {
+                    element.remove();
+                    resolve(undefined);
+                }
+            };
+            const heard = (event: MessageEvent) => {
+                if (
+                    event.source !== element.contentWindow ||
+                    event.origin !== origin ||
+                    !isClientHostReady(event.data)
+                )
+                    return;
+                finish(event.data.protocol === CLIENT_HOST_PROTOCOL);
+            };
+            window.addEventListener("message", heard);
+            // The frame says it is ready as its script starts. A document
+            // that loaded and has said nothing a while later is not it.
+            element.addEventListener("load", () =>
+                timers.push(setTimeout(() => finish(false), HOST_FRAME_QUIET_MS)),
+            );
+            element.addEventListener("error", () => finish(false));
+            timers.push(setTimeout(() => finish(false), HOST_FRAME_WAIT_MS));
+            const add = () => document.body.appendChild(element);
+            if (document.body) add();
+            else document.addEventListener("DOMContentLoaded", add);
+        });
+
+    const usesLegacy = () =>
+        supervisorInUse() || !!document.getElementById(SUPERVISOR_FRAME);
+    const opened: Promise<void> = (
+        usesLegacy()
+            ? legacyFrame()
+            : hostOnlyFrame().then((found) => found ?? legacyFrame())
+    ).then((found) => {
+        target = found;
         post({ action: "open" });
     });
     opened.catch((e) => {

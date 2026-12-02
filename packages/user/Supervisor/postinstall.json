@@ -13,6 +13,15 @@
     "service": "sites",
     "method": "setcsp",
     "data": {
+      "path": "/host.html",
+      "csp": "default-src 'none';script-src 'self' 'wasm-unsafe-eval' blob:;worker-src 'self';connect-src 'self' blob: {{root}} *.{{root}} ws://x-events.{{root}} wss://x-events.{{root}};frame-ancestors {{root}} *.{{root}};base-uri 'none';form-action 'none';object-src 'none';"
+    }
+  },
+  {
+    "sender": "supervisor",
+    "service": "sites",
+    "method": "setcsp",
+    "data": {
       "path": "/cli-login.html",
       "csp": "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self' {{root}} *.{{root}};frame-src 'none';frame-ancestors 'none';base-uri 'none';form-action http://127.0.0.1:*;object-src 'none';"
     }

@@ -113,4 +113,8 @@ export {
     isClientPluginRequest,
     isClientPluginMessage,
     buildClientPluginMessage,
+    CLIENT_HOST_READY,
+    CLIENT_HOST_PROTOCOL,
+    CLIENT_HOST_PAGE,
+    isClientHostReady,
 } from "./client-plugin";
